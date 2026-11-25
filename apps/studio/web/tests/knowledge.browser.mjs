@@ -41,7 +41,7 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
     const input=route.request().postDataJSON();decisions.push(input);const row=rows.find(row=>row.id===input.fileId);
     // The server accepts Reject on an accepted version and records its canonical retirement.
     const action=input.action==='reject'&&row?.standing==='accepted'?'retire':input.action;
-    if(row)row.standing=action==='accept'?'accepted':'historical';
+    if(row){row.standing=action==='accept'?'accepted':'historical';row.status={accept:'accepted',reject:'rejected',retire:'retired'}[action];}
     return reply(route,{fileId:input.fileId,action,reviewedRevision:input.revision,revision});
   }
   if(route.request().method()==='POST'&&url.pathname.endsWith('/knowledge/documents')){
@@ -256,7 +256,7 @@ try{
   await page.getByRole('button',{name:/Make project handoffs easier/}).click();
   // Review actions stay visible independently of a long proposal's scroll position.
   await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
-  await documentStatus('proposal','Proposal',['Add reason','Reject','Accept']);
+  await documentStatus('proposal','Proposed',['Add reason','Reject','Accept']);
   assert.equal(await page.getByRole('button',{name:'Review proposal',exact:true}).count(),0,'no separate tab re-renders the document to decide on');
   assert.equal(await page.locator('.knowledge-document').getByText('A consistent handoff with the outcome, evidence, and remaining work.').count(),1,'the body shows once');
   for(const viewport of [{width:1280,height:720},{width:390,height:844}]) {
@@ -314,8 +314,8 @@ try{
   listStatus=503;
   await review.getByRole('button',{name:'Accept',exact:true}).click();
   await review.getByRole('button',{name:'Accept',exact:true}).waitFor({state:'detached'});
-  // An accepted document keeps the same footer with Reject alone and its reason closed.
-  await review.getByRole('button',{name:'Reject',exact:true}).waitFor();
+  // An accepted document keeps the same footer with Archive alone and its reason closed.
+  await review.getByRole('button',{name:'Archive',exact:true}).waitFor();
   assert.equal(await reason.isVisible(),false,'an accepted document keeps its optional reason closed');
   assert.equal(await page.getByRole('button',{name:'Guidance settings',exact:true}).count(),0);
   assert.equal(await page.getByText('Stopping keeps its history.',{exact:true}).count(),0);
@@ -326,11 +326,11 @@ try{
   listStatus=200;
   // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.
   await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
-  await documentStatus('accepted','Accepted',['Add reason','Reject']);
+  await documentStatus('accepted','Accepted',['Add reason','Archive']);
   for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
     await page.setViewportSize(viewport);await painted();
     const footer=await review.boundingBox();
-    assert.ok(footer.y>=0&&footer.y+footer.height<=viewport.height,'accepted Reject stays visible');
+    assert.ok(footer.y>=0&&footer.y+footer.height<=viewport.height,'accepted Archive stays visible');
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-accepted-${viewport.width}.png`,animations:'disabled'});
   }
   await page.setViewportSize({width:1280,height:920});
@@ -339,19 +339,28 @@ try{
   listStatus=503;docStatus=500;
   const failedDocumentReload=page.waitForResponse(response=>response.url().endsWith(id(3))&&response.status()===500);
   const failedListReload=page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
-  await review.getByRole('button',{name:'Reject',exact:true}).click();
+  // Archive asks once, in the reason area, before it sends the decision.
+  await review.getByRole('button',{name:'Archive',exact:true}).click();
+  await review.getByText('It leaves the list and search. Its history is kept.',{exact:true}).waitFor();
+  assert.deepEqual(await review.getByRole('button').allTextContents(),['Cancel','Archive'],'the confirm offers Cancel and Archive only');
+  assert.equal(await reason.inputValue(),'This version no longer applies.','the reason stays while confirming');
+  await review.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.deepEqual(await review.getByRole('button').allTextContents(),['Add reason','Archive'],'Cancel returns to the plain footer');
+  assert.equal(decisions.at(-1).action,'accept','Cancel sends nothing');
+  await review.getByRole('button',{name:'Archive',exact:true}).click();
+  await review.getByRole('button',{name:'Archive',exact:true}).click();
   await failedDocumentReload;await failedListReload;
   await knowledgeReload.waitFor();
   await painted();
   assert.equal(await page.locator('[data-sonner-toast][data-removed="false"]').count(),1,'a decision whose reloads fail shows one toast');
   assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.').count(),1,'the one toast is the reload warning');
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Documents are being reindexed. Try again in a minute.');
-  assert.deepEqual({...decisions.at(-1),operationId:undefined},{operationId:undefined,fileId:id(3),revision,action:'reject',rationale:'This version no longer applies.'},'Reject decides the current accepted document with its reviewed revision and reason');
+  assert.deepEqual({...decisions.at(-1),operationId:undefined},{operationId:undefined,fileId:id(3),revision,action:'reject',rationale:'This version no longer applies.'},'Archive decides the current accepted document with its reviewed revision and reason');
   assert.equal(rows.find(row=>row.id===id(3)).standing,'historical');
   listStatus=200;docStatus=200;
   await page.mouse.move(0,0);
   await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
-  await documentStatus('historical','Historical',[]);
+  await documentStatus('historical','Archived',[]);
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   assert.equal(await page.getByRole('textbox',{name:'Search knowledge'}).inputValue(),'handoffs');
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();

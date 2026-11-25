@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { request, post } from './api';
 import { DividedList } from './components/DividedList';
-import { SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { SettingsActions, SettingsRow, SettingsStatus } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
+import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
 import { updateFailed } from './update-phase.mjs';
@@ -57,6 +59,7 @@ export function SystemUpdates() {
   const [features, setFeatures] = useState<Features | null>(null);
   const [details, setDetails] = useState<ReleaseDetails | null>(null), [loadingDetails, setLoadingDetails] = useState(false);
   const [detailsError, setDetailsError] = useState('');
+  const [actionError, setActionError] = useState('');
   const revision = useRef(0);
   // Refs, because the poll closure outlives this render.
   const shown = useRef(report); shown.current = report;
@@ -105,14 +108,16 @@ export function SystemUpdates() {
   async function act(action: { action: string; [key: string]: unknown }, form?: 'track' | 'policy') {
     if (sending || report?.pending) return;
     revision.current += 1;
-    setSending(true); setFormError(null);
+    setSending(true); setFormError(null); setActionError('');
     try {
       await runAction(async () => {
         const accepted = await post<{requestId: string}>('/api/v1/system/updates', action);
         setReport(current => ({ status: current?.status ?? null, pending: accepted.requestId, supported_actions: current?.supported_actions }));
         if (action.action === 'schedule' || action.action === 'automatic') setScheduleRequest(accepted.requestId);
         if (action.action === 'track') setTrackRequest(accepted.requestId);
-      }, { toastId: form ? undefined : 'updates:action', onFormError: message => setFormError({ form: form!, message }), describe: e => userMessage(e, 'The update request could not be saved. Refresh the page.') });
+      }, { toastId: form ? undefined : 'updates:action', onFormError: message => setFormError({ form: form!, message }), onUncertain: message => {
+        if (form) setFormError({form, message}); else setActionError(message);
+      }, describe: e => userMessage(e, 'The update request could not be saved. Refresh the page.') });
     } finally { setSending(false); }
   }
   useEffect(() => {
@@ -147,25 +152,17 @@ export function SystemUpdates() {
     <PanelContentHeader title="Updates" />
     {loading && <LoadingPulse label="Loading update status…" />}
     {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
+    {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
     {report && <>
       {supports('track') ? <form className={formClass} aria-describedby={formError?.form === 'track' ? 'update-track-error' : undefined} onSubmit={event => { event.preventDefault(); void act({ action: 'track', track }, 'track'); }}>
         <Choice label="Release track" items={tracks} value={track} disabled={busy} onValueChange={value => {
           setTrack(value as Track); setTrackDirty(true);
         }} />
-        <Button className="justify-self-start" variant="secondary" disabled={busy || !trackDirty} type="submit">Save track</Button>
+        <SettingsActions busy={busy} disabled={!trackDirty} submitLabel="Save track" />
         {formError?.form === 'track' && <p id="update-track-error" role="alert" className="text-sm text-destructive">{formError.message}</p>}
       </form> : <SettingsStatus label="Release track" description={tracks.find(item => item.id === track)?.name} />}
-      {status?.installed?.release_id ? <p className="text-sm">Installed release: {status.installed.release_id}</p> : <SettingsStatus label="Installed release" description="Not checked" />}
       {status?.installed_track && status.installed_track !== status.track && <p className="text-sm">Installed track: {tracks.find(item => item.id === status.installed_track)?.name}. Waiting for a compatible update on the selected track.</p>}
-      {manifestDigest && <DividedList as="div" role="group" card aria-label="Installed configuration">
-        <SettingsRow label="Manifest digest" description={<span className="break-all">{manifestDigest}</span>} />
-        {features && Object.entries(features.flags).map(([name, enabled]) => <SettingsRow key={name} label={name} control={enabled ? 'Enabled' : 'Disabled'} />)}
-      </DividedList>}
-      {available && <p className="text-sm">{available.no_change ? 'This installation is up to date.' : `Available release: ${available.release_id}`}</p>}
-      {artifacts.length > 0 && <div className="overflow-x-auto"><table className="w-full text-left text-sm">
-        <thead><tr><th scope="col">Component</th><th scope="col">Installed</th><th scope="col">Available</th></tr></thead>
-        <tbody>{artifacts.map(name => <tr key={name}><th scope="row" className="py-1 font-medium">{name}</th><td className="break-all pr-3">{status?.installed?.artifacts[name] || '—'}</td><td className="break-all">{available?.versions[name] || '—'}</td></tr>)}</tbody>
-      </table></div>}
+      {available && <SettingsStatus label={available.no_change ? 'This installation is up to date.' : 'An update is available.'} />}
       <div className="flex flex-wrap gap-2">
         {supports('check') && <Button variant="secondary" disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'check' })}>Check for updates</Button>}
         {supports('install') && available && !available.no_change && <Button disabled={busy || status?.phase === 'recovery_required'} onClick={() => void act({ action: 'install', release_id: available.release_id, catalog_sha256: available.catalog_sha256 })}>Download and install</Button>}
@@ -177,13 +174,23 @@ export function SystemUpdates() {
         {busy && <p>Studio may reconnect while its service updates. You can return to Settings to see the result.</p>}
       </div>}
       {status?.error && updateFailed(status.phase) && <p role="alert" className="text-sm text-destructive">{status.error}</p>}
-      {features?.flags['studio.release-details'] === true && <div className="grid gap-3">
-        <Button className="justify-self-start" variant="ghost" disabled={loadingDetails} aria-expanded={!!details} onClick={() => details ? setDetails(null) : void loadDetails()}>{details ? 'Hide release details' : 'Show release details'}</Button>
-        {details && <div role="group" className="grid gap-3 text-sm" aria-label="Release details">
-          <DividedList as="div" card>{Object.entries(details.artifact_digests).map(([component, digest]) => <SettingsRow key={component} label={component} description={<span className="break-all">{digest}</span>} />)}</DividedList>
-        </div>}
+      {(manifestDigest || artifacts.length > 0 || features?.flags['studio.release-details']) && <EvidenceDisclosure label="Release details" onOpenChange={open => {
+        if (open && features?.flags['studio.release-details'] === true && !details && !loadingDetails) void loadDetails();
+      }}>
+        <DividedList as="div" role="group" card aria-label="Installed configuration">
+          {status?.installed?.release_id && <SettingsRow label="Installed release" description={status.installed.release_id} />}
+          {available && <SettingsRow label="Available release" description={available.release_id} />}
+          {manifestDigest && <SettingsRow label="Manifest digest" description={<span className="break-all">{manifestDigest}</span>} />}
+          {features && Object.entries(features.flags).map(([name, enabled]) => <SettingsRow key={name} label={name} control={enabled ? 'Enabled' : 'Disabled'} />)}
+        </DividedList>
+        {artifacts.length > 0 && <Table aria-label="Component versions" surface="plain">
+          <TableHeader><TableRow><TableHead scope="col">Component</TableHead><TableHead scope="col">Installed</TableHead><TableHead scope="col">Available</TableHead></TableRow></TableHeader>
+          <TableBody>{artifacts.map(name => <TableRow key={name}><TableHead scope="row">{name}</TableHead><TableCell className="break-all">{status?.installed?.artifacts[name] || '—'}</TableCell><TableCell className="break-all">{available?.versions[name] || '—'}</TableCell></TableRow>)}</TableBody>
+        </Table>}
+        {loadingDetails && <LoadingPulse label="Loading artifact digests…" />}
+        {details && <DividedList as="div" card aria-label="Artifact digests">{Object.entries(details.artifact_digests).map(([component, digest]) => <SettingsRow key={component} label={component} description={<span className="break-all">{digest}</span>} />)}</DividedList>}
         {detailsError && <p role="alert" className="text-sm text-destructive">{detailsError}</p>}
-      </div>}
+      </EvidenceDisclosure>}
       {supports('schedule') ? <form className={formClass} aria-describedby={formError?.form === 'policy' ? 'update-policy-error' : undefined} onSubmit={event => {
         event.preventDefault();
         void act(policy === 'automatic' ? { action: 'automatic' } : { action: 'schedule', schedule: { ...schedule, enabled: policy === 'nightly' } }, 'policy');
@@ -193,7 +200,7 @@ export function SystemUpdates() {
           const [hour, minute] = e.target.value.split(':').map(Number);
           if (Number.isFinite(hour) && Number.isFinite(minute)) { setSchedule({ ...schedule, minute_utc: hour * 60 + minute }); setDirty(true); }
         }} /></Field>}
-        <Button className="justify-self-start" variant="secondary" disabled={busy || !dirty} type="submit">Save update policy</Button>
+        <SettingsActions busy={busy} disabled={!dirty} submitLabel="Save update policy" />
         {formError?.form === 'policy' && <p id="update-policy-error" role="alert" className="text-sm text-destructive">{formError.message}</p>}
       </form> : <div className="grid gap-3 text-sm">
         <p>Update policy: {policies.find(item => item.id === policy)?.name}</p>

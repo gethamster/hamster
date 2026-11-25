@@ -3,6 +3,7 @@ import { cn } from "cn";
 import { DividedList } from "./DividedList";
 import { PillPicker } from "./PillPicker";
 import { StatusRegion } from "./StatusRegion";
+import { Button } from "./ui/button";
 
 /** A group on a Settings page: a small muted label naming the group, then its card (`DividedList card` or a
  * `settingsFormClass` form). Consecutive sections keep a gap between them. */
@@ -14,10 +15,10 @@ export function SettingsSection({ label, description, actions, className, childr
 }) {
   const id = useId();
   return <section {...props} data-slot="settings-section" aria-labelledby={label ? id : undefined}
-    className={cn("grid min-w-0 gap-2 [[data-slot=settings-section]+&]:mt-4", className)}>
+    className={cn("grid min-w-0 gap-2", className)}>
     {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset) max-sm:px-1">
       {label && <h3 id={id} className="m-0 min-w-0 text-sm font-medium text-muted-foreground">{label}</h3>}
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{actions}</div>}
     </div>}
     {description && <p className="m-0 mb-1 px-(--card-inset) text-xs text-muted-foreground max-sm:px-1">{description}</p>}
     {children}
@@ -60,8 +61,19 @@ export function SettingsField({ label, children }: { label: string; children: Re
 }
 
 /** A form's buttons, at the end of its card. */
-export function SettingsActions({ className, ...props }: ComponentPropsWithoutRef<"div">) {
-  return <div {...props} className={cn("flex flex-wrap items-center justify-end gap-2", className)} />;
+export function SettingsActions({ className, children, busy = false, disabled = false, submitLabel = "Save", busyLabel = "Saving…", onCancel, ...props }: ComponentPropsWithoutRef<"div"> & {
+  busy?: boolean;
+  disabled?: boolean;
+  submitLabel?: string;
+  busyLabel?: string;
+  onCancel?: () => void;
+}) {
+  return <div {...props} data-slot="settings-actions" className={cn("flex flex-wrap items-center justify-end gap-2", className)}>
+    {children ?? <>
+      {onCancel && <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>}
+      <Button type="submit" size="sm" disabled={busy || disabled}>{busy ? busyLabel : submitLabel}</Button>
+    </>}
+  </div>;
 }
 
 /** A form card on a Settings page: rows (`SettingsField`, `SettingsRow`) on hairlines, other content (notes, alerts,

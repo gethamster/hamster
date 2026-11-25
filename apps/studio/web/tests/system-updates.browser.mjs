@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -18,6 +19,7 @@ let submitted;
 let requestNumber = 0;
 let supportedActions;
 let actionFailure = '';
+let actionStatus = 500;
 let statusFailure;
 const status = {
   request_id: null, phase: 'ready', error: null, updated_at: 1,
@@ -26,9 +28,11 @@ const status = {
   track: 'general-release', installed_track: 'general-release', manifest_digest: 'a'.repeat(64),
 };
 const reply = (route, body, code = 200) => route.fulfill({ status: code, contentType: 'application/json', body: JSON.stringify(body) });
+await page.route('**/api/**', route => reply(route, []));
+await page.route('**/auth/session', route => reply(route, { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true, organizations: [{ id: 'org-1', name: 'Example', canManageOrganization: true }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }] }));
 await page.route('**/api/v1/system/updates', async route => {
   if (route.request().method() === 'POST') {
-    if (actionFailure) return reply(route, { error: actionFailure }, 500);
+    if (actionFailure) return reply(route, { error: actionFailure }, actionStatus);
     submitted = route.request().postDataJSON();
     status.request_id = `request-${++requestNumber}`; status.phase = 'saved';
     if (submitted.action === 'track') status.track = submitted.track;
@@ -52,8 +56,24 @@ await page.route('**/api/v1/system/release-details', route => {
   }) : reply(route, { error: 'Not found' }, 404);
 });
 
+async function capture(name) {
+  const destination = process.env.SETTINGS_INFRA_SCREENSHOTS;
+  if (!destination) return;
+  await mkdir(destination, { recursive: true });
+  for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'dark']]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.evaluate(async theme => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance(theme, window, document);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, theme);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${name} fits ${width}px`);
+    await page.screenshot({ animations: 'disabled', path: `${destination}/${name}-${width}-${theme}.png` });
+  }
+  await page.setViewportSize({ width: 900, height: 1000 });
+}
 try {
-  await page.goto(`${server.resolvedUrls.local[0]}tests/system-updates.html`);
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/updates`);
   const track = page.getByRole('combobox', { name: 'Release track' });
   const policy = page.getByRole('combobox', { name: 'Update policy' });
   const choose = async (picker, label) => {
@@ -70,8 +90,12 @@ try {
   await track.waitFor();
   assert.equal(await track.innerText(), 'General release');
   assert.equal(await policy.innerText(), 'Automatic');
-  assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
-  assert.equal(detailReads, 0, 'Disabled details are not fetched');
+  const disclosure = page.getByRole('button', { name: 'Release details', exact: true });
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+  await capture('updates-default');
+  assert.equal(await page.getByText('a'.repeat(64), { exact: true }).count(), 0, 'Diagnostics start collapsed');
+  await disclosure.click();
+  assert.equal(detailReads, 0, 'Disabled remote details are not fetched');
   const configuration = page.locator('[aria-label="Installed configuration"]');
   await configuration.getByText('a'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('studio.release-details', { exact: true }).waitFor();
@@ -101,19 +125,22 @@ try {
   detailsEnabled = true;
   await configuration.getByText('Enabled', { exact: true }).waitFor();
   detailsFailure = { code: 500, error: 'Release details are unavailable.' };
-  await page.getByRole('button', { name: 'Show release details' }).click();
+  await disclosure.click();
+  await disclosure.click();
   await toastWith(page, detailsFailure.error).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Show release details' }).isVisible(), true, 'A failed details read keeps the report and its button');
+  assert.equal(await disclosure.isVisible(), true, 'A failed details read keeps the report and its button');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed details read toasts and leaves no inline alert');
   detailsFailure = undefined;
+  await disclosure.click();
   await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/release-details') && response.status() === 200),
-    page.getByRole('button', { name: 'Show release details' }).click(),
+    disclosure.click(),
   ]);
   await page.getByText('b'.repeat(64), { exact: true }).waitFor();
   await painted();
   await dismissed('Release details are unavailable.');
   assert.equal(detailReads, 2);
+  await capture('updates-details');
   if (process.env.SYSTEM_UPDATES_SCREENSHOT) {
     await page.screenshot({ path: process.env.SYSTEM_UPDATES_SCREENSHOT, fullPage: true });
     await page.setViewportSize({ width: 390, height: 844 });
@@ -124,7 +151,7 @@ try {
   await page.getByText('b'.repeat(64), { exact: true }).waitFor({ state: 'detached' });
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('Disabled', { exact: true }).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Hide release details' }).count(), 0);
+  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true', 'Local diagnostics stay available when remote details are disabled');
   supportedActions = ['check', 'track', 'automatic'];
   status.automatic_updates = false;
   status.available = { release_id: 'r2', catalog_sha256: 'd'.repeat(64), versions: { studio: '1.0.1' }, no_change: false };
@@ -137,10 +164,11 @@ try {
   featureFailure = true;
   await page.reload();
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor();
+  await disclosure.click();
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 0, 'Unavailable flags are not reported as disabled');
   assert.equal(await track.isVisible(), true, 'Feature metadata failure does not remove update controls');
-  assert.equal(await page.getByRole('button', { name: 'Show release details' }).count(), 0);
+  assert.equal(detailReads, 2, 'Unavailable feature metadata never loads remote details');
   featureFailure = false;
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor({ state: 'detached' });
   featureFailure = true;
@@ -159,6 +187,13 @@ try {
   await painted();
   await dismissed('The updater refused the request.');
   assert.deepEqual(submitted, { action: 'check' });
+  actionFailure = 'The update request outcome is not known. Check again to see its state.'; actionStatus = 503;
+  await page.getByRole('button', { name: 'Check for updates' }).click();
+  await page.getByRole('alert').filter({ hasText: actionFailure }).waitFor();
+  assert.equal(await toastWith(page, actionFailure).count(), 0, 'An uncertain update request stays inline');
+  actionFailure = ''; actionStatus = 500;
+  await save('Check for updates');
+  await page.getByRole('alert').waitFor({ state: 'detached' });
   actionFailure = 'The updater refused the request.';
   await choose(track, 'Developer preview');
   await save('Save track');
@@ -196,7 +231,7 @@ try {
   status.phase = 'ready'; status.error = null;
   await page.getByText(signInWait, { exact: true }).waitFor({ state: 'detached' });
   assert.deepEqual(errors, []);
-  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, silent polls, refusals, first-load failures and a sign-in wait shown as information');
+  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, uncertain action feedback, silent polls, refusals, first-load failures and a sign-in wait shown as information');
 } finally {
   await browser.close();
   await server.close();

@@ -157,7 +157,7 @@ try {
    assert.equal(await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>el===document.activeElement),true,'Cancelling a new document returns focus to Add, even after reading a document');
    await page.getByRole('button',{name:'Zulu decision',exact:true}).click();
    const proposalDrawer=page.getByRole('dialog',{name:'Knowledge document',exact:true});await proposalDrawer.waitFor();
-   await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).getByText('Proposal',{exact:true}).waitFor();
+   await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).getByText('Proposed',{exact:true}).waitFor();
    await shot(`pane-knowledge-proposal-${viewport.width}-${dark?'dark':'light'}`);
    const footer=await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).boundingBox();assert.ok(footer.y+footer.height<=viewport.height,'The document review footer stays inside the shared inset drawer');
    await proposalDrawer.getByRole('button',{name:'Share',exact:true}).click();

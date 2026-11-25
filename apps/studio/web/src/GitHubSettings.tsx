@@ -3,12 +3,13 @@ import { FolderGit2, GitBranch } from 'lucide-react';
 import { ApiError } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { Button, buttonVariants } from './components/ui/button';
+import { Textarea } from './components/ui/textarea';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { SettingsStatus } from './components/SettingsSection';
+import { SettingsActions, SettingsStatus } from './components/SettingsSection';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { cachedSettings, rememberSettings, settingsKey } from './settings-cache';
 import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
@@ -64,7 +65,6 @@ function GitHubCodeExpiry({ expiresAt, onExpire }: { expiresAt?: number; onExpir
 
 function GitHubWaitingApprovals({ authorizations, now }: { authorizations?: GitHubWaitingAuthorization[]; now: number }) {
   return authorizations?.filter(item => isWaitingForGitHub(item.githubNextStep, now)).map(({ organizationId, githubNextStepAdvice }) => <div key={organizationId} role="status" className="grid gap-2 text-sm">
-    <p className="text-muted-foreground">{organizationId}</p>
     <p>{githubNextStepAdvice}</p>
   </div>);
 }
@@ -124,23 +124,22 @@ export function GitHubAccount() {
   return <section aria-label="GitHub account" className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     <PanelContentHeader title="GitHub account" />
-    {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
+    {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data&&!loadError.refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void refresh()}>Try again</Button>}</div>}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub account" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
-      <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
       {data.account?.relinkToMint && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once. Until you do, repositories you added get no GitHub access.</p>}
       {data.account?.relinkToList && <p role="alert" className="text-sm text-destructive">Reconnect your GitHub account once to list the repositories you can choose. Repositories you already added keep working.</p>}
       <DividedList card>
-        <DetailRow icon={<GitBranch size={16} />} title="GitHub account"
-          meta={data.account ? `Connected as ${data.account.login} · ${new Date(data.account.linkedAt).toLocaleString()}` : 'Not connected'}
+        <DetailRow icon={<GitBranch size={16} />} title={data.account?.login ?? 'Not connected'}
+          meta={data.account ? `Connected ${new Date(data.account.linkedAt).toLocaleString()}` : undefined}
           actions={!disconnecting && <>
-            <Button variant="ghost" size="sm" disabled={busy} onClick={() => {
+            <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
               const flow = authorizeInPopup(linkGitHubAccount().then(({ redirectUrl }) => redirectUrl), () => { void refresh(); });
               void act(async () => { await flow; }, 'github:connect');
             }}>{data.account ? 'Reconnect' : 'Connect'}</Button>
-            {data.account && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDisconnecting(true)}>Disconnect</Button>}
+            {data.account && <Button variant="secondary" size="sm" disabled={busy} onClick={() => setDisconnecting(true)}>Disconnect</Button>}
           </>}
           panel={disconnecting && <ConfirmInline label="Disconnect GitHub account" message="Your threads lose access through your GitHub account. Connect again to restore access."
             confirmLabel="Disconnect" busy={busy} onCancel={() => setDisconnecting(false)}
@@ -260,10 +259,7 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
         <Field label="GitHub organization (optional)"><Input name="organization" autoFocus autoComplete="off" spellCheck={false} placeholder="e.g. acme" aria-describedby="github-app-organization-help" /></Field>
         <p id="github-app-organization-help" className="text-sm text-muted-foreground">Leave empty to create the App on your personal GitHub account.</p>
         <p className="text-sm text-muted-foreground">The App is public so every member can connect.</p>
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="sm">{busy ? 'Creating…' : 'Continue on GitHub'}</Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => toggle('create')}>Cancel</Button>
-        </div>
+        <SettingsActions busy={busy} submitLabel="Continue on GitHub" busyLabel="Creating…" onCancel={() => toggle('create')} />
       </fieldset>
     </FormSection>}
     {data.available && mode === 'existing' && <FormSection label="Use an existing App" aria-label="Use an existing App" aria-describedby={formError ? 'github-app-existing-error' : undefined} onSubmit={saveExisting}>
@@ -273,13 +269,10 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
         <Field label="App ID"><Input name="appId" autoFocus type="number" min={1} step={1} inputMode="numeric" autoComplete="off" required /></Field>
         <Field label="Client ID"><Input name="clientId" autoComplete="off" spellCheck={false} required /></Field>
         <Field label="App slug"><Input name="slug" autoComplete="off" spellCheck={false} defaultValue={own ? data.app?.slug : undefined} required /></Field>
-        <Field label="Private key"><textarea name="privateKey" aria-label="Private key" rows={5} spellCheck={false} autoComplete="off" required
-          placeholder="-----BEGIN RSA PRIVATE KEY-----" className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" /></Field>
+        <Field label="Private key"><Textarea name="privateKey" aria-label="Private key" rows={5} spellCheck={false} autoComplete="off" required
+          placeholder="-----BEGIN RSA PRIVATE KEY-----" className="font-mono text-xs" /></Field>
         <Field label="Client secret"><Input name="clientSecret" type="password" autoComplete="off" required /></Field>
-        <div className="flex flex-wrap gap-2">
-          <Button type="submit" size="sm">{busy ? 'Saving…' : own ? 'Save App' : 'Use this App'}</Button>
-          <Button type="button" size="sm" variant="ghost" onClick={() => toggle('existing')}>Cancel</Button>
-        </div>
+        <SettingsActions busy={busy} submitLabel={own ? 'Save App' : 'Use this App'} onCancel={() => toggle('existing')} />
       </fieldset>
     </FormSection>}
   </section>;
@@ -372,7 +365,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
   const project = data?.projects.find(item => item.id === projectId);
   return <section aria-label={projectId ? "Project repositories" : "GitHub connections"} className="grid gap-5" aria-busy={busy}>
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
-    {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
+    {loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError.message}</p>{!data&&!loadError.refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>void refresh()}>Try again</Button>}</div>}
     {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!data && !loadError && <SettingsSkeleton label="Loading GitHub" rows={projectId ? 1 : 2} />}
@@ -386,7 +379,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
         {data.installations.length === 0 && <SettingsStatus label="No GitHub accounts connected" />}
         {data.installations.length > 0 && <DividedList card>{data.installations.map(item => <DetailRow key={item.id} icon={<GitBranch size={16} />} title={item.account}
           meta={item.accountType}
-          actions={disconnecting !== item.id && <Button variant="ghost" size="sm" disabled={busy} onClick={() => setDisconnecting(item.id)}>Disconnect</Button>}
+          actions={disconnecting !== item.id && <Button variant="secondary" size="sm" disabled={busy} onClick={() => setDisconnecting(item.id)}>Disconnect</Button>}
           panel={disconnecting === item.id && <ConfirmInline label={`Disconnect ${item.account}`} message={`This disconnects ${item.account} and removes its projects’ repository selections.`}
             confirmLabel="Disconnect" busy={busy} onCancel={() => setDisconnecting(null)}
             onConfirm={() => void act(async () => {

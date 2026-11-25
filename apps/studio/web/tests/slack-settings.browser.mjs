@@ -40,6 +40,7 @@ async function run(theme) {
     return reply(route, []);
   });
   const slack = page.getByRole('region', { name: 'Slack', exact: true });
+  const shot = async name => { if (process.env.SLACK_SETTINGS_SCREENSHOTS) await slack.screenshot({ path: `${process.env.SLACK_SETTINGS_SCREENSHOTS}/${name}-${theme}.png` }); };
   const open = async () => { await page.goto(`${base}#settings/integrations`); await page.reload(); await slack.waitFor(); };
   try {
     // Not connected: one token, with the page that makes it one click away.
@@ -47,6 +48,13 @@ async function run(theme) {
     await slack.getByText('Not connected').waitFor();
     await slack.getByRole('button', { name: 'Connect' }).click();
     assert.equal(await slack.getByRole('link', { name: /api\.slack\.com\/apps/ }).count() > 0, true, 'the token step links the page that makes the token');
+    assert.equal(await slack.getByText(/not the Refresh Token/).count(), 1, 'the steps name the token to copy before submit');
+    await shot('setup');
+    await slack.getByRole('button', { name: 'Set up by hand instead' }).click();
+    await slack.getByRole('button', { name: 'Copy manifest' }).waitFor();
+    await shot('by-hand');
+    await slack.getByRole('button', { name: 'Cancel' }).click();
+    await slack.getByRole('button', { name: 'Connect' }).click();
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-1-fixture');
     const [slackPopup] = await Promise.all([
       page.waitForEvent('popup'),
@@ -61,6 +69,10 @@ async function run(theme) {
     await slack.getByText('Waiting for you in Slack').waitFor();
     assert.equal(await slack.getByText(/was not allowed in Slack/).count(), 1, 'a failed consent says why');
     assert.equal(await slack.getByRole('button', { name: 'Continue in Slack' }).count(), 1);
+    pending = { ...pending, failure: null };
+    await open();
+    await slack.getByText(/This page updates by itself/).waitFor();
+    await shot('pending');
 
     // Allowed, before any event: an app Studio made is connected at once, with the next step and no Verify step.
     pending = null; install = { ...installed, verifiedAt: null, linkedPeople: 0 };
@@ -68,11 +80,22 @@ async function run(theme) {
     await slack.getByText('No one linked yet').waitFor();
     assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'the next step is to message the app');
     assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
+    await shot('connected');
+    // Manage keeps the Request URL and manifest of an app Studio made under Advanced.
+    await slack.getByRole('button', { name: 'Manage' }).click();
+    assert.equal(await slack.getByText('Request URL', { exact: true }).isVisible(), false, 'no Request URL step for an app Studio made');
+    await shot('manage');
+    await slack.getByText(/^Advanced/).click();
+    await slack.getByText('Request URL', { exact: true }).waitFor();
+    assert.equal(await slack.getByRole('link', { name: 'Open Slack' }).getAttribute('href'), verifyUrl, 'Open Slack lands on the app\'s own manifest page');
 
     // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
     install = { ...installed, verifyUrl: null, verifiedAt: null };
     await open();
     await slack.getByText('Needs one step: verify in Slack').waitFor();
+    await slack.getByRole('button', { name: 'Manage' }).click();
+    assert.equal(await slack.getByText('Request URL', { exact: true }).isVisible(), true, 'an app made by hand shows its Request URL without Advanced');
+    await slack.getByRole('button', { name: 'Close' }).click();
     // The check happens in Slack: the page notices without a reload or a tab switch, even after a failed read.
     failNextRead = true;
     await page.waitForTimeout(6000);

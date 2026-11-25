@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -44,6 +45,11 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
   return reply(route,saved);
 });
+let preparationRetries=0;
+await page.route('**/api/v1/organizations/org-1/projects/project-1/dependency-preparations**',route=>{
+  if(route.request().method()==='POST'){preparationRetries++;return reply(route,{});}
+  return reply(route,{available:true,permissions:{retry:true},preparations:[{repositoryId:'repo-1',workspace:'.',ecosystem:'npm',platform:'linux/amd64',buildId:'build-1',status:{logTail:'Installed dependencies',result:{outcome:{status:'succeeded'}}}}]});
+});
 let telemetryCreated=false;
 await page.route('**/api/v1/organizations/org-1/projects/project-2/telemetry**',route=>{
   if(route.request().method()==='GET')return telemetryCreated?reply(route,{error:'You no longer have access to this project.'},403):reply(route,{items:[{id:'credential-1',name:'web',scope:'product',environment:'development'}],endpoint:'https://otel.example.test',grpc_endpoint:'https://otel-grpc.example.test'});
@@ -52,12 +58,31 @@ await page.route('**/api/v1/organizations/org-1/projects/project-2/telemetry**',
   telemetryCreated=true;
   return reply(route,{token:'otel-token-1'});
 });
+const captureDirectory=process.env.PROJECT_SETTINGS_SCREENSHOTS;
+async function capture(name){
+  if(!captureDirectory)return;
+  await mkdir(captureDirectory,{recursive:true});
+  const original=page.viewportSize();
+  for(const [theme,width] of [['light',1280],['dark',1280],['light',390]]){
+    await page.setViewportSize({width,height:1000});
+    await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
+  }
+  await page.setViewportSize(original);
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'));
+}
 try{
   const open=()=>page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await open();
   await page.getByText('No variables configured').waitFor();
-  // Delivery settings sit under one Delivery heading; without previews the size words link to the instance's settings.
-  await page.getByRole('heading',{name:'Delivery',exact:true}).waitFor();
+  await capture('variables-empty');
+  // Variables lead; delivery controls stay available behind the shared disclosure.
+  const delivery=page.getByRole('button',{name:'Delivery',exact:true});
+  assert.equal(await delivery.getAttribute('aria-expanded'),'false');
+  await delivery.click();
+  await capture('variables-delivery');
   assert.equal(await page.getByRole('checkbox',{name:'Send a preview link',exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole('link',{name:'Change it to Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT,fullPage:true});
@@ -75,12 +100,14 @@ try{
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
   await page.getByLabel('Environment',{exact:true}).fill('production');
   await page.getByLabel('Value',{exact:true}).fill('https://first.example.test');
+  await capture('variables-form');
   await page.getByRole('checkbox',{name:'Build',exact:true}).check();
   await page.getByRole('checkbox',{name:'Delivery',exact:true}).check();
   await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
   await page.getByRole('checkbox',{name:'Delivery',exact:true}).uncheck();
   await page.getByRole('button',{name:'Save variable',exact:true}).click();
   await page.getByText('production · Build',{exact:true}).waitFor();
+  await capture('variables-populated');
   assert.equal(await page.getByText('Variable saved.',{exact:true}).count(),0,'the saved row is the confirmation');
   assert.equal(records['project-1'][0].environment,'production');
   assert.deepEqual(records['project-1'][0].consumers,['build']);
@@ -107,11 +134,13 @@ try{
   await page.getByRole('option',{name:'Second project',exact:true}).click();
   await page.getByText('DEPLOY_KEY',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Edit',exact:true}).count(),0);
+  await page.getByRole('button',{name:'Delivery',exact:true}).click();
   assert.equal(await page.getByLabel('Delivery environment',{exact:true}).inputValue(),'');
   // Telemetry: a failed revoke (a row action) toasts; the create form shows its rejection at the form.
   await page.getByRole('button',{name:'Telemetry',exact:true}).click();
   const telemetry=page.getByRole('region',{name:'Telemetry',exact:true});
   await telemetry.getByText('web',{exact:true}).waitFor();
+  await capture('telemetry-populated');
   await telemetry.getByRole('button',{name:'Revoke',exact:true}).click();
   await telemetry.getByRole('region',{name:'Revoke web',exact:true}).getByRole('button',{name:'Revoke',exact:true}).click();
   await toastWith(page,'This credential changed. Reload the page.').waitFor();
@@ -120,19 +149,34 @@ try{
   await telemetry.getByLabel('Application name',{exact:true}).fill('api');
   await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
   await telemetry.getByRole('alert').filter({hasText:'Choose another application name.'}).waitFor();
+  await capture('telemetry-rejected-form');
   assert.equal(await toastWith(page,'Choose another application name.').count(),0,'a rejected create is not toasted');
   // A refused reload after Create shows the refusal beside the shown-once token, which stays copyable.
   await telemetry.getByLabel('Application name',{exact:true}).fill('worker');
   await telemetry.getByRole('button',{name:'Create credential',exact:true}).click();
   await telemetry.getByRole('alert').filter({hasText:'You no longer have access to this project.'}).waitFor();
   assert.ok(await telemetry.getByText(/Bearer%20otel-token-1/).isVisible(),'a refused reload keeps the token on screen');
+  await capture('telemetry-token-refused');
   await telemetry.getByRole('button',{name:'Copy configuration',exact:true}).click();
-  await telemetry.getByRole('button',{name:'Copied',exact:true}).waitFor();
+  await telemetry.getByRole('button',{name:'Configuration copied',exact:true}).waitFor();
   assert.match(await page.evaluate(()=>navigator.clipboard.readText()),/Bearer%20otel-token-1/);
   await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Variables and secrets',exact:true}).waitFor();
   if(process.env.VARIABLES_SCREENSHOT)await page.screenshot({path:process.env.VARIABLES_SCREENSHOT});
+  await page.setViewportSize({width:1280,height:1000});
+  await page.getByRole('region',{name:'Project',exact:true}).getByRole('combobox',{name:'Project',exact:true}).click();
+  await page.getByRole('option',{name:'First project',exact:true}).click();
+  await page.getByRole('button',{name:'Dependencies',exact:true}).click();
+  await page.getByText('npm · linux/amd64 · Ready for new threads',{exact:true}).waitFor();
+  const details=page.getByRole('button',{name:'Build details',exact:true});
+  assert.equal(await details.getAttribute('aria-expanded'),'false');
+  await details.click();
+  await page.getByText('Installed dependencies',{exact:true}).waitFor();
+  await capture('dependencies-ready');
+  await page.getByRole('button',{name:'Retry preparation',exact:true}).click();
+  await page.getByText('Preparation requested.',{exact:true}).waitFor();
+  assert.equal(preparationRetries,1);
   assert.deepEqual(errors,[]);
   console.log('Project variable creation, stale writes, deletion, project isolation, secret metadata and narrow layout passed.');
 }finally{await browser.close();await server.close();}

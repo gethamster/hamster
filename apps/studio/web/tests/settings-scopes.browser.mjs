@@ -152,26 +152,31 @@ try {
   assert.equal(await switcher.textContent(), 'First project');
   // A blank workspace project still uses the selector's explicitly manageable fallback.
   const access = page.getByRole('region', { name: 'Access settings', exact: true });
-  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  const checkPermissions = async text => {
+    const toggle = access.getByRole('button', { name: 'Your permissions', exact: true });
+    if (await toggle.count()) await toggle.click();
+    await access.getByText(text, { exact: true }).waitFor();
+    if (await toggle.count()) await toggle.click();
+  };
+  await project.getByRole('button', { name: 'Access', exact: true }).click();
   await access.getByText('Open a project to manage its access.', { exact: true })
     .or(access.getByRole('button', { name: 'Add access', exact: true })).first().waitFor();
   await captureAccess('access');
   await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
-  await access.getByText('Your permissions: View', { exact: true }).waitFor();
+  await checkPermissions('Your permissions: View');
   await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/resources/project-1/access'));
   assert.equal(await access.getByText('Open a project to manage its access.', { exact: true }).count(), 0);
   assert.ok(overviewReads.length > 0, 'Owners load the organization overview for parent controls');
   assert.deepEqual(optionsReads, ['/api/v1/admin/organizations/org-1/projects/project-1/access-options']);
   assert.equal(await access.getByRole('combobox', { name: 'Resource', exact: true }).count(), 0);
-  // Choosing another project leaves Access; reopening must not read the original project.
-  await choose(switcher, 'Second project');
-  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
-  assert.equal(await switcher.textContent(), 'Second project');
+  // Switching projects stays on Access and preserves that scope in the deep link.
   const accessReadsBeforeSwitch = reads.length;
-  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await choose(switcher, 'Second project');
+  await page.waitForURL(/#settings\/projects\/project-2\/access$/);
+  assert.equal(await switcher.textContent(), 'Second project');
   await access.getByRole('heading', { name: 'Second project', exact: true }).waitFor();
-  await access.getByText('Your permissions: Manage access', { exact: true }).waitFor();
+  await checkPermissions('Your permissions: Manage access');
   assert.deepEqual(reads.slice(accessReadsBeforeSwitch).filter(path => path.endsWith('/access')), [
     '/api/v1/admin/organizations/org-1/resources/project-2/access',
   ]);
@@ -237,9 +242,9 @@ try {
   await open('project-2');
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
   assert.equal(await switcher.textContent(), 'System');
-  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await project.getByRole('button', { name: 'Access', exact: true }).click();
   await access.getByRole('heading', { name: 'System', exact: true }).waitFor();
-  assert.equal(await organization.getByRole('button', { name: 'Access', exact: true }).getAttribute('aria-current'), 'page');
+  assert.equal(await project.getByRole('button', { name: 'Access', exact: true }).getAttribute('aria-current'), 'page');
   assert.notEqual(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Appearance', exact: true }).getAttribute('aria-current'), 'page');
   for (const [index, roleName] of rosterRoles.entries()) {
     const row = access.getByRole('listitem').filter({ has: page.getByText(`${members[index].name} · ${roleName}`, { exact: true }) });
@@ -306,6 +311,13 @@ try {
   await page.waitForURL(/#settings\/projects\/project-1\/variables$/);
   await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'Second project');
   await page.waitForURL(/#settings\/projects\/project-2\/variables$/);
+  await choose(pages, 'Access');
+  await page.waitForURL(/#settings\/projects\/project-2\/access$/);
+  await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'First project');
+  await page.waitForURL(/#settings\/projects\/project-1\/access$/);
+  await page.reload();
+  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  assert.equal(await page.getByRole('combobox', { name: 'Project', exact: true }).textContent(), 'First project');
   await choose(pages, 'Appearance');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   assert.equal(await page.getByRole('combobox', { name: 'Project', exact: true }).count(), 0);
@@ -323,10 +335,10 @@ try {
   const optionsReadsBeforeOwnerDenied = optionsReads.length;
   await open('project-1');
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
-  assert.equal(await organization.getByRole('button', { name: 'Access', exact: true }).count(), 0);
+  assert.equal(await project.getByRole('button', { name: 'Access', exact: true }).count(), 0);
   await choose(switcher, 'Second project');
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
-  assert.equal(await organization.getByRole('button', { name: 'Access', exact: true }).count(), 0);
+  assert.equal(await project.getByRole('button', { name: 'Access', exact: true }).count(), 0);
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html?projectId=project-2#settings/access`);
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   await page.waitForURL(/#settings\/appearance$/);
@@ -337,7 +349,7 @@ try {
   assert.equal(await project.count(), 0);
   const accessReadsBeforeEmpty = reads.length;
   const optionsReadsBeforeEmpty = optionsReads.length;
-  assert.equal(await organization.getByRole('button', { name: 'Access', exact: true }).count(), 0);
+  assert.equal(await project.getByRole('button', { name: 'Access', exact: true }).count(), 0);
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/access`);
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   await page.waitForURL(/#settings\/appearance$/);
@@ -361,11 +373,11 @@ try {
   await open('project-1');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   await captureAccess('steward-navigation');
-  await organization.getByRole('button', { name: 'Access', exact: true }).waitFor();
+  await project.getByRole('button', { name: 'Access', exact: true }).waitFor();
   for (const name of ['People', 'Groups', 'Roles']) assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name, exact: true }).count(), 0);
-  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await project.getByRole('button', { name: 'Access', exact: true }).click();
   await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
-  await access.getByText('Your permissions: View, Manage access, Delegate permissions', { exact: true }).waitFor();
+  await checkPermissions('Your permissions: View, Manage access, Delegate permissions');
   assert.equal(await access.getByRole('button', { name: 'Change parent', exact: true }).count(), 0);
   assert.equal(await access.getByRole('button', { name: 'Change inheritance', exact: true }).count(), 0);
   const existingEditorRow = access.getByRole('listitem').filter({ has: page.getByText('Existing editor · Editor', { exact: true }) });
@@ -415,9 +427,9 @@ try {
   const revokesBeforeNoDelegation = revokedGrants.length;
   await open('project-1');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
-  await organization.getByRole('button', { name: 'Access', exact: true }).click();
+  await project.getByRole('button', { name: 'Access', exact: true }).click();
   await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
-  await access.getByText('Your permissions: View, Manage access', { exact: true }).waitFor();
+  await checkPermissions('Your permissions: View, Manage access');
   await access.getByText('Existing editor · Editor', { exact: true }).waitFor();
   for (const name of ['Add access', 'Save access', 'Change inheritance', 'Change parent']) {
     assert.equal(await access.getByRole('button', { name, exact: true }).count(), 0);
@@ -462,7 +474,7 @@ try {
   preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'npm', platform: 'linux', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
   await page.reload();
   const dependencies = page.getByRole('region', { name: 'Dependencies', exact: true });
-  const preparationRow = dependencies.getByText('Repository root · npm · linux', { exact: true });
+  const preparationRow = dependencies.getByRole('listitem').filter({ has: page.getByText('Repository root', { exact: true }) });
   const retryPreparation = dependencies.getByRole('button', { name: 'Retry preparation', exact: true });
   await preparationRow.waitFor();
   // A retry whose outcome is not known says so under the button, never in a toast; the next retry clears it.

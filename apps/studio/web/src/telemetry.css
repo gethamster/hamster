@@ -1,7 +1,0 @@
-.telemetry-view { display: flex; flex-direction: column; gap: var(--space-5); min-height: 16rem; min-width: 0; }
-.telemetry-view > :is(.panel-content-header, .page-header) { flex-shrink: 0; margin-bottom: 0; }
-.telemetry-view .list-panel-toolbar { margin: 0; }
-.telemetry-view .list-panel-filters { flex-wrap: wrap; }
-.telemetry-results { flex: 1; display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
-.telemetry-results > :is(.empty-list, .telemetry-feedback) { flex: 1; display: grid; place-content: center; text-align: center; }
-.telemetry-results > :is(.empty-list, .telemetry-feedback) p { margin: 0; }

@@ -1,9 +1,8 @@
 import type { ComponentPropsWithoutRef, ReactNode } from 'react';
-import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PillPicker, type PillPickerProps } from '@/components/PillPicker';
 import type { Named } from './admin-types';
-import { SettingsField, SettingsSection, settingsFormClass } from '@/components/SettingsSection';
+import { SettingsActions, SettingsField, SettingsSection, settingsFormClass } from '@/components/SettingsSection';
 import { toast } from '@/components/ui/sonner';
 import { userMessage } from '../api-errors.mjs';
 
@@ -20,7 +19,7 @@ export function Choice({ label, items, empty, onValueChange, ...props }: Omit<Pi
   </Field>;
 }
 export function FormActions({ busy, label = 'Save' }: { busy: boolean; label?: string }) {
-  return <Button type="submit" disabled={busy} className="justify-self-start">{busy ? 'Saving…' : label}</Button>;
+  return <SettingsActions busy={busy} submitLabel={label} />;
 }
 export function FormSection({ label, children, ...props }: ComponentPropsWithoutRef<'form'> & { label: string }) {
   return <SettingsSection label={label}><form aria-label={label} {...props} className={formClass}>{children}</form></SettingsSection>;

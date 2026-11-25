@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
-import { knowledgeHash } from "./knowledge.mjs";
+import { knowledgeHash, statusLabel } from "./knowledge.mjs";
 import { lineDiff } from "./line-diff.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { MarkdownView } from "./MarkdownView";
@@ -15,7 +15,6 @@ import { Empty, EmptyDescription } from "./components/ui/empty";
 import { toast } from "./components/ui/sonner";
 import type { DocumentView, HistoryEntry } from "./knowledge-types";
 
-const STATUS: Record<string, string> = { proposed: "Proposal", accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", retired: "Retired" };
 
 /** "v3" when the history holds every version, so a number never changes meaning; otherwise none. */
 export function versionLabel(view: DocumentView, index: number) {
@@ -25,7 +24,7 @@ export function versionLabel(view: DocumentView, index: number) {
 /** The status a version had, with the reason of the decision that made it, from the receipts. */
 function statusOf(view: DocumentView, entry: HistoryEntry) {
   const receipt = view.receipts.find(receipt => receipt.revision === entry.revision);
-  return { label: STATUS[entry.status ?? ""] ?? "Reference", reason: receipt?.rationale || "", by: receipt?.actor };
+  return { label: statusLabel(entry.status), reason: receipt?.rationale || "", by: receipt?.actor };
 }
 
 /** Read-only versions inside the document pane, with the selected text or its changes below the list. */

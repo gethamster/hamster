@@ -22,8 +22,8 @@ export type AccessData = Pick<AdminData, 'projects' | 'members' | 'groups' | 're
 export type ProjectAccessOptions = { project: Named; members: Pick<Member, 'id' | 'name' | 'active' | 'kind'>[]; groups: Named[]; roles: AccessRole[]; tiers?: Tier[] };
 export type Grant = { id: string; resource_id: string; subject_type: string; subject_id: string; roleName: string; subjectName?: string; scopeName?: string; effect: string; actions: string[]; depth: number; delegable: boolean; canRevoke: boolean; expires_at?: string | null };
 export type Access = { resource: Resource & { private: boolean }; grants: Grant[]; effectiveActions: string[]; canChangeInheritance: boolean };
-/** A button passes its own `toastId`: its failure toasts under it and its success dismisses it. A form passes none: its failure shows at the form. */
-export type Mutate = (path: string, body: unknown, options?: { method?: string; toastId?: string }) => Promise<boolean>;
+/** Buttons pass `toastId`; forms pass `onFormError` so rejected and uncertain changes stay with their fields. */
+export type Mutate = (path: string, body: unknown, options?: { method?: string; toastId?: string; onFormError?: (message: string) => void }) => Promise<boolean>;
 export type PageProps = { data: AdminData; base: string; busy: boolean; mutate: Mutate };
 export type AccessPageProps = Omit<PageProps, 'data'> & { data: AccessData; canManageOrganization?: boolean };
 export const pageTitles: Record<OrganizationPage, string> = { people: 'People', units: 'Business units', projects: 'Projects', groups: 'Groups', roles: 'Roles', access: 'Access', activity: 'Activity' };

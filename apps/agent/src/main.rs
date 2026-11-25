@@ -14,6 +14,12 @@ mod delivery_runtime {
 mod guidance_tests;
 
 fn main() {
+    // A Chief conversation's command: confine it to its directory, then run it.
+    let mut raw = std::env::args().skip(1);
+    if raw.next().as_deref() == Some(system_agent::conversation_sandbox::COMMAND) {
+        let rest: Vec<String> = raw.collect();
+        std::process::exit(system_agent::conversation_sandbox::main(&rest));
+    }
     // Before anything starts a runtime: one worker for each CPU this process may use.
     system_agent::parallelism::bound_runtime();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
