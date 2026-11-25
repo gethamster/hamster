@@ -3016,6 +3016,163 @@
           "on": "test instance",
           "build": "oss-system 32189adf"
         }
+      },
+      {
+        "step": "lists-keep-their-headers",
+        "title": "Threads, Knowledge and a thread's side panel scrolled with their headers in place",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "thread-table",
+            "data": {
+              "groups": [
+                {
+                  "label": "",
+                  "rows": [
+                    {
+                      "id": "t1",
+                      "title": "Saved carts keep one cart per member",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-24T20:00:00Z"
+                    },
+                    {
+                      "id": "t2",
+                      "title": "Frankfurt label on the home page",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-24T19:00:00Z"
+                    },
+                    {
+                      "id": "t3",
+                      "title": "Grow checkout conversion this quarter",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-24T18:00:00Z"
+                    },
+                    {
+                      "id": "t4",
+                      "title": "A quieter thread timeline",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-24T17:00:00Z"
+                    },
+                    {
+                      "id": "t5",
+                      "title": "Count items in a saved cart",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-24T16:00:00Z"
+                    },
+                    {
+                      "id": "t6",
+                      "title": "Receipt emails after an order",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-24T15:00:00Z"
+                    },
+                    {
+                      "id": "t7",
+                      "title": "Signals alert on failed payments",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-24T14:00:00Z"
+                    },
+                    {
+                      "id": "t8",
+                      "title": "Release notes for the January build",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-24T13:00:00Z"
+                    },
+                    {
+                      "id": "t9",
+                      "title": "Saved carts keep one cart per member (follow-up)",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-23T12:00:00Z"
+                    },
+                    {
+                      "id": "t10",
+                      "title": "Frankfurt label on the home page (follow-up)",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-23T11:00:00Z"
+                    },
+                    {
+                      "id": "t11",
+                      "title": "Grow checkout conversion this quarter (follow-up)",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-23T10:00:00Z"
+                    },
+                    {
+                      "id": "t12",
+                      "title": "A quieter thread timeline (follow-up)",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-23T09:00:00Z"
+                    },
+                    {
+                      "id": "t13",
+                      "title": "Count items in a saved cart (follow-up)",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-23T08:00:00Z"
+                    },
+                    {
+                      "id": "t14",
+                      "title": "Receipt emails after an order (follow-up)",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-23T07:00:00Z"
+                    },
+                    {
+                      "id": "t15",
+                      "title": "Signals alert on failed payments (follow-up)",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-23T06:00:00Z"
+                    },
+                    {
+                      "id": "t16",
+                      "title": "Release notes for the January build (follow-up)",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-23T05:00:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 0, no sandboxes). 32 threads seeded with the operator command, 24 knowledge documents published over the live-eval MCP harness (six near-copy lessons were refused, as designed), and ten put on one thread over MCP",
+        "when": "the founder scrolled Threads to the bottom, grouped it by status and scrolled again, then scrolled Knowledge and the thread's side panel, in light, dark and at 390 px",
+        "then": "only the list area scrolled (the window stayed at 0); the title, search, filters and Display stayed put; the table heading row sat at the top of the list area in every case, across all status groups on Threads; at 390 px Threads' rows stacked with no heading row and Knowledge kept its heading row; the side panel's tabs, History and Close stayed at its top",
+        "ranBy": "The seeded founder account through the live-eval MCP harness and Studio in a browser (Playwright, signed in with the slot's password login), on a local cargo dev stack",
+        "departs": "Threads were seeded by the operator command, not opened by Chief: Chief's workspace needs sandboxes. Signals was not configured on the stack, so its tabs and toolbar were checked in the component, not with telemetry. Chief's history list was not shown live for the same reason",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 0ff45590"
+        }
       }
     ]
   }
