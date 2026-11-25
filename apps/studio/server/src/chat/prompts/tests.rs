@@ -1128,8 +1128,14 @@ fn an_update_that_asks_nothing_is_one_short_line() {
         text(&item.detail, None),
         "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
     );
-    assert!(notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}})).is_none());
-    assert!(notice(&json!({"eventId": "evt_3", "name": "thread.updated", "data": {"summary": " "}})).is_none());
+    assert!(
+        notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}}))
+            .is_none()
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_3", "name": "thread.updated", "data": {"summary": " "}}))
+            .is_none()
+    );
     let no_link = json!({"text": TEST_TEXT, "link": "", "notice": true});
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }

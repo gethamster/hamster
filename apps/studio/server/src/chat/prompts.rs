@@ -259,10 +259,7 @@ pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.d
 
 /// The member a chat connection belongs to, while prompts reach them: (install, chat user,
 /// whether the member chose Slack for all their updates).
-async fn reached(
-    pool: &sqlx::PgPool,
-    connection: Uuid,
-) -> AppResult<Option<(Uuid, String, bool)>> {
+async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
     Ok(sqlx::query_as(&format!(
         "SELECT l.install_id,l.external_user_id,EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack') \
          FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \

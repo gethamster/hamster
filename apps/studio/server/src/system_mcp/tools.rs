@@ -922,7 +922,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"to":{"type":"string","enum":["slack"]}}), &["to"]),
         ),
         ("updates.decline", object(json!({}), &[])),
-        ("updates.test", object(json!({"operationId":key()}), &["operationId"])),
+        (
+            "updates.test",
+            object(json!({"operationId":key()}), &["operationId"]),
+        ),
         (
             "memory.recall",
             object(

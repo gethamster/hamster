@@ -521,7 +521,8 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
     });
     // The setup step is offered until the member has a destination anywhere or declined it
     // (`updates`); a failing receiver of this connection is offered its repair.
-    let offered = failing || (!receiving && updates::open(&state.pool, grant.org_id, grant.actor_id).await?);
+    let offered =
+        failing || (!receiving && updates::open(&state.pool, grant.org_id, grant.actor_id).await?);
     if offered {
         let slack = updates::slack_available(&state.pool, grant.org_id).await?;
         let mut offer = if failing {
@@ -981,7 +982,8 @@ mod receiver_tests {
     #[test]
     fn a_claude_routine_test_event_asks_for_nothing() {
         let fired: Value =
-            serde_json::from_str(&test_event(CLAUDE_FIRE, Uuid::nil(), "msg_test_1", false)).unwrap();
+            serde_json::from_str(&test_event(CLAUDE_FIRE, Uuid::nil(), "msg_test_1", false))
+                .unwrap();
         assert_eq!(fired["name"], "webhook.test");
         let summary = fired["data"]["summary"].as_str().unwrap();
         assert!(summary.contains("do nothing and end this run"), "{summary}");
@@ -1007,7 +1009,9 @@ mod receiver_tests {
             assert_eq!(sent["data"]["summary"], TEST_SUMMARY, "{url}");
         }
         for instructions in [ROUTINE_INSTRUCTIONS, CLAUDE_ROUTINE_INSTRUCTIONS] {
-            assert!(instructions.contains("tell the person data.summary only when data.show is true"));
+            assert!(
+                instructions.contains("tell the person data.summary only when data.show is true")
+            );
         }
     }
 
@@ -1042,7 +1046,11 @@ mod receiver_tests {
             assert_eq!(offer["onYes"], offer["choices"][0]["steps"], "{provider}");
             for choice in offer["choices"].as_array().unwrap() {
                 let steps = choice["steps"].as_array().unwrap();
-                assert_eq!(steps.last().unwrap(), "Then follow afterSetup.", "{provider} {choice}");
+                assert_eq!(
+                    steps.last().unwrap(),
+                    "Then follow afterSetup.",
+                    "{provider} {choice}"
+                );
             }
         }
     }
@@ -1051,10 +1059,16 @@ mod receiver_tests {
     #[test]
     fn an_orca_automation_is_made_by_the_agent_and_its_url_pasted() {
         let steps = orca_steps().join("\n");
-        assert!(steps.contains("orca automations create --name \"Supabuild updates\""), "{steps}");
+        assert!(
+            steps.contains("orca automations create --name \"Supabuild updates\""),
+            "{steps}"
+        );
         assert!(steps.contains("--on webhook.call"), "{steps}");
         assert!(steps.contains("Copy URL"), "{steps}");
-        assert!(steps.contains("update with path webhook?url=<the pasted URL>, with no body"), "{steps}");
+        assert!(
+            steps.contains("update with path webhook?url=<the pasted URL>, with no body"),
+            "{steps}"
+        );
         assert!(steps.contains(ROUTINE_INSTRUCTIONS), "{steps}");
     }
 

@@ -36,7 +36,11 @@ pub fn router() -> Router<AppState> {
 }
 
 /// The member's own choice: `slack`, `declined`, or none.
-pub(crate) async fn choice(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Option<String>> {
+pub(crate) async fn choice(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<String>> {
     Ok(sqlx::query_scalar(
         "SELECT choice FROM member_update_choices WHERE org_id=$1 AND member_id=$2",
     )
@@ -89,12 +93,14 @@ async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(origin, url, last_delivery_at, last_delivery_error)| Destination {
-            origin,
-            url,
-            last_delivery_at,
-            last_delivery_error,
-        })
+        .map(
+            |(origin, url, last_delivery_at, last_delivery_error)| Destination {
+                origin,
+                url,
+                last_delivery_at,
+                last_delivery_error,
+            },
+        )
         .collect())
 }
 
@@ -135,7 +141,9 @@ fn describe(destination: &Destination) -> Value {
     let mut value = match destination.origin.as_str() {
         "studio" => json!({"kind": "webhook", "host": host(&destination.url)}),
         "chat" => json!({"kind": "slack"}),
-        _ => json!({"kind": "agent", "detail": "The agent's own events subscription, such as ChatGPT's."}),
+        _ => {
+            json!({"kind": "agent", "detail": "The agent's own events subscription, such as ChatGPT's."})
+        }
     };
     value["lastDeliveryAt"] = json!(destination.last_delivery_at);
     if destination.last_delivery_error.is_some() {
@@ -203,7 +211,12 @@ pub(crate) const AFTER_SETUP: &str = "Always end with a test round trip: call cr
 /// What a no records: the step is never offered again, in any client.
 pub(crate) const ON_NO: &str = "Call update with path updates/declination, so no client offers this again. Then tell the person in one sentence that teammates' messages wait until the next time they use this bot, and that they can ask for updates any time.";
 
-async fn send_tests(state: &AppState, org: Uuid, member: Uuid, sender: &Sender) -> AppResult<Value> {
+async fn send_tests(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    sender: &Sender,
+) -> AppResult<Value> {
     let webhooks: Vec<(Uuid, String, Option<String>, String)> = sqlx::query_as(
         "SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.auth_header,s.secret FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
@@ -217,9 +230,15 @@ async fn send_tests(state: &AppState, org: Uuid, member: Uuid, sender: &Sender) 
     .await?;
     let mut results = Vec::new();
     for (connection, url, authorization, secret) in webhooks {
-        let outcome =
-            settings::send_test(sender, connection, &url, authorization.as_deref(), &secret, true)
-                .await;
+        let outcome = settings::send_test(
+            sender,
+            connection,
+            &url,
+            authorization.as_deref(),
+            &secret,
+            true,
+        )
+        .await;
         results.push(json!({
             "kind": "webhook",
             "host": host(&url),
