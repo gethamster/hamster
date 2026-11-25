@@ -377,6 +377,9 @@ async fn serve() -> anyhow::Result<()> {
     let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(
         state.pool.clone(),
     ));
+    // Proposal revision lines recorded for publications that did not change the proposal are
+    // removed once, and the real ones get the two versions a reader compares.
+    let revision_lines = tokio::spawn(crate::knowledge_files::revision_lines::repair(state.clone()));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;
@@ -442,6 +445,7 @@ async fn serve() -> anyhow::Result<()> {
     vocabulary_watch.abort();
     continuation_links.abort();
     cut_titles.abort();
+    revision_lines.abort();
     our_git_policies.abort();
     tier_roles.abort();
     if let Some(child) = our_git_child {

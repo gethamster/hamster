@@ -7,7 +7,7 @@ export type TimelineEvent =
   | (Base & { kind: 'result'; at: string; text: string; details: string | null; checks: { command: string; passed: boolean }[]; repositories: { name: string; branch: string; commit: string; pullRequest: string | null }[] })
   | (Base & { kind: 'change'; id: string; at: string; since: string | null; text: string; status: string | null; state: string | null; change: string; description: string | null; href: string | null; raisedBy: string | null; branch: string | null; heads: string[]; results: ChangeResult[] })
   | (Base & { kind: 'knowledge'; at: string; text: string; change: string; artifactId: string | null; href: string | null; quiet?: boolean; detail?: string | null })
-  | (Base & { kind: 'conversation'; at: string; text: string; entry: string; quote: string | null; detail: string | null })
+  | (Base & { kind: 'conversation'; at: string; text: string; entry: string; quote: string | null; detail: string | null; artifactId?: string | null })
   | (Base & { kind: 'question'; question: string; answer: string | null; answeredBy?: string; waitingFor?: string | null; questionId?: string | null; respondentId?: string });
 
 /** A result note shown on its change's line. */
@@ -25,6 +25,11 @@ export type ExchangeMessage = { id: string; author: string; authorId?: string; t
 
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
 export function exchangeMessages(thread: { viewerId?: string; conversation?: ConversationEntry[] } | null | undefined): ExchangeMessage[];
+/** The side panel id that opens a revision line on its changes, and back. */
+export function revisionRecordId(entryId: string): string;
+export function revisionEntryId(recordId: string | null | undefined): string | null;
+/** The two versions a revision line compares, when it carries them. */
+export function revisionVersions(entry: ConversationEntry | null | undefined): { documentId: string; revision: string; previousDocumentId: string | null; previousRevision: string | null } | null;
 export function timelinePlacements(messages: { at?: string }[], events: TimelineEvent[]): { event: TimelineEvent; index: number }[];
 export function eventTime(at: string, now?: Date): string;
 export function timeSpan(from: string, to: string, now?: Date): string;

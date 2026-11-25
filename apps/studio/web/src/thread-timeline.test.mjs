@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeMessages, openingMessage, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -196,6 +196,18 @@ test('conversation lines are attributed and say what changed', () => {
   assert.equal(lines[1].quote, 'Quick look?');
   assert.equal(lines[2].quote, 'FYI');
   assert.equal(lines[4].quote, 'Superseded by v3.');
+});
+
+test('a revision line that carries its two versions opens on its changes', () => {
+  const versions = { revision: 'r2', documentId: 'p1', previousRevision: 'r1', previousDocumentId: 'p1' };
+  const opened = { ...talked, conversation: talked.conversation.map(entry => entry.entryId === 'e4' ? { ...entry, data: { ...entry.data, ...versions } } : entry) };
+  const line = timelineEvents(opened).find(event => event.key === 'entry:e4');
+  assert.equal(revisionEntryId(line.artifactId), 'e4');
+  assert.deepEqual(revisionVersions(opened.conversation.find(entry => entry.entryId === 'e4')),
+    { documentId: 'p1', revision: 'r2', previousDocumentId: 'p1', previousRevision: 'r1' });
+  // A line recorded before lines carried their versions has nothing to open.
+  assert.equal(timelineEvents(talked).find(event => event.key === 'entry:e4').artifactId, null);
+  assert.equal(revisionEntryId('d1'), null);
 });
 
 test('a teammate exchange on the thread reads as bubbles: the viewer\'s own on the right', () => {
