@@ -871,6 +871,8 @@ pub fn summary(entry: &Value) -> String {
         }
         "outcome" => {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
+                (Some("finished"), true) => format!("{by} marked the thread finished"),
+                (Some("finished"), false) => "Thread marked finished".to_owned(),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),

@@ -589,6 +589,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         delivery: None,
         last_delivery: None,
         change_merged: false,
+        changes: vec![],
         execution: Value::Null,
         serving: false,
         continuation: false,
@@ -618,6 +619,7 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
         delivery: None,
         last_delivery: Some(Uuid::new_v4()),
         change_merged,
+        changes: vec![],
         execution: json!({"conversationId":Uuid::new_v4(),"sessionId":"supervisor","retryId":null,"generation":1}),
         serving: false,
         continuation: false,
@@ -725,6 +727,73 @@ fn completed_work_whose_change_is_merged_reads_as_merged() {
             "{state}"
         );
     }
+}
+
+fn change(state: &str, by: Uuid) -> outside_attention::OutsideChange {
+    outside_attention::OutsideChange {
+        state: state.into(),
+        requested_by: by,
+    }
+}
+
+/// Done means completed work with no change still open. One merged change of several is not the
+/// end; a change raised from a branch counts like the delivery's own.
+#[test]
+fn completed_work_is_done_only_when_no_change_is_open() {
+    let viewer = Uuid::new_v4();
+    let owner = Uuid::new_v4();
+    let completed = |changes: Vec<outside_attention::OutsideChange>| Signals {
+        state: "completed".into(),
+        changes,
+        ..failed(false, true)
+    };
+    let read = |s: &Signals| {
+        let a = derive(s, viewer);
+        (
+            a["stage"].as_str().unwrap().to_owned(),
+            a["state"].as_str().unwrap().to_owned(),
+        )
+    };
+    let is = |stage: &str, state: &str| (stage.to_owned(), state.to_owned());
+    // None merged, none open: Done with no change.
+    assert_eq!(read(&completed(vec![])), is("Execution complete", "Done"));
+    // A merged branch change, none open: Done.
+    assert_eq!(
+        read(&completed(vec![change("merged", owner)])),
+        is("Merged", "Done")
+    );
+    // Merged and another still pending: waits on the viewer, not Done.
+    assert_eq!(
+        read(&completed(vec![
+            change("merged", owner),
+            change("pending", owner)
+        ])),
+        is("Review the change", "Needs you")
+    );
+    // The delivery's own change merged while a branch change is held: waits on its owner.
+    let held = Signals {
+        change_merged: true,
+        ..completed(vec![change("held", owner)])
+    };
+    assert_eq!(read(&held), is("Change held", "Working"));
+    assert_eq!(
+        read(&completed(vec![change("approved", owner)])),
+        is("Merging the change", "Working")
+    );
+    // Stopped work stays stopped whatever its changes.
+    let stopped = Signals {
+        state: "stopped".into(),
+        changes: vec![change("pending", owner)],
+        ..failed(false, true)
+    };
+    assert_eq!(read(&stopped), is("Execution stopped", "Done"));
+    assert_eq!(
+        derive_activity(
+            &completed(vec![change("merged", owner)]),
+            chrono::Utc::now()
+        )["reason"],
+        "merged"
+    );
 }
 
 /// A change that is pending, available, held or absent leaves the retry prompt as it was.

@@ -44,10 +44,27 @@ export function threadListPresentation(row, node, owner) {
   // An open execution question for the viewer, or team work naming the action it needs
   // (e.g. "Connect a coding subscription"), is shown as it is worded.
   const teamWorkAction = !row.parentId && row.state === 'Needs you' && owner.teamWork.attention.waitingFor?.actionRequired;
-  const status = row.stage === 'Question for you' || teamWorkAction ? row.stage : row.stage === 'New message' ? 'New message'
-    : row.state === 'Needs you'
-      ? (kind || ['prototype', 'review'].includes(owner.phase) ? 'Review needed' : 'Needs your input')
-      : row.state === 'Working'
-        ? 'In progress' : row.state === 'Open' ? 'Open' : 'No action needed';
-  return { description, status };
+  return { description, status: statusLabel(row, owner, kind, teamWorkAction) };
+}
+
+/** The list label for a row, from the server's attention (`team_work/attention.rs`): what the viewer
+ * is asked for, or how the work ended. Done (key `done` or `done_no_change`: nothing merged) needs no change open; completed work with a change still open never reads Done. A state no rule names reads Open.
+ * @param {ConversationRow} row
+ * @param {ThreadSummary} owner
+ * @param {string | undefined} kind
+ * @param {unknown} teamWorkAction */
+function statusLabel(row, owner, kind, teamWorkAction) {
+  if (row.stage === 'Question for you' || teamWorkAction) return row.stage;
+  if (row.stage === 'New message') return 'New message';
+  if (row.state === 'Needs you') {
+    if (kind || ['prototype', 'review'].includes(owner.phase)) return 'Review needed';
+    return row.stage === 'Waiting for your message' || owner.phase === 'discovery' ? 'Reply' : 'Needs you';
+  }
+  if (row.state === 'Working') return 'In progress';
+  // The server's state key (`workspace::state_key`) says how the work ended; no stage text is matched.
+  // An older server sends none: a Done state then reads Done.
+  const key = owner.teamWork?.attention?.key;
+  if (key === 'stopped') return 'Stopped';
+  return key === 'done' || row.state === 'Done' ? 'Done' : 'Open';
+
 }

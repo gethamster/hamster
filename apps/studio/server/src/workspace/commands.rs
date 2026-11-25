@@ -393,6 +393,8 @@ fn permission(action: &str) -> AppResult<&'static str> {
         | "comment" => "comment",
         // Joining adds no authority: it lists the reader and records their local session.
         "pin" | "unpin" | "request_review" | "review" | "withdraw_review" | "join" => "read",
+        // Marking a record thread finished is a word on the thread, like a comment.
+        "finish" => "comment",
         "metadata" | "create_artifact" | "create_discussion" | "assign_question"
         | "propose_knowledge" => "edit",
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
@@ -635,6 +637,7 @@ async fn mutate(
             }
         }
         "join" => super::join::join_in_tx(tx, org, actor, id, &c.operation_id, p).await?,
+        "finish" => super::join::finish_in_tx(tx, org, actor, id, &c.operation_id).await?,
         // A person's comment on the thread: words and media for the people on it. It starts
         // and steers no agent work; followers hear of it through `thread.activity`.
         "comment" => comment(state, tx, actor, org, id, &c.operation_id, p).await?,
