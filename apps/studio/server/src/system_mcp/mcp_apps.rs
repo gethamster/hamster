@@ -382,9 +382,16 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
         }
         Err(error) => error,
     };
+    // A conflict that names the document's current state ("Edwin Chow already accepted…")
+    // tells the person more than the general wording.
+    let named = match &error {
+        crate::error::AppError::ConflictWithRecovery { message, .. } => Some(message.clone()),
+        _ => None,
+    };
     let (status, message) = tools::failure(error);
     let code = tools::code(status);
     let recovery = match code {
+        "conflict" if named.is_some() => named.as_deref().unwrap_or_default(),
         "forbidden" => "You need approve permission to decide.",
         "not_found" | "conflict" => "Already decided or changed.",
         "unavailable" | "internal" => "Nothing was decided. Try again.",

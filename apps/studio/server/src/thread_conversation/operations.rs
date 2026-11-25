@@ -482,11 +482,11 @@ async fn comment_document(
     )
     .await?;
     if let Some(thread) = thread {
-        super::subscribe(
+        super::take_part(
             &mut tx,
             grant.org_id,
             thread,
-            &[grant.actor_id],
+            grant.actor_id,
             Reason::Commented,
         )
         .await?;
@@ -693,11 +693,11 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         },
     )
     .await?;
-    super::subscribe(
+    super::take_part(
         &mut tx,
         grant.org_id,
         thread,
-        &[grant.actor_id],
+        grant.actor_id,
         Reason::Commented,
     )
     .await?;
