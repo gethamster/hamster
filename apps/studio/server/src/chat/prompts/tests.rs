@@ -1271,6 +1271,9 @@ async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow
         Ok(())
     })
     .await
+}
+
+// --- cards ---
 
 fn texts(blocks: &[Value]) -> String {
     blocks
