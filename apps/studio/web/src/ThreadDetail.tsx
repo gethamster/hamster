@@ -535,7 +535,7 @@ export function Detail({
     return true;
   }
   /** The thread's work lives in its panel, apart from the conversation. */
-  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} actions={workActions} panel={panel} view={view === "people" ? "people" : "artifacts"}
+  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} panel={panel} view={view === "people" ? "people" : "artifacts"}
     onOpenArtifact={openDocument}
     onOpenGuidance={openDocument}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
@@ -731,8 +731,6 @@ export function Detail({
                     about={m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
-                    // A teammate message on the thread says who it was for.
-                    metadata={m.metadata ?? undefined}
                     author={
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)

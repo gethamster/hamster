@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
 import { BookOpen, Box, FileText, Flag, GitPullRequest, Lightbulb, Scale, Sparkles, Target, TriangleAlert, type LucideIcon } from "lucide-react";
-import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
 import { DetailRow } from "./components/DetailRow";
@@ -15,7 +14,7 @@ import { memberName } from "./member-name.mjs";
 import { threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
 import type { KnowledgeKind } from "./knowledge-kind.mjs";
 import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } from "./work-summary-text.mjs";
-import type { KnowledgeProposal, TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
+import type { TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import "./lifecycle-panel.css";
 
@@ -49,9 +48,8 @@ export function ThreadQuestions({ work, members = [], answering }: { work?: Team
 }
 
 /** Everything produced by the thread, followed by its related artifact rows. */
-export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDelivery, children, hasRelated = false }: {
+export function ThreadArtifactList({ thread, onOpenArtifact, onStartDelivery, children, hasRelated = false }: {
   thread: Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title">;
-  actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
   onStartDelivery?: () => void;
   children?: ReactNode;
@@ -62,7 +60,7 @@ export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDel
   return <section className="min-w-0" aria-label="Artifacts">
     {changes.length || artifacts.length || hasRelated ? <DividedList aria-label="Artifacts">
       {changes.map(change => <li key={change.key}><ChangeRow change={change} /></li>)}
-      {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}
+      {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} onOpenArtifact={onOpenArtifact} />)}
       {children}
     </DividedList> : <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />}
   </section>;
@@ -78,16 +76,15 @@ const KIND_ICONS: Partial<Record<KnowledgeKind, LucideIcon>> = {
   decision: Scale, scope: Target, lesson: Lightbulb, result: Flag, concern: TriangleAlert, feature: Sparkles, term: BookOpen,
 };
 
-function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
+function ArtifactRow({ artifact, thread, onOpenArtifact }: {
   artifact: ThreadArtifact;
   thread: Pick<ThreadDetail, "projectId" | "teamWork">;
-  actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
 }) {
   if (artifact.kind === "knowledge") {
     const Icon = KIND_ICONS[artifact.type] ?? FileText;
     const status = <StatusPill tone={artifact.tone ?? undefined}>{artifact.label}</StatusPill>;
-    if (!artifact.artifactId && !artifact.href) return <DetailRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status}>{artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />}</DetailRow>;
+    if (!artifact.artifactId && !artifact.href) return <DetailRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status} />;
     return <li className="min-w-0">
       <ListRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} singleLine trailing={status}
         onClick={artifact.artifactId ? () => onOpenArtifact(artifact.artifactId!) : undefined} href={artifact.href ?? undefined} />
@@ -141,17 +138,4 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
       </>}
     </>}
   </>;
-}
-
-/** A proposal's decision on its row: Accept and Reject for its exact revision while it is still the head. Open reads it
- * first; deciding here records the same decision the Knowledge page does. */
-function ProposalDecision({ proposal, actions }: { proposal: KnowledgeProposal; actions: TeamWorkActions }) {
-  const { pending, decide } = actions;
-  if (!proposal.current) return <p className="text-xs text-muted-foreground">Knowledge changed since this was proposed. Open it to review the current revision.</p>;
-  const revision = String(proposal.revision);
-  return <div className="flex flex-wrap items-center gap-2" role="group" aria-label={`Decide on ${proposal.file.path.split("/").pop()}`}>
-    <Button size="sm" disabled={pending} title={`Accept revision ${revision}`} onClick={() => void decide(proposal, "accept")}>Accept</Button>
-    <Button size="sm" variant="outline" disabled={pending} title={`Reject revision ${revision}`} onClick={() => void decide(proposal, "reject")}>Reject</Button>
-    <span className="text-xs text-muted-foreground">{proposal.applicability ? `Applies to ${proposal.applicability}` : `Revision ${revision.slice(0, 8)}`}</span>
-  </div>;
 }
