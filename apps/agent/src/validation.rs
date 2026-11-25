@@ -797,20 +797,21 @@ pub fn ensure_current(root: &Path, workspace: &Path, ids: &[String]) -> anyhow::
     Ok(())
 }
 
+fn verdict_command(command: &[String]) -> bool {
+    command
+        .first()
+        .is_some_and(|program| program == "/sandbox/.system-agent/bin/oss-verdict")
+        && command
+            .get(1)
+            .is_some_and(|subcommand| matches!(subcommand.as_str(), "freeze" | "run"))
+}
+
 /// Tool entry: run, then record the observed execution in System.
 pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> {
     let binding = crate::minion::binding()?
         .filter(|b| b.kind == "thread")
         .context("Validation runs only inside a thread environment")?;
-    if input
-        .command
-        .first()
-        .is_some_and(|program| program == "/sandbox/.system-agent/bin/oss-verdict")
-        && input
-            .command
-            .get(1)
-            .is_some_and(|subcommand| matches!(subcommand.as_str(), "freeze" | "run"))
-    {
+    if verdict_command(&input.command) {
         let status = client.execute("team.get", json!({})).await?;
         if status["verdictMode"] == "off" {
             return Ok(
@@ -841,6 +842,20 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_command_detects_direct_freeze_and_run() {
+        let command = |subcommand: &str| {
+            vec![
+                "/sandbox/.system-agent/bin/oss-verdict".to_owned(),
+                subcommand.to_owned(),
+            ]
+        };
+        assert!(verdict_command(&command("freeze")));
+        assert!(verdict_command(&command("run")));
+        assert!(!verdict_command(&command("show")));
+        assert!(!verdict_command(&["cargo".into(), "test".into()]));
+    }
 
     #[tokio::test]
     async fn validation_runs_in_one_checkout_and_rejects_a_different_retry_directory() {
