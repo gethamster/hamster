@@ -13,6 +13,32 @@ const MAX_CITED: usize = 20;
 const MAX_JSON: usize = 16 * 1024;
 const MAX_OUTPUT: usize = 8000;
 
+/// Set VERDICT_MODE in the project's Variables settings; absence means report.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+enum VerdictMode {
+    Off,
+    #[default]
+    Report,
+    Enforce,
+}
+
+async fn verdict_mode(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    thread: Uuid,
+) -> AppResult<VerdictMode> {
+    let value: Option<String> = sqlx::query_scalar("SELECT v.value FROM team_work w JOIN project_variables v ON v.project_id=w.project_id WHERE w.thread_id=$1 AND v.name='VERDICT_MODE' AND v.environment='' AND v.kind='variable'")
+        .bind(thread).fetch_optional(&mut **tx).await?;
+    match value {
+        None => Ok(VerdictMode::default()),
+        Some(value) => serde_json::from_value(json!(value)).map_err(|_| {
+            AppError::Invalid(
+                "Set project variable VERDICT_MODE to off, report, or enforce.".into(),
+            )
+        }),
+    }
+}
+
 fn bounded_json(value: &Value, key: &str) -> AppResult<()> {
     if value.to_string().len() > MAX_JSON {
         return Err(AppError::Invalid(format!("{key} is too large.")));
@@ -105,6 +131,15 @@ pub(super) async fn record(
         return Err(AppError::Conflict("Stale minion generation.".into()));
     }
     let command = command(args)?;
+    let is_verdict = verdict_trusted(&command, "", None).is_some();
+    let mode = if is_verdict {
+        Some(verdict_mode(tx, binding.thread).await?)
+    } else {
+        None
+    };
+    if mode == Some(VerdictMode::Off) {
+        return Ok(());
+    }
     let revisions = revisions(args)?;
     let mut environment = args["environment"]
         .as_object()
@@ -146,6 +181,7 @@ pub(super) async fn record(
             .and_then(|s| s["scope"]["contentSha256"].as_str()),
     ) {
         environment["verdictTrusted"] = json!(trusted);
+        environment["verdictMode"] = json!(mode);
     }
     let (started, finished) = (
         timestamp(args, "startedAt")?,
@@ -245,12 +281,16 @@ pub(super) async fn cited(
             ))
         })?;
         let run = evidence(&row);
-        if verdict_trusted(&run["command"], "", None).is_some()
-            && run["environment"]["verdictTrusted"] != true
-        {
-            return Err(AppError::Conflict(format!(
-                "Validation run {id} is untrusted: its contract hash is missing or differs from the bound scope."
-            )));
+        if verdict_trusted(&run["command"], "", None).is_some() {
+            let mode = verdict_mode(tx, thread).await?;
+            if mode != VerdictMode::Enforce {
+                continue;
+            }
+            if run["environment"]["verdictTrusted"] != true {
+                return Err(AppError::Conflict(format!(
+                    "Validation run {id} is untrusted: its contract hash is missing or differs from the bound scope."
+                )));
+            }
         }
         if let Some(tool) = run["missingToolchain"].as_str() {
             return Err(AppError::Conflict(format!(
@@ -283,6 +323,11 @@ pub(super) async fn cited(
             )));
         }
         runs.push(run);
+    }
+    if runs.is_empty() {
+        return Err(AppError::Conflict(
+            "Cite a passing validation run for the delivery.".into(),
+        ));
     }
     Ok(runs)
 }
@@ -322,6 +367,22 @@ pub(super) fn markdown(runs: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_mode_defaults_to_report_and_parses_project_values() {
+        assert_eq!(VerdictMode::default(), VerdictMode::Report);
+        for (value, expected) in [
+            ("off", VerdictMode::Off),
+            ("report", VerdictMode::Report),
+            ("enforce", VerdictMode::Enforce),
+        ] {
+            assert_eq!(
+                serde_json::from_value::<VerdictMode>(json!(value)).unwrap(),
+                expected
+            );
+        }
+        assert!(serde_json::from_value::<VerdictMode>(json!("invalid")).is_err());
+    }
 
     #[test]
     fn verdict_requires_the_bound_scope_hash() {
