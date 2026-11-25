@@ -190,12 +190,24 @@ where
             Read::Lost => chief::Signal::Lost,
         })
     };
-    let settled = chief::settle(first, deadline, next, reread, |activity| {
+    let settled = chief::settle(first, deadline, next, &reread, |activity| {
         report(started.elapsed(), activity)
     })
     .await;
+    // The last re-read can be up to `ASK_REVALIDATE` old: progress for the person is read now.
+    let settled = if settled["status"] == "working" {
+        match tokio::time::timeout(FRESH_READ, reread()).await {
+            Ok(Ok(now)) => now,
+            _ => settled,
+        }
+    } else {
+        settled
+    };
     Ok(follow(state, grant, settled).await)
 }
+
+/// Longest the last progress read before a held call returns may take.
+const FRESH_READ: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// `chief::with_follow` for this connection: its receivers are read only for an ask still
 /// working.

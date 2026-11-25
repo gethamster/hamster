@@ -428,15 +428,23 @@ pub(super) fn progress(turn: &[Value]) -> Value {
 fn activity(tool: &str) -> String {
     match tool.trim_start_matches("system_") {
         "orient" => "reading your project to get oriented".into(),
-        "context" | "knowledge_context" => "checking your team's existing decisions".into(),
-        "knowledge_files" => "reading and drafting your project's knowledge".into(),
+        "context" | "knowledge_context" | "decisions_list" | "decision_record" => {
+            "checking your team's existing decisions".into()
+        }
+        "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
+        "knowledge_files" => "reading and publishing your project's knowledge".into(),
+        "write_file" | "edit_file" => "drafting documents".into(),
+        "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
         "memory_search" => "checking team memory".into(),
+        "research_list" => "looking through earlier research".into(),
         "research_search" | "research_fetch" | "research_read" => "researching on the web".into(),
+        "people_list" | "teammate_prepare" => "checking who is on your team".into(),
+        "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
+        "repositories_list" | "repository_checkout" => "looking at your code".into(),
         "team_question" | "ask_question" => "preparing a question for you".into(),
         "create_thread" => "starting a thread for the work".into(),
-        "read_file" => "reading files".into(),
         "bash" => "working in its workspace".into(),
-        "signals_inspect" => "checking your project's telemetry".into(),
+        "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
         other => format!("using its {} tool", other.replace('_', " ")),
     }
 }
@@ -1448,7 +1456,7 @@ mod tests {
         ];
         assert_eq!(
             super::progress(&drafting)["summary"],
-            "Chief is reading and drafting your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
+            "Chief is reading and publishing your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
         );
     }
 

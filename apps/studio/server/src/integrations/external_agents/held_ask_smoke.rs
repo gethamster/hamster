@@ -285,14 +285,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(result["status"], "working", "{result}");
     assert!(elapsed < Duration::from_millis(3200), "{elapsed:?}");
     assert!(!reports.is_empty(), "heartbeats keep progress flowing");
-    // The send's status read catches up twice (transcript, then native input requests); a
-    // quiet turn adds nothing to that, where one re-read per second would have added more.
+    // The send's status read catches up twice (transcript, then native input requests), and
+    // the progress the call returns is read once more at the end; a quiet turn adds nothing
+    // to that, where one re-read per second would have added more.
     assert_eq!(
         harness
             .bounded_reads
             .load(std::sync::atomic::Ordering::SeqCst)
             - bounded_before,
-        2,
+        4,
         "a quiet turn is not polled"
     );
     assert_eq!(
