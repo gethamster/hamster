@@ -267,6 +267,7 @@ pub(super) async fn cited(
         })
         .collect::<AppResult<_>>()?;
     let mut runs = Vec::with_capacity(ids.len());
+    let mode = verdict_mode(tx, thread).await?;
     for id in ids {
         let row = sqlx::query(&format!(
             "SELECT {COLUMNS} FROM team_validation_runs WHERE thread_id=$1 AND operation_id=$2"
@@ -282,7 +283,6 @@ pub(super) async fn cited(
         })?;
         let run = evidence(&row);
         if verdict_trusted(&run["command"], "", None).is_some() {
-            let mode = verdict_mode(tx, thread).await?;
             if mode != VerdictMode::Enforce {
                 continue;
             }
@@ -328,6 +328,23 @@ pub(super) async fn cited(
         return Err(AppError::Conflict(
             "Cite a passing validation run for the delivery.".into(),
         ));
+    }
+    if mode == VerdictMode::Enforce {
+        let row = sqlx::query(&format!(
+            "SELECT {COLUMNS} FROM team_validation_runs WHERE thread_id=$1 AND command->>0='/sandbox/.system-agent/bin/oss-verdict' AND command->>1='run' ORDER BY recorded_at DESC,operation_id DESC LIMIT 1"
+        )).bind(thread).fetch_optional(&mut **tx).await?;
+        if let Some(row) = row {
+            let verdict = evidence(&row);
+            if verdict["environment"]["verdictTrusted"] != true
+                || verdict["exitCode"] != json!(0)
+                || verdict["missingToolchain"] != Value::Null
+                || !runs
+                    .iter()
+                    .any(|run| run["revisions"] == verdict["revisions"])
+            {
+                return Err(AppError::Conflict("The latest verdict is untrusted, failed, or ran on different code. Run validation again.".into()));
+            }
+        }
     }
     Ok(runs)
 }
