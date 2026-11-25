@@ -33,6 +33,9 @@ struct Signals {
     /// Ended work whose change is merged (`team_work::CHANGE_MERGED`); work that has not
     /// ended is never asked, so it is false.
     change_merged: bool,
+    /// The thread's changes still open (pending, held, approved) and its merged changes raised
+    /// from branches, the latest per repository and branch. A delivery's own merge is `change_merged`.
+    changes: Vec<outside_attention::OutsideChange>,
     execution: Value,
     serving: bool,
     continuation: bool,
@@ -62,7 +65,8 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
- CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged \
+ CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged,\
+ (SELECT COALESCE(jsonb_agg(jsonb_build_object('state',l.state,'by',l.requested_by)),'[]'::jsonb) FROM (SELECT DISTINCT ON (repository_id,source_branch) state,requested_by,source_branch FROM source_submissions WHERE thread_id=w.thread_id ORDER BY repository_id,source_branch,created_at DESC,id DESC) l WHERE l.state IN ('pending','held','approved') OR (l.state='merged' AND l.source_branch IS NOT NULL)) AS changes \
  FROM team_work w \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
@@ -158,6 +162,7 @@ async fn signals(
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
                 change_merged: r.get::<Option<bool>, _>("change_merged") == Some(true),
+                changes: outside_attention::changes_from(&r.get::<Value, _>("changes")),
                 execution: json!({"conversationId":r.get::<Uuid,_>("conversation_id"),"sessionId":r.get::<Option<String>,_>("harness_session_id"),"retryId":r.get::<Option<String>,_>("retry_id"),"generation":r.get::<Option<i64>,_>("generation")}),
                 serving: r.get("serving"),
                 continuation: r.get("continuation"),
@@ -261,7 +266,9 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
     let (kind, reason) = if ended(&s.state) {
         (
             "terminal",
-            if s.change_merged {
+            if s.change_merged
+                || (s.state == "completed" && s.changes.iter().any(|c| c.state == "merged"))
+            {
                 "merged"
             } else {
                 s.state.as_str()
@@ -380,7 +387,15 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     // completed work whose change is merged after it completed. `progressBeforeMerge`: the
     // progress of failed or completed work was written before the merge and is its last;
     // a stop's progress already says why the work ended (`end_in_tx`).
-    if ended(&s.state) && s.change_merged {
+    // Completed work is Done only when no change raised on the thread is still open: a merge of one
+    // change of several is not the end. An open change reads as it waits on its owner or viewer.
+    if s.state == "completed"
+        && let Some(open) = outside_attention::open_change(&s.changes, viewer)
+    {
+        return open;
+    }
+    let merged_outside = s.changes.iter().any(|c| c.state == "merged");
+    if ended(&s.state) && (s.change_merged || (s.state == "completed" && merged_outside)) {
         return json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":s.state != "stopped"});
     }
     if s.state == "completed" {

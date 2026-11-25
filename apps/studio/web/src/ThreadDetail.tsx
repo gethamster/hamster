@@ -35,16 +35,11 @@ import {
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
 import {
-  ArrowLeft,
   Link,
   UserPlus,
   X,
-  Files,
-  AppWindow,
-  Rocket,
-  PanelRightOpen,
-  History,
 } from "lucide-react";
+import { PanelOpenIcon } from "./components/PanelOpenIcon";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { usePageScrollReset } from "./components/PageShell";
 import { ChatComposer } from "./components/ChatComposer";
@@ -57,7 +52,6 @@ import { timestampBefore } from "./chat-timestamp.mjs";
 import { CHAT_TIMESTAMP, ChatTimestamp } from "./components/ChatTimestamp";
 import { MarkdownView } from "./MarkdownView";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { PanelActions } from "./components/PanelActions";
 import { PageHeader } from "./components/PageHeader";
 import { PageTabs } from "./components/PageTabs";
 import { PinButton } from "./PinButton";
@@ -75,6 +69,7 @@ import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { Button } from "@/components/ui/button";
+import { WorkDrawer } from "./components/WorkDrawer";
 import type { ConversationNode, ThreadDetail } from "./thread-shapes";
 import type { UndeliveredMessage } from "./api";
 import { PrototypePanel } from "./PrototypePanel";
@@ -333,16 +328,20 @@ export function Detail({
   const [destination, setDestination] = useState("ChatGPT");
   const heading = useRef<HTMLHeadingElement>(null);
   const closePage = useRef<HTMLButtonElement>(null);
+  const openWork = useRef<HTMLButtonElement>(null);
   const stacked = useStackedPanes();
-  // The side panel stays open or closed as this viewer last left it, across reloads and threads.
+  const [drawerReady, setDrawerReady] = useState(false);
+  useEffect(() => { setDrawerReady(true); }, []);
+  // Desktop starts with work visible, then remembers how this viewer last left it.
   // Stacked panes cover the chat, so a phone never opens it by itself and never records it.
   const panelViewer = apiSession()?.user.id;
   const panelChanged = useRef(false);
   useLayoutEffect(() => {
     panelChanged.current = false;
-    if (stacked || conversation.object) return;
+    if (conversation.object) return;
+    if (stacked) { setView("conversation"); return; }
     const open = readPanelOpen(browserStorage(), panelViewer);
-    if (open === true && view === "conversation") { setArtifactBrowsing(true); setView("artifacts"); }
+    if (open !== false && view === "conversation") { setArtifactBrowsing(true); setView("artifacts"); }
     if (open === false && view !== "conversation") setView("conversation");
   }, [conversation.id]);
   useEffect(() => {
@@ -350,7 +349,7 @@ export function Detail({
     if (!panelChanged.current) { panelChanged.current = true; return; }
     if (!stacked && !conversation.object) writePanelOpen(browserStorage(), panelViewer, view !== "conversation");
   }, [view]);
-  // Stacked panes show one at a time: the work page then covers the chat, its header included.
+  // On a phone, work opens over the mounted conversation in a modal drawer.
   const pageCoversChat = stacked && view !== "conversation";
   const panelRecordId = view === "artifacts" && !artifactBrowsing
     ? recordId || (conversation.object?.kind === "artifact" ? conversation.object.recordId : undefined)
@@ -364,7 +363,7 @@ export function Detail({
         pendingCaret.current,
       );
       pendingCaret.current = null;
-    } else (pageCoversChat ? closePage : heading).current?.focus({ preventScroll: true });
+    } else if (!stacked) heading.current?.focus({ preventScroll: true });
   }, [view]);
   function navigate(next: View) {
     if (next === "conversation") {
@@ -392,8 +391,8 @@ export function Detail({
     if (next === "artifacts") setArtifactBrowsing(true);
     setView(next);
   }
-  /** Opens a thread document in the side panel, in place of the list: the timeline stays beside it, and the panel's
-   * back returns to the list. A phone shows it full width over the chat, with the same back. */
+  /** Opens a thread document in the side panel, in place of the list: the timeline stays beside it, and its
+   * close returns to the list. A phone shows the same document full width over the conversation. */
   function openDocument(id: string) {
     setArtifactBrowsing(false);
     setRecordId(id);
@@ -535,10 +534,8 @@ export function Detail({
     if(insertion){setDraft(insertion.text);setCursor(insertion.cursor);pendingCaret.current=insertion.cursor;navigate("conversation");setMentionDismissed(true);}
     return true;
   }
-  // The side panel's Artifacts and People pages are the thread's work itself, not a document opened from it.
-  const workInPanel = (view === "artifacts" && !panelRecordId) || view === "people";
-  /** The thread's work, the one presentation under the timeline and in the side panel. */
-  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} actions={workActions} panel={panel}
+  /** The thread's work lives in its panel, apart from the conversation. */
+  const threadWork = (panel: boolean, adding?: { initiallyOpen: boolean }) => <ThreadWork thread={thread} actions={workActions} panel={panel} view={view === "people" ? "people" : "artifacts"}
     onOpenArtifact={openDocument}
     onOpenGuidance={openDocument}
     onOpenRelease={thread.revision > 0 ? () => navigate("release") : undefined}
@@ -558,15 +555,121 @@ export function Detail({
                 ? "Links"
                 : view === "handoff"
                   ? "Assistant context"
-                  : "History";
+                  : "Activity";
+  const closeWork = <Button
+    ref={closePage} variant="ghost" size="icon-sm" className="relative"
+    aria-label={stacked && needsYou ? "Close page: Needs you" : "Close page"} title="Close page"
+    onClick={() => navigate("conversation")}
+  >
+    <X size={16} />
+    {stacked && needsYou && <span className="absolute top-0.5 right-0.5 size-2 rounded-full bg-foreground" aria-hidden="true" />}
+  </Button>;
+  const workBody = <>
+          {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
+          {view === "journey" && (
+            <PageContent align="start">
+            <Journey
+              showHeading={false}
+              thread={thread}
+              onOpenArtifact={openDocument}
+            />
+            </PageContent>
+          )}
+          {view === "artifacts" && (
+            <ThreadArtifacts
+              list={<PageContent>{threadWork(true)}</PageContent>}
+              toolbar={artifactToolbar}
+              thread={thread}
+              browsing={artifactBrowsing}
+              selectedRecordId={panelRecordId}
+              onOpenRecord={openDocument}
+              onCloseDocument={() => setArtifactBrowsing(true)}
+              command={command} currentUserId={currentUserId}
+            />
+          )}
+          {view === "context" && (
+            <PageContent>
+            <ContextPanel showHeading={false} thread={thread} command={command} currentUserId={currentUserId} />
+            </PageContent>
+          )}
+          {thread.revision > 0 && (
+            <section
+              hidden={view !== "prototype"}
+              className="focused-artifact"
+              aria-label="Prototype preview"
+            >
+              <PrototypePanel thread={thread} command={command} currentUserId={currentUserId} />
+            </section>
+          )}
+          {view === "release" && (
+            <PageContent>
+            <ReleaseReview
+              toolbar={artifactToolbar}
+              onOpenArtifact={openDocument}
+              onFollowUp={(text) =>
+                onCreateChild(
+                  text.slice(0, 85),
+                  `Observation from release v${thread.revision}:\n${text}\n\nDecide what to improve next.`,
+                )
+              }
+              thread={thread}
+              command={command} currentUserId={currentUserId}
+            />
+            </PageContent>
+          )}
+          {view === "people" && (
+            <PageContent key={peopleAddRequest}>{threadWork(true, { initiallyOpen: peopleAddRequest > 0 })}</PageContent>
+          )}
+          {view === "handoff" && (
+            <PageContent>
+            <section className="handoff-card">
+              <PanelContentHeader title="Use in your assistant" />
+              <p>
+                Copy the thread into your assistant, then bring its response
+                back here.
+              </p>
+              <PageTabs
+                ariaLabel="Assistant"
+                items={["ChatGPT", "Claude"].map((name) => ({
+                  value: name,
+                  label: name,
+                }))}
+                value={destination}
+                onChange={setDestination}
+              />
+              <textarea
+                aria-label="Assistant handoff context"
+                readOnly
+                value={context}
+              />
+              <Button onClick={copy}>Copy for {destination}</Button>
+            </section>
+            </PageContent>
+          )}
+  </>;
+  const workPage = panelRecordId ? workBody : <div className="thread-work-tabs flex min-h-0 flex-1 flex-col"><PageTabs<View> variant="tabs" fill ariaLabel="Thread work" value={view}
+    onChange={next => { setPeopleAddRequest(0); navigate(next); }}
+    actions={<><div className="artifact-toolbar-slot" ref={setArtifactToolbar} /><PinButton pinned={pinned} onClick={togglePin} />{closeWork}</>}
+    items={[
+      { value: "artifacts", label: "Artifacts" },
+      { value: "people", label: "People" },
+      { value: "context", label: "Links" },
+      { value: "journey", label: "Activity" },
+      ...(thread.revision > 0 ? [{ value: "prototype" as const, label: "Prototype" }, { value: "release" as const, label: "Release" }] : []),
+      ...(view === "handoff" ? [{ value: "handoff" as const, label: "Assistant context" }] : []),
+    ]}
+  >
+    <div className="thread-work-body flex min-h-0 flex-1 flex-col overflow-auto">{workBody}</div>
+  </PageTabs></div>;
+
   return (
     <article className="thread-detail flow-detail">
       <ReorderablePanels
         scope={`thread-panes:${thread.id}`}
         className="workspace-panes"
       >
-        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page" hidden={pageCoversChat}>
-          <PageContent width="conversation" className="conversation-header shrink-0">
+        <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page">
+          <PageContent width="full" className="conversation-header shrink-0">
           <PageHeader
             title={conversation.title}
             titleRef={heading}
@@ -586,16 +689,16 @@ export function Detail({
                     Open incident
                   </Button>
                 )}
-                <PinButton pinned={pinned} onClick={togglePin} />
                 {view === "conversation" && (
                   <Button
                     variant="ghost"
                     size="icon-sm"
+                    ref={openWork}
                     aria-label="Open work panel"
                     title="Open work panel"
                     onClick={() => navigate("artifacts")}
                   >
-                    <PanelRightOpen size={17} />
+                    <PanelOpenIcon size={17} aria-hidden="true" />
                   </Button>
                 )}
                 {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
@@ -723,9 +826,6 @@ export function Detail({
               {/* The thread's own timeline shows its questions in place; a discussion lists them here. */}
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
-              {/* The thread's own page: the idea and its conversation, then its work. While the side panel shows the
-                  same work beside it, the panel is its one copy. */}
-              {ownConversation && !(workInPanel && !stacked) && threadWork(false)}
               </PageContent>
             </div>
             <PageContent width="conversation" className="conversation-composer shrink-0">
@@ -861,142 +961,15 @@ export function Detail({
           label={pageTitle}
           minWidth={320}
           minHeight={240}
-          hidden={view === "conversation"}
+          hidden={stacked || view === "conversation"}
         >
-          <div className="docked-page-heading border-b pb-1.5">
-            {panelRecordId ? (
-              <Button variant="ghost" size="sm" className="justify-self-start text-muted-foreground"
-                onClick={() => setArtifactBrowsing(true)}>
-                <ArrowLeft aria-hidden="true" />Back
-              </Button>
-            ) : <PanelActions
-              items={[
-                {
-                  label: "Links",
-                  icon: Link,
-                  active: view === "context",
-                  onClick: () => navigate("context"),
-                },
-                {
-                  label: "Artifacts",
-                  icon: Files,
-                  active: view === "artifacts" || view === "people",
-                  onClick: () => navigate("artifacts"),
-                },
-                ...(thread.revision > 0 ? [{
-                  label: "Prototype",
-                  icon: AppWindow,
-                  active: view === "prototype",
-                  onClick: () => navigate("prototype"),
-                }, {
-                  label: "Release",
-                  icon: Rocket,
-                  active: view === "release",
-                  onClick: () => navigate("release"),
-                }] : []),
-              ]}
-            />}
-            <div className="artifact-toolbar-slot" ref={setArtifactToolbar} />
-            <div className="panel-toolbar-actions">
-              <PanelActions ariaLabel="Thread context" items={[
-                { label: "History", icon: History, active: view === "journey", onClick: () => navigate("journey") },
-              ]} />
-              <Button
-                ref={closePage}
-                variant="ghost"
-                size="icon-sm"
-                className="relative"
-                aria-label={stacked && needsYou ? "Close page: Needs you" : "Close page"}
-                title="Close page"
-                onClick={() => navigate("conversation")}
-              >
-                <X size={16} />
-                {/* Stacked, the inbox sits in the hidden Chat pane; the dot says it has items. */}
-                {stacked && needsYou && <span className="absolute top-0.5 right-0.5 size-2 rounded-full bg-foreground" aria-hidden="true" />}
-              </Button>
-            </div>
-          </div>
-          {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
-          {view === "journey" && (
-            <PageContent spacing="responsive" align="start">
-            <Journey
-              thread={thread}
-              onOpenArtifact={openDocument}
-            />
-            </PageContent>
-          )}
-          {view === "artifacts" && (
-            <ThreadArtifacts
-              list={<PageContent spacing="responsive">{threadWork(true)}</PageContent>}
-              toolbar={artifactToolbar}
-              thread={thread}
-              browsing={artifactBrowsing}
-              selectedRecordId={panelRecordId}
-              onOpenRecord={openDocument}
-              command={command} currentUserId={currentUserId}
-            />
-          )}
-          {view === "context" && (
-            <PageContent spacing="responsive">
-            <ContextPanel thread={thread} command={command} currentUserId={currentUserId} />
-            </PageContent>
-          )}
-          {thread.revision > 0 && (
-            <section
-              hidden={view !== "prototype"}
-              className="focused-artifact"
-              aria-label="Prototype preview"
-            >
-              <PrototypePanel thread={thread} command={command} currentUserId={currentUserId} />
-            </section>
-          )}
-          {view === "release" && (
-            <PageContent spacing="responsive">
-            <ReleaseReview
-              toolbar={artifactToolbar}
-              onOpenArtifact={openDocument}
-              onFollowUp={(text) =>
-                onCreateChild(
-                  text.slice(0, 85),
-                  `Observation from release v${thread.revision}:\n${text}\n\nDecide what to improve next.`,
-                )
-              }
-              thread={thread}
-              command={command} currentUserId={currentUserId}
-            />
-            </PageContent>
-          )}
-          {view === "people" && (
-            <PageContent spacing="responsive" key={peopleAddRequest}>{threadWork(true, { initiallyOpen: true })}</PageContent>
-          )}
-          {view === "handoff" && (
-            <PageContent spacing="responsive">
-            <section className="handoff-card">
-              <PanelContentHeader title="Use in your assistant" />
-              <p>
-                Copy the thread into your assistant, then bring its response
-                back here.
-              </p>
-              <PageTabs
-                ariaLabel="Assistant"
-                items={["ChatGPT", "Claude"].map((name) => ({
-                  value: name,
-                  label: name,
-                }))}
-                value={destination}
-                onChange={setDestination}
-              />
-              <textarea
-                aria-label="Assistant handoff context"
-                readOnly
-                value={context}
-              />
-              <Button onClick={copy}>Copy for {destination}</Button>
-            </section>
-            </PageContent>
-          )}
+          {!stacked && workPage}
         </Panel>
       </ReorderablePanels>
+      {stacked && <WorkDrawer open={drawerReady && view !== "conversation"} title="Thread work"
+        onOpenChange={open => { if (!open) navigate("conversation"); }} initialFocus={closePage} finalFocus={openWork}>
+        {workPage}
+      </WorkDrawer>}
     </article>
   );
 }

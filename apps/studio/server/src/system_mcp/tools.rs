@@ -551,6 +551,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "threads.finish",
+            object(
+                json!({"threadId":uuid(),"operationId":key()}),
+                &["threadId", "operationId"],
+            ),
+        ),
+        (
             "threads.participants.remove",
             object(
                 json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),

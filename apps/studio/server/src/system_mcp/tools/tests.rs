@@ -387,7 +387,7 @@ fn effect(operation: &str) -> Effect {
         // Hides a question whose session ended; it starts and changes no agent work.
         "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
-        "threads.join" => Effect::Records,
+        "threads.join" | "threads.finish" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
         "media.create" | "media.attach" | "media.detach" => Effect::Records,
         // Puts a published document on a thread the member can read; it changes no document.
@@ -567,6 +567,7 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.unsubscribe",
             "threads.participants.remove",
             "team.answer",
+            "threads.finish",
             "team.stop",
             "chief.update",
             "chief.cancel",
@@ -1296,6 +1297,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "threads.unsubscribe",
             json!({"threadId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/completion?key=k1"),
+            None,
+            "threads.finish",
+            json!({"threadId":D,"operationId":"k1"}),
         ),
         (
             Verb::Update,

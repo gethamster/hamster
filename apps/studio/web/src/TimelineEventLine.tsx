@@ -5,7 +5,7 @@ import { TimelineRow } from "./components/TimelineRail";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { useAgentConversation } from "./useAgentConversation";
 import { paragraphs } from "./sandbox-summary.mjs";
-import { eventTime, timeSpan, type TimelineEvent } from "./thread-timeline.mjs";
+import type { TimelineEvent } from "./thread-timeline.mjs";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
 import { ClampedText } from "./components/MessageAbout";
 import { plainLines } from "./change-title.mjs";
@@ -21,7 +21,7 @@ const ENTRY_ICONS: Record<string, typeof Box> = {
 };
 
 /**
- * One line of the thread's timeline among its messages: what happened, when, and a link or a
+ * One line of the thread's timeline among its messages: what happened and a link or a
  * disclosure where there is more. Lines are quieter than messages, so the conversation stays first.
  */
 export function TimelineEventLine({ event, onOpenArtifact, answering }: { event: TimelineEvent; onOpenArtifact: (id: string) => void; answering?: QuestionAnswering }) {
@@ -35,7 +35,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
   return (
     <TimelineRow icon={<Icon aria-hidden="true" />} system={!!system}
       data-kind={event.kind} data-level={system ? "system" : "full"} data-quiet={"quiet" in event && event.quiet ? "true" : undefined}>
-        <p className="timeline-event-line m-0 wrap-anywhere">
+        <p className="timeline-event-line m-0 wrap-anywhere" title={event.at ? exactTime(event.at, event.kind === "change" ? event.since : null) : undefined}>
           <span dir="auto">{event.kind === "question" ? "The delivery sandbox asked a question" : event.text}</span>
           {event.kind === "change" && <> · {link(event.change, null, event.href)}</>}
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
@@ -72,10 +72,14 @@ const LIST = "m-0 mt-2 grid list-none gap-1 p-0 [&_code]:text-xs";
 
 const changeIcon = (state: string | null) => state === "merged" ? GitMerge : state === "rejected" ? GitPullRequestClosed : GitPullRequest;
 
-/** When it happened: a change spans from when it was raised to its latest event ("7:09 → 7:12 AM"). */
+/** Group separators carry visible time; the event keeps its exact time for assistive readers and hover. */
 function EventTime({ at, since }: { at: string; since: string | null }) {
-  return <time className="ml-1.5 text-xs whitespace-nowrap text-muted-foreground" dateTime={at}>{since ? timeSpan(since, at) : eventTime(at)}</time>;
+  return <time className="sr-only" dateTime={at}>{` · ${exactTime(at, since)}`}</time>;
 }
+
+const exactTime = (at: string, since?: string | null) => since && since !== at
+  ? `${new Date(since).toLocaleString()} – ${new Date(at).toLocaleString()}`
+  : new Date(at).toLocaleString();
 
 type ChangeEvent = Extract<TimelineEvent, { kind: "change" }>;
 
@@ -83,11 +87,11 @@ type ChangeEvent = Extract<TimelineEvent, { kind: "change" }>;
 function ChangeResults({ results, onOpenArtifact }: { results: ChangeEvent["results"]; onOpenArtifact: (id: string) => void }) {
   return <EvidenceDisclosure label={results.length === 1 ? "1 result" : `${results.length} results`}>
     <ul className={LIST} aria-label="Results">
-      {results.map(result => <li key={result.key}>
+      {results.map(result => <li key={result.key} title={exactTime(result.at)}>
         {result.artifactId
           ? <Button variant="link" size="inline" nativeButton={false} render={<span />} className={LINK} onClick={() => onOpenArtifact(result.artifactId!)}>{result.title}</Button>
           : result.href ? <a className={LINK} href={result.href}>{result.title}</a> : result.title}
-        {" "}<time className="ml-1.5 text-xs whitespace-nowrap text-muted-foreground" dateTime={result.at}>{eventTime(result.at)}</time>
+        <EventTime at={result.at} since={null} />
       </li>)}
     </ul>
   </EvidenceDisclosure>;

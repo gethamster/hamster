@@ -33,10 +33,10 @@ export type PeopleAdding = {
 /**
  * Everything the thread has, as one presentation: what it produced (Changes, then Artifacts), what shipped from it
  * (Releases, on their own card), its media, the accepted guidance it follows, and the people on it. The thread page
- * shows it as its side panel, and under the timeline without Media and Follows: the timeline already shows its
- * media where they were shared. A group with nothing in it is left out.
+ * shows it in its side panel or mobile drawer, apart from the conversation. Compact previews may omit Media
+ * and Follows. A group with nothing in it is left out.
  */
-export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia }: {
+export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia, view = "all" }: {
   thread: WorkThread;
   actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
@@ -49,13 +49,17 @@ export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, on
   panel?: boolean;
   /** A journey's artboard draws each tile, since its media have no stored file. */
   drawMedia?: (tile: MediaTileImage) => MediaTileImage;
+  /** The work panel gives artifacts and people their own tabs. */
+  view?: "all" | "artifacts" | "people";
 }) {
-  return <div className="thread-work grid min-w-0 grid-cols-1 gap-8 in-[.conversation]:mt-8">
-    <ThreadArtifactList thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery} />
-    <ThreadReleases thread={thread} onOpen={onOpenRelease} />
-    {panel && <ThreadMedia thread={thread} draw={drawMedia} />}
-    {panel && onOpenGuidance && <ThreadGuidance thread={thread} onOpen={onOpenGuidance} />}
-    <ThreadPeople thread={thread} adding={adding} />
+  return <div className="thread-work grid min-w-0 grid-cols-1 gap-8">
+    {view !== "people" && <>
+      <ThreadArtifactList thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery} showHeading={view === "all"} />
+      <ThreadReleases thread={thread} onOpen={onOpenRelease} />
+      {panel && <ThreadMedia thread={thread} draw={drawMedia} />}
+      {panel && onOpenGuidance && <ThreadGuidance thread={thread} onOpen={onOpenGuidance} />}
+    </>}
+    {view !== "artifacts" && <ThreadPeople thread={thread} adding={adding} showHeading={view === "all"} />}
   </div>;
 }
 
@@ -155,7 +159,7 @@ function readFollowsOpen() { try { return window.localStorage.getItem(FOLLOWS_KE
 function writeFollowsOpen(open: boolean) { try { window.localStorage.setItem(FOLLOWS_KEY, open ? "open" : "closed"); } catch { /* a convenience only */ } }
 
 /** The members on the thread and the local sessions working on it, with Add person for a viewer who may add one. */
-function ThreadPeople({ thread, adding }: { thread: WorkThread; adding?: PeopleAdding }) {
+function ThreadPeople({ thread, adding, showHeading = true }: { thread: WorkThread; adding?: PeopleAdding; showHeading?: boolean }) {
   const [removing, setRemoving] = useState<string | null>(null);
   const listed = new Map((thread.members ?? []).map(member => [member.id, member]));
   async function remove(userId: string) {
@@ -172,8 +176,12 @@ function ThreadPeople({ thread, adding }: { thread: WorkThread; adding?: PeopleA
       <UserMinus size={14} aria-hidden="true" />{removing === member.id ? "Removing…" : "Remove"}
     </Button> };
   });
-  return <WorkGroup label="People" action={adding && <AddPersonAction members={thread.members} orgId={adding.orgId}
-    onAdd={adding.onAdd} initiallyOpen={adding.initiallyOpen} />}>
+  const action = adding && <AddPersonAction members={thread.members} orgId={adding.orgId}
+    onAdd={adding.onAdd} initiallyOpen={adding.initiallyOpen} compact={!showHeading} />;
+  return showHeading ? <WorkGroup label="People" action={action}>
     <PeopleList people={people} />
-  </WorkGroup>;
+  </WorkGroup> : <section className="min-w-0" aria-label="People">
+    {action && <div className="flex justify-end">{action}</div>}
+    <PeopleList people={people} />
+  </section>;
 }

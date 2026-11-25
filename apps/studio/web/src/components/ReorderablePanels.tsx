@@ -41,10 +41,9 @@ type PanelProps = {
   children: ReactNode;
   hidden?: boolean;
   contentWidth?: "standard" | "wide" | "full" | "conversation";
-  /** "page" blends the pane into the page (no fill or border at rest), for a workspace's main pane. */
+  /** "page" blends the primary pane into the page and retains its header inset in every layout. */
   surface?: "panel" | "page" | "plain";
-  /** A list page that scrolls inside itself: its content is a flex column with no overflow of its own, and while
-   * the pane is alone it has no border or inset, so it reads as the page. */
+  /** A list page that scrolls inside itself: its content is a flex column with no overflow of its own. */
   fill?: boolean;
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;

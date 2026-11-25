@@ -3,6 +3,7 @@ import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
 import { DetailRow } from "./components/DetailRow";
+import { ListRow } from "./components/ListRow";
 import { ClampedText } from "./components/MessageAbout";
 import { DividedList } from "./components/DividedList";
 import { EmptyList } from "./components/EmptyList";
@@ -57,28 +58,28 @@ export function ThreadQuestions({ work, members = [], answering }: { work?: Team
  * left out otherwise. The work's status line lives above the composer and its stop on the
  * composer or in the thread header menu.
  */
-export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDelivery }: {
+export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDelivery, showHeading = true }: {
   thread: Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title">;
   actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
   /** Offered only with nothing produced, to a viewer who can message the thread. */
   onStartDelivery?: () => void;
+  showHeading?: boolean;
 }) {
   const changes = threadChanges(thread);
   const artifacts = threadArtifacts(thread);
+  const content = artifacts.length === 0
+    ? <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />
+    : <DividedList aria-label="Artifacts">{artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}</DividedList>;
   return <>
     {changes.length > 0 && <WorkGroup label="Changes">
       <DividedList aria-label="Changes">
         {changes.map(change => <ChangeRow key={change.key} change={change} />)}
       </DividedList>
     </WorkGroup>}
-    {(artifacts.length > 0 || changes.length === 0) && <WorkGroup label="Artifacts">
-      {artifacts.length === 0
-        ? <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />
-        : <DividedList aria-label="Artifacts">
-          {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}
-        </DividedList>}
-    </WorkGroup>}
+    {(artifacts.length > 0 || changes.length === 0) && (showHeading
+      ? <WorkGroup label="Artifacts">{content}</WorkGroup>
+      : <section className="min-w-0" aria-label="Artifacts">{content}</section>)}
   </>;
 }
 
@@ -112,17 +113,14 @@ function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
 }) {
   if (artifact.kind === "knowledge") {
     const Icon = KIND_ICONS[artifact.type] ?? FileText;
-    return <DetailRow
-    icon={<Icon size={18} aria-hidden="true" />}
-    title={artifact.title}
-    meta={artifact.meta}
-    actions={<>
-      <StatusPill tone={artifact.tone ?? undefined}>{artifact.label}</StatusPill>
-      {artifact.artifactId
-        ? <Button variant="outline" size="sm" onClick={() => onOpenArtifact(artifact.artifactId!)}>Open</Button>
-        : artifact.href && <Button variant="outline" size="sm" nativeButton={false} render={<a href={artifact.href} />}>Open</Button>}
-    </>}
-  >{artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />}</DetailRow>;
+    const status = <StatusPill tone={artifact.tone ?? undefined}>{artifact.label}</StatusPill>;
+    const decision = artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />;
+    if (!artifact.artifactId && !artifact.href) return <DetailRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status}>{decision}</DetailRow>;
+    return <li className="min-w-0">
+      <ListRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} singleLine trailing={status}
+        onClick={artifact.artifactId ? () => onOpenArtifact(artifact.artifactId!) : undefined} href={artifact.href ?? undefined} />
+      {decision && <div className="px-2 pb-2">{decision}</div>}
+    </li>;
   }
   return <DetailRow
     icon={<Box size={18} aria-hidden="true" />}

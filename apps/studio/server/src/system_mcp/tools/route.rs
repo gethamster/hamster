@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 127] = [
+pub(super) static ROUTES: [Route; 128] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -619,6 +619,16 @@ pub(super) static ROUTES: [Route; 127] = [
                 Seg::Lit("retries"),
             ],
             "team.retry",
+        )
+    },
+    // A local session marks the record thread it built finished; Done also needs no open change.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::None,
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("completion")],
+            "threads.finish",
         )
     },
     // Ending a thread's work: it takes no more messages and its owner retires the environment.

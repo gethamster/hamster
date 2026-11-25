@@ -19,17 +19,18 @@ export function filterByOwner(items, owners) {
  return owners.length ? items.filter(item => item.creatorId && owners.includes(item.creatorId)) : items;
 }
 
-/** The rows ordered by a column: `updated` (newest first when descending; rows without a time last) or `title`.
+/** The rows ordered by a displayed column; missing update times stay last.
  * The sort is stable and never changes `items`.
- * @template {{ title: string, updatedAt?: string }} Row
+ * @template {{ title: string, status?: string, creator?: string | null, updatedAt?: string }} Row
  * @param {Row[]} items
- * @param {{ key: 'title' | 'updated', direction: 'asc' | 'desc' }} sort */
+ * @param {{ key: 'title' | 'status' | 'creator' | 'updated', direction: 'asc' | 'desc' }} sort */
 export function sortThreads(items, sort) {
  const sign = sort.direction === 'asc' ? 1 : -1;
  /** @param {Row} row */
  const time = row => (row.updatedAt ? Date.parse(row.updatedAt) : Number.NaN);
  return [...items].sort((left, right) => {
   if (sort.key === 'title') return sign * left.title.localeCompare(right.title);
+  if (sort.key === 'status' || sort.key === 'creator') return sign * (left[sort.key] || '').localeCompare(right[sort.key] || '');
   const a = time(left), b = time(right);
   if (Number.isNaN(a) || Number.isNaN(b)) return Number.isNaN(a) === Number.isNaN(b) ? 0 : Number.isNaN(a) ? 1 : -1;
   return sign * (a - b);

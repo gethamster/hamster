@@ -50,7 +50,6 @@ const CSS_FILES = new Set([
   'index.css',
   'journey-brand.css',
   'journey-overview.css',
-  'journey.css',
   'lifecycle-panel.css',
   'map-language.css',
   'markdown-view.css',

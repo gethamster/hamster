@@ -18,7 +18,6 @@ import { CHIEF_MESSAGE_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { isNearBottom } from "./scroll-pin.mjs";
 import { singleFlight } from "./single-flight.mjs";
 import { PageHeader } from "./components/PageHeader";
-import { PanelActions } from "./components/PanelActions";
 import { useLocalDraft } from "./components/useLocalDraft";
 import { durableAction,pendingOperation,useIntelligence } from "./agent-intelligence";
 import { IntelligenceInbox } from "./IntelligenceInbox";

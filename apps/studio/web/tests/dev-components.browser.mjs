@@ -517,7 +517,7 @@ try {
       assert.deepEqual(callMoves.map(move => move.call.caller), ['card', 'card'], 'accept and refresh belong to the card, not the bot');
       assert.ok(callMoves.every(move => move.call.anchor?.kind === 'cardaction' && move.call.anchor.screen === 0));
       await panel.frameLocator('[data-card-stage="before"] iframe').getByRole('button', { name: 'Accept', exact: true }).waitFor();
-      await panel.frameLocator('[data-card-stage="after"] iframe').getByText('Accepted guidance', { exact: true }).waitFor();
+      await panel.frameLocator('[data-card-stage="after"] iframe').getByText('Accepted', { exact: true }).waitFor();
     }
     for (const payload of await panel.locator('.mcp-talk-payload dd').allTextContents()) {
       assert.ok(payload.trim(), `${context}: no empty payload label`);
@@ -1167,7 +1167,7 @@ try {
   await page.getByRole('columnheader', { name: 'Can approve on a card', exact: true }).waitFor();
   const captions = await page.locator('.mcp-index-states figcaption').allTextContents();
   assert.deepEqual(captions, SURFACES.flatMap(surface => surface.states.map(state => `${surface.name} · ${state.label}`)));
-  await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
+  await page.locator('.mcp-index-vocabulary').getByText('Accepted', { exact: true }).waitFor();
   assert.match(page.url(), /view=mcp$/);
   const cardFrames = page.locator('.mcp-index-states iframe');
   assert.equal(await cardFrames.count(), captions.length);
