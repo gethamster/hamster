@@ -77,8 +77,11 @@ struct Destination {
     last_delivery_error: Option<String>,
 }
 
+/// A receiver row: origin, URL, last delivery and its error.
+type DestinationRow = (String, String, Option<DateTime<Utc>>, Option<String>);
+
 async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Vec<Destination>> {
-    let rows: Vec<(String, String, Option<DateTime<Utc>>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<DestinationRow> = sqlx::query_as(
         "SELECT s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
