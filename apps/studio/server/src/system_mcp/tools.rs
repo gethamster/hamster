@@ -916,6 +916,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("webhook.remove", object(json!({}), &[])),
+        ("updates.get", object(json!({}), &[])),
+        (
+            "updates.choose",
+            object(json!({"to":{"type":"string","enum":["slack"]}}), &["to"]),
+        ),
+        ("updates.decline", object(json!({}), &[])),
+        ("updates.test", object(json!({"operationId":key()}), &["operationId"])),
         (
             "memory.recall",
             object(

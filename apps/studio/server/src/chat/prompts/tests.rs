@@ -1109,3 +1109,27 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     assert!(text(&detail, None).contains("\n1. Region 1\n"));
     assert!(text(&detail, None).contains("\n7. Region 7\n"));
 }
+
+/// A member who chose Slack for all their updates gets one short line per event that asks
+/// nothing of them, with its link, and never one for a webhook test.
+#[test]
+fn an_update_that_asks_nothing_is_one_short_line() {
+    let thread = Uuid::new_v4();
+    let event = json!({
+        "eventId": "evt_1",
+        "name": "thread.updated",
+        "data": {"change": "completed", "threadId": thread, "summary": "Checkout totals finished.", "studioUrl": "https://acme.example/#thread=1"},
+    });
+    let item = notice(&event).unwrap();
+    assert_eq!(item.kind, "notice");
+    assert_eq!(item.target, thread);
+    assert_eq!(item.request, "evt_1");
+    assert_eq!(
+        text(&item.detail, None),
+        "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
+    );
+    assert!(notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}})).is_none());
+    assert!(notice(&json!({"eventId": "evt_3", "name": "thread.updated", "data": {"summary": " "}})).is_none());
+    let no_link = json!({"text": TEST_TEXT, "link": "", "notice": true});
+    assert_eq!(text(&no_link, None), TEST_TEXT);
+}
