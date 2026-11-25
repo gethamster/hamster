@@ -158,6 +158,29 @@
             "file": "2-sign-up.json",
             "step": "save-tesseras-first-rule"
           }
+        },
+        {
+          "id": "B14",
+          "label": "Ask Chief to fill in your project\u2019s knowledge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+          }
+        },
+        {
+          "id": "B15",
+          "label": "Hear a long ask finish through your updates",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "hear-a-long-ask-finish-through-updates"
+          }
         }
       ]
     },
