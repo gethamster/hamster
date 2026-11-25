@@ -1109,3 +1109,182 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     assert!(text(&detail, None).contains("\n1. Region 1\n"));
     assert!(text(&detail, None).contains("\n7. Region 7\n"));
 }
+
+fn texts(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
+    let read = json!({
+        "from": {"name": "Andrew"}, "thread": {"title": "Slack DMs both ways"},
+        "sentAt": "2026-11-26T01:00:00Z", "replyTo": null,
+        "body": "one\ntwo\n\nthree\nfour <!channel>",
+    });
+    let card = message_card(&json!({"from": "Andrew"}), &read);
+    assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
+    assert_eq!(card["quote"], "one\ntwo\nthree…");
+    assert_eq!(card["hint"], "Reply to answer");
+    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "https://s/#m");
+    let all = texts(&blocks);
+    assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
+    assert!(
+        all.contains("Open in Supabuild") && all.contains("https://s/#m"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("sent you a message") && !all.contains("Reply in this thread"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("<!channel>"),
+        "typed words cannot mention: {all}"
+    );
+    // A long one-line body is cut at the preview limit.
+    let long = message_card(&json!({}), &json!({"body": "x".repeat(400)}));
+    assert_eq!(
+        long["quote"].as_str().unwrap().chars().count(),
+        PREVIEW_CHARS + 1
+    );
+    assert_eq!(
+        message_card(&json!({}), &json!({"body": "ok"}))["quote"],
+        "ok"
+    );
+}
+
+fn decision(title: &str, excerpt: &str) -> Value {
+    json!({"name": "decision.requested", "data": {
+        "change": "requested", "documentId": Uuid::new_v4(), "revision": "r1",
+        "summary": "s", "studioUrl": "https://s/#doc", "decideWith": {"tool": "update"},
+        "title": title, "proposedBy": {"actor": "Max"}, "excerpt": excerpt,
+    }})
+}
+
+#[test]
+fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
+    let long = format!("Grouped per sender: {}", "reasons go on and on ".repeat(10));
+    let item = &items(&decision(
+        &long,
+        "Proposed by Max from local work on oss-system branch b. Quiet DMs matter.",
+    ))[0];
+    let card = &item.detail["card"];
+    assert_eq!(card["context"], "Decision for you · proposed by Max");
+    assert!(card["title"].as_str().unwrap().chars().count() <= 90);
+    assert_eq!(card["why"], "Quiet DMs matter.");
+    assert_eq!(card["source"], "From local work on oss-system branch b");
+    assert_eq!(card["hint"], "Or reply with a reason");
+    let options = item.detail["options"].as_array().unwrap().clone();
+    let blocks =
+        super::super::slack::prompt_card_blocks(card, Uuid::nil(), &options, "https://s/#doc");
+    let all = texts(&blocks);
+    for label in [
+        "Accept",
+        "Reject",
+        "Open in Supabuild",
+        "Why: Quiet DMs matter.",
+    ] {
+        assert!(all.contains(label), "{label}: {all}");
+    }
+    // A short title is shown whole.
+    let short = &items(&decision("Use one queue", "Because."))[0];
+    assert_eq!(short.detail["card"]["title"], "Use one queue");
+}
+
+#[test]
+fn a_decided_card_becomes_its_title_and_who_decided() {
+    use super::super::slack::outcome_blocks;
+    let item = &items(&decision("Use one queue", "Because."))[0];
+    let mut detail = item.detail.clone();
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
+    let (_, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let all = texts(&blocks);
+    assert!(
+        all.contains("Use one queue") && all.contains("*Accepted* by Edwin"),
+        "{all}"
+    );
+    assert!(!all.contains("\"actions\""), "{all}");
+    detail["outcome"] =
+        elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
+    assert!(texts(&outcome_blocks(&lead(&detail), &detail).1).contains("Rejected"));
+}
+
+fn submitted() -> Value {
+    json!({"name": "thread.updated", "timestamp": "2026-11-26T01:00:00Z", "data": {
+        "change": "submitted", "threadId": Uuid::new_v4(), "title": "Slack DM cards",
+        "summary": "A change waits. Decide this in Supabuild.",
+        "sourceChange": {"canApprove": true, "headSha": "abc", "title": "Compact Slack DM cards",
+            "studioUrl": "https://s/#releases", "fileCount": 2, "additions": 81, "deletions": 3},
+    }})
+}
+
+#[test]
+fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
+    let item = &items(&submitted())[0];
+    let card = &item.detail["card"];
+    assert_eq!(card["context"], "Change to approve · on “Slack DM cards”");
+    assert_eq!(card["title"], "Compact Slack DM cards");
+    assert_eq!(card["source"], "2 files, +81 −3");
+    let blocks =
+        super::super::slack::prompt_card_blocks(card, Uuid::nil(), &[], "https://s/#releases");
+    let all = texts(&blocks);
+    assert!(
+        all.contains("Review in Supabuild") && all.contains("https://s/#releases"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("Approve") && !all.contains("Decide this in Supabuild"),
+        "{all}"
+    );
+    assert!(blocks.iter().any(|b| b["type"] == "actions"));
+    // Settled anywhere: the title and how it ended.
+    for (change, shown) in [("merged", "Approved · merged"), ("rejected", "Rejected")] {
+        let mut detail = item.detail.clone();
+        detail["outcome"] =
+            elsewhere(&json!({"name": "thread.updated", "data": {"change": change}}));
+        let all = texts(&super::super::slack::outcome_blocks(&lead(&detail), &detail).1);
+        assert!(
+            all.contains("Compact Slack DM cards") && all.contains(shown),
+            "{shown}: {all}"
+        );
+        assert!(!all.contains("\"actions\""), "{all}");
+    }
+}
+
+#[test]
+fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
+    let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut event = thread_question(thread, question, true);
+    event["data"]["title"] = json!("Slack DMs");
+    event["data"]["questions"] = json!([{"id": question, "question": "Which file?"}]);
+    let asked = &items(&event)[0];
+    assert_eq!(
+        asked.detail["card"]["context"],
+        "Question for you · on “Slack DMs”"
+    );
+    assert_eq!(asked.detail["card"]["title"], "Which file?");
+    assert_eq!(asked.detail["card"]["hint"], "Reply to answer");
+    let input = &items(&json!({"name": "discovery.updated", "data": {
+        "change": "input_required", "invocationId": Uuid::new_v4(), "answerWith": {"tool": "update"},
+        "inputRequests": {"a": {"prompt": "Which repo?", "options": [{"id": "x", "label": "X"}], "allowFreeform": true}},
+    }}))[0];
+    let options = input.detail["options"].as_array().unwrap().clone();
+    let all = texts(&super::super::slack::prompt_card_blocks(
+        &input.detail["card"],
+        Uuid::nil(),
+        &options,
+        "",
+    ));
+    assert!(
+        all.contains("Chief needs your input") && all.contains("Which repo?"),
+        "{all}"
+    );
+    assert!(
+        all.contains("prompt_option_0") && all.contains("Or reply with your own answer"),
+        "{all}"
+    );
+}
