@@ -95,6 +95,8 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const section = (children: ReactNode) => <SettingsSection label="Slack">{children}</SettingsSection>;
   if (!settings && loadError) return section(<p role="alert" className="text-destructive">{loadError}</p>);
   if (!settings) return <SettingsSkeleton label="Loading Slack settings" />;
+  // An answer without the app's setup (an older or broken server) shows a message, never a crash.
+  if (!settings.setup) return section(<p role="alert" className="text-destructive">Slack settings are unavailable. Reload the page.</p>);
 
   const { install, pending } = settings;
   const manifest = JSON.stringify(settings.setup.manifest, null, 2);
