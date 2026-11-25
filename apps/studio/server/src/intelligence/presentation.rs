@@ -36,6 +36,14 @@ pub fn router() -> Router<AppState> {
             "/api/v1/conversations/{id}/inputs",
             get(inputs::inputs).post(inputs::reply),
         )
+        .route(
+            "/api/v1/conversations/{id}/ended-questions",
+            get(inputs::ended_questions),
+        )
+        .route(
+            "/api/v1/conversations/{id}/inputs/{request}/dismissal",
+            axum::routing::post(inputs::dismiss),
+        )
 }
 
 #[derive(Deserialize)]

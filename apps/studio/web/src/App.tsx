@@ -14,6 +14,7 @@ import { EmptyList } from "./components/EmptyList";
 import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
+import { GlobalSearchDialog } from "./chief/GlobalSearchDialog";
 import { FirstProject } from "./FirstProject";
 import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
@@ -408,6 +409,13 @@ function WorkspaceApp() {
   const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
+  // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
+  const [searchOpen,setSearchOpen]=useState(false);
+  const [chiefRequest,setChiefRequest]=useState<{id:string;nonce:number}|null>(null);
+  useEffect(()=>{
+    const onKey=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="k"){event.preventDefault();setSearchOpen(true);}};
+    window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);
+  },[]);
   function openChief(){window.location.hash="system";setSection("System");setSelected(null);setRecordTarget(null);}
   return (
     <UncertainLinesContext.Provider value={uncertain}>
@@ -470,7 +478,9 @@ function WorkspaceApp() {
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
         <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></RetainedPage>
 
-        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
+        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} onOpenModels={() => { setSettingsInitialPage("models"); setSettingsOpen(true); }} onOpenSearch={() => setSearchOpen(true)} openRequest={chiefRequest} />}
+        {projectId && <GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
+          onOpenConversation={id => { openChief(); setChiefRequest({ id, nonce: Date.now() }); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>

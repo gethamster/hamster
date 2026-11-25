@@ -178,6 +178,8 @@ async fn postgres_chief_reads_survive_a_workspace_that_is_not_serving() -> anyho
                     personal: None,
                     chief: Some(true),
                     project_id: Some(project),
+                    q: None,
+                    waiting: None,
                 }),
             )
             .await?;

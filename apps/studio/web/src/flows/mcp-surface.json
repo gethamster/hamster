@@ -11362,6 +11362,86 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E21": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio opens Chief as a new, empty chat: one centred composer with starting points, Search, New chat and a labelled menu, and one quiet line when a question from Chief waits.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "chief-opens-as-a-clean-chat"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E22": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Each Chief conversation is stored with a title from what it did or asked, who started it and with which agent, and what it produced; read discovery returns the same fields Studio shows.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "every-conversation-has-a-real-title"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E23": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Cmd+K opens one search over the member's Chief conversations, threads, knowledge and changes, grouped by kind, moved with the arrow keys and opened with Enter.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "find-anything-with-cmd-k"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E24": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When Chief's session ends, its unanswered questions end with it: they read as ended with a dismissal, answering returns gone with the follow-up, and a reply or Dismiss clears them for good.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "an-ended-question-closes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

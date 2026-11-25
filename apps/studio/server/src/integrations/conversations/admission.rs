@@ -66,6 +66,8 @@ pub(super) async fn accept(
         ));
     }
     let conversation = personal(state, actor, id, "comment").await?;
+    // A reply carries the conversation on: its ended questions leave the person's list.
+    super::questions::clear_on_reply(&state.pool, id, actor).await?;
     let mut payload = json!({"text":input.text,"sourceKind":"human"});
     let mut tx = state.pool.begin().await?;
     // Admission changes no policy. Share the dispatch guard so another runtime

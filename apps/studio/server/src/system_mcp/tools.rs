@@ -355,6 +355,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         ("chief.waiting", object(json!({}), &[])),
         (
+            "chief.list",
+            object(
+                json!({"q":text(),"startedBy":{"type":"string","enum":["studio","own_agent","teammate_agent","automation"]},"waiting":{"type":"string","enum":["true"]},"limit":{"type":"integer","minimum":1,"maximum":100}}),
+                &[],
+            ),
+        ),
+        (
+            "chief.dismiss",
+            object(
+                json!({"invocationId":uuid(),"requestId":text()}),
+                &["invocationId", "requestId"],
+            ),
+        ),
+        (
             "chief.update",
             object(
                 json!({"invocationId":uuid(),"responses":{"type":"array","minItems":1,"maxItems":64,"items":object(
@@ -1896,7 +1910,10 @@ fn own_line(entry: &Value, origin: &str) -> String {
 /// sub-collection read returns; a list names them on each item.
 fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
-        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" => &DISCOVERY_UNTRUSTED,
+        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" | "chief.dismiss" => {
+            &DISCOVERY_UNTRUSTED
+        }
+        "chief.list" => &["conversations"],
         "chief.waiting" => &["asks"],
         "collaboration.feature" => &[
             "feature",
@@ -2073,7 +2090,7 @@ pub fn settle(call: &Call, outcome: Result<Value, AppError>) -> Result<Value, Va
 
 /// Recovery for an answer whose ask's session ended: the message the refusal tells a person
 /// to send is, for a client, a new ask.
-const ANSWER_SESSION_ENDED: &str = "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body.";
+const ANSWER_SESSION_ENDED: &str = "Do not retry the answer. Send it as a follow-up in the same conversation, which keeps its context: message discovery/<invocationId>?key=<key> with the question and your answer in body. Or dismiss the question: update discovery/<invocationId>/requests/<requestId>/dismissal.";
 
 /// The operation id of a change route's `?key=`, which Source takes as a UUID (a submission's
 /// own id, a pull request's review operation, a rejection's record): the same member,

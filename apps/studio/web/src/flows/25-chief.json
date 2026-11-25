@@ -1,0 +1,214 @@
+{
+ "id": "chief",
+ "title": "Talk to Chief and find anything",
+ "story": "Lena opens Chief on a clean chat, finds earlier conversations, threads, knowledge and changes with Cmd+K, and a question from a conversation that ended closes instead of waiting forever.",
+ "done": {
+  "given": "Lena has asked Chief from Studio and from her own bot, and one of those conversations ended while Chief waited for her",
+  "when": "she opens Chief, searches with Cmd+K and opens the ended conversation",
+  "then": "Chief starts clean, every conversation has a real title and starter, search finds every kind, and the ended question closes with Dismiss or her reply",
+  "falsifier": "Chief reopens the last conversation, a title reads New conversation, search misses a kind, or an ended question stays answerable or waiting"
+ },
+ "steps": [
+  {
+   "id": "chief-opens-as-a-clean-chat",
+   "label": "Clean chat",
+   "title": "Chief opens as a clean, centred chat",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief opens as a new chat: one centred composer with three starting points, Search ⌘K, New chat and a labelled menu, and one quiet line when a question waits."
+    }
+   ],
+   "given": "Lena has asked Chief before, from Studio and from her own bot",
+   "when": "she opens Chief in Studio",
+   "then": "Chief opens a new, empty chat: one centred composer with a few starting points, Search, New chat and a labelled menu, and one quiet line only when a question from Chief waits for her",
+   "falsifier": "Chief reopens her last conversation, shows a list or dashboard, or keeps an unlabelled icon"
+  },
+  {
+   "id": "every-conversation-has-a-real-title",
+   "label": "Real titles",
+   "title": "Every conversation has a real title and says who started it",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Lena's conversations read by what they did or asked, with who started them, her agent's name and what they produced, over MCP and in Studio."
+    }
+   ],
+   "given": "Lena's bot asked Chief to open a thread, another ask asked her a question, and she asked Chief in Studio",
+   "when": "her bot reads her conversations (read discovery) and she searches Studio",
+   "then": "each conversation reads by what it did or asked (\"Opened thread: …\", \"Published: …\", \"Asked you: …\") or by her first words, with who started it, her agent's name, what it produced and whether a question waits, the same over MCP and in Studio",
+   "falsifier": "A conversation reads \"New conversation\", an agent's ask reads as hers, or MCP and Studio give different titles"
+  },
+  {
+   "id": "find-anything-with-cmd-k",
+   "label": "Cmd+K",
+   "title": "Cmd+K finds conversations, threads, knowledge and changes",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "One search pop-up over conversations, threads, knowledge and changes, grouped by kind, with a preview and key hints."
+    }
+   ],
+   "given": "Lena is on any page of Studio",
+   "when": "she presses Cmd+K and types a few words",
+   "then": "one pop-up lists her conversations with Chief, threads, knowledge and changes, grouped by kind, moves with the arrow keys, previews the highlighted one and opens it with Enter",
+   "falsifier": "A kind is missing, a result opens the wrong place, or the keys do not move through every group"
+  },
+  {
+   "id": "an-ended-question-closes",
+   "label": "Ended question",
+   "title": "A question from an ended conversation closes for good",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "The ended question shows once with Dismiss, and a reply in the chat carries the conversation on."
+    }
+   ],
+   "given": "Chief asked Lena a question, and Chief's session for that conversation ended before she answered",
+   "when": "she opens the conversation, or her bot reads it or answers it",
+   "then": "the question shows once as ended with Dismiss; her bot gets gone with the follow-up as its next step; a reply in the chat carries the conversation on and clears it; dismissed, it never comes back, even when a later session shows it again",
+   "falsifier": "The question can still be answered, waits forever as awaiting recovery, or comes back after she replied or dismissed it"
+  }
+ ],
+ "observed": {
+  "browser": [
+   {
+    "step": "chief-opens-as-a-clean-chat",
+    "title": "Chief opened as a new chat, centred, with Search, New chat and the menu",
+    "who": "Lena",
+    "given": "Earlier conversations from Studio and from the Claude Code connection, one question waiting",
+    "when": "the founder opened Chief in Studio at 1440 and 390 px, light and dark",
+    "then": "a new empty chat with the composer centred both ways, three suggestions, \"1 question from Chief needs your answer\", and Search ⌘K, New chat and More about Chief; no title and no list",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "What should Chief work on?",
+       "elements": [
+        "One composer, centred, with no page title",
+        "Catch me up on today · What's waiting on me? · Open a thread for an idea",
+        "1 question from Chief needs your answer"
+       ],
+       "actions": [
+        "Search ⌘K",
+        "New chat",
+        "More: Chief's model, Connect your agent"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness) and agent-browser in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-25",
+     "on": "test instance",
+     "build": "oss-system d4072290"
+    }
+   },
+   {
+    "step": "every-conversation-has-a-real-title",
+    "title": "read discovery returned stored titles, starters, outputs and states; Studio showed the same",
+    "who": "Lena",
+    "given": "Five conversations from before the change and three new ones",
+    "when": "the harness asked Chief to open a record thread and to ask a question, read discovery, discovery?waiting=true and discovery?q=faster search, and the founder asked Chief in Studio",
+    "then": "the earlier five were titled by the backfill (Opened thread / Published / Asked you); the new thread ask read \"Opened thread: Faster search results\", own_agent, client Claude Code, its thread under produced; the question ask was waiting with waiting 1 and listed by waiting=true; the Studio ask read by its first words as studio",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "read discovery",
+       "elements": [
+        "Opened thread: Faster search results · own_agent · Claude Code",
+        "Asked you: Should Supabuild search list changes before conversations? · waiting",
+        "Which threads are open in this project right now? · studio"
+       ],
+       "actions": [
+        "read discovery?q=<words>&waiting=true"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness) and agent-browser in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "setup": "The first two new asks reached Chief while its workspace was starting and finished late; a second run of the same scenario passed every check.",
+    "recorded": {
+     "at": "2026-11-25",
+     "on": "test instance",
+     "build": "oss-system d4072290"
+    }
+   },
+   {
+    "step": "find-anything-with-cmd-k",
+    "title": "Cmd+K from the Threads page grouped conversations, threads, knowledge and a raised change",
+    "who": "Lena",
+    "given": "A small repository loaded into the stack's Our Git with a branch raised as a change on a thread",
+    "when": "the founder pressed Cmd+K on Threads, moved with the arrows, typed cart, release and digest, and pressed Enter",
+    "then": "Conversations (Needs you first), Threads, Knowledge (Decision, Note, Lesson) and Changes; cart found only the change with its description; Enter opened the conversation in Chief",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Search Studio",
+       "by": "Studio",
+       "title": "Search conversations, threads, knowledge and changes…",
+       "elements": [
+        "Conversations: questions that need her first",
+        "Threads",
+        "Knowledge: decisions, notes, lessons, labelled by type",
+        "Changes: Show the order total under the cart · pending",
+        "Preview of the highlighted result"
+       ],
+       "actions": [
+        "↑ ↓ Move",
+        "↵ Open",
+        "Esc Close"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness) and agent-browser in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "setup": "The repository and branch were pushed with the slot's Source token.",
+    "recorded": {
+     "at": "2026-11-25",
+     "on": "test instance",
+     "build": "oss-system d4072290"
+    }
+   },
+   {
+    "step": "an-ended-question-closes",
+    "title": "An ended question read as ended over MCP and in Studio, answered gone, cleared by a reply and by Dismiss",
+    "who": "Lena",
+    "given": "Questions from Chief waiting when Chief's workspace sandbox was removed, so their sessions ended",
+    "when": "the harness read the ask, answered it, read decisions and dismissed it; the founder replied in one ended conversation and pressed Dismiss in another",
+    "then": "endedQuestions with dismissWith and no inputRequests; the answer returned gone (410) with the follow-up as recovery; decisions listed it as state ended with dismissWith instead of awaiting recovery; dismissal removed it from both reads; the reply was recorded as replied and the notice left; Dismiss removed it",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "Asked you: Should the weekly digest email go out on Monday or Friday?",
+       "elements": [
+        "Chief asked: Should the weekly digest email go out on Monday or Friday?",
+        "This conversation ended, so this question can no longer be answered. Reply below to carry on."
+       ],
+       "actions": [
+        "Dismiss",
+        "Message Chief…"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness) and agent-browser in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "setup": "Sessions were ended by removing the stack's own Chief workspace container.",
+    "recorded": {
+     "at": "2026-11-25",
+     "on": "test instance",
+     "build": "oss-system d4072290"
+    }
+   }
+  ]
+ }
+}
