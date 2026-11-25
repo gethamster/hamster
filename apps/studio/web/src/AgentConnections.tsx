@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Pencil, Plug } from 'lucide-react';
+import { MoreHorizontal, Pencil, Plug } from 'lucide-react';
 import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './components/ui/dropdown-menu';
 import { CopyValue } from './components/CopyValue';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
@@ -167,8 +168,15 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     return <>
       {editable && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
       {editable && projects.some(item => item.id !== connection.projectId) && button('projects', 'Projects')}
-      {connection.clientId === 'other' && data?.mcpUrl && button('reconnect', 'Replace token')}
-      {button('revoke', 'Revoke')}
+      <DropdownMenu>
+        <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={busy} />} aria-label={`More actions for ${connection.label}`} title="More actions">
+          <MoreHorizontal aria-hidden="true" />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent aria-label={`Actions for ${connection.label}`} side="bottom" align="end">
+          {connection.clientId === 'other' && data?.mcpUrl && <DropdownMenuItem disabled={busy} onClick={() => toggle(connection, 'reconnect')}>Replace token</DropdownMenuItem>}
+          <DropdownMenuItem variant="destructive" disabled={busy} onClick={() => toggle(connection, 'revoke')}>Revoke</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
     </>;
   }
   function rowPanel(connection: AgentConnection, mode: RowMode, webhook: AgentWebhookData | null) {

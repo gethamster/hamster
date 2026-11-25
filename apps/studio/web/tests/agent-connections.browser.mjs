@@ -72,6 +72,16 @@ try {
   await page.clock.install();
   await page.goto(`${server.resolvedUrls.local[0]}#settings/agents`);
   const agents = page.locator('section[aria-label="Agent connections"]');
+  const openAgentActions = async (name = 'Fixture agent') => {
+    await agents.getByRole('button', { name: `More actions for ${name}`, exact: true }).click();
+    const menu = page.getByRole('menu', { name: `More actions for ${name}`, exact: true });
+    await menu.waitFor();
+    return menu;
+  };
+  const agentAction = async label => {
+    const menu = await openAgentActions();
+    await menu.getByRole('menuitem', { name: label, exact: true }).click();
+  };
   await agents.getByRole('alert').filter({ hasText: 'Fixture list failure' }).waitFor();
   assert.equal(await toastWith(page, 'Fixture list failure').count(), 0, 'A failed first load stays in place, not in a toast.');
   list = { status: 200, body: listed };
@@ -83,11 +93,15 @@ try {
   await agents.getByText('Example project', { exact: true }).waitFor();
   assert.equal(await agents.getByText('Connected', { exact: false }).count(), 0, 'A connected row does not say Connected.');
   assert.equal(await agents.getByRole('button', { name: 'Reconnect', exact: true }).count(), 0);
-  await agents.getByRole('button', { name: 'Replace token', exact: true }).waitFor();
+  assert.equal(await agents.getByRole('button', { name: 'Replace token', exact: true }).count(), 0, 'Infrequent actions do not crowd the row.');
+  const actions = await openAgentActions();
+  await actions.getByRole('menuitem', { name: 'Replace token', exact: true }).waitFor();
+  assert.deepEqual(await actions.getByRole('menuitem').allTextContents(), ['Replace token', 'Revoke']);
+  await page.keyboard.press('Escape');
 
   // A revoke that succeeds removes the row even when the reload after it fails; one warning says both halves.
   list = { status: 500, body: { error: 'Fixture list reload failure' } };
-  await agents.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await agentAction('Revoke');
   await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
   const reloadWarning = toastWith(page, 'Changes saved, but the latest agent connections could not be loaded. Refresh the page.');
   await reloadWarning.waitFor();
@@ -100,7 +114,7 @@ try {
 
   // A failed row action toasts and leaves no inline alert.
   revokeReply = { status: 409, body: { error: 'Fixture revoke failure' } };
-  await agents.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await agentAction('Revoke');
   await page.getByRole('region', { name: 'Revoke Fixture agent', exact: true }).getByRole('button', { name: 'Revoke access', exact: true }).click();
   const revokeFailed = toastWith(page, 'Couldn\'t revoke Fixture agent: Fixture revoke failure');
   await revokeFailed.waitFor();
@@ -149,7 +163,16 @@ try {
   await poll();
   await agents.getByText('Incident hand-off', { exact: true }).waitFor();
   assert.equal(await agents.getByRole('button', { name: 'Webhook', exact: true }).count(), 0, 'The hand-off row takes no webhook.');
-  assert.equal(await agents.getByRole('button', { name: 'Revoke', exact: true }).count(), 1, 'The hand-off row can still be revoked.');
+  const handoffActions = await openAgentActions('Incident hand-off');
+  assert.deepEqual(await handoffActions.getByRole('menuitem').allTextContents(), ['Revoke'], 'The hand-off row offers only revocation.');
+  await page.keyboard.press('Escape');
+  list = { status: 200, body: { ...listed, connections: [{ ...connection, status: 'expired' }] } };
+  await poll();
+  await row.waitFor();
+  assert.equal(await agents.getByRole('button', { name: 'Webhook', exact: true }).count(), 0, 'Expired connections do not offer webhook editing.');
+  const expiredActions = await openAgentActions();
+  assert.deepEqual(await expiredActions.getByRole('menuitem').allTextContents(), ['Replace token', 'Revoke'], 'An expired token can still be replaced or revoked.');
+  await page.keyboard.press('Escape');
   list = { status: 200, body: listed };
   await poll();
   await row.waitFor();
