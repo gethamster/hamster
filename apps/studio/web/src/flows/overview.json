@@ -1054,6 +1054,17 @@
             "file": "25-chief.json",
             "step": "an-ended-question-closes"
           }
+        },
+        {
+          "id": "E25",
+          "label": "The thread's side panel stays where you left it",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-panel-stays-where-you-left-it"
+          }
         }
       ]
     }

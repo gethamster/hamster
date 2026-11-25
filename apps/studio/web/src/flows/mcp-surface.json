@@ -11645,6 +11645,26 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E25": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio keeps one side-panel layout per viewer in the browser: where it is docked, its width beside the chat and its height at the bottom, in pixels fitted to the window, so every thread and every reload opens it the same way; refused storage keeps it for the visit, and a phone keeps the full-width drawer.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-panel-stays-where-you-left-it"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [
