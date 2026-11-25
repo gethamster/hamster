@@ -216,7 +216,7 @@ mod tests {
         assert_eq!(read(building).as_deref(), Some("In progress"));
         // Merged and quiet for 3 days: Done.
         assert_eq!(read(Outside { changes: merged(), active: true, ..Default::default() }).as_deref(), Some("Merged"));
-        // Finished with a merged change: Done. Finished with none: Done, no change.
+        // Finished with a merged change: Done. Finished with none: Done, nothing merged.
         assert_eq!(read(Outside { changes: merged(), finished: true, recent: true, ..Default::default() }).as_deref(), Some("Merged"));
         assert_eq!(read(Outside { finished: true, recent: true, ..Default::default() }).as_deref(), Some("Execution complete"));
         // Finished but a change is still open: not Done.

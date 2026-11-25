@@ -25,7 +25,7 @@ test('statuses distinguish approval, incoming message, progress and no action', 
 test('Done needs completed work with no open change; stopped and no-change ends read as such', () => {
   const done = (key) => threadListPresentation({ ...row, state: 'Done' }, {}, { ...owner, teamWork: { attention: { key } } }).status;
   assert.equal(done('done'), 'Done');
-  assert.equal(done('done_no_change'), 'Done, no change');
+  assert.equal(done('done_no_change'), 'Done, nothing merged');
   assert.equal(done('stopped'), 'Stopped');
   assert.equal(done(undefined), 'Done');
   // Completed work with an open change is not Done: the server gives the change's own attention.
