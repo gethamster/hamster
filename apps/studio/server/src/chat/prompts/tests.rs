@@ -1197,3 +1197,21 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
     })
     .await
 }
+
+/// A long summary becomes a compact preview: three lines, 280 characters at most.
+#[test]
+fn a_notice_is_a_compact_preview() {
+    let long = "x".repeat(400);
+    let event = json!({"eventId": "evt_9", "name": "thread.updated", "data": {"summary": long}});
+    let text = notice(&event).unwrap().detail["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(text.chars().count(), PREVIEW_CHARS);
+    assert!(text.ends_with('…'));
+    let lines = json!({"eventId": "evt_10", "name": "thread.updated", "data": {"summary": "one\ntwo\n\nthree\nfour"}});
+    assert_eq!(notice(&lines).unwrap().detail["text"], "one\ntwo\nthree…");
+    let short =
+        json!({"eventId": "evt_11", "name": "thread.updated", "data": {"summary": "Done."}});
+    assert_eq!(notice(&short).unwrap().detail["text"], "Done.");
+}

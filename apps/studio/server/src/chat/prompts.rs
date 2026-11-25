@@ -288,11 +288,38 @@ pub(crate) fn notice(event: &Value) -> Option<Item> {
         target,
         request: id.chars().take(512).collect(),
         detail: json!({
-            "text": summary,
+            "text": preview(summary),
             "link": data["studioUrl"].as_str().unwrap_or_default(),
             "notice": true,
         }),
     })
+}
+
+/// A notice is a compact card, never a full body (decision 622a688a): at most
+/// [`PREVIEW_CHARS`] characters and [`PREVIEW_LINES`] lines, cut with an ellipsis.
+pub(crate) const PREVIEW_CHARS: usize = 280;
+pub(crate) const PREVIEW_LINES: usize = 3;
+
+fn preview(text: &str) -> String {
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let mut kept = lines[..lines.len().min(PREVIEW_LINES)].join("\n");
+    let mut cut = lines.len() > PREVIEW_LINES;
+    if kept.chars().count() > PREVIEW_CHARS {
+        kept = kept
+            .chars()
+            .take(PREVIEW_CHARS - 1)
+            .collect::<String>()
+            .trim_end()
+            .to_owned();
+        cut = true;
+    }
+    if cut {
+        kept.push('…');
+    }
+    kept
 }
 
 /// What a Send test direct message says.
