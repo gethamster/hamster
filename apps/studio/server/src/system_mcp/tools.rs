@@ -363,7 +363,10 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         (
             "chief.dismiss",
-            object(json!({"invocationId":uuid(),"requestId":text()}), &["invocationId", "requestId"]),
+            object(
+                json!({"invocationId":uuid(),"requestId":text()}),
+                &["invocationId", "requestId"],
+            ),
         ),
         (
             "chief.update",
@@ -1900,7 +1903,9 @@ fn own_line(entry: &Value, origin: &str) -> String {
 /// sub-collection read returns; a list names them on each item.
 fn untrusted(operation: &str) -> &'static [&'static str] {
     match operation {
-        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" | "chief.dismiss" => &DISCOVERY_UNTRUSTED,
+        "chief.start" | "chief.get" | "chief.update" | "chief.cancel" | "chief.dismiss" => {
+            &DISCOVERY_UNTRUSTED
+        }
         "chief.list" => &["conversations"],
         "chief.waiting" => &["asks"],
         "collaboration.feature" => &[

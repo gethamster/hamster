@@ -959,8 +959,13 @@ pub(super) async fn execute(
             let request = args["requestId"]
                 .as_str()
                 .ok_or_else(|| AppError::Invalid("requestId is required.".into()))?;
-            super::super::conversations::questions::dismiss(&state.pool, id, request, grant.actor_id)
-                .await
+            super::super::conversations::questions::dismiss(
+                &state.pool,
+                id,
+                request,
+                grant.actor_id,
+            )
+            .await
         }
         "chief.update" => {
             let owner_answers = answers(args, None)?;

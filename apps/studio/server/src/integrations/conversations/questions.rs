@@ -4,9 +4,9 @@
 //! on in a new session). It is keyed by the question, not the session, so a later session that
 //! shows the same question again does not make it answerable again.
 
+use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row};
-use crate::error::{AppError, AppResult};
 use uuid::Uuid;
 
 /// SQL: the native input `i` belongs to a question that went unanswered in an ended session.
@@ -21,7 +21,11 @@ pub(crate) fn open() -> String {
 
 /// The conversation's ended questions for `respondent`, not yet dismissed, oldest first:
 /// `requestId`, `prompt` and `endedAt`.
-pub(crate) async fn ended(pool: &PgPool, conversation: Uuid, respondent: Uuid) -> AppResult<Vec<Value>> {
+pub(crate) async fn ended(
+    pool: &PgPool,
+    conversation: Uuid,
+    respondent: Uuid,
+) -> AppResult<Vec<Value>> {
     let rows = sqlx::query(&format!("SELECT i.input_request_id,min(i.native_request->>'prompt') AS prompt,min(s.ended_at) AS ended_at FROM intelligence_native_inputs i JOIN conversation_sessions s ON s.conversation_id=i.conversation_id AND s.harness_session_id=i.session_id WHERE i.conversation_id=$1 AND i.respondent_id=$2 AND s.state='ended' AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND NOT {DISMISSED} GROUP BY i.input_request_id ORDER BY min(s.ended_at),i.input_request_id"))
         .bind(conversation)
         .bind(respondent)
@@ -73,7 +77,9 @@ pub(crate) async fn dismiss(
         }
         return Err(AppError::ConflictWithRecovery {
             message: "This question can still be answered, so it was not dismissed.".into(),
-            recovery: format!("Answer it: update discovery/{conversation}/requests/{request} with the answer as body."),
+            recovery: format!(
+                "Answer it: update discovery/{conversation}/requests/{request} with the answer as body."
+            ),
         });
     }
     sqlx::query("INSERT INTO conversation_question_dismissals(conversation_id,input_request_id,reason,dismissed_by) VALUES($1,$2,'dismissed',$3) ON CONFLICT DO NOTHING")
@@ -86,7 +92,11 @@ pub(crate) async fn dismiss(
 }
 
 /// A reply in the conversation answers its ended questions: they leave the person's list.
-pub(crate) async fn clear_on_reply(pool: &PgPool, conversation: Uuid, actor: Uuid) -> AppResult<()> {
+pub(crate) async fn clear_on_reply(
+    pool: &PgPool,
+    conversation: Uuid,
+    actor: Uuid,
+) -> AppResult<()> {
     for question in ended(pool, conversation, actor).await? {
         sqlx::query("INSERT INTO conversation_question_dismissals(conversation_id,input_request_id,reason,dismissed_by) VALUES($1,$2,'replied',$3) ON CONFLICT DO NOTHING")
             .bind(conversation)

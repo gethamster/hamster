@@ -31,6 +31,8 @@ pub(crate) mod fake_harness;
 mod host_context;
 pub(crate) mod questions;
 pub(crate) mod summary;
+#[cfg(test)]
+mod summary_smoke;
 pub mod transcripts;
 #[cfg(test)]
 mod workspace_reads_smoke;
@@ -342,7 +344,15 @@ async fn list(
             waiting: query.waiting == Some(true),
             limit: 100,
         };
-        let items = summary::list(&state.pool, query.org_id, project, user.user_id, &filter, state.config.origin()).await?;
+        let items = summary::list(
+            &state.pool,
+            query.org_id,
+            project,
+            user.user_id,
+            &filter,
+            state.config.origin(),
+        )
+        .await?;
         let rows: Vec<Value> = items
             .into_iter()
             .map(|mut item| {

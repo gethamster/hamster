@@ -3,10 +3,10 @@
 //! (`transcripts::store`), so a list never reads a transcript. Conversations copied before this
 //! existed are summarized by [`backfill_one`], one per idle sync tick.
 
+use crate::error::AppResult;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Row};
 use std::collections::HashMap;
-use crate::error::AppResult;
 use uuid::Uuid;
 
 /// A title's longest first sentence, in characters, before it is cut at a word boundary.
@@ -35,16 +35,17 @@ pub(crate) fn first_sentence(text: &str) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let end = line
         .char_indices()
-        .find(|(i, c)| {
-            matches!(c, '.' | '?' | '!') && line[i + c.len_utf8()..].starts_with(' ')
-        })
+        .find(|(i, c)| matches!(c, '.' | '?' | '!') && line[i + c.len_utf8()..].starts_with(' '))
         .map_or(line.len(), |(i, c)| i + c.len_utf8());
     let sentence = &line[..end];
     if sentence.chars().count() <= SENTENCE_LIMIT {
         return sentence.to_owned();
     }
     let cut: String = sentence.chars().take(SENTENCE_LIMIT).collect();
-    let word = cut.rfind(' ').filter(|i| *i >= SENTENCE_LIMIT / 2).unwrap_or(cut.len());
+    let word = cut
+        .rfind(' ')
+        .filter(|i| *i >= SENTENCE_LIMIT / 2)
+        .unwrap_or(cut.len());
     format!("{}…", cut[..word].trim_end())
 }
 
@@ -52,7 +53,10 @@ pub(crate) fn first_sentence(text: &str) -> String {
 /// "Release checklist".
 pub(crate) fn document_title(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
-    let words = name.strip_suffix(".md").unwrap_or(name).replace(['-', '_'], " ");
+    let words = name
+        .strip_suffix(".md")
+        .unwrap_or(name)
+        .replace(['-', '_'], " ");
     let mut chars = words.trim().chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -75,20 +79,33 @@ pub(crate) fn outputs(events: &[Value]) -> Vec<Output> {
         let result = &event["data"]["result"];
         let output = &result["output"];
         if result["toolName"] == "create_thread" {
-            if let Some(id) = output["threadId"].as_str().and_then(|v| Uuid::parse_str(v).ok()) {
+            if let Some(id) = output["threadId"]
+                .as_str()
+                .and_then(|v| Uuid::parse_str(v).ok())
+            {
                 let thread = Output::Thread(id);
                 if !found.contains(&thread) {
                     found.push(thread);
                 }
             }
         } else if result["toolName"] == "knowledge_files" {
-            for changed in output["publication"]["changed"].as_array().into_iter().flatten() {
+            for changed in output["publication"]["changed"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
                 let Some(id) = changed["id"].as_str().and_then(|v| Uuid::parse_str(v).ok()) else {
                     continue;
                 };
-                if !found.iter().any(|o| matches!(o, Output::Document { id: known, .. } if *known == id)) {
+                if !found
+                    .iter()
+                    .any(|o| matches!(o, Output::Document { id: known, .. } if *known == id))
+                {
                     let path = changed["path"].as_str().unwrap_or_default();
-                    found.push(Output::Document { id, title: document_title(path) });
+                    found.push(Output::Document {
+                        id,
+                        title: document_title(path),
+                    });
                 }
             }
         }
@@ -119,27 +136,49 @@ pub(crate) fn title(
         Output::Document { .. } => None,
     }) {
         let name = thread_title(id).unwrap_or_else(|| "a new thread".to_owned());
-        return Some(Title { text: clip(format!("Opened thread: {name}")), source: "thread" });
+        return Some(Title {
+            text: clip(format!("Opened thread: {name}")),
+            source: "thread",
+        });
     }
     if let Some(name) = found.iter().find_map(|o| match o {
         Output::Document { title, .. } => Some(title.clone()),
         Output::Thread(_) => None,
     }) {
-        return Some(Title { text: clip(format!("Published: {name}")), source: "document" });
+        return Some(Title {
+            text: clip(format!("Published: {name}")),
+            source: "document",
+        });
     }
     let question = turn
         .iter()
         .filter(|e| e["type"] == "input.requested")
-        .flat_map(|e| e["data"]["requests"].as_array().cloned().unwrap_or_default())
+        .flat_map(|e| {
+            e["data"]["requests"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
         .find(|r| r["kind"] == "question")
         .and_then(|r| r["prompt"].as_str().map(first_sentence))
         .filter(|q| !q.is_empty());
     if let (Some(question), false) = (question, started_by == "studio") {
-        return Some(Title { text: clip(format!("Asked you: {question}")), source: "question" });
+        return Some(Title {
+            text: clip(format!("Asked you: {question}")),
+            source: "question",
+        });
     }
-    let message = first_sentence(events[first]["data"]["message"].as_str().unwrap_or_default());
+    let message = first_sentence(
+        events[first]["data"]["message"]
+            .as_str()
+            .unwrap_or_default(),
+    );
     Some(Title {
-        text: clip(if message.is_empty() { "Shared files with Chief".to_owned() } else { message }),
+        text: clip(if message.is_empty() {
+            "Shared files with Chief".to_owned()
+        } else {
+            message
+        }),
         source: "message",
     })
 }
@@ -174,7 +213,14 @@ pub(crate) async fn record(
     let names = thread_titles(conn, &threads).await?;
     for output in &found {
         let (kind, id, title) = match output {
-            Output::Thread(id) => ("thread", *id, names.get(id).cloned().unwrap_or_else(|| "Thread".to_owned())),
+            Output::Thread(id) => (
+                "thread",
+                *id,
+                names
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| "Thread".to_owned()),
+            ),
             Output::Document { id, title } => ("document", *id, title.clone()),
         };
         sqlx::query("INSERT INTO agent_conversation_outputs(conversation_id,kind,target_id,title) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
@@ -208,12 +254,14 @@ pub(crate) async fn record(
         .collect();
     let names = thread_titles(conn, &opened).await?;
     if let Some(title) = title(&stored, &started_by, &|id| names.get(&id).cloned()) {
-        sqlx::query("UPDATE agent_conversations SET title=$2,title_source=$3 WHERE id=$1 AND title IS NULL")
-            .bind(conversation)
-            .bind(title.text)
-            .bind(title.source)
-            .execute(&mut *conn)
-            .await?;
+        sqlx::query(
+            "UPDATE agent_conversations SET title=$2,title_source=$3 WHERE id=$1 AND title IS NULL",
+        )
+        .bind(conversation)
+        .bind(title.text)
+        .bind(title.source)
+        .execute(&mut *conn)
+        .await?;
     }
     Ok(())
 }
@@ -244,7 +292,11 @@ pub(crate) async fn backfill_one(pool: &PgPool) -> AppResult<bool> {
 
 /// Who started a conversation over MCP: the member's own agent connection, named as the
 /// member named it. Set once, when the ask creates the conversation.
-pub(crate) async fn started_by_agent(pool: &PgPool, conversation: Uuid, connection: Uuid) -> AppResult<()> {
+pub(crate) async fn started_by_agent(
+    pool: &PgPool,
+    conversation: Uuid,
+    connection: Uuid,
+) -> AppResult<()> {
     sqlx::query("UPDATE agent_conversations SET started_by='own_agent',started_client=(SELECT left(label,200) FROM agent_connections WHERE id=$2 AND btrim(label)<>'') WHERE id=$1 AND started_client IS NULL")
         .bind(conversation)
         .bind(connection)
@@ -270,7 +322,11 @@ impl Filter {
         q.unwrap_or_default()
             .split_whitespace()
             .take(8)
-            .map(|w| w.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+            .map(|w| {
+                w.replace('\\', "\\\\")
+                    .replace('%', "\\%")
+                    .replace('_', "\\_")
+            })
             .collect()
     }
 }
@@ -290,7 +346,11 @@ pub(crate) async fn list(
     filter: &Filter,
     origin: &str,
 ) -> AppResult<Vec<Value>> {
-    if filter.started_by.as_deref().is_some_and(|s| !STARTED_BY.contains(&s)) {
+    if filter
+        .started_by
+        .as_deref()
+        .is_some_and(|s| !STARTED_BY.contains(&s))
+    {
         return Err(crate::error::AppError::Invalid(
             "startedBy is one of studio, own_agent, teammate_agent or automation.".into(),
         ));
@@ -335,7 +395,11 @@ pub(crate) async fn list(
             let session: Option<String> = row.get("session");
             let title = row
                 .get::<Option<String>, _>("title")
-                .or_else(|| row.get::<Option<String>, _>("first_ask").map(|t| first_sentence(&t)).filter(|t| !t.is_empty()))
+                .or_else(|| {
+                    row.get::<Option<String>, _>("first_ask")
+                        .map(|t| first_sentence(&t))
+                        .filter(|t| !t.is_empty())
+                })
                 .unwrap_or_else(|| "Conversation with Chief".to_owned());
             let produced: Vec<Value> = row
                 .get::<Value, _>("produced")
@@ -372,8 +436,12 @@ pub(crate) async fn list(
                 "endedQuestions": ended,
                 "state": state,
             });
-            if row.get::<String, _>("creation_operation").starts_with("mcp-invocation-") {
-                item["readWith"] = json!({"tool":"read","arguments":{"path":format!("discovery/{id}")}});
+            if row
+                .get::<String, _>("creation_operation")
+                .starts_with("mcp-invocation-")
+            {
+                item["readWith"] =
+                    json!({"tool":"read","arguments":{"path":format!("discovery/{id}")}});
             }
             item
         })
@@ -404,16 +472,28 @@ mod tests {
 
     #[test]
     fn a_first_sentence_is_cut_on_a_word_boundary() {
-        assert_eq!(first_sentence("Catch me up.  Then plan the week."), "Catch me up.");
-        assert_eq!(first_sentence("What is version 2.1 about?"), "What is version 2.1 about?");
+        assert_eq!(
+            first_sentence("Catch me up.  Then plan the week."),
+            "Catch me up."
+        );
+        assert_eq!(
+            first_sentence("What is version 2.1 about?"),
+            "What is version 2.1 about?"
+        );
         let long = "word ".repeat(40);
         let cut = first_sentence(&long);
-        assert!(cut.ends_with('…') && cut.chars().count() <= SENTENCE_LIMIT + 1, "{cut}");
+        assert!(
+            cut.ends_with('…') && cut.chars().count() <= SENTENCE_LIMIT + 1,
+            "{cut}"
+        );
     }
 
     #[test]
     fn a_document_path_reads_as_a_title() {
-        assert_eq!(document_title("notes/release-checklist-for-the-web-app.md"), "Release checklist for the web app");
+        assert_eq!(
+            document_title("notes/release-checklist-for-the-web-app.md"),
+            "Release checklist for the web app"
+        );
         assert_eq!(document_title(""), "Document");
     }
 
@@ -426,36 +506,87 @@ mod tests {
     #[test]
     fn a_thread_the_first_turn_opened_names_the_conversation() {
         let id = Uuid::new_v4();
-        let events = [received("Open a record thread please."), opened(id), completed()];
-        let got = title(&events, "own_agent", &|t| (t == id).then(|| "A quieter thread timeline".to_owned()));
-        assert_eq!(got, Some(Title { text: "Opened thread: A quieter thread timeline".into(), source: "thread" }));
+        let events = [
+            received("Open a record thread please."),
+            opened(id),
+            completed(),
+        ];
+        let got = title(&events, "own_agent", &|t| {
+            (t == id).then(|| "A quieter thread timeline".to_owned())
+        });
+        assert_eq!(
+            got,
+            Some(Title {
+                text: "Opened thread: A quieter thread timeline".into(),
+                source: "thread"
+            })
+        );
     }
 
     #[test]
     fn a_published_document_names_it_when_no_thread_was_opened() {
-        let events = [received("Publish a checklist."), published(Uuid::new_v4(), "notes/release-checklist.md"), completed()];
-        assert_eq!(title(&events, "own_agent", NO_THREADS).unwrap().text, "Published: Release checklist");
+        let events = [
+            received("Publish a checklist."),
+            published(Uuid::new_v4(), "notes/release-checklist.md"),
+            completed(),
+        ];
+        assert_eq!(
+            title(&events, "own_agent", NO_THREADS).unwrap().text,
+            "Published: Release checklist"
+        );
     }
 
     #[test]
     fn an_agents_ask_that_only_asked_you_is_named_by_the_question() {
-        let events = [received("Ask me with your question tool which name I prefer."), asked("Which name do you prefer for the Signals page?")];
-        assert_eq!(title(&events, "own_agent", NO_THREADS).unwrap(), Title { text: "Asked you: Which name do you prefer for the Signals page?".into(), source: "question" });
+        let events = [
+            received("Ask me with your question tool which name I prefer."),
+            asked("Which name do you prefer for the Signals page?"),
+        ];
+        assert_eq!(
+            title(&events, "own_agent", NO_THREADS).unwrap(),
+            Title {
+                text: "Asked you: Which name do you prefer for the Signals page?".into(),
+                source: "question"
+            }
+        );
         // A person's own ask keeps their words.
-        assert_eq!(title(&events, "studio", NO_THREADS).unwrap().source, "message");
+        assert_eq!(
+            title(&events, "studio", NO_THREADS).unwrap().source,
+            "message"
+        );
     }
 
     #[test]
     fn otherwise_the_first_message_names_it() {
-        let events = [received("What changed today? And what blocks the release?"), completed()];
-        assert_eq!(title(&events, "studio", NO_THREADS).unwrap().text, "What changed today?");
+        let events = [
+            received("What changed today? And what blocks the release?"),
+            completed(),
+        ];
+        assert_eq!(
+            title(&events, "studio", NO_THREADS).unwrap().text,
+            "What changed today?"
+        );
     }
 
     #[test]
     fn outputs_list_each_thread_and_document_once() {
         let thread = Uuid::new_v4();
         let doc = Uuid::new_v4();
-        let events = [opened(thread), opened(thread), published(doc, "a/b-c.md"), published(doc, "a/b-c.md")];
-        assert_eq!(outputs(&events), vec![Output::Thread(thread), Output::Document { id: doc, title: "B c".into() }]);
+        let events = [
+            opened(thread),
+            opened(thread),
+            published(doc, "a/b-c.md"),
+            published(doc, "a/b-c.md"),
+        ];
+        assert_eq!(
+            outputs(&events),
+            vec![
+                Output::Thread(thread),
+                Output::Document {
+                    id: doc,
+                    title: "B c".into()
+                }
+            ]
+        );
     }
 }
