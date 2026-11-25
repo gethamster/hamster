@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 import { createServer } from "vite";
@@ -72,13 +73,14 @@ await page.route("**/auth/session", route => reply(route, {
 }));
 await page.route("**/api/v1/projects?*", route => reply(route, [{ id: projectId, name: "Studio" }]));
 let savedAlert;
+let alertProjectsAvailable = true;
 const otherProject = "44444444-4444-4444-8444-444444444444";
 const otherAlert = { id: "other-alert", name: "Other project alert", projectId: otherProject, agentId: "agent-1", environment: "production", service: "other", kind: "log_count", message: "other", threshold: 0, windowSeconds: 60, durationSeconds: 0, enabled: true, lastEvaluatedAt: null, lastValue: null, lastDeliveryAt: null, lastDeliveryError: null, deliveryPending: false };
 await page.route("**/api/v1/alerts**", route => {
   if (route.request().method() === "GET") return reply(route, {
-    projects: [{ id: projectId, orgId: "org-1", name: "Studio" }, { id: otherProject, orgId: "org-1", name: "Empty project" }],
+    projects: alertProjectsAvailable ? [{ id: projectId, orgId: "org-1", name: "Studio" }, { id: otherProject, orgId: "org-1", name: "Empty project" }] : [],
     agents: [{ id: "agent-1", label: "Operations bot", projectIds: [projectId, otherProject], webhookHost: "bot.example.com" }],
-    destinations: [], items: savedAlert ? [otherAlert, savedAlert] : [otherAlert],
+    destinations: [], items: alertProjectsAvailable ? savedAlert ? [otherAlert, savedAlert] : [otherAlert] : [],
   });
   savedAlert = { ...route.request().postDataJSON(), id: "created-alert", lastEvaluatedAt: null, lastValue: null, lastDeliveryAt: null, lastDeliveryError: null, deliveryPending: false };
   return reply(route, savedAlert);
@@ -186,6 +188,35 @@ try {
   const tabs = page.getByRole("tablist", { name: "Signals views" });
   await tabs.waitFor();
   assert.deepEqual(await tabs.getByRole("tab").allTextContents(), ["Traces", "Metrics", "Errors", "Incidents", "Alerts"]);
+  await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
+  await page.getByText("No alerts configured", { exact: true }).waitFor();
+  const addAlert = page.getByRole("button", { name: "Add alert", exact: true });
+  assert.equal(await addAlert.locator("xpath=ancestor::header").getByRole("heading", { name: "Signals", exact: true }).count(), 1, "Alerts uses the shared page header add placement");
+  assert.equal(await page.getByRole("link", { name: "Manage destinations", exact: true }).count(), 0);
+  for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const dark of [false, true]) {
+      await page.locator("html").evaluate((element, dark) => element.classList.toggle("dark", dark), dark);
+      await painted();
+      const centered = await listPanel.locator('.empty-list').evaluate(empty => { const text = empty.querySelector('[data-slot="empty-description"]'); const box = empty.getBoundingClientRect(); const label = text.getBoundingClientRect(); return Math.abs(label.x + label.width / 2 - box.x - box.width / 2) < 1 && Math.abs(label.y + label.height / 2 - box.y - box.height / 2) < 1; });
+      assert.ok(centered, "Alerts uses the centered shared empty state");
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (process.env.SIGNALS_ALERTS_EVIDENCE_DIR) {
+        await mkdir(process.env.SIGNALS_ALERTS_EVIDENCE_DIR, { recursive: true });
+        await page.screenshot({ path: `${process.env.SIGNALS_ALERTS_EVIDENCE_DIR}/signals-alerts-empty-${viewport.width}-${dark ? "dark" : "light"}.png`, animations: "disabled" });
+      }
+    }
+  }
+  await page.locator("html").evaluate(element => element.classList.remove("dark"));
+  await addAlert.click();
+  const newAlert = page.getByRole("form", { name: "New alert", exact: true });
+  await newAlert.getByLabel("Name", { exact: true }).fill("An unsaved alert");
+  assert.equal(await addAlert.isDisabled(), true, "The plus does not replace an open form");
+  await newAlert.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByText("No alerts configured", { exact: true }).waitFor();
+  assert.equal(savedAlert, undefined, "Cancel records no alert");
+  await page.setViewportSize({ width: 1280, height: 850 });
+  await tabs.getByRole("tab", { name: "Traces", exact: true }).click();
   await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
   await page.getByRole("button", { name: "Open POST /jobs" }).click();
   await detailPanel.getByRole("button", { name: "Create alert", exact: true }).click();
@@ -245,7 +276,7 @@ try {
   await page.getByRole("button", { name: "Knowledge", exact: true }).click();
   await page.getByRole("button", { name: "Latency guidance", exact: true }).click();
   await page.getByRole("textbox", { name: "Search knowledge" }).fill("guidance");
-  await page.getByRole("button", { name: "Use as guidance", exact: true }).click();
+  await page.getByRole("button", { name: "Accept", exact: true }).click();
   const decision = page.waitForResponse(response => response.url().endsWith("/knowledge/decisions"));
   await page.getByRole("button", { name: "Signals", exact: true }).click();
   await page.getByRole("button", { name: "Open POST /jobs" }).waitFor();
@@ -265,8 +296,7 @@ try {
   });
   console.log(`Retained Knowledge return painted in ${returnPaint.toFixed(1)} ms with revalidation held.`);
   assert.equal(await page.getByRole("textbox", { name: "Search knowledge" }).inputValue(), "guidance", "Knowledge keeps its search while revalidation is pending");
-  await page.locator(".knowledge-document-details summary").click();
-  await page.getByRole("button", { name: "Stop using as guidance", exact: true }).waitFor();
+  await page.getByRole("region", { name: "Document review", exact: true }).getByRole("button", { name: "Reject", exact: true }).waitFor();
   assert.equal(await page.getByText("Keep interaction acknowledgment fast.", { exact: true }).isVisible(), true, "the loaded document remains visible without waiting for revalidation");
   denyKnowledge = true;
   releaseKnowledge();
@@ -468,7 +498,23 @@ try {
   assert.equal(telemetryReads, inactiveReads, "inactive Signals cancels telemetry polling");
   await page.getByRole("button", { name: "Signals", exact: true }).click();
   await page.getByText("Deployment verified", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "History", exact: true }).click();
+  await page.getByRole("button", { name: "Activity", exact: true }).click();
+  const activityRail = page.getByRole("list", { name: "Signal activity" });
+  await activityRail.getByText("Failed observation", { exact: true }).waitFor();
+  for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const dark of [false, true]) {
+      await page.locator("html").evaluate((element, dark) => element.classList.toggle("dark", dark), dark);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, "Signal activity fits the viewport");
+      assert.match(await activityRail.locator("time").first().innerText(), /^[A-Z][a-z]{2} \d{1,2}(st|nd|rd|th), \d{1,2}:\d{2}(AM|PM)$/);
+      if (process.env.ACTIVITY_SCREENSHOTS) {
+        await mkdir(process.env.ACTIVITY_SCREENSHOTS, { recursive: true });
+        await page.screenshot({ path: `${process.env.ACTIVITY_SCREENSHOTS}/signal-activity-${viewport.width}-${dark ? "dark" : "light"}.png`, animations: "disabled" });
+      }
+    }
+  }
+  await page.locator("html").evaluate(element => element.classList.remove("dark"));
+  await page.setViewportSize({ width: 1280, height: 850 });
   await page.getByRole("button", { name: "View trace" }).click();
   await page.getByText("First token", { exact: true }).waitFor();
 
@@ -486,6 +532,11 @@ try {
   await tabs.getByRole("tab", { name: "Alerts", exact: true }).click();
   await page.getByText("Other project alert", { exact: true }).waitFor();
   assert.equal(await page.getByText("HTTP 503 on queue", { exact: true }).count(), 0, "Alerts follow the selected project");
+  alertProjectsAvailable = false;
+  await page.reload();
+  await page.getByText("No projects available for alerts", { exact: true }).waitFor();
+  assert.equal(await addAlert.isDisabled(), true);
+  assert.equal(await addAlert.evaluate(element => { let opacity = 1; for (let node = element; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity); return opacity; }), 1, "A disabled plus keeps the shared bright treatment");
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

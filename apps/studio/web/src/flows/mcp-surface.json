@@ -2815,10 +2815,6 @@
         },
         {
           "flow": "project-learning",
-          "step": "correct-preferred-word"
-        },
-        {
-          "flow": "project-learning",
           "step": "use-corrected-wording"
         },
         {

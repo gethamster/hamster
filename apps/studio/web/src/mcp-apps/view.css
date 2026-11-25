@@ -562,6 +562,8 @@ button.mcp-apps-chip {
 .mcp-apps-card .empty-list {
   padding: 0;
   text-align: start;
+  align-items: flex-start;
+  justify-content: flex-start;
 }
 .mcp-apps-card .empty-list p {
   margin-bottom: 0;

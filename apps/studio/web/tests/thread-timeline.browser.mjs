@@ -45,7 +45,13 @@ try {
     copy.querySelector('time')?.remove();
     return copy.textContent.replace(/\s+/g, ' ').trim();
   }));
-  const capture = (state, fullPage = true) => evidenceThemes(page, `thread-timeline-${state}`, { fullPage });
+  const capture = async (state, fullPage = true) => {
+    const close = page.getByRole('button', { name: 'Close page', exact: true });
+    const wasOpen = await close.isVisible();
+    if (wasOpen) await close.click();
+    await evidenceThemes(page, `thread-timeline-${state}`, { fullPage });
+    if (wasOpen) await page.getByRole('button', { name: 'Open work panel', exact: true }).click();
+  };
   /** No sideways scroll at phone width, then back to the desktop width. */
   async function narrow(state) {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -74,10 +80,10 @@ try {
         results: [{ fileId: 'r1', at: '2026-11-21T00:40:00.000Z', validationRuns: [], delivered: { title: 'Bind oss-system checkout at main for the feedback receiver correction', details: null, repositories: [{ name: 'gethamster/oss-system', branch: 'threads/8969c4dc-6277-44c4-8856-cf45e1119ec2', commit: '68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2', pullRequest: null }] } }],
         questions: [{ id: 'q1', question: 'Push the thread branch so Delivery can complete?', respondentId: 'owner', answer: 'Yes, push it.', answeredBy: 'owner', answeredAt: '2026-11-21T00:30:00.000Z' }],
         sourceChanges: [
-          change('submission:1', 'feat/hosted-feedback-receiver-trusts-the-manager-identity', 'feat(studio): the hosted feedback receiver trusts the manager identity', 1),
-          change('submission:2', 'feat/instance-sends-product-reports', 'feat(studio): an instance sends its product reports', 2),
+          change('submission:1', 'feat/hosted-feedback-receiver-trusts-the-manager-identity', 'The hosted feedback receiver trusts the manager identity', 1),
+          change('submission:2', 'feat/instance-sends-product-reports', 'An instance sends its product reports', 2),
           change('submission:3', 'feat/relayed-reports-reach-discovery', null, 3),
-          change('submission:4', 'fix/receiver-treats-omitted-about-as-tool', 'fix(studio): the receiver treats an omitted about as tool', 4),
+          change('submission:4', 'fix/receiver-treats-omitted-about-as-tool', 'The receiver treats an omitted about as tool', 4),
         ],
       },
     }));
@@ -179,7 +185,7 @@ try {
       messages: [{ ...opening, text: title, operationId: 'delegate-thread:media' }],
       origin: { conversationId: null, at: '2026-11-22T22:48:00.000Z', by: 'Max Tuzzolino' },
       records: { artifacts: [{ id: 'media', documentId: 'media', fileId: 'media', threadId, kind: 'decision', title: 'Media is one stored item', path: 'decisions/media.md', status: 'draft', reviews: [], pinned: false, revision: 0, version: 1, knowledgeRevision: 'rev-1', sequence: 1, body: 'Media is one stored item.', content, permissions: { read: true }, at: '2026-11-23T00:22:31.000Z', attachedAt: '2026-11-23T00:22:31.000Z', attachedBy: 'Max Tuzzolino', publishedAt: '2026-11-22T22:59:00.000Z', publishedBy: 'Max Tuzzolino', acceptedAt: '2026-11-23T00:00:12.000Z', acceptedBy: 'Max Tuzzolino', messages: [], producer: 'Studio', versions: [], reviewEvents: [], conversationId: null }], prototypes: [], releases: [], approvals: [] },
-      teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:media', repository: 'gethamster/oss-system', state: 'pending', sourceBranch: 'maxtuzz/media-1-store', raisedBy: 'Max Tuzzolino', raisedAt: '2026-11-23T00:53:23.000Z', subject: 'feat(studio): media store and model' }] },
+      teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:media', repository: 'gethamster/oss-system', state: 'pending', sourceBranch: 'maxtuzz/media-1-store', raisedBy: 'Max Tuzzolino', raisedAt: '2026-11-23T00:53:23.000Z', subject: 'Media store and model' }] },
       // A screenshot shared after the decision was accepted and one after the change was raised.
       media: [
         { id: '00000000-0000-4000-8000-0000000000a1', attachmentId: 'm1', kind: 'image', mediaType: 'image/png', caption: 'The store schema', source: 'upload', byId: 'owner', by: 'Max Tuzzolino', at: '2026-11-23T00:10:00.000Z' },
@@ -218,7 +224,7 @@ try {
     await changes.getByRole('listitem').filter({ hasText: 'Media store and model' }).getByText('Awaiting approval', { exact: true }).waitFor();
     const order = await detail.locator('section[aria-label]').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')));
     assert.ok(order.indexOf('Changes') < order.indexOf('Artifacts'), `Changes, then Artifacts: ${order}`);
-    assert.equal(await detail.getByRole('region', { name: 'Artifacts' }).getByText('Media store and model').count(), 0, 'Artifacts hold no change');
+    assert.equal(await detail.getByRole('region', { name: 'Artifacts' }).getByRole('list', { name: 'Artifacts', exact: true }).getByText('Media store and model', { exact: true }).count(), 0, 'Artifacts hold no change');
     await capture('media');
     await narrow('media');
     console.log('PASS media: no title-only opening message, the decision dated by its own history, the change under Changes.');

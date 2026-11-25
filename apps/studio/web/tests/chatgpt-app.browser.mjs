@@ -821,7 +821,7 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'inline', expectText: /Freeze ClickHouse events table DDL[\s\S]*Accepted by/, expand: 'Expand' },
       // OpenAI's text-resize check: at 200% text nothing overlaps, clips or scrolls sideways.
       { state: 'zoom-200', zoom: 2, widths: ['desktop', 'narrow'], expectText: /Freeze ClickHouse events table DDL/ },
-      // The longest title beside a long pill ("Accepted guidance"): it wraps and never runs into the pill.
+      // The longest title beside a pill ("Accepted"): it wraps and never runs into the pill.
       { state: 'long-title', widths: ['w680', 'phone', 'w320'], expectText: /is signed off/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Owner: Marcus Rodriguez/ },
       { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
@@ -951,7 +951,7 @@ async function acceptFromCard(browser, token) {
     const frame = await openScratch(page, id);
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
-    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     assert.equal(await accept.count(), 0, 'An accepted decision offers no Accept.');
   });
   await assertAccepted(token, id);
@@ -970,7 +970,7 @@ async function acceptStaleCard(browser, token) {
   await withPages(browser, 2, 'accept-stale-card', async (first, second) => {
     const frames = [await openScratch(first, ids[0]), await openScratch(second, ids[1])];
     await acceptButton(frames[0]).click({ timeout: 10_000 });
-    await frames[0].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frames[0].getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     const accept = acceptButton(frames[1]);
     await accept.click({ timeout: 10_000 });
     await frames[1].getByRole('status').filter({ hasText: CHANGED }).waitFor({ timeout: 30_000 });
@@ -978,7 +978,7 @@ async function acceptStaleCard(browser, token) {
     assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after the card re-reads the proposal.');
     assert.equal(await frames[1].locator('[data-actions]').getByRole('button', { name: 'Reject', exact: true }).getAttribute('aria-disabled'), null, 'Reject stays usable too.');
     await accept.click({ timeout: 10_000 });
-    await frames[1].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frames[1].getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
   });
   for (const id of ids) await assertAccepted(token, id);
   return ids;
@@ -1054,7 +1054,7 @@ async function outageThenRetry(browser, token) {
     await frame.getByText(CARD_WORDS.unreachableOrStudio, { exact: true }).waitFor({ timeout: 30_000 });
     assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after a transient fault.');
     await accept.click({ timeout: 10_000 });
-    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
   });
   await assertAccepted(token, id);
   return id;
@@ -1127,7 +1127,7 @@ async function staleRereadAfterAccept(browser, token) {
     await page.evaluate(() => window.scrollTo(0, 0));
     await read.promise;
     await accept.click({ timeout: 10_000 });
-    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     release.resolve();
     await page.waitForTimeout(1_000);
     assert.equal(await frame.getByText('Proposal', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
@@ -1306,7 +1306,7 @@ async function auditGrid(browser, context, token, scratch) {
     const { id } = JSON.parse(body);
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id, result: DECIDED.forbidden }) });
   });
-  const accepted = frame => frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+  const accepted = frame => frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
 
   // Inline states (built once the stress fixtures exist): `id` or `tool` names what to show, or `fresh` the seeded
   // proposal each cell copies; `act` (optional) drives the card and calls `shoot(state)` for each state it reaches.

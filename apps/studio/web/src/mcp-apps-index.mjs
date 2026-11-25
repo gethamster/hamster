@@ -8,7 +8,7 @@
  * the filled primary unless `outline`; `busy` draws them mid-action. */
 export const VOCABULARY = [
   { pills: ["Proposal"], meaning: "Awaiting a decision" },
-  { pills: ["Accepted guidance"], meaning: "Accepted and in force" },
+  { pills: ["Accepted"], meaning: "Accepted and in force" },
   { pills: ["Rejected", "Retired", "Superseded"], meaning: "No longer in force" },
   { buttons: ["Accept", "Reject"], meaning: "Decide a proposal here" },
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },

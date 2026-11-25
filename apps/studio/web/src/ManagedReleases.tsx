@@ -205,7 +205,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
   useEffect(() => { if (moved && !busy) setDetailCycle(value => value + 1); }, [moved, busy]);
   // A thread's change its base branch moved past is accepted too: Studio then brings the thread up to date.
   const acceptable = !!detail && detail.provider === 'our_git' && detail.id.startsWith('thread:') && (detail.state === 'available' || detail.state === 'held') && detail.canReview;
-  return <div className="grid min-w-0 gap-4 [&>*]:min-w-0" aria-busy={busy}>
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 [&>*]:min-w-0" aria-busy={busy}>
     {loadError && <ReleaseNotice action={!selected && <Button variant="outline" size="sm" onClick={() => void refresh(true)}>Try again</Button>}>{loadError}</ReleaseNotice>}
     {uncertain && <ReleaseNotice>{uncertain}</ReleaseNotice>}
     {warnings.map((warning, i) => <p role="status" key={i} className="text-sm text-muted-foreground">{warning}</p>)}
@@ -241,7 +241,7 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
       </ReleaseDetail> : <><div className="flex items-center justify-between"><StatusRegion className="text-sm text-muted-foreground">{detailError && 'Review unavailable.'}</StatusRegion><Button variant="ghost" size="icon-sm" aria-label="Close review" disabled={busy} onClick={close}><X size={16} /></Button></div>
         {detailError ? <ReleaseNotice action={<Button variant="outline" size="sm" onClick={() => setDetailCycle(value => value + 1)}>Try again</Button>}>{detailError}</ReleaseNotice> : !loadError && <LoadingPulse label="Loading review…" />}</>
       : null}
-    <div className="min-w-0" hidden={!!selected || imported}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col [&[hidden]]:hidden" hidden={!!selected || imported}>
       <ChangeCollection changes={changes} loading={loading} error={!!loadError} projectId={projectId} orgId={orgId}
         actions={sourceProvider === 'our_git' ? <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { imported: true, change: null, file: null })}>Review imported source</Button> : undefined} />
     </div>

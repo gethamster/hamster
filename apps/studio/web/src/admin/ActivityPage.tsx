@@ -1,7 +1,7 @@
 import { History } from 'lucide-react';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
-import { DividedList } from '@/components/DividedList';
-import { DetailRow } from '@/components/DetailRow';
+import { TimelineRun, TimelineRow } from '@/components/TimelineRail';
+import { formatHistoryDate } from '../history-timeline.mjs';
 import { SettingsStatus } from '@/components/SettingsSection';
 import type { AdminData } from './admin-types';
 const labels: Record<string, string> = {
@@ -19,7 +19,10 @@ const labels: Record<string, string> = {
 export function ActivityPage({ data }: { data: AdminData }) {
   return <><PanelContentHeader title="Activity" />
     {!data.audit.length && <SettingsStatus label="No recent activity." />}
-    <DividedList card>{data.audit.map(event => <DetailRow key={event.id} icon={<History size={16} />} title={labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase())}
-      meta={<>{event.actorName && <span>{event.actorName}{event.targetName ? ` · ${event.targetName}` : ''} · </span>}<time dateTime={event.created_at}>{new Date(event.created_at).toLocaleString()}</time></>} />)}</DividedList>
+    <TimelineRun dates role="list" aria-label="Workspace activity" className="px-2">{data.audit.map(event => <TimelineRow key={event.id} role="listitem" icon={<History aria-hidden="true" />}
+      date={<time dateTime={event.created_at}>{formatHistoryDate(event.created_at)}</time>}>
+      <strong className="font-medium">{labels[event.action] || event.action.replaceAll(/[._-]/g, ' ').replace(/^./, char => char.toUpperCase())}</strong>
+      {(event.actorName || event.targetName) && <p className="m-0 text-xs text-muted-foreground">{[event.actorName, event.targetName].filter(Boolean).join(' · ')}</p>}
+    </TimelineRow>)}</TimelineRun>
   </>;
 }

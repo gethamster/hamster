@@ -205,6 +205,33 @@ try {
   assert.equal(await changeInheritance.count(), 0, 'The refusal replaces the access');
   assert.equal(await tryAgain().count(), 0, 'A refusal cannot be retried');
 
+  // Workspace audit events use the same dated activity rail as documents and threads.
+  overview = route => reply(route, { ...admin, audit: [
+    { id: 1, action: 'project.create', created_at: '2026-11-24T15:37:00Z', actorName: 'Ada Lovelace', targetName: 'Foundry' },
+    { id: 2, action: 'access.grant', created_at: '2026-11-23T09:05:00Z', actorName: 'Grace Hopper', targetName: 'Engineering' },
+  ] });
+  await open('activity');
+  const activity = page.getByRole('list', { name: 'Workspace activity' });
+  await activity.getByText('Created project', { exact: true }).waitFor();
+  await activity.getByText('Ada Lovelace · Foundry', { exact: true }).waitFor();
+  for (const viewport of [{ width: 1280, height: 920 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const dark of [false, true]) {
+      await page.locator('html').evaluate((element, dark) => element.classList.toggle('dark', dark), dark);
+      const rails = await activity.locator('.timeline-event-icon').evaluateAll(icons => icons.map(icon => icon.getBoundingClientRect().x));
+      assert.ok(rails.every(x => Math.abs(x - rails[0]) < 1), 'Workspace events share one date rail');
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      assert.match(await activity.locator('time').first().innerText(), /^Nov 24th, \d{1,2}:\d{2}(AM|PM)$/);
+      if (process.env.ACTIVITY_SCREENSHOTS) {
+        await mkdir(process.env.ACTIVITY_SCREENSHOTS, { recursive: true });
+        await page.screenshot({ path: `${process.env.ACTIVITY_SCREENSHOTS}/admin-activity-${viewport.width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
+      }
+    }
+  }
+  overview = route => reply(route, admin);
+  await page.reload();
+  await page.getByText('No recent activity.', { exact: true }).waitFor();
+
   assert.deepEqual(errors, []);
   console.log('organization admin retry and project role/person selector checks passed');
 } finally {
