@@ -2212,6 +2212,43 @@
       "falsifier": "A list's text starts at a different edge from its search box, a status column squeezes names at phone width, a selected row loses its status pill, a page still loads its own stylesheet, or a filter, grouping or open behaves differently from before"
     },
     {
+      "id": "titles-keep-the-room",
+      "label": "Titles keep room",
+      "title": "Max reads whole thread titles on the Threads list at any width, with the side nav open",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "Accepting a revision proposal reports \"rejected\" in the decision.requested event",
+                "description": "A revision accept reads as rejected",
+                "status": "In progress"
+              },
+              {
+                "id": "t2",
+                "title": "Show each oss-verdict obligation as a report-only check with its evidence, explained for reviewers",
+                "description": "Verdict obligations as checks",
+                "status": "Idle"
+              },
+              {
+                "id": "t3",
+                "title": "Delivery skips Cursor for now and checks out every repository a round names",
+                "description": "Every named repository is checked out",
+                "status": "Done"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A project with threads whose titles run to a full sentence, some Idle, Done or Stopped with a reason, open in Studio on a laptop with the side nav open, a narrower window, or a phone, in light or dark",
+      "when": "Max opens the Threads list, narrows the window, groups it by status and scrolls, then opens it on a phone and sorts it by title from Display",
+      "then": "the title takes the width the other columns leave and wraps to two lines before it is cut; Owner narrows to its avatar, Detail stays its own column and narrows, then hides when the table is too narrow or no row has one, Updated stays short; on a phone each row stacks the title, then status, detail and time; the header stays put while the rows scroll, grouping and column sorting behave as before, and Display sorts the stacked rows",
+      "falsifier": "At about 1100 px with the nav open a title is cut to a few characters while Detail, Owner or Updated keeps a wide column, Detail folds into the title, the header scrolls away, a phone row puts status beside a squeezed title, or the page scrolls sideways at 390 px"
+    },
+    {
       "id": "one-notice-for-the-decider",
       "label": "One notice",
       "title": "Marcus, who can approve, hears of Lena's proposal once, as a decision to make",
@@ -3746,6 +3783,50 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system 306538c2"
+        }
+      },
+      {
+        "step": "titles-keep-the-room",
+        "title": "Threads list with long real titles on a local stack at 1440, 1100 and 900 with the nav open and at 390 px, light and dark",
+        "who": "Max",
+        "given": "Fourteen threads seeded with the operator command, titled with real long thread titles from Foundry, four of them set by hand to Idle, Done or Stopped so they carry a Detail",
+        "when": "The founder opens the Threads list in headless Chrome at 1440, 1100, 900 and 390 px in light and dark, groups it by status and scrolls at 1100, and sorts by title from Display at 390 px",
+        "then": "at 1440 the table was 1140 px wide and the title column 628 px, with Detail at 192 px and Owner as an avatar; at 1100 (800 px table) the title had 368 px and wrapped to two lines, with Detail 144 px; at 900 (632 px) Detail hid and the title had 344 px; at 390 px the rows stacked with the title on its own line and status, detail and time below; the header stayed at the top while grouped rows scrolled; sorting by title from Display put \"A long Discovery ask…\" first; the threads read over MCP matched the page",
+        "screens": [
+          {
+            "web": "thread-list",
+            "data": {
+              "rows": [
+                {
+                  "id": "t1",
+                  "title": "Accepting a revision proposal reports \"rejected\" in the decision.requested event",
+                  "description": "A revision accept reads as rejected",
+                  "status": "In progress"
+                },
+                {
+                  "id": "t2",
+                  "title": "Show each oss-verdict obligation as a report-only check with its evidence, explained for reviewers",
+                  "description": "Verdict obligations as checks",
+                  "status": "Idle"
+                },
+                {
+                  "id": "t3",
+                  "title": "Delivery skips Cursor for now and checks out every repository a round names",
+                  "description": "Every named repository is checked out",
+                  "status": "Done"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client and Playwright screenshots on a local cargo dev stack (no sandboxes)",
+        "departs": null,
+        "setup": "The threads were seeded with `studio threads create`, because Chief needs sandboxes; the statuses were set by hand from the status pill.",
+        "note": "Screenshots at 1440, 1100, 900 and 390 px in light and dark are on the thread \"Threads list: Not raised state\" on Foundry and on its change.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 30b9f377"
         }
       },
       {
