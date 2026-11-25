@@ -230,8 +230,7 @@ export function PeopleSettings({
               aria-describedby={emailError ? emailErrorId : undefined}
               onChange={() => setEmailError('')} required />
           </Field>
-          {emailError &&
-            <p id={emailErrorId} role="alert" className="text-sm text-destructive">{emailError}</p>}
+          <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
           <Button type="submit" className="justify-self-start">Create</Button>
         </fieldset>
