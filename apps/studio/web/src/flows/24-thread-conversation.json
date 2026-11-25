@@ -389,6 +389,159 @@
       "falsifier": "The revision is refused because it is a proposal, shows no version or change, loses the exchange it answers, or a stale acceptance of v1 passes"
     },
     {
+      "id": "only-real-edits-show",
+      "label": "Real edits only",
+      "title": "Marcus edits the proposal and Lena publishes something else: one line per real edit, each opening on its changes",
+      "who": "Marcus",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+            "projectId": "tessera",
+            "title": "Retry flaky deliveries",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Retry flaky deliveries before we call them failed.",
+                "at": "2026-11-24T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-24T09:02:00Z",
+                "file": {
+                  "path": "decisions/retry-policy.md",
+                  "content": "---\ntype: decision\ntitle: Retry a delivery twice\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "e1",
+                "kind": "proposal",
+                "at": "2026-11-24T09:02:00Z",
+                "summary": "Lena brought the proposal “Retry a delivery twice” to the thread, waiting on Marcus",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [
+                  {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "e8",
+                "kind": "revision",
+                "at": "2026-11-24T10:05:00Z",
+                "summary": "Marcus proposed changes to “Retry a delivery twice”",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {
+                  "from": 1,
+                  "to": 2,
+                  "pending": true,
+                  "changed": "2 lines added, 1 removed; changed: Decision",
+                  "linesAdded": 2,
+                  "linesRemoved": 1,
+                  "revision": "r2",
+                  "documentId": "p1",
+                  "previousRevision": "r1",
+                  "previousDocumentId": "d1"
+                }
+              },
+              {
+                "entryId": "e9",
+                "kind": "revision",
+                "at": "2026-11-24T10:20:00Z",
+                "summary": "Marcus proposed changes to “Retry a delivery twice”",
+                "by": {
+                  "memberId": "marcus",
+                  "name": "Marcus"
+                },
+                "to": [
+                  {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  }
+                ],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Retry a delivery twice"
+                },
+                "data": {
+                  "from": 2,
+                  "to": 3,
+                  "pending": true,
+                  "changed": "1 lines added, 1 removed; changed: Decision",
+                  "linesAdded": 1,
+                  "linesRemoved": 1,
+                  "revision": "r4",
+                  "documentId": "p1",
+                  "previousRevision": "r3",
+                  "previousDocumentId": "p1"
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's accepted decision is on the idea's thread, and Marcus and Lena can both edit the project's knowledge",
+      "when": "Marcus's bot proposes changes to it (create knowledge/<documentId>/revisions?key=<key>&revision=<revision>), Lena's bot publishes an unrelated note, and Marcus's bot edits the proposal again",
+      "then": "the thread shows one “Marcus proposed changes” line per edit and none for Lena's note; each line counts lines against the version before it and opens, from View changes, on that version with the added and removed lines; over MCP each entry names both versions (data.documentId at data.revision, data.previousDocumentId at data.previousRevision), and both read back with read knowledge/<documentId>?revision=<revision>",
+      "falsifier": "Lena's unrelated publication adds a line, a line is attributed to someone who did not edit the proposal, its counts compare with the accepted original after the first edit, or a line cannot be opened on its changes"
+    },
+    {
       "id": "followers-hear-of-it",
       "label": "Followers hear",
       "title": "Everyone on the thread hears what others did, not their own actions",
@@ -2107,6 +2260,42 @@
           "on": "test instance",
           "build": "oss-system 0d8b4409"
         }
+      },
+      {
+        "step": "only-real-edits-show",
+        "title": "Only real edits to a proposal make a revision line, each names both versions, and Studio opens it on its changes",
+        "who": "Marcus",
+        "given": "A thread seeded with the studio operator command in the teammate's project, where both accounts are members, with an accepted decision the founder published on it over MCP",
+        "when": "the harness, as the teammate, proposed changes to the decision (create knowledge/<documentId>/revisions), then the founder published an unrelated note, then the teammate revised the pending version again; in Studio the founder clicked View changes on each line",
+        "then": "read threads/<threadId>/conversation listed one \"Demo teammate proposed changes to …\" line after the first edit, still one after the founder's note, and two after the second edit, both by the teammate; the second line's data named the pending version at its revision and the same document at the note's revision, with 1 line added and 1 removed; both versions read back with read knowledge/<documentId>?revision=<revision>. A line inserted in the database as the old check wrote it (\"Local founder proposed changes\", the note's revision) was removed when Studio restarted (\"kept=1 removed=1\"), and a real line stripped of its versions got them back. Studio showed the two lines with View changes, which opened the side panel on that version with the removed and added Decision line, a Full text toggle and Current version, which opened the decision. Light, dark and 390 px.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread revision panel",
+              "by": "Studio on cargo dev",
+              "title": "Retry a delivery before calling it failed",
+              "elements": [
+                "Demo teammate proposed changes to “Retry a delivery before calling it failed” · 1 lines added, 1 removed; changed: Decision",
+                "Changes · Full text · Current version",
+                "− Retry a failed delivery three times, a minute apart.",
+                "+ Retry a failed delivery three times, two minutes apart."
+              ],
+              "actions": [
+                "create knowledge/<documentId>/revisions?key=<key>&revision=<revision>",
+                "read threads/<threadId>/conversation",
+                "read knowledge/<documentId>?revision=<revision>"
+              ]
+            }
+          }
+        ],
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 4d238e85"
+        },
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the live-eval harness) on a local cargo dev stack without sandboxes, screenshots with agent-browser",
+        "setup": "The thread was seeded with `studio threads create`. The old-check line was inserted by hand in the slot database to exercise the start-up repair.",
+        "departs": null
       },
       {
         "step": "followers-hear-of-it",

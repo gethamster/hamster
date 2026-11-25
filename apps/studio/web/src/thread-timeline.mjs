@@ -254,7 +254,9 @@ function conversation(thread) {
         return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
-        return [{ ...base, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+        // A line that carries its two versions opens on its changes in the side panel.
+        const artifactId = thread.projectId && revisionVersions(entry) ? revisionRecordId(entry.entryId) : null;
+        return [{ ...base, artifactId, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
       case 'decision':
         return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
@@ -262,6 +264,25 @@ function conversation(thread) {
         return [];
     }
   });
+}
+
+const REVISION = 'revision:';
+
+/** The side panel id that opens a revision line on its changes. */
+export const revisionRecordId = entryId => `${REVISION}${entryId}`;
+
+/** The revision line a side panel id names, or null. */
+export const revisionEntryId = recordId => typeof recordId === 'string' && recordId.startsWith(REVISION) ? recordId.slice(REVISION.length) : null;
+
+/**
+ * The two versions a revision line compares (`revision_lines.rs`): the version it shows and the
+ * one before it, each a document at a published revision. Null for a line without them.
+ */
+export function revisionVersions(entry) {
+  const data = entry?.kind === 'revision' ? entry.data : null;
+  const documentId = data?.documentId ?? entry?.about?.id;
+  if (!data?.revision || !documentId || !('previousRevision' in data)) return null;
+  return { documentId, revision: data.revision, previousDocumentId: data.previousDocumentId ?? null, previousRevision: data.previousRevision ?? null };
 }
 
 const MEDIA_MARK = /\[media:([0-9a-f-]{36})\]/g;

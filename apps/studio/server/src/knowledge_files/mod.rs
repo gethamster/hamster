@@ -17,6 +17,7 @@ pub(crate) mod okf;
 mod own;
 pub(crate) mod request_scope;
 mod retrieval;
+pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
 mod studio;
@@ -1035,7 +1036,9 @@ pub(crate) async fn waiting_on(
 }
 
 /// Each proposal this publication changed, on a thread, gets a revision entry there: v<n> →
-/// v<n+1>, what changed, and who revised it (`crate::thread_conversation`).
+/// v<n+1>, what changed against its previous version, and who revised it
+/// (`crate::thread_conversation`). A publication carries the whole project, so only a file whose
+/// own text changed is a revision (`revision_lines::replaced`).
 async fn record_revisions(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1047,6 +1050,7 @@ async fn record_revisions(
 ) -> AppResult<()> {
     use crate::thread_conversation::{self as conversation, Subject};
     let status = |content: &str| okf::parse(content).ok().and_then(|c| c.status);
+    let before: Vec<(Uuid, &str)> = base.iter().map(|b| (b.0, b.2.as_str())).collect();
     for file in files {
         // A new version of a proposal (a rejected one reopens), or a pending version of an
         // accepted document, which shows as a revision of that document.
@@ -1057,7 +1061,11 @@ async fn record_revisions(
                 .and_then(|l| okf::target_id(&l.target))
         });
         let subject = revises.unwrap_or(file.id);
-        let Some(old) = base.iter().find(|b| b.0 == subject && b.2 != file.content) else {
+        let Some(previous) = revision_lines::replaced(&before, file.id, &file.content, subject)
+        else {
+            continue;
+        };
+        let Some(old) = base.iter().find(|b| b.0 == subject) else {
             continue;
         };
         let was = status(&old.2);
@@ -1068,6 +1076,7 @@ async fn record_revisions(
         if !follows || status(&file.content) != Some(okf::Status::Proposed) {
             continue;
         }
+        let shown = file.id;
         let file = File {
             id: subject,
             path: old.1.clone(),
@@ -1084,11 +1093,14 @@ async fn record_revisions(
         let title = okf::parse(&file.content)
             .map(|c| c.title)
             .unwrap_or_default();
-        let mut data = conversation::what_changed(&old.2, &file.content);
+        let mut data = conversation::what_changed(previous.1, &file.content);
         data["from"] = json!(earlier + 1);
         data["to"] = json!(earlier + 2);
         data["title"] = json!(title);
         data["revision"] = json!(revision);
+        data["documentId"] = json!(shown);
+        data["previousRevision"] = json!(head);
+        data["previousDocumentId"] = json!(previous.0);
         if revises.is_some() {
             data["pending"] = json!(true);
         }

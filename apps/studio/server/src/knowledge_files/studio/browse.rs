@@ -112,18 +112,27 @@ fn page(graph: &Graph, query: &Browse) -> Value {
     } else {
         graph.nodes.keys().map(|id| (*id, 0.0)).collect()
     };
+    // History is not a list row. An explicit standing, including historical, still filters to
+    // that standing. The type menu is this set, not the rows left after a type is chosen, so
+    // picking one type does not remove the others.
+    let listed = |id: Uuid| {
+        let pending = graph.outgoing(id).any(|e| e.rel == okf::REVISES);
+        !pending
+            && if standings.is_empty() {
+                graph.standing(id) != "historical"
+            } else {
+                standings.contains(&graph.standing(id))
+            }
+    };
     matches.retain(|(id, _)| {
         let kind = graph.nodes[id]
             .concept
             .as_ref()
             .map(|c| c.kind.as_str())
             .unwrap_or("");
-        // A pending version shows on the document it revises, not as a document of its own.
-        let pending = graph.outgoing(*id).any(|e| e.rel == okf::REVISES);
-        !pending
+        listed(*id)
             && (query.include_system || !kind.eq_ignore_ascii_case("term"))
             && (types.is_empty() || types.iter().any(|t| t.eq_ignore_ascii_case(kind)))
-            && (standings.is_empty() || standings.contains(&graph.standing(*id)))
     });
     if !searching {
         matches.sort_by_cached_key(|(id, _)| {
@@ -139,10 +148,18 @@ fn page(graph: &Graph, query: &Browse) -> Value {
             )
         });
     }
+
     let available_types: BTreeSet<String> = graph
         .nodes
-        .values()
-        .filter_map(|n| n.concept.as_ref().map(|c| c.kind.to_lowercase()))
+        .keys()
+        .copied()
+        .filter(|id| listed(*id))
+        .filter_map(|id| {
+            graph.nodes[&id]
+                .concept
+                .as_ref()
+                .map(|c| c.kind.to_lowercase())
+        })
         .collect();
     let total = matches.len();
     let documents: Vec<Value> = matches
@@ -221,5 +238,71 @@ mod tests {
                 .iter()
                 .all(|d| d["type"] == "term")
         );
+    }
+
+    #[test]
+    fn browsing_and_search_show_only_live_documents() {
+        let doc = |i: u128, kind: &str, status: Option<&str>| {
+            let status = status.map_or(String::new(), |s| format!("supabuild:\n  status: {s}\n"));
+            (
+                Uuid::from_u128(i),
+                format!("{i}.md"),
+                format!("---\ntype: {kind}\ntitle: Slack bots {i}\n{status}---\nSlack oss bots."),
+            )
+        };
+        let graph = Graph::build(
+            Uuid::new_v4(),
+            vec![
+                doc(1, "Decision", Some("accepted")),
+                doc(2, "Decision", Some("proposed")),
+                doc(3, "Reference", None),
+                doc(4, "Feature", Some("superseded")),
+                doc(5, "Feature", Some("rejected")),
+                doc(6, "Feature", Some("retired")),
+            ],
+        );
+        let ids = |page: &Value, key: &str| -> Vec<String> {
+            page[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let live: Vec<String> = (1..=3).map(|i| Uuid::from_u128(i).to_string()).collect();
+        let list = page(&graph, &Browse::default());
+        assert_eq!(list["total"], 3, "{list}");
+        assert_eq!(ids(&list, "documents"), live);
+        let search = page(
+            &graph,
+            &Browse {
+                q: "slack oss".into(),
+                ..Browse::default()
+            },
+        );
+        assert_eq!(search["total"], 3, "{search}");
+        let mut found = ids(&search, "results");
+        found.sort();
+        assert_eq!(found, live);
+        assert_eq!(list["types"], json!(["decision", "reference"]));
+        let narrowed = page(
+            &graph,
+            &Browse {
+                types: "decision".into(),
+                ..Browse::default()
+            },
+        );
+        assert_eq!(narrowed["total"], 2, "{narrowed}");
+        assert_eq!(narrowed["types"], json!(["decision", "reference"]));
+        let history = page(
+            &graph,
+            &Browse {
+                standing: "historical".into(),
+                ..Browse::default()
+            },
+        );
+        assert_eq!(history["total"], 3, "{history}");
+        let historical: Vec<String> = (4..=6).map(|i| Uuid::from_u128(i).to_string()).collect();
+        assert_eq!(ids(&history, "documents"), historical);
     }
 }

@@ -5,6 +5,7 @@ export function knowledgeRoute(hash: string): KnowledgeRoute;
 export function knowledgeHash(route?: { project?: string | null; doc?: string | null; version?: string | null; filters?: KnowledgeFilters }): string;
 export function standingLabel(standing: Standing | string): string;
 export const STANDING_GROUPS: [Standing, string][];
+export const LIST_STANDINGS: [Standing, string][];
 export const FROM_A_CARD: string;
 export function receiptSentence(receipt: { action: string; channel?: string | null }): string;
 export type KnowledgeFilters = { query: string; standings: string[]; types: string[]; includeSystem: boolean };

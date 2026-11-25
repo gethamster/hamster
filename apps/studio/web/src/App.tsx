@@ -11,7 +11,7 @@ import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-sha
 import { THREAD_SLOT } from "./thread-shapes";
 import { ThreadTable, type ThreadSort } from "./ThreadTable";
 import { EmptyList } from "./components/EmptyList";
-import { ThreadInbox, ThreadListGroup } from "./ThreadInbox";
+import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
 import { FirstProject } from "./FirstProject";
@@ -468,21 +468,19 @@ function WorkspaceApp() {
       >
         {!availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
-        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
+        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></RetainedPage>
 
         {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>
-              {groupLabels.map((label,index) => [label, grouped.get(label) || [], index] as [string, typeof visible, number]).map(([label, rows, index]) => <ThreadListGroup key={label} label={label}>
-              <ThreadTable label={label?`${label} threads`:"Threads"} sort={sort} onSort={sortBy} showHead={index===0} onOpen={openThread}
-                rows={rows.map(t => {
+              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread}
+                groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
                   // A successful end reads as the list status (Done, Stopped…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
                   const activity=owner?.teamWork?.activity&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                   return {id:t.id,title:t.title,status:t.status,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
-                })} />
-              </ThreadListGroup>)}
+                }) }))} />}
               {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}

@@ -175,7 +175,7 @@ try{
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Build settings',exact:true}).click();
- await page.getByRole('combobox',{name:'Build provider',exact:true}).waitFor();
+ await page.getByRole('combobox',{name:'Add build provider',exact:true}).waitFor();
  assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
  await page.getByRole('button',{name:'Close build settings',exact:true}).click();
  assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);
@@ -208,13 +208,13 @@ try{
   const layout=await page.getByRole('table',{name:'Build history',exact:true}).evaluate(table=>({
    viewport:window.innerWidth,pageWidth:document.documentElement.scrollWidth,
    scrollWidth:table.parentElement.scrollWidth,clientWidth:table.parentElement.clientWidth,
-   cells:[...table.querySelectorAll('td')].map(cell=>getComputedStyle(cell).whiteSpace),
-   title:getComputedStyle(table.querySelector('.release-table-title')).whiteSpace,
+   header:getComputedStyle(table.querySelector('thead')).display,
   }));
-  assert.ok(layout.pageWidth <= layout.viewport,'Only the table scrolls horizontally');
-  assert.ok(layout.scrollWidth > layout.clientWidth,'Long build rows scroll horizontally');
-  assert.ok(layout.cells.every(value=>value==='nowrap'));
-  assert.equal(layout.title,'nowrap');
+  const title=await page.getByRole('table',{name:'Build history',exact:true}).locator('.list-row-title span').first().evaluate(span=>({style:getComputedStyle(span).whiteSpace,clipped:span.scrollWidth>span.clientWidth}));
+  assert.ok(layout.pageWidth <= layout.viewport,'the page never scrolls sideways');
+  assert.ok(layout.scrollWidth <= layout.clientWidth,'build rows fit the width: long titles truncate, narrow rows stack');
+  assert.equal(title.style,'nowrap','a build title stays on one line');
+  assert.equal(layout.header,width<768?'none':'table-header-group','below md the rows stack without the header');
   if(process.env.RELEASES_LAYOUT_SCREENSHOT && width===1280)await page.screenshot({path:process.env.RELEASES_LAYOUT_SCREENSHOT,animations:'disabled'});
   if(process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT && width===390)await page.screenshot({path:process.env.RELEASES_LAYOUT_NARROW_SCREENSHOT,animations:'disabled'});
  }

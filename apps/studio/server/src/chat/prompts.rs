@@ -553,7 +553,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
     let origin = state.config.origin().trim_end_matches('/').to_owned();
     let (text, section, buttons) = if prompt.kind == "relink" {
         // A lapsed link: one "link again" message with a new offer.
-        let Some(url) = super::link::offer(state, install.id, &prompt.user).await? else {
+        let Some(url) = super::link::offer(state, install.id, &prompt.user, None).await? else {
             close(&state.pool, prompt.id, "closed").await?;
             return Ok(());
         };
@@ -588,7 +588,9 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            let buttons = if install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS {
+            // No blocks when Slack cannot show them (too many options): the text keeps its numbers.
+            let fits = !super::slack::prompt_blocks("", prompt.id, &options).is_empty();
+            let buttons = if install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS && fits {
                 options
             } else {
                 Vec::new()
@@ -1123,7 +1125,8 @@ pub(crate) async fn click(
     let Some(project) = install.project_id else {
         return Ok(false);
     };
-    let Some((_, grant)) = worker::linked(state, install, &message, project).await? else {
+    let Some((_, grant)) = worker::linked(state, install, &message, project, None, false).await?
+    else {
         return Ok(true);
     };
     if prompt.state != "open" {

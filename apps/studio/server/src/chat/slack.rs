@@ -662,6 +662,25 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     (text, blocks)
 }
 
+/// A note with one button below it. A link button opens its URL; an action button sends its
+/// value back as a click (`action`).
+pub(crate) fn button_blocks(text: &str, button: &super::Button<'_>) -> Vec<Value> {
+    let element = match button {
+        super::Button::Link { label, url } => json!({
+            "type": "button", "action_id": "open_link", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }),
+        super::Button::Action { label, value } => json!({
+            "type": "button", "action_id": "ask_action", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "value": value,
+        }),
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": [element]}),
+    ]
+}
+
 /// Command: a verified slash-command request (a form body). `None` for anything else.
 pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
     use adam_channel_slack::chat_adapter_slack::webhook::{

@@ -1086,3 +1086,26 @@ fn with_buttons_the_text_drops_the_numbered_list_and_says_how_else_to_answer() {
         super::super::slack::prompt_blocks("x", Uuid::nil(), detail["options"].as_array().unwrap());
     assert_eq!(blocks[1]["elements"][0]["text"]["text"], "Accept");
 }
+
+#[test]
+fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_does() {
+    let options: Vec<Value> = (1..=7)
+        .map(|n| json!({"id": format!("r{n}"), "label": format!("Region {n}")}))
+        .collect();
+    let mut detail = json!({
+        "text": "Which region?", "link": "https://s/#t", "freeform": true,
+        "options": options, "buttons": true,
+    });
+    let section = text(&detail, None);
+    assert_eq!(
+        section,
+        "Which region?\nOr reply in this thread with your own answer. [Open in Supabuild](https://s/#t)"
+    );
+    let blocks = super::super::slack::prompt_blocks(&section, Uuid::nil(), &options);
+    assert_eq!(blocks[1]["elements"][0]["type"], "static_select");
+    assert!(!blocks[0]["text"]["text"].as_str().unwrap().contains("1. "));
+    // The plain text (no blocks) keeps the numbered list.
+    detail["buttons"] = json!(false);
+    assert!(text(&detail, None).contains("\n1. Region 1\n"));
+    assert!(text(&detail, None).contains("\n7. Region 7\n"));
+}
