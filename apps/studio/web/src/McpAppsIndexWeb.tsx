@@ -1,3 +1,4 @@
+import { JumpToLatest } from "./components/JumpToLatest";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import "@/components/reorderable-panels.css";
 import "@/components/resize-handle.css";
@@ -122,7 +123,8 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     return <ThreadWork panel thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing}
       drawMedia={tile => ({ ...tile, src: standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}) })} />;
   },
-  /** The thread page's timeline: its messages with what happened around them by time, then its work, for a loaded thread. Nothing here opens or sends. */
+  /** The thread page's timeline: its messages with what happened around them by time, then its work (not with
+   * `data.conversationOnly`), for a loaded thread. Nothing here opens or sends. */
   "thread-timeline": data => {
     const thread = data as ThreadDetail;
     // People's words read as bubbles: thread messages and teammate messages that name the thread,
@@ -150,7 +152,7 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
           outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}>{"exchange" in message ? <ClampedText>{message.text}</ClampedText> : message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
-      <ThreadWork thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
+      {!(data as { conversationOnly?: boolean }).conversationOnly && <ThreadWork thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />}
     </>;
   },
   /** The thread page on a desktop with its side panel docked at `data.side` and kept at `data.size` pixels out of
@@ -169,6 +171,16 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
       <section className="reorderable-panel" data-position={first ? 0 : 1} aria-label="Thread work pane">
         <div className="pane-content">{WEB_SCREENS["thread-artifacts"](thread)}</div>
       </section>
+    </div>;
+  },
+  /** The thread page's conversation as a chat: `data.state` "latest" shows it opened at its newest message;
+   * "away" shows a reader further up with the Jump to latest button; "new-activity" the same reader after
+   * something new arrived, the button saying so. Drawn in place: nothing scrolls here. */
+  "thread-at-latest": data => {
+    const { state, thread } = data as { state: "latest" | "away" | "new-activity"; thread: ThreadDetail };
+    return <div className="relative flex h-[36rem] flex-col overflow-hidden" data-state={state}>
+      <div className={state === "latest" ? "mt-auto" : undefined}>{WEB_SCREENS["thread-timeline"]({ ...thread, conversationOnly: true })}</div>
+      {state !== "latest" && <JumpToLatest visible unseen={state === "new-activity"} onJump={nothing} />}
     </div>;
   },
   /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`
