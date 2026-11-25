@@ -64,7 +64,12 @@ fn detail(wf: &Value) -> Option<String> {
     match wf["kind"].as_str()? {
         "question" => Some(format!(
             "Question: {}",
-            wf["message"].as_str().unwrap_or_default().chars().take(90).collect::<String>()
+            wf["message"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(90)
+                .collect::<String>()
         )),
         "knowledge_acceptance" => text("Proposed knowledge waits for a decision"),
         "change_review" => text("A change waits for review"),
@@ -116,13 +121,21 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     let key = attention["key"].as_str().unwrap_or_default();
     // A member's own word holds until the thread sees new activity.
     if let Some(manual) = facts.manual.filter(|m| m.at >= facts.last_activity) {
-        let who = facts.names.get(&manual.by).map_or("a member", String::as_str);
+        let who = facts
+            .names
+            .get(&manual.by)
+            .map_or("a member", String::as_str);
         let mut held = status(
             &manual.status,
-            Some(format!("Set to {} by {who} on {}", label(&manual.status), manual.at.format("%-d %b %Y"))),
+            Some(format!(
+                "Set to {} by {who} on {}",
+                label(&manual.status),
+                manual.at.format("%-d %b %Y")
+            )),
             Value::Null,
         );
-        held["overridden"] = json!({"by":manual.by,"byName":facts.names.get(&manual.by),"at":manual.at});
+        held["overridden"] =
+            json!({"by":manual.by,"byName":facts.names.get(&manual.by),"at":manual.at});
         return held;
     }
     if key == "stopped" {
@@ -131,7 +144,11 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     if matches!(key, "done" | "done_no_change")
         && let Some(reason) = facts.more_coming
     {
-        return status("in_progress", Some(format!("More coming: {reason}")), Value::Null);
+        return status(
+            "in_progress",
+            Some(format!("More coming: {reason}")),
+            Value::Null,
+        );
     }
     if is_done(key, facts) {
         return match facts.unraised {
@@ -157,7 +174,10 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     {
         let name = facts.names.get(&actor);
         let mut waiting = status("waiting", detail(wf), nudge(actor, facts));
-        waiting["label"] = json!(format!("Waiting on {}", name.map_or("a teammate", String::as_str)));
+        waiting["label"] = json!(format!(
+            "Waiting on {}",
+            name.map_or("a teammate", String::as_str)
+        ));
         waiting["waitingOn"] = json!({"id":actor,"name":name});
         return waiting;
     }
@@ -169,7 +189,11 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
             line.push_str("; its creator was told");
         }
         if let Some((by, at)) = facts.nudged.filter(|(_, at)| *at > facts.last_activity) {
-            line.push_str(&format!("; {} nudged on {}", facts.names.get(&by).map_or("a member", String::as_str), at.format("%-d %b")));
+            line.push_str(&format!(
+                "; {} nudged on {}",
+                facts.names.get(&by).map_or("a member", String::as_str),
+                at.format("%-d %b")
+            ));
         }
         status("idle", Some(line), action)
     };
@@ -231,11 +255,16 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
                     has_activity: row.get("has_activity"),
                     more_coming: row.get("more_coming"),
                     manual,
-                    nudged: match (row.get::<Option<Uuid>, _>("nudge_by"), row.get::<Option<DateTime<Utc>>, _>("nudge_at")) {
+                    nudged: match (
+                        row.get::<Option<Uuid>, _>("nudge_by"),
+                        row.get::<Option<DateTime<Utc>>, _>("nudge_at"),
+                    ) {
                         (Some(by), Some(at)) => Some((by, at)),
                         _ => None,
                     },
-                    idle_notified: row.get::<Option<DateTime<Utc>>, _>("idle_notified_at").is_some_and(|at| at > last_activity),
+                    idle_notified: row
+                        .get::<Option<DateTime<Utc>>, _>("idle_notified_at")
+                        .is_some_and(|at| at > last_activity),
                 },
             )
         })
@@ -270,7 +299,11 @@ async fn unraised_for(
         let allowed = match readable.get(&(*org, *project)) {
             Some(allowed) => *allowed,
             None => {
-                let allowed = state.authz.check(actor, *org, *project, "git_read").await.is_ok();
+                let allowed = state
+                    .authz
+                    .check(actor, *org, *project, "git_read")
+                    .await
+                    .is_ok();
                 readable.insert((*org, *project), allowed);
                 allowed
             }
@@ -307,10 +340,16 @@ pub(crate) async fn add_one(
         None => Vec::new(),
     };
     let unraised = unraised_for(state, actor, &candidates).await;
-    let ids = [Some(actor), stored.starter, stored.manual.as_ref().map(|m| m.by), stored.nudged.map(|n| n.0), uuid(&attention["waitingFor"]["actorId"])]
-        .into_iter()
-        .flatten()
-        .collect();
+    let ids = [
+        Some(actor),
+        stored.starter,
+        stored.manual.as_ref().map(|m| m.by),
+        stored.nudged.map(|n| n.0),
+        uuid(&attention["waitingFor"]["actorId"]),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     let names = names(state, ids).await;
     let facts = Facts {
         viewer: actor,
@@ -345,7 +384,8 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
                 people.extend(s.nudged.map(|n| n.0));
             }
             if candidate(attention)
-                && let (Some(org), Some(project)) = (uuid(&summary["orgId"]), uuid(&summary["projectId"]))
+                && let (Some(org), Some(project)) =
+                    (uuid(&summary["orgId"]), uuid(&summary["projectId"]))
             {
                 candidates.push((thread, org, project));
             }
@@ -355,8 +395,12 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
     let names = names(state, people.into_iter().collect()).await;
     let now = Utc::now();
     for summary in summaries.iter_mut() {
-        let Some(thread) = uuid(&summary["id"]) else { continue };
-        let Some(s) = stored.get(&thread) else { continue };
+        let Some(thread) = uuid(&summary["id"]) else {
+            continue;
+        };
+        let Some(s) = stored.get(&thread) else {
+            continue;
+        };
         let facts = Facts {
             viewer: actor,
             starter: s.starter,
@@ -388,14 +432,34 @@ mod tests {
         manual: Option<(&'a str, i64)>,
         notified: bool,
     }
-    const BASE: Case = Case { unraised: None, mine: true, idle: false, active: true, more_coming: None, manual: None, notified: false };
+    const BASE: Case = Case {
+        unraised: None,
+        mine: true,
+        idle: false,
+        active: true,
+        more_coming: None,
+        manual: None,
+        notified: false,
+    };
 
     fn read_with(attention: Value, case: Case) -> Value {
         let (viewer, starter, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
-        let names = HashMap::from([(starter, "Ada".to_owned()), (other, "Bo".to_owned()), (viewer, "Me".to_owned())]);
+        let names = HashMap::from([
+            (starter, "Ada".to_owned()),
+            (other, "Bo".to_owned()),
+            (viewer, "Me".to_owned()),
+        ]);
         let now = Utc::now();
-        let last = if case.idle { now - Duration::hours(30) } else { now - Duration::minutes(5) };
-        let manual = case.manual.map(|(status, minutes_after)| Override { status: status.into(), by: other, at: last + Duration::minutes(minutes_after) });
+        let last = if case.idle {
+            now - Duration::hours(30)
+        } else {
+            now - Duration::minutes(5)
+        };
+        let manual = case.manual.map(|(status, minutes_after)| Override {
+            status: status.into(),
+            by: other,
+            at: last + Duration::minutes(minutes_after),
+        });
         derive(
             &attention,
             &Facts {
@@ -414,8 +478,23 @@ mod tests {
         )
     }
 
-    fn read(attention: Value, unraised: Option<&Unraised>, mine: bool, idle: bool, active: bool) -> Value {
-        read_with(attention, Case { unraised, mine, idle, active, ..BASE })
+    fn read(
+        attention: Value,
+        unraised: Option<&Unraised>,
+        mine: bool,
+        idle: bool,
+        active: bool,
+    ) -> Value {
+        read_with(
+            attention,
+            Case {
+                unraised,
+                mine,
+                idle,
+                active,
+                ..BASE
+            },
+        )
     }
 
     #[test]
@@ -514,11 +593,18 @@ mod tests {
     fn done_means_finished_and_the_agent_has_nothing_more_coming() {
         let done = json!({"key":"done","state":"Done","waitingFor":null});
         // "More coming, because X" keeps a thread whose changes are all merged out of Done.
-        let more = read_with(done.clone(), Case { more_coming: Some("the migration lands next"), ..BASE });
+        let more = read_with(
+            done.clone(),
+            Case {
+                more_coming: Some("the migration lands next"),
+                ..BASE
+            },
+        );
         assert_eq!(more["key"], "in_progress");
         assert_eq!(more["detail"], "More coming: the migration lands next");
         // Done never holds while something is open: attention decides, a "done" close-out forces nothing.
-        let open = json!({"key":"needs_you","state":"Needs you","waitingFor":{"kind":"change_review"}});
+        let open =
+            json!({"key":"needs_you","state":"Needs you","waitingFor":{"kind":"change_review"}});
         assert_eq!(read(open, None, true, false, true)["key"], "needs_you");
         // A thread that stays open through many cycles with everything merged is still Done.
         assert_eq!(read(done, None, true, true, true)["key"], "done");
@@ -527,12 +613,29 @@ mod tests {
     #[test]
     fn a_members_own_status_holds_until_the_thread_sees_new_activity() {
         let working = json!({"key":"in_progress","state":"Working","waitingFor":null});
-        let held = read_with(working.clone(), Case { manual: Some(("done", 1)), ..BASE });
+        let held = read_with(
+            working.clone(),
+            Case {
+                manual: Some(("done", 1)),
+                ..BASE
+            },
+        );
         assert_eq!(held["key"], "done");
         assert_eq!(held["overridden"]["byName"], "Bo");
-        assert!(held["detail"].as_str().unwrap().starts_with("Set to Done by Bo on "));
+        assert!(
+            held["detail"]
+                .as_str()
+                .unwrap()
+                .starts_with("Set to Done by Bo on ")
+        );
         // Activity after the member's word clears it: the status reads from the thread again.
-        let cleared = read_with(working, Case { manual: Some(("done", -1)), ..BASE });
+        let cleared = read_with(
+            working,
+            Case {
+                manual: Some(("done", -1)),
+                ..BASE
+            },
+        );
         assert_eq!(cleared["key"], "in_progress");
         assert_eq!(cleared["overridden"], Value::Null);
     }

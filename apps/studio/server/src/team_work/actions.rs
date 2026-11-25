@@ -34,9 +34,28 @@ async fn nudge(
     Path(thread): Path<Uuid>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
+    let note = input.note.clone();
     let sent = send(&state, user.user_id, thread, input.recipient_id, input.note).await?;
+    // The nudge is stored with the thread either way; a Slack DM goes too when their Slack is linked.
+    let mut direct = false;
+    if sent {
+        let sender: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+            .bind(user.user_id)
+            .fetch_optional(&state.pool)
+            .await?;
+        let text = nudge_text(
+            sender.as_deref().unwrap_or("A teammate"),
+            &thread_title(&state, thread).await,
+            note.as_deref(),
+            &thread_link(&state, thread),
+        );
+        direct = crate::chat::direct_message(&state, input.recipient_id, &text)
+            .await
+            .inspect_err(|error| tracing::warn!(%error, "A nudge could not be sent by Slack"))
+            .unwrap_or(false);
+    }
     Ok(Json(
-        json!({"alreadySent": !sent, "recipientId": input.recipient_id}),
+        json!({"alreadySent": !sent, "recipientId": input.recipient_id, "slack": direct}),
     ))
 }
 
@@ -51,7 +70,10 @@ pub(crate) async fn thread_title(state: &AppState, thread: Uuid) -> String {
 }
 
 pub(crate) fn thread_link(state: &AppState, thread: Uuid) -> String {
-    format!("{}/#thread={thread}", state.config.origin().trim_end_matches('/'))
+    format!(
+        "{}/#thread={thread}",
+        state.config.origin().trim_end_matches('/')
+    )
 }
 
 /// The DM a nudge sends: who nudged, about which thread, their note, and the link.
@@ -143,11 +165,12 @@ pub(crate) async fn set(
             "Choose done, in_progress, idle or stopped, or clear the status.".into(),
         ));
     }
-    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
-        .bind(thread)
-        .fetch_optional(&state.pool)
-        .await?
-        .ok_or(AppError::NotFound)?;
+    let org: Uuid =
+        sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
+            .bind(thread)
+            .fetch_optional(&state.pool)
+            .await?
+            .ok_or(AppError::NotFound)?;
     state.authz.check(member, org, thread, "comment").await?;
     match status {
         Some(status) => {
@@ -156,7 +179,9 @@ pub(crate) async fn set(
         }
         None => {
             sqlx::query("DELETE FROM thread_status_overrides WHERE thread_id=$1")
-                .bind(thread).execute(&state.pool).await?;
+                .bind(thread)
+                .execute(&state.pool)
+                .await?;
         }
     }
     Ok(())
@@ -272,5 +297,27 @@ mod smoke {
                 .is_err()
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod text {
+    use super::nudge_text;
+
+    #[test]
+    fn a_nudge_dm_names_the_sender_the_thread_their_note_and_the_link() {
+        assert_eq!(
+            nudge_text(
+                "Ada",
+                "Checkout",
+                Some(" Any update? "),
+                "https://x/#thread=1"
+            ),
+            "Ada nudged you about the thread \"Checkout\". They wrote: Any update? https://x/#thread=1"
+        );
+        assert_eq!(
+            nudge_text("Ada", "Checkout", Some("  "), "L"),
+            "Ada nudged you about the thread \"Checkout\". L"
+        );
     }
 }

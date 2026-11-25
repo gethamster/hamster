@@ -47,7 +47,10 @@ pub(crate) async fn keep_branch_heads(state: AppState) {
 /// One pass: asks Git about the stale threads and keeps the answers. Returns how many threads
 /// it looked at.
 pub(crate) async fn refresh(state: &AppState) -> AppResult<usize> {
-    let rows = sqlx::query(STALE).bind(BATCH).fetch_all(&state.pool).await?;
+    let rows = sqlx::query(STALE)
+        .bind(BATCH)
+        .fetch_all(&state.pool)
+        .await?;
     let mut by_repository: HashMap<String, (RepositoryBinding, Vec<Uuid>)> = HashMap::new();
     for row in &rows {
         let thread: Uuid = row.get("thread_id");
@@ -74,7 +77,11 @@ pub(crate) async fn refresh(state: &AppState) -> AppResult<usize> {
     Ok(rows.len())
 }
 
-pub(crate) async fn keep(state: &AppState, binding: &RepositoryBinding, threads: &[Uuid]) -> AppResult<()> {
+pub(crate) async fn keep(
+    state: &AppState,
+    binding: &RepositoryBinding,
+    threads: &[Uuid],
+) -> AppResult<()> {
     let repository: Uuid = binding
         .repository_id
         .parse()

@@ -41,9 +41,7 @@ fn idle_attention(attention: Option<&Value>) -> bool {
 
 /// Tells the creators of the newly idle threads, once for each. Returns how many.
 pub(crate) async fn notify(state: &AppState) -> AppResult<usize> {
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(&candidates())
-        .fetch_all(&state.pool)
-        .await?;
+    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(&candidates()).fetch_all(&state.pool).await?;
     if rows.is_empty() {
         return Ok(0);
     }
@@ -100,9 +98,17 @@ mod tests {
     #[test]
     fn only_threads_waiting_on_nobody_and_unfinished_go_idle() {
         assert!(idle_attention(None));
-        assert!(idle_attention(Some(&json!({"state":"Working","waitingFor":null}))));
-        assert!(!idle_attention(Some(&json!({"state":"Working","waitingFor":{"kind":"question","actionRequired":true}}))));
-        assert!(!idle_attention(Some(&json!({"state":"Needs you","waitingFor":null}))));
-        assert!(!idle_attention(Some(&json!({"state":"Done","waitingFor":null}))));
+        assert!(idle_attention(Some(
+            &json!({"state":"Working","waitingFor":null})
+        )));
+        assert!(!idle_attention(Some(
+            &json!({"state":"Working","waitingFor":{"kind":"question","actionRequired":true}})
+        )));
+        assert!(!idle_attention(Some(
+            &json!({"state":"Needs you","waitingFor":null})
+        )));
+        assert!(!idle_attention(Some(
+            &json!({"state":"Done","waitingFor":null})
+        )));
     }
 }

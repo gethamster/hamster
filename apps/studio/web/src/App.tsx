@@ -421,9 +421,9 @@ function WorkspaceApp() {
         await request(`/api/v1/admin/organizations/${orgId}/projects/${project}/releases/changes/${encodeURIComponent(`thread:${row.id}:${action.repositoryId}`)}/review`,{method:"POST",body:JSON.stringify({operationId:crypto.randomUUID(),headSha:action.head})});
         setRowNotice({message:`Sent "${row.title}" for review.`,failed:false});
       }else{
-        const done=await request<{alreadySent?:boolean}>(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId})});
-        // The nudge is saved with the thread and shown on it; it is not messaged to the person yet.
-        setRowNotice({message:done.alreadySent?`You already nudged ${action.recipientName||"them"} today.`:`Nudge for ${action.recipientName||"them"} saved on "${row.title}".`,failed:false});
+        const done=await request<{alreadySent?:boolean;slack?:boolean}>(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId})});
+        // The nudge is always noted on the thread; Slack also messages the person when linked.
+        setRowNotice({message:done.alreadySent?`You already nudged ${action.recipientName||"them"} today.`:done.slack?`Nudge sent to ${action.recipientName||"them"} on Slack and noted on "${row.title}".`:`Nudge for ${action.recipientName||"them"} noted on "${row.title}".`,failed:false});
       }
       setListAttempt(attempt=>attempt+1);
     }catch(error){setRowNotice({message:error instanceof Error?error.message:"The action did not go through.",failed:true});}
