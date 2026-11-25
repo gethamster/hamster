@@ -83,9 +83,11 @@ test("excerpts are one plain line", () => {
 });
 
 test("display choices fall back to the defaults", () => {
-  assert.deepEqual(normalizeDisplay(null), { sort: "updated", groupByType: false, excerpts: true });
-  assert.deepEqual(normalizeDisplay({ sort: "title", groupByType: true, excerpts: false }), { sort: "title", groupByType: true, excerpts: false });
+  assert.deepEqual(normalizeDisplay(null), { sort: "updated", group: "None", excerpts: true });
+  assert.deepEqual(normalizeDisplay({ sort: "title", group: "Type", excerpts: false }), { sort: "title", group: "Type", excerpts: false });
   assert.equal(normalizeDisplay({ sort: "bogus" }).sort, "updated");
+  assert.equal(normalizeDisplay({ group: "Owner" }).group, "None");
+  assert.equal(normalizeDisplay({ groupByType: true }).group, "Type", "an earlier saved on/off choice carries over");
 });
 
 test("j and k move through the rows and stop at the ends", () => {
