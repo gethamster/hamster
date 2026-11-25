@@ -14,6 +14,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { PeopleList } from "./components/PeopleList";
+import { DocumentPaneToolbar } from "./components/DocumentPaneToolbar";
 import { Button } from "./components/ui/button";
 import { Card } from "./components/ui/card";
 import { Field, FieldLabel } from "./components/ui/field";
@@ -60,8 +61,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
     {decisionError && <p id={decisionErrorId} role="alert" className="mt-2 text-sm text-destructive">{decisionError}</p>}
   </>;
   return <section className="knowledge-document flex h-full min-h-0 w-full flex-col">
-    <div className="knowledge-document-toolbar @container/document-toolbar shrink-0">
-      <PanelContentHeader title={<PageTabs<View> ariaLabel="Knowledge document views" value={section} onChange={setSection} items={[
+      <DocumentPaneToolbar className="knowledge-document-toolbar" title={<PageTabs<View> ariaLabel="Knowledge document views" value={section} onChange={setSection} items={[
         { value: "document", label: "Document" }, { value: "links", label: "Links" },
         { value: "activity", label: "Activity" }, { value: "people", label: "People" },
         { value: "versions", label: "Versions" },
@@ -70,7 +70,6 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
           currentUserId={currentUserId} sharedWith={view.sharedWith ?? []} onShared={onShared} />
         <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>
       </>} />
-    </div>
     <div className="knowledge-document-body min-h-0 flex-1 overflow-y-auto overscroll-contain">
     {pinned && <p className={`${meta} mb-4`} role="status">This link named an earlier version. This is the current version; earlier ones are in the version history.</p>}
     {section === "versions" && <KnowledgeVersions view={view} projectId={projectId} initial={version} />}

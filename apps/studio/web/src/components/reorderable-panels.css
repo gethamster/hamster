@@ -107,19 +107,19 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-.knowledge-document-toolbar .page-tabs {
+.document-pane-toolbar .page-tabs {
   margin: 0;
   min-width: 0;
   flex-wrap: nowrap;
   overflow-x: auto;
 }
-.knowledge-document-toolbar .page-tabs button {
+.document-pane-toolbar .page-tabs button {
   padding-inline: var(--space-2);
 }
-.knowledge-document-toolbar .panel-content-heading > .page-tabs {
+.document-pane-toolbar .panel-content-heading > .page-tabs {
   flex-shrink: 1;
 }
-.knowledge-document-toolbar > .panel-content-header {
+.document-pane-toolbar > .panel-content-header {
   margin-bottom: var(--space-4);
 }
 /* Fill panes keep the list content in its own scroll area. */

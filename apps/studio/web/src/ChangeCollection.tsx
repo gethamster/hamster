@@ -1,8 +1,7 @@
-import { repositoryLabel } from './repository-label.mjs';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Columns3, GitBranch, GitPullRequest, Table2 } from 'lucide-react';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
-import { Item, ItemContent, ItemDescription, ItemMedia, ItemTitle } from './components/ui/item';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableTitle } from './components/ui/table';
+import { Item, ItemContent, ItemMedia, ItemTitle } from './components/ui/item';
 import { ListToolbar } from './components/ListToolbar';
 import { ListDisplay } from './components/ListDisplay';
 import { SearchInput } from './components/SearchInput';
@@ -10,9 +9,9 @@ import { EmptyList } from './components/EmptyList';
 import { useListLayout } from './components/useListLayout';
 import { LoadingPulse } from './components/LoadingPulse';
 import { changeLabels } from './change-labels.mjs';
-import { plainText, releaseTitle } from './change-title.mjs';
+import { releaseTitle } from './change-title.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
-import { ChangeStatus, CommitId } from './release-parts';
+import { ChangeStatus } from './release-parts';
 
 const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'In progress', states: ['available', 'draft'] },
@@ -28,13 +27,8 @@ function ChangeIcon({ change }: { change: ReleaseChange }) {
   return <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
 
-/** Where a change sits: its thread, then its repository. */
-function origin(change: ReleaseChange, thread: string | null) {
-  return [thread && `on ${thread}`, repositoryLabel(change.repository)].filter(Boolean).join(' · ');
-}
-
-export function ChangeCollection({ changes, loading, error, projectId, orgId, actions }: {
-  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode;
+export function ChangeCollection({ changes, loading, error, projectId, orgId, actions, selectedId }: {
+  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null;
 }) {
   const [query, setQuery] = useState('');
   const [statuses, setStatuses] = useState<string[]>([]);
@@ -57,39 +51,29 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
     {loading ? <LoadingPulse label="Loading changes…" />
       : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No changes match your filters.' : 'No source changes to review.'} />
       : layout === 'grid' ? <ChangeBoard changes={matches} onOpen={open} />
-      : <ChangeTable changes={matches} onOpen={open} />}
+      : <ChangeTable changes={matches} onOpen={open} selectedId={selectedId} />}
   </div>;
 }
 
-/** The changes as a table: Change, Status, Source and Author. Below the md width each row stacks, the title and its
- * context first, then the state, branch and author, so the page never scrolls sideways. The `list-row*` classes are
- * test hooks. */
-function ChangeTable({ changes, onOpen }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void }) {
-  return <div className="-mx-2"><Table aria-label="Changes" surface="plain" className="table-fixed max-md:block">
-    <TableHeader className="max-md:hidden"><TableRow>
-      <TableHead>Change</TableHead><TableHead className="w-44">Status</TableHead><TableHead className="w-64">Source</TableHead><TableHead className="w-36">Author</TableHead>
+/** Changes use the same name-and-status table as Knowledge; review details live in the open pane. */
+function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void; selectedId?: string | null }) {
+  return <Table aria-label="Changes" surface="plain" className="table-fixed">
+    <TableHeader><TableRow>
+      <TableHead>Name</TableHead><TableHead className="w-40 max-sm:w-36">Status</TableHead>
     </TableRow></TableHeader>
-    <TableBody className="max-md:block">{changes.map(change => {
+    <TableBody>{changes.map(change => {
       const named = releaseTitle(change);
-      const description = change.description ? plainText(change.description) : '';
-      return <TableRow key={change.id} className="list-row cursor-pointer max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-3 max-md:gap-y-1.5 max-md:px-2 max-md:py-2.5" onClick={() => onOpen(change)}>
-        <TableCell className="min-w-0 py-2.5 align-top max-md:w-full max-md:p-0">
-          <button type="button" className="list-row-title flex w-full min-w-0 items-center gap-2 rounded-md text-left font-medium focus-visible:outline-2"
+      return <TableRow key={change.id} className="list-row cursor-pointer" data-state={selectedId === change.id ? 'selected' : undefined} onClick={() => onOpen(change)}>
+        <TableCell>
+          <TableTitle className="list-row-title" data-change-id={change.id} aria-current={selectedId === change.id ? 'true' : undefined}
             title={named.title} dir="auto" onClick={event => { event.stopPropagation(); onOpen(change); }}>
             <ChangeIcon change={change} /><span className="min-w-0 truncate">{named.title}</span>
-          </button>
-          <div className="list-row-subtitle mt-0.5 truncate pl-6 text-xs text-muted-foreground" title={change.repository}>{origin(change, named.thread)}</div>
-          {description && <div className="change-description mt-0.5 truncate pl-6 text-xs text-muted-foreground" title={description}>{description}</div>}
+          </TableTitle>
         </TableCell>
-        <TableCell className="py-2.5 align-top max-md:p-0 max-md:pl-6"><ChangeStatus state={change.state} /></TableCell>
-        <TableCell className="min-w-0 py-2.5 align-top text-xs max-md:min-w-0 max-md:flex-1 max-md:p-0">
-          <div className="truncate" title={`${change.branch} → ${change.baseBranch}`}>{change.branch} → {change.baseBranch}</div>
-          <CommitId sha={change.headSha} className="mt-0.5 block max-md:hidden" />
-        </TableCell>
-        <TableCell className="truncate py-2.5 align-top text-sm max-md:p-0 max-md:text-xs max-md:text-muted-foreground" title={change.author || undefined}>{change.author || '—'}</TableCell>
+        <TableCell><ChangeStatus state={change.state} /></TableCell>
       </TableRow>;
     })}</TableBody>
-  </Table></div>;
+  </Table>;
 }
 
 /** The changes by stage, one column each, scrolling sideways when the columns do not fit. */
@@ -105,9 +89,8 @@ function ChangeBoard({ changes, onOpen }: { changes: ReleaseChange[]; onOpen: (c
           <ItemMedia className="h-5 w-5"><ChangeIcon change={change} /></ItemMedia>
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
-            <ItemDescription className="list-row-subtitle truncate text-xs">{[origin(change, named.thread), change.author].filter(Boolean).join(' · ')}</ItemDescription>
           </ItemContent>
-          <div className="flex basis-full items-center justify-between gap-2 pl-7.5"><ChangeStatus state={change.state} /><CommitId sha={change.headSha} /></div>
+          <ChangeStatus state={change.state} />
         </Item>;
       })}
     </section>)}

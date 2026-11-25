@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { ChangeReviewHeader } from "@/ChangeReviewHeader";
+import { ChangeReviewActions, ChangeReviewHeader } from "@/ChangeReviewHeader";
 import { ChangeCollection } from "@/ChangeCollection";
 import type { ReleaseChange } from "@/release-changes";
 import { Menu } from "@base-ui/react/menu";
@@ -164,7 +164,8 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
   /** The head of a change review in Releases, as it stands: approved and waiting for its merge, or merged. */
   "change-review": data => <ReleaseDetail label="Change review">
-    <ChangeReviewHeader change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} onClose={nothing} />
+    <ChangeReviewHeader change={data as ReleaseChange} />
+    <ChangeReviewActions change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} />
   </ReleaseDetail>,
   /** Releases' list of changes as loaded, in its table: each change by its own title, its thread as context. */
   "change-list": data => <ChangeCollection changes={(data as { changes: ReleaseChange[] }).changes} loading={false} error={false} projectId="fixture" orgId="fixture" />,
