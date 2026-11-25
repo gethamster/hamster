@@ -5,7 +5,7 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { StatusRegion } from './components/StatusRegion';
 import { loadUpdates, sendUpdatesTest, type UpdatesState } from './agent-connections';
-import { testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
+import { testable, testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
 import { userMessage } from './api-errors.mjs';
 
 /** One row: where the member's Supabuild updates go, when the last one arrived, and Send test. */
@@ -39,7 +39,7 @@ export function AgentUpdates({ orgId }: { orgId: string }) {
   return <DividedList card>
     <DetailRow icon={<Bell size={16} />} title={`Updates go to ${updatesWhere(state)}`}
       meta={last || 'Teammates’ messages, questions, decisions, progress and results.'}
-      actions={state.destinations.length > 0 && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}>
+      actions={testable(state) && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}>
       <StatusRegion className={outcome ? (outcome.ok ? 'text-muted-foreground' : 'text-destructive') : 'sr-only'}>{outcome?.text ?? ''}</StatusRegion>
     </DetailRow>
   </DividedList>;

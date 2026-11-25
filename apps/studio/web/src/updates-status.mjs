@@ -21,6 +21,7 @@ export function updatesWhere(state) {
 /** When the last update arrived, or that none has yet. */
 export function updatesLast(state, formatTime = at => new Date(at).toLocaleString()) {
   if (!state?.destinations?.length) return '';
+  if (!testable(state)) return 'In Slack, send /hamster updates to the Supabuild app to link your account.';
   if (state.destinations.some(destination => destination.failing)) return 'The last delivery failed. Send a test to check.';
   return state.lastDeliveredAt ? `Last delivered ${formatTime(state.lastDeliveredAt)}.` : 'Nothing delivered yet.';
 }
@@ -34,4 +35,9 @@ export function testOutcome(result) {
     return test.delivered ? `Sent a test to ${where}. Check that it arrived.` : `${where[0].toUpperCase()}${where.slice(1)} did not take the test.`;
   });
   return { ok: tests.some(test => test.delivered), text: lines.join(' ') };
+}
+
+/** Whether any destination can take a test now: a Slack choice waiting for its link cannot. */
+export function testable(state) {
+  return (state?.destinations ?? []).some(destination => !destination.pending);
 }

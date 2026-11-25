@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
+import { testable, testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
 
 const time = () => '8:24 PM';
 
@@ -26,4 +26,11 @@ test('send test reports each destination', () => {
   assert.deepEqual(testOutcome({ tests: [{ kind: 'webhook', host: 'h', delivered: true }, { kind: 'slack', delivered: false }] }),
     { ok: true, text: 'Sent a test to the webhook at h. Check that it arrived. Slack did not take the test.' });
   assert.deepEqual(testOutcome({ tests: [] }), { ok: false, text: 'Nothing to test: no webhook or Slack direct messages are set up.' });
+});
+
+test('a Slack choice waiting for its link says how to link and takes no test', () => {
+  const state = { destinations: [{ kind: 'slack', pending: 'link' }], lastDeliveredAt: null };
+  assert.equal(testable(state), false);
+  assert.equal(updatesLast(state, time), 'In Slack, send /hamster updates to the Supabuild app to link your account.');
+  assert.equal(testable({ destinations: [{ kind: 'webhook', host: 'h' }, { kind: 'slack', pending: 'link' }] }), true);
 });
