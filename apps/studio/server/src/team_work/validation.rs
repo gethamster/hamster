@@ -245,7 +245,9 @@ pub(super) async fn cited(
             ))
         })?;
         let run = evidence(&row);
-        if run["environment"]["verdictTrusted"] == false {
+        if verdict_trusted(&run["command"], "", None).is_some()
+            && run["environment"]["verdictTrusted"] != true
+        {
             return Err(AppError::Conflict(format!(
                 "Validation run {id} is untrusted: its contract hash is missing or differs from the bound scope."
             )));
