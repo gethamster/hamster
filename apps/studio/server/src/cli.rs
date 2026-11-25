@@ -192,26 +192,6 @@ async fn backfill() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keeps a pooled connection only when it is outside a server transaction.
-///
-/// sqlx 0.8 leaves `BEGIN` open on the server when a `begin()` future is
-/// dropped before it completes, and its rollback guard does nothing at that
-/// depth. Reusing the connection would run later queries inside that stray
-/// transaction, and the next `SET TRANSACTION ISOLATION LEVEL` would fail.
-/// A bare string runs over the simple protocol, where `now()` equals
-/// `statement_timestamp()` unless an earlier statement opened the transaction.
-async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    use sqlx::{Executor, Row};
-    let idle: bool = conn
-        .fetch_one("SELECT now() = statement_timestamp()")
-        .await?
-        .try_get(0)?;
-    if !idle {
-        tracing::warn!(target: LOG_TARGET, "Discarded a pooled connection left inside a transaction");
-    }
-    Ok(idle)
-}
-
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     // The proxy also carries Studio's own token checks to the identity service, so it
@@ -230,7 +210,7 @@ async fn serve() -> anyhow::Result<()> {
         .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
         // The check below replaces the idle ping, so an acquire stays one round trip.
         .test_before_acquire(false)
-        .before_acquire(|conn, _| Box::pin(outside_transaction(conn)))
+        .before_acquire(|conn, _| Box::pin(crate::db_watch::outside_transaction(conn)))
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);

@@ -173,6 +173,17 @@ try{
     await page.setViewportSize(viewport);
     for(const dark of [false,true]) {
       await page.locator('html').evaluate((el,dark)=>el.classList.toggle('dark',dark),dark);
+      const toolbarActions = await page.locator('.knowledge-document-toolbar').evaluate(root => {
+        const share = root.querySelector('button[aria-label="Share"]');
+        const close = root.querySelector('button[aria-label="Close knowledge"]');
+        const size = el => { const r=el.getBoundingClientRect();return {width:r.width,height:r.height}; };
+        return {share:size(share),close:size(close),shareText:share.innerText,shareIcon:!!share.querySelector('svg.lucide-share2, svg.lucide-share-2'),shareBorder:getComputedStyle(share).borderColor,closeBorder:getComputedStyle(close).borderColor};
+      });
+      assert.deepEqual(toolbarActions.share,toolbarActions.close,'Share and Close use the same square icon-button size');
+      assert.equal(toolbarActions.share.width,toolbarActions.share.height,'Share keeps a circular icon-button shape');
+      assert.equal(toolbarActions.shareText,'','Share has no hidden text-button padding or visible label');
+      assert.ok(toolbarActions.shareIcon,'The compact Share trigger retains the Share icon');
+      assert.equal(toolbarActions.shareBorder,toolbarActions.closeBorder,'Toolbar icon buttons use the same quiet border treatment');
       for(const tab of ['People','Activity']) {
         await page.getByRole('button',{name:tab,exact:true}).click();
         assert.equal(await page.locator('.knowledge-document footer').count(),0,'document status and decisions stay out of other views');

@@ -64,6 +64,8 @@ async fn main() -> anyhow::Result<()> {
     let pool = PgPoolOptions::new()
         .max_connections(16)
         .acquire_timeout(studio::db_watch::ACQUIRE_TIMEOUT)
+        .test_before_acquire(false)
+        .before_acquire(|conn, _| Box::pin(studio::db_watch::outside_transaction(conn)))
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);

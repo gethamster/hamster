@@ -647,7 +647,7 @@ export function Detail({
             </PageContent>
           )}
   </>;
-  const workPage = panelRecordId ? workBody : <div className="thread-work-tabs flex min-h-0 flex-1 flex-col"><PageTabs<View> variant="tabs" fill ariaLabel="Thread work" value={view}
+  const workPage = panelRecordId ? workBody : <div className="thread-work-tabs flex min-h-0 flex-1 flex-col"><PageTabs<View> variant="tabs" fill scrollable ariaLabel="Thread work" value={view}
     onChange={next => { setPeopleAddRequest(0); navigate(next); }}
     actions={<><div className="artifact-toolbar-slot" ref={setArtifactToolbar} /><PinButton pinned={pinned} onClick={togglePin} />{closeWork}</>}
     items={[

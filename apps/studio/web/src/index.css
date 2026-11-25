@@ -460,6 +460,12 @@
   flex-wrap: wrap;
   gap: var(--space-1);
 }
+.page-view-tabs-scrollable {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.page-view-tabs-scrollable button { flex-shrink: 0; }
 .page-view-tabs button {
   height: var(--height-control);
   min-height: var(--height-control);

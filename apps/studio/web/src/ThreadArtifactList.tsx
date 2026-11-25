@@ -1,18 +1,16 @@
+import type { ReactNode } from "react";
 import { BookOpen, Box, FileText, Flag, GitPullRequest, Lightbulb, Scale, Sparkles, Target, TriangleAlert, type LucideIcon } from "lucide-react";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
 import { DetailRow } from "./components/DetailRow";
 import { ListRow } from "./components/ListRow";
-import { ClampedText } from "./components/MessageAbout";
 import { DividedList } from "./components/DividedList";
 import { EmptyList } from "./components/EmptyList";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { StatusPill } from "./components/StatusPill";
-import { WorkGroup } from "./components/WorkGroup";
 import { displayTitle } from "./display-title.mjs";
-import { plainLines } from "./change-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
 import type { KnowledgeKind } from "./knowledge-kind.mjs";
@@ -50,54 +48,29 @@ export function ThreadQuestions({ work, members = [], answering }: { work?: Team
   </section>;
 }
 
-/**
- * What the thread produced, in two groups. **Changes** (as Releases → Changes names them) lists
- * the changes raised on the thread with their review state, those still waiting first, so what
- * waits for a merge is plain. **Artifacts** lists its knowledge and delivery sandboxes. With
- * nothing at all, Artifacts says so and offers its one action; a group with nothing in it is
- * left out otherwise. The work's status line lives above the composer and its stop on the
- * composer or in the thread header menu.
- */
-export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDelivery, showHeading = true }: {
+/** Everything produced by the thread, followed by its related artifact rows. */
+export function ThreadArtifactList({ thread, actions, onOpenArtifact, onStartDelivery, children, hasRelated = false }: {
   thread: Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title">;
   actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
-  /** Offered only with nothing produced, to a viewer who can message the thread. */
   onStartDelivery?: () => void;
-  showHeading?: boolean;
+  children?: ReactNode;
+  hasRelated?: boolean;
 }) {
   const changes = threadChanges(thread);
   const artifacts = threadArtifacts(thread);
-  const content = artifacts.length === 0
-    ? <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />
-    : <DividedList aria-label="Artifacts">{artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}</DividedList>;
-  return <>
-    {changes.length > 0 && <WorkGroup label="Changes">
-      <DividedList aria-label="Changes">
-        {changes.map(change => <ChangeRow key={change.key} change={change} />)}
-      </DividedList>
-    </WorkGroup>}
-    {(artifacts.length > 0 || changes.length === 0) && (showHeading
-      ? <WorkGroup label="Artifacts">{content}</WorkGroup>
-      : <section className="min-w-0" aria-label="Artifacts">{content}</section>)}
-  </>;
+  return <section className="min-w-0" aria-label="Artifacts">
+    {changes.length || artifacts.length || hasRelated ? <DividedList aria-label="Artifacts">
+      {changes.map(change => <li key={change.key}><ChangeRow change={change} /></li>)}
+      {artifacts.map(artifact => <ArtifactRow key={artifact.key} artifact={artifact} thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} />)}
+      {children}
+    </DividedList> : <EmptyList message="Nothing produced yet." action={onStartDelivery ? { label: "Start delivery", onClick: onStartDelivery } : undefined} />}
+  </section>;
 }
 
-/** A change raised on the thread: its own title, its description on one line (Show more), its repository, who
- * raised it and who merged it, its review state, and Review (while it waits) or Open on Releases. */
 function ChangeRow({ change }: { change: ChangeArtifact }) {
-  return <DetailRow
-    icon={<GitPullRequest size={18} aria-hidden="true" />}
-    title={change.title}
-    meta={change.meta}
-    children={change.description ? <div className="change-description text-xs whitespace-pre-line text-muted-foreground">
-      <ClampedText lines={1}>{plainLines(change.description)}</ClampedText>
-    </div> : undefined}
-    actions={<>
-      <StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>
-      <Button variant={change.open ? "secondary" : "outline"} size="sm" nativeButton={false} render={<a href={change.href} />}>{change.open ? "Review" : "Open"}</Button>
-    </>}
-  />;
+  return <ListRow icon={<GitPullRequest size={18} aria-hidden="true" />} title={change.title} singleLine
+    href={change.href} trailing={<StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>} />;
 }
 
 /** Each kind of knowledge its own mark, so a list of them reads at a glance. */
@@ -114,27 +87,28 @@ function ArtifactRow({ artifact, thread, actions, onOpenArtifact }: {
   if (artifact.kind === "knowledge") {
     const Icon = KIND_ICONS[artifact.type] ?? FileText;
     const status = <StatusPill tone={artifact.tone ?? undefined}>{artifact.label}</StatusPill>;
-    const decision = artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />;
-    if (!artifact.artifactId && !artifact.href) return <DetailRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status}>{decision}</DetailRow>;
+    if (!artifact.artifactId && !artifact.href) return <DetailRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status}>{artifact.proposal && <ProposalDecision proposal={artifact.proposal} actions={actions} />}</DetailRow>;
     return <li className="min-w-0">
       <ListRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} singleLine trailing={status}
         onClick={artifact.artifactId ? () => onOpenArtifact(artifact.artifactId!) : undefined} href={artifact.href ?? undefined} />
-      {decision && <div className="px-2 pb-2">{decision}</div>}
     </li>;
   }
-  return <DetailRow
-    icon={<Box size={18} aria-hidden="true" />}
-    title={artifact.title}
-    meta={artifact.status ?? undefined}
-    actions={artifact.href && <Button variant="outline" size="sm" nativeButton={false}
-      render={<a href={artifact.href} target="_blank" rel="noopener noreferrer" />}>{artifact.linkLabel}</Button>}
-  ><SandboxDetail work={thread.teamWork} summary={artifact.summary} report={artifact.report} /></DetailRow>;
+  return <SandboxRow artifact={artifact} work={thread.teamWork} />;
+}
+
+/** A preview has its own destination; otherwise stored details stay behind the shared disclosure. */
+function SandboxRow({ artifact, work }: { artifact: Extract<ThreadArtifact, { kind: "sandbox" }>; work?: TeamWorkStatus }) {
+  const status = artifact.status ? <StatusPill>{artifact.status}</StatusPill> : undefined;
+  if (artifact.href) return <li><ListRow icon={<Box size={18} aria-hidden="true" />} title={artifact.title}
+    singleLine trailing={status} href={artifact.href} /></li>;
+  return <DetailRow icon={<Box size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status}>
+    <EvidenceDisclosure label="Details"><SandboxDetail work={work} summary={artifact.summary} report={artifact.report} /></EvidenceDisclosure>
+  </DetailRow>;
 }
 
 /**
  * What else the delivery sandbox reports: its plain summary, recovery, cost, pull request and
- * waiting, then one Details disclosure with the full report, the repositories it changed (with
- * their commits) and its baseline. Ids and commits stay in the disclosure.
+ * waiting, the full report, repositories and baseline, inside the row’s one Details disclosure.
  */
 function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summary: string | null; report: string | null }) {
   const notice = workRecoveryNotice(work);
@@ -152,7 +126,7 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
     {spend && <p>{spend}</p>}
     {pullRequest && <p><Button variant="link" size="sm" render={<a href={pullRequest.href} target="_blank" rel="noreferrer" />} nativeButton={false}>{pullRequest.label}</Button></p>}
     {exhausted.map(delivery => <p key={delivery.id}>Message delivery paused after {delivery.attempts} {delivery.attempts === 1 ? "attempt" : "attempts"}. An authorized teammate can retry this delivery through their connected agent.</p>)}
-    {details && <EvidenceDisclosure label="Details">
+    {details && <>
       {report && <MarkdownView compact content={report} />}
       {repositories.length > 0 && <ul className="m-0 my-2 grid list-none gap-1 p-0 [&_code]:text-xs" aria-label="Repositories">
         {repositories.map(repository => <li key={`${repository.name}:${repository.branch}`}>
@@ -165,7 +139,7 @@ function SandboxDetail({ work, summary, report }: { work?: TeamWorkStatus; summa
         {work.scopeBinding.decisions.map(d => <p key={d.path}>Decision: {displayTitle(d)}</p>)}
         {work.scopeBinding.method.map(d => <p key={d.path}>Method: {displayTitle(d)}</p>)}
       </>}
-    </EvidenceDisclosure>}
+    </>}
   </>;
 }
 

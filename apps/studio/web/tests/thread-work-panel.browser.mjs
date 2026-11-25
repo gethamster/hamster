@@ -159,6 +159,44 @@ try {
   await drawer.getByText('A failed payment is retried once.', { exact: true }).waitFor();
   await drawer.getByRole('button', { name: 'Close knowledge', exact: true }).click();
   await drawer.getByRole('region', { name: 'Artifacts', exact: true }).waitFor();
+  // A real populated mobile drawer must scroll its list, without moving the toolbar or frame.
+  const denseArtifacts = Array.from({ length: 36 }, (_, index) => ({ ...artifact,
+    id: `dense-${index + 1}`, documentId: `dense-${index + 1}`, fileId: `dense-file-${index + 1}`,
+    title: `Payment policy ${String(index + 1).padStart(2, '0')}`,
+  }));
+  await page.route('**/api/v1/projects/*/knowledge/documents/dense-*', route => {
+    const document = denseArtifacts.find(item => item.id === new URL(route.request().url()).pathname.split('/').at(-1));
+    return route.fulfill({ json: { revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false,
+      document: { id: document.id, revision: 'rev-1', path: document.path, title: document.title, type: 'decision', standing: 'reference', content: `# ${document.title}\n\nDense policy document opens correctly.` },
+      history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] } });
+  });
+  fixture.set({ ...snapshot, version: 5, records: { ...snapshot.records, artifacts: denseArtifacts } });
+  await page.goto('about:blank');
+  await page.goto(`${fixture.base}#thread=${threadId}`);
+  if (!await drawer.isVisible()) await page.getByRole('button', { name: 'Open work panel', exact: true }).click();
+  await drawer.getByRole('region', { name: 'Artifacts', exact: true }).waitFor();
+  await page.waitForFunction(() => { const frame = document.querySelector('.work-drawer')?.getBoundingClientRect(); return frame && Math.abs(frame.x - 8) < 1 && Math.abs(frame.y - 48) < 1; });
+  const denseList = drawer.getByRole('list', { name: 'Artifacts', exact: true });
+  assert.equal(await denseList.getByRole('listitem').count(), denseArtifacts.length);
+  const scrollOwner = drawer.locator('.thread-work-body');
+  const beforeScroll = await scrollOwner.evaluate(element => ({ client: element.clientHeight, height: element.scrollHeight, top: element.scrollTop }));
+  assert.ok(beforeScroll.height > beforeScroll.client + 500, `The shared list scroll owner receives dense content: ${JSON.stringify(beforeScroll)}`);
+  const fixedControls = [drawer, drawer.getByRole('tablist'), drawer.getByRole('button', { name: 'Pin to menu', exact: true }), drawer.getByRole('button', { name: 'Close page', exact: true }), chat.locator('h1')];
+  const fixedBefore = await Promise.all(fixedControls.map(control => control.boundingBox()));
+  const viewport = await scrollOwner.boundingBox();
+  await page.mouse.move(viewport.x + viewport.width / 2, viewport.y + viewport.height / 2);
+  await page.mouse.wheel(0, 2500);
+  await page.waitForFunction(element => element.scrollTop > 500, await scrollOwner.elementHandle());
+  const lastRow = denseList.getByRole('button', { name: 'Payment policy 36 Reference', exact: true });
+  await page.waitForFunction(([row, owner]) => { const r = row.getBoundingClientRect(); const v = owner.getBoundingClientRect(); return r.top >= v.top && r.bottom <= v.bottom; }, [await lastRow.elementHandle(), await scrollOwner.elementHandle()]);
+  const fixedAfter = await Promise.all(fixedControls.map(control => control.boundingBox()));
+  fixedBefore.forEach((before, index) => assert.ok(Math.abs(before.x - fixedAfter[index].x) < 1 && Math.abs(before.y - fixedAfter[index].y) < 1, `Dense list scrolling keeps toolbar/frame/title anchored: ${index} ${JSON.stringify({ before, after: fixedAfter[index] })}`));
+  await capture('mobile-dense-list-scrolled');
+  await lastRow.click();
+  await drawer.getByText('Dense policy document opens correctly.', { exact: true }).waitFor();
+  await drawer.getByRole('button', { name: 'Close knowledge', exact: true }).click();
+  await denseList.getByRole('button', { name: 'Payment policy 01 Reference', exact: true }).waitFor();
+  assert.equal(await denseList.getByRole('listitem').count(), denseArtifacts.length, 'Closing the document returns the complete dense list');
   assert.deepEqual(errors, []);
   console.log('thread work panel desktop/mobile checks passed');
 } finally {
