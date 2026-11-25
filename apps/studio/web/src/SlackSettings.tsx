@@ -10,14 +10,18 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { LoadingPulse } from './components/LoadingPulse';
 import { ProjectPicker } from './components/ProjectPicker';
+import { StatusPill } from './components/StatusPill';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
+import { authorizeInPopup } from './authorization-window.mjs';
 import { cancelChatApp, chooseChatDirectMessages, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, saveChatCooldown, startChatApp, updateChatApp, type ChatSettings } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
 const MAX_COOLDOWN_MINUTES = 1440;
+/** How often the page checks Slack setup while it waits for Allow, or for Slack to check a by-hand app's Request URL. */
+const SETUP_POLL_MS = 5000;
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
 async function copy(text: string, what: string) {
@@ -45,16 +49,29 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const load = useCallback((signal?: AbortSignal) => loadChat<{ manifest: unknown }>(orgId, 'slack', signal)
     .then(data => { if (mounted.current) setSettings(data); })
     .catch(err => { if (mounted.current && !signal?.aborted) setLoadError(userMessage(err)); }), [orgId]);
+  // A reload the person did not start (focus, timer) keeps what is on screen when it fails.
+  const reload = useCallback(() => loadChat<{ manifest: unknown }>(orgId, 'slack')
+    .then(data => { if (mounted.current) setSettings(data); })
+    .catch(() => undefined), [orgId]);
 
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
     void load(controller.signal);
     // Setup finishes in Slack: coming back to this tab shows where it stands.
-    const refresh = () => { if (document.visibilityState === 'visible') void load(); };
+    const refresh = () => { if (document.visibilityState === 'visible') void reload(); };
     document.addEventListener('visibilitychange', refresh);
     return () => { mounted.current = false; controller.abort(); document.removeEventListener('visibilitychange', refresh); };
-  }, [load]);
+  }, [load, reload]);
+
+  // Allow, and the Request URL of an app made by hand, happen on Slack's pages, maybe in another window: each clears here without a reload.
+  // An app Studio made needs no Request URL step: its first event proves it (confirmed live 2026-11-25).
+  const waitingOnSlack = !!settings?.pending || (!!settings?.install && !settings.install.verifiedAt && !settings.install.verifyUrl);
+  useEffect(() => {
+    if (!waitingOnSlack) return;
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, SETUP_POLL_MS);
+    return () => window.clearInterval(timer);
+  }, [waitingOnSlack, reload]);
 
   async function act(operation: () => Promise<void>, toastId?: string) {
     setBusy(true); setError('');
@@ -69,28 +86,39 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   const { install, pending } = settings;
   const manifest = JSON.stringify(settings.setup.manifest, null, 2);
+  const appName = (settings.setup.manifest as { display_information?: { name?: string } } | null)?.display_information?.name || 'the app';
   const unavailable = !settings.available && <p role="alert" className="text-sm text-destructive">Credential storage is not set up on this instance, so a Slack app cannot be connected yet.</p>;
 
   const start = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
-    void act(async () => {
-      const { authorizeUrl } = await startChatApp(orgId, 'slack', token, projectId || undefined);
-      window.location.assign(authorizeUrl);
-    });
+    const flow = authorizeInPopup(
+      startChatApp(orgId, 'slack', token, projectId || undefined).then(({ authorizeUrl }) => authorizeUrl),
+      () => { void load(); },
+    );
+    void act(async () => { await flow; });
   };
   const update = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
-    void act(async () => {
-      const { authorizeUrl } = await updateChatApp(orgId, 'slack', token);
-      if (authorizeUrl) { window.location.assign(authorizeUrl); return; }
-      toast.success('Slack app updated.', { id: 'slack:update' });
-      if (mounted.current) setMode(null);
-      await load();
-    });
+    const flow = authorizeInPopup(
+      updateChatApp(orgId, 'slack', token).then(({ authorizeUrl }) => {
+        if (!authorizeUrl) {
+          toast.success('Slack app updated.', { id: 'slack:update' });
+          if (mounted.current) setMode(null);
+          void load();
+          return null;
+        }
+        return authorizeUrl;
+      }),
+      () => { void load(); },
+    );
+    void act(async () => { await flow; });
   };
-  const resume = () => void act(async () => { window.location.assign((await resumeChatApp(orgId, 'slack')).authorizeUrl); }, 'slack:resume');
+  const resume = () => {
+    const flow = authorizeInPopup(resumeChatApp(orgId, 'slack').then(({ authorizeUrl }) => authorizeUrl), () => { void load(); });
+    void act(async () => { await flow; }, 'slack:resume');
+  };
   const connect = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const values = new FormData(event.currentTarget);
@@ -143,20 +171,20 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <li className="grid gap-2"><b>3. Paste them here.</b>{credentials}</li>
   </ol>;
 
-  const tokenSteps = <>Open <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>. Below your apps, under <b>Your App Configuration Tokens</b>, choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and does not keep it.</>;
+  const tokenSteps = <>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, scroll to <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>, then <b>Copy</b> under <b>Access Token</b> (not Refresh Token). Studio uses it once and does not keep it.</>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
   const guided = <div className="grid gap-4">
     {unavailable}
     <div className="grid gap-2">
-      <b>1. Copy a token from Slack.</b>
+      <b>1. Paste a token from Slack.</b>
       <span className="text-sm text-muted-foreground">{tokenSteps}</span>
     </div>
     <form className="grid gap-3" aria-label="Make the Slack app" onSubmit={start}>
       {tokenField}
       {projects.length > 1 && <Field label="Project asks run in"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
-      <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Slack asks you to allow it, then sends you back here.</span></div>
+      <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Studio makes the app, then Slack opens. Choose <b>Allow</b>.</span></div>
       <SettingsActions>
         <Button size="sm" type="submit" disabled={busy || !settings.available}>{busy ? 'Making the app…' : 'Continue to Slack'}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open(null)}>Cancel</Button>
@@ -166,14 +194,14 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   </div>;
 
   const pendingRow = pending && <DetailRow icon={<MessageSquare size={16} />} title="Waiting for you in Slack"
-    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Allow the app in Slack to finish connecting.'}
+    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack to finish connecting. Closed it? Choose Continue in Slack.'}
     actions={<>
       <Button size="sm" disabled={busy} onClick={resume}>Continue in Slack</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { const saved = await cancelChatApp<{ manifest: unknown }>(orgId, 'slack'); if (mounted.current) setSettings(saved); }, 'slack:cancel')}>Cancel</Button>
     </>} />;
 
   if (!install) return section(<DividedList card>
-    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Studio makes your organization's own Slack app."
+    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Paste a token from Slack, then allow the app. Studio makes your organization's own Slack app."
       actions={!mode && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{unavailable}{manual}</div> : null} />}
   </DividedList>);
@@ -195,17 +223,20 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </div>}
   </div>;
 
+  // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.
+  const reachable = !!install.verifiedAt || !!install.verifyUrl;
   return section(<div className="grid gap-3">
     <DividedList card>
       <DetailRow icon={<MessageSquare size={16} />} title={install.workspaceName || `Slack workspace ${install.workspaceId ?? ''}`.trim()}
-        meta={install.verifiedAt ? `Connected · ${linked}` : 'One more step in Slack'}
+        meta={reachable ? `Connected · ${linked}` : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<Button size="sm" variant="ghost" aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={mode && manage}>
         {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>A newer version of the Slack app is ready.</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
-        {!install.verifiedAt && !mode && <div role="status" className="grid gap-2 text-sm">
-          {install.verifyUrl
-            ? <><span>In your Slack app, choose <b>Verify</b> next to the Request URL. Then messages start to arrive.</span><div>{external(install.verifyUrl, 'Open in Slack', 'default')}</div></>
-            : <><span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it, then messages start to arrive.</span>{requestUrl}</>}
+        {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
+          <span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it once, then messages arrive. This page updates when it passes.</span>{requestUrl}
+        </div>}
+        {reachable && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
+          <b>Next:</b> in Slack, send {appName} a direct message, or invite it to a channel with <code className="text-xs">/invite @{appName}</code> and mention it. The first time, each person links their Studio account from the reply.
         </div>}
       </DetailRow>
       {pendingRow}

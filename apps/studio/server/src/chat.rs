@@ -58,6 +58,7 @@ pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod notice;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
@@ -324,20 +325,44 @@ impl Provider {
         }
     }
 
-    /// Prompt: posts `text` to `user` in their direct conversation with the app, with a button
-    /// for each of `options` when given. Returns the conversation and the message's id there.
+    /// Prompt: posts to `user` in their direct conversation with the app: `section` above a
+    /// button for each of `options` when given, and `text` (the full prompt, options numbered)
+    /// where buttons do not show. Returns the conversation and the message's id there.
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
         text: &str,
+        section: &str,
         prompt: Uuid,
         options: &[Value],
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::prompt_blocks(text, prompt, options);
+                let blocks = slack::prompt_blocks(section, prompt, options);
                 slack::api::post_blocks(&install.token, user, None, text, blocks).await
+            }
+        }
+    }
+
+    /// Prompt: replaces the prompt's message at `ts` with its question and its outcome
+    /// (`detail.outcome`), with no buttons left.
+    async fn show_outcome(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        question: &str,
+        detail: &Value,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::outcome_blocks(question, detail);
+                // A message that can no longer be edited keeps its old look; the answer is
+                // already recorded, so nothing is posted in its place.
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
             }
         }
     }
@@ -537,6 +562,66 @@ impl Provider {
     pub fn mention(self, user: &str) -> String {
         match self {
             Provider::Slack => format!("<@{user}>"),
+        }
+    }
+
+    /// Card text from people or agents, made inert: it cannot mention, link or format.
+    pub fn escape(self, text: &str) -> String {
+        match self {
+            Provider::Slack => text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        }
+    }
+
+    /// A time of day (unix seconds) that each reader sees in their own time zone.
+    pub fn time(self, unix: i64) -> String {
+        match self {
+            Provider::Slack => {
+                let fallback = chrono::DateTime::from_timestamp(unix, 0)
+                    .map(|at| at.format("%H:%M UTC").to_string())
+                    .unwrap_or_default();
+                format!("<!date^{unix}^{{time}}|{fallback}>")
+            }
+        }
+    }
+
+    /// Posts `card` in `thread`, with `text` where cards do not show (and in the notification).
+    /// Returns the message's id, to edit it later.
+    pub(crate) async fn post_card(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: Option<&str>,
+        card: &adam_channel_slack::card::CardElement,
+        text: &str,
+    ) -> AppResult<String> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::card_blocks(card, install.app_version);
+                slack::api::post_blocks(&install.token, conversation, thread, text, blocks)
+                    .await
+                    .map(|(_, ts)| ts)
+            }
+        }
+    }
+
+    /// Replaces the card `message_id` posted. `Ok(false)` when it can no longer be edited.
+    pub(crate) async fn update_card(
+        self,
+        install: &Install,
+        conversation: &str,
+        message_id: &str,
+        card: &adam_channel_slack::card::CardElement,
+        text: &str,
+    ) -> AppResult<bool> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::card_blocks(card, install.app_version);
+                slack::api::update_blocks(&install.token, conversation, message_id, text, blocks)
+                    .await
+            }
         }
     }
 

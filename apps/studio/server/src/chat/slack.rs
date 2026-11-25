@@ -383,9 +383,9 @@ pub(crate) async fn exchange(
     ))
 }
 
-/// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
-/// from a manifest through the API, even when the manifest is saved again (both confirmed live
-/// 2026-11-20); the admin verifies it once, on the app's App Manifest page in the workspace.
+/// Connect: the App Manifest page of an app Studio made. Slack shows its Request URL as not
+/// verified, but still sends it events once the app is allowed (confirmed live 2026-11-25), so
+/// the first event marks the install verified and the admin does nothing here.
 pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
     format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
 }
@@ -475,7 +475,11 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         return None;
     };
     let action = click.actions.first()?;
-    let value = action.value.as_deref()?;
+    // A button carries its value; a select menu carries the chosen option's.
+    let value = action
+        .value
+        .as_deref()
+        .or(action.selected_option_value.as_deref())?;
     let conversation = click.channel_id.as_deref()?;
     let message_ts = click.message_ts.as_deref()?;
     let clicked_at = click
@@ -503,33 +507,159 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     })
 }
 
-/// Prompt: the text, with one button per option below it.
-pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
-    if options.is_empty() {
-        return Vec::new();
+/// A card as Block Kit. An app made before interactivity was on (or by hand) shows link buttons
+/// as plain links: Slack marks a button click it cannot deliver as failed.
+pub(crate) fn card_blocks(
+    card: &adam_channel_slack::card::CardElement,
+    app_version: i64,
+) -> Vec<Value> {
+    use adam_channel_slack::card::{ActionsChild, CardChild};
+    use adam_channel_slack::chat_adapter_slack::blocks::card_to_slack_blocks;
+    if app_version >= MANIFEST_VERSION_ACTIONS {
+        return card_to_slack_blocks(card);
     }
-    let buttons: Vec<Value> = options
+    let mut plain = card.clone();
+    plain.children = card
+        .children
         .iter()
-        .enumerate()
-        .map(|(n, option)| {
-            let label: String = option["label"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(70)
-                .collect();
-            json!({
-                "type": "button",
-                "action_id": format!("prompt_option_{n}"),
-                "text": {"type": "plain_text", "text": format!("{}. {label}", n + 1)},
-                "value": format!("{prompt}:{}", option["id"].as_str().unwrap_or_default()),
-            })
+        .flat_map(|child| match child {
+            CardChild::Actions { children } => children
+                .iter()
+                .filter_map(|action| match action {
+                    ActionsChild::LinkButton(link) => Some(CardChild::Link {
+                        url: link.url.clone(),
+                        label: link.label.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            other => vec![other.clone()],
         })
         .collect();
+    card_to_slack_blocks(&plain)
+}
+
+/// Slack shows at most this many characters of a button's text and of a select option's text.
+const LABEL_MAX: usize = 75;
+/// A select menu holds at most this many options; more go as the numbered list only.
+const SELECT_MAX: usize = 100;
+/// Slack refuses a longer button or option value.
+const VALUE_MAX: usize = 150;
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    text.chars().take(max - 1).collect::<String>() + "…"
+}
+
+/// Prompt: the text, then one button per option, or one select menu when there are more than
+/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
+/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
+/// against the prompt's own message and member.
+pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
+    let values: Vec<String> = options
+        .iter()
+        .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
+        .collect();
+    if options.is_empty()
+        || options.len() > SELECT_MAX
+        || values.iter().any(|v| v.len() > VALUE_MAX)
+    {
+        return Vec::new();
+    }
+    // The text above names no numbers when buttons show, so neither do the buttons.
+    let labelled =
+        |_: usize, option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
+    let elements: Vec<Value> = if options.len() <= super::prompts::MAX_BUTTONS {
+        options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                let mut button = json!({
+                    "type": "button",
+                    "action_id": format!("prompt_option_{n}"),
+                    "text": {"type": "plain_text", "text": labelled(n, option)},
+                    "value": value,
+                });
+                if let Some(style) = option["style"]
+                    .as_str()
+                    .filter(|s| matches!(*s, "primary" | "danger"))
+                {
+                    button["style"] = json!(style);
+                }
+                button
+            })
+            .collect()
+    } else {
+        let choices: Vec<Value> = options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                json!({"text": {"type": "plain_text", "text": labelled(n, option)}, "value": value})
+            })
+            .collect();
+        vec![json!({
+            "type": "static_select",
+            "action_id": "prompt_select",
+            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
+            "options": choices,
+        })]
+    };
     vec![
         json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
-        json!({"type": "actions", "elements": buttons}),
+        json!({"type": "actions", "elements": elements}),
     ]
+}
+
+/// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
+/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
+    let outcome = &detail["outcome"];
+    let answer = outcome["answer"]
+        .as_str()
+        .map(|a| format!("*{}*", escaped(&cut(a.trim(), 300))));
+    let when = outcome["at"].as_i64().map(|at| {
+        let fallback = chrono::DateTime::from_timestamp(at, 0)
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        format!(" · <!date^{at}^{{date_short_pretty}} at {{time}}|{fallback}>")
+    });
+    let link = detail["link"].as_str().unwrap_or_default();
+    let supabuild = if link.is_empty() {
+        "Supabuild".to_owned()
+    } else {
+        format!("<{link}|Supabuild>")
+    };
+    let when = when.unwrap_or_default();
+    // `by` is the chat user who answered here; `name` is who decided in Supabuild.
+    let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(answer), Some(user), _) => {
+            format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+        }
+        (Some(answer), None, Some(name)) => format!(
+            ":white_check_mark: {answer} by {} in {supabuild}{when}",
+            escaped(name)
+        ),
+        (Some(answer), None, None) => format!(":white_check_mark: {answer} in {supabuild}{when}"),
+        (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
+        (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
+    };
+    let text = format!("{question}\n{}", api::plain(&line));
+    let blocks = vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(question)}}),
+        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
+    ];
+    (text, blocks)
 }
 
 /// Command: a verified slash-command request (a form body). `None` for anything else.

@@ -17,6 +17,7 @@ import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { openAuthorizationWindow } from './authorization-window.mjs';
 import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
@@ -118,8 +119,8 @@ export function Providers() {
   const matches=data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()))??[];
   const signingIn=!!signIn;
   async function beginSignIn(){
-    const popup=window.open('about:blank','_blank');
-    if(popup)popup.opener=null;
+    // A blocked popup keeps this page, which takes the code back; "Open sign-in" opens the link.
+    const popup=openAuthorizationWindow();
     signInWindow.current=popup;
     await act(async()=>{try{
       const attempt=await startProviderSignIn(provider!,method,scope,name,operation.current,existing);

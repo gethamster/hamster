@@ -5814,6 +5814,54 @@
           }
         ]
       },
+      "B13": {
+        "moves": [
+          {
+            "id": "add-held-repository",
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Tick the repository in the project's Source settings and press Save.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "22-our-git-access.json",
+                "step": "an-admin-adds-a-repository-another-project-holds"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/SourceSettings.tsx"
+              }
+            ],
+            "place": "studio-source",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null,
+            "verification": {
+              "status": "holds",
+              "reason": "Adding an existing Our Git repository of the instance to a project has no System MCP path; MCP creates a new repository or selects GitHub ones only.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "22-our-git-access.json",
+                  "step": "an-admin-adds-a-repository-another-project-holds"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/web/src/SourceSettings.tsx"
+                }
+              ],
+              "departure": true
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "B10": {
         "moves": [
           {

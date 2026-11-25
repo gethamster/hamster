@@ -17,6 +17,7 @@ import { creationOptions, credentialJson, expiry, passwordRequirements, pendingP
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { authorizeInPopup } from './authorization-window.mjs';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };
@@ -123,10 +124,13 @@ export function AccountSecurity() {
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   async function connectProvider(provider: {id: string; name: string}) {
+    const flow = authorizeInPopup(
+      request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' }).then(result => result.redirectUrl),
+      () => { void request<{providers: {id: string; name: string; connected: boolean}[]}>('/api/v1/identity/me/providers').then(value => { if (alive.current) setProviders(value.providers); }); },
+    );
     await act(async () => {
       try {
-        const result = await request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' });
-        window.location.assign(result.redirectUrl);
+        await flow;
       } catch (e) {
         if (e instanceof ApiError && e.code === 'reauthentication_required') {
           sessionStorage.setItem(pendingProviderConnectionKey, provider.id);

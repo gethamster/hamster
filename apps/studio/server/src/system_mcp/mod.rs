@@ -50,6 +50,7 @@ mod source_export;
 pub(crate) mod telemetry;
 mod tools;
 mod variables;
+pub(crate) use mcp_apps::DECIDE_ON_REQUEST_AUDIT;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
 pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};
