@@ -1341,6 +1341,14 @@
         {
           "flow": "collaboration-outreach",
           "step": "continue-authorized-work-without-an-alert"
+        },
+        {
+          "flow": "sign-up",
+          "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+        },
+        {
+          "flow": "sign-up",
+          "step": "hear-a-long-ask-finish-through-updates"
         }
       ],
       "surface": "path",
@@ -1584,6 +1592,10 @@
         {
           "flow": "collaboration-events",
           "step": "recover-from-a-wake-without-a-payload"
+        },
+        {
+          "flow": "sign-up",
+          "step": "fill-in-tesseras-knowledge-with-the-first-ask"
         }
       ],
       "surface": "path",
@@ -3492,6 +3504,197 @@
   ],
   "flowMap": {
     "actions": {
+        "B15": {
+          "moves": [
+            {
+              "id": "ask-with-updates",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot for work that takes Chief more than a minute.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-long-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/integrations/external_agents.rs"
+                }
+              ],
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "hear-a-long-ask-finish-through-updates"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
+              }
+            },
+            {
+              "id": "answer-arrives-as-an-update",
+              "kind": "system",
+              "actor": "system",
+              "surface": "bot",
+              "text": "Chief's answer reaches the bot as a Discovery update.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+                }
+              ]
+            }
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
+        "B14": {
+          "moves": [
+            {
+              "id": "ask-to-fill-in-knowledge",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot to fill in the new project\u2019s knowledge.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/integrations/external_agents.rs"
+                }
+              ],
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
+              }
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "follow-the-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "call": {
+                "operation": "instance:read discovery/<invocationId>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/system_mcp/ontology.md"
+                  }
+                ],
+                "selection": {
+                  "result": "completed"
+                },
+                "caller": "bot"
+              }
+            }
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
       "B1": {
         "moves": [
           {
@@ -11436,6 +11639,26 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "an-ended-question-closes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E25": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio keeps one side-panel layout per viewer in the browser: where it is docked, its width beside the chat and its height at the bottom, in pixels fitted to the window, so every thread and every reload opens it the same way; refused storage keeps it for the visit, and a phone keeps the full-width drawer.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-panel-stays-where-you-left-it"
               }
             ]
           }

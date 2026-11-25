@@ -158,6 +158,29 @@
             "file": "2-sign-up.json",
             "step": "save-tesseras-first-rule"
           }
+        },
+        {
+          "id": "B14",
+          "label": "Ask Chief to fill in your project\u2019s knowledge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+          }
+        },
+        {
+          "id": "B15",
+          "label": "Hear a long ask finish through your updates",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "hear-a-long-ask-finish-through-updates"
+          }
         }
       ]
     },
@@ -1030,6 +1053,17 @@
           "link": {
             "file": "25-chief.json",
             "step": "an-ended-question-closes"
+          }
+        },
+        {
+          "id": "E25",
+          "label": "The thread's side panel stays where you left it",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-panel-stays-where-you-left-it"
           }
         }
       ]

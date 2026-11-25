@@ -664,8 +664,10 @@ export function Detail({
 
   return (
     <article className="thread-detail flow-detail">
+      {/* One layout per viewer, shared by every thread: where the side panel is docked and its size. */}
       <ReorderablePanels
-        scope={`thread-panes:${thread.id}`}
+        scope={`thread-panes:viewer:${panelViewer || "anonymous"}`}
+        keepSize="page"
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page">
