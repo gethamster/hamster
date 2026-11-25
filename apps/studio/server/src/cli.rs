@@ -214,6 +214,16 @@ async fn serve() -> anyhow::Result<()> {
         .connect_with(connect.clone())
         .await?;
     studio_core::db_pool::register(&pool);
+    // Model admission keeps its own few connections, so a full shared pool never fails an
+    // agent's model call. Opened on first use.
+    crate::model_access::admission_pool::register(
+        PgPoolOptions::new()
+            .max_connections(crate::model_access::admission_pool::CONNECTIONS)
+            .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
+            .test_before_acquire(false)
+            .before_acquire(|conn, _| Box::pin(crate::db_watch::outside_transaction(conn)))
+            .connect_lazy_with(connect.clone()),
+    );
     crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {

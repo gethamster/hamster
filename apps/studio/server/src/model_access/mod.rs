@@ -1,5 +1,6 @@
 //! Studio owns hosted connection selection, finite admission and current authorization.
 pub use studio_core::model_access_config as config;
+pub mod admission_pool;
 pub(crate) mod coding;
 mod connections;
 mod permits;
@@ -73,6 +74,7 @@ fn route(provider: &str) -> AppResult<()> {
     }
 }
 pub async fn reserve(state: &AppState, args: &Value) -> AppResult<Value> {
+    let state = &admission_pool::state(state);
     if let Some(config) = vertex::from_env()?.filter(|config| config.brokered) {
         return vertex::execute(state, &config, "budget.reserve", args).await;
     }
