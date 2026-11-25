@@ -194,11 +194,13 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       const target = event.target as HTMLElement | null;
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu'], [role='listbox']")) return;
-      if (event.key === "Escape" && route.doc && !creating) { event.preventDefault(); close(); return; }
+      // The address is the truth: a key pressed right after a move may come before the page has caught up.
+      const shown = knowledgeRoute(window.location.hash).doc;
+      if (event.key === "Escape" && shown && !creating) { event.preventDefault(); close(); return; }
       const step = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
       if (!step || creating) return;
-      const next = neighborDocument(shownIds, route.doc, step);
-      if (next && next !== route.doc) { event.preventDefault(); open(next); }
+      const next = neighborDocument(shownIds, shown, step);
+      if (next && next !== shown) { event.preventDefault(); open(next); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

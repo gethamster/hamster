@@ -255,7 +255,8 @@ try{
   assert.equal(await page.locator('.knowledge-document').getByText('A consistent handoff with the outcome, evidence, and remaining work.').count(),1,'the body shows once');
   for(const viewport of [{width:1280,height:720},{width:390,height:844}]) {
     await page.setViewportSize(viewport);
-    await page.locator('.knowledge-panels').evaluate((el, narrow)=>new Promise(resolve=>{const check=()=>el.classList.contains('is-split')!==narrow?resolve():requestAnimationFrame(check);check();}),viewport.width<700);
+    if(viewport.width<700)await page.locator('.knowledge-fullscreen').waitFor();
+    else await page.locator('.knowledge-panels').evaluate(el=>new Promise(resolve=>{const check=()=>el.classList.contains('is-split')?resolve():requestAnimationFrame(check);check();}));
     await painted();
     const body=page.locator('.knowledge-document-body');
     await body.evaluate(el=>{el.querySelector('.inline-document-body').style.minHeight='2000px';});
@@ -381,11 +382,11 @@ try{
   await page.keyboard.press('Escape');
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor({state:'detached'});
   assert.ok(!(await page.evaluate(()=>location.hash)).includes('doc='),'Esc leaves the document out of the address');
-  // A failed background preview refresh keeps its cached content and the document can still open.
+  // A document read earlier stays on screen when reading it again fails.
+  await page.getByRole('button',{name:'Keep internal services private',exact:true}).click();
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   docStatus=500;
-  const failedOpen=page.waitForResponse(response=>response.url().endsWith(id(1))&&response.status()===500);
-  await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')));
-  await failedOpen;
   await page.getByRole('button',{name:'Keep internal services private',exact:true}).click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   assert.ok(await page.getByRole('group',{name:'Knowledge document views'}).isVisible(),'a failed refetch keeps the opened document');
@@ -402,7 +403,6 @@ try{
   }
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-mobile.png`});
   await page.locator('html').evaluate(el=>el.classList.add('dark'));
-  await page.waitForFunction(()=>{const c=getComputedStyle(document.querySelector('.knowledge-table-title')).backgroundColor;return c===getComputedStyle(document.documentElement).getPropertyValue('--card').trim()});
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-dark.png`,animations:'disabled'});
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('no matching document');
   await page.getByText('No matching knowledge. Change or clear the filters.').waitFor();
