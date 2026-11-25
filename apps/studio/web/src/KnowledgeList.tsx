@@ -26,8 +26,8 @@ export function KnowledgeStanding({ item }: { item: Summary }) {
 
 const summaryClass = "knowledge-summary text-xs font-normal text-muted-foreground wrap-anywhere";
 
-/** The knowledge library as a table (Name, Type, Status) or as a grid of cards. The table scrolls inside its own area
- * under a sticky header; below sm its Type column is left out. The `knowledge-*` classes are test hooks. */
+/** The knowledge library as a table (Name, Type, Status) or as a grid of cards. The shared Table keeps its header row in
+ * place while the list scrolls; below sm its Type column is left out. The `knowledge-*` classes are test hooks. */
 export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch }: {
   items: Summary[]; layout: "grid" | "table"; selectedId?: string | null;
   onOpen: (id: string) => void; onPrefetch: (id: string) => void;
@@ -47,8 +47,8 @@ export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch }:
       </button>
     </li>)}
   </ul>;
-  return <Table surface="plain" className="knowledge-table table-fixed border-separate border-spacing-0 [&_td]:border-b [&_th]:border-b [&_tr:last-child>td]:border-b-0 [&_td:first-child]:pl-0 [&_th:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th:last-child]:pr-0" aria-label="Knowledge items">
-    <TableHeader className="sticky top-0 z-10 bg-surface-panel">
+  return <Table surface="plain" className="knowledge-table table-fixed border-separate border-spacing-0 [&_td]:border-b [&_tr:last-child>td]:border-b-0 [&_td:first-child]:pl-0 [&_th:first-child]:pl-0 [&_td:last-child]:pr-0 [&_th:last-child]:pr-0" aria-label="Knowledge items">
+    <TableHeader>
       <TableRow>
         <TableHead>Name</TableHead>
         <TableHead className="w-32 max-sm:hidden">Type</TableHead>

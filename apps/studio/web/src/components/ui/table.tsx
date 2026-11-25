@@ -3,14 +3,18 @@ import * as React from 'react';
 
 import { cn } from 'cn';
 
+/** The table's own box scrolls sideways when it is wider than its column. Inside a scroll region (`data-scroll-region`,
+ * as `ListPanel` content is) it does not scroll at all: the region scrolls it, and the header row stays at the
+ * region's top while the rows scroll under it. */
 const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plain' | 'filled' }> = ({
   className,
   surface = 'filled',
   ...props
 }) => (
   <div
+    data-surface={surface}
     className={cn(
-      'relative flex flex-1 flex-col overflow-auto rounded-lg',
+      'relative flex flex-1 flex-col overflow-auto rounded-lg in-data-scroll-region:overflow-visible',
       surface === 'filled' && 'bg-background',
     )}
   >
@@ -21,6 +25,8 @@ const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plai
   </div>
 );
 
+/** Sticky at the top of the nearest scroll region, on the table's own surface. Its bottom rule is drawn by each cell,
+ * because a collapsed row border stays behind when the header row sticks. */
 const TableHeader: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   className,
   ...props
@@ -28,7 +34,10 @@ const TableHeader: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   <thead
     // Header rows are TableRow too, so they inherit the body row hover tint —
     // suppress it so the header keeps no highlight on hover.
-    className={cn('[&_tr]:border-b [&_tr]:hover:bg-transparent', className)}
+    className={cn(
+      'sticky top-0 z-10 bg-surface-panel in-data-[surface=filled]:bg-background [&_tr]:border-b-0 [&_tr]:hover:bg-transparent [&_th]:shadow-[inset_0_-1px_0_var(--border)]',
+      className,
+    )}
     {...props}
   />
 );

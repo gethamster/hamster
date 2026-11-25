@@ -35,6 +35,8 @@ import {
 import type { AcceptedKnowledge, ThreadDetail } from "./thread-shapes";
 import type { DocumentView, SharedWith } from "./knowledge-types";
 import { LoadingPulse } from "./components/LoadingPulse";
+import { RevisionArtifact } from "./RevisionArtifact";
+import { revisionEntryId } from "./thread-timeline.mjs";
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from "./run-action";
 import { useThreadAction } from "./thread-action";
@@ -287,6 +289,10 @@ export function ThreadArtifacts({
   })) : [];
   const selected = !browsing && documents.find(document => document.id === selectedRecordId);
   const selectedGuidance = !browsing && guidance.find(document => document.id === selectedRecordId);
+  // A revision line opened from the timeline: that version's changes.
+  const revisionId = browsing ? null : revisionEntryId(selectedRecordId);
+  const selectedRevision = revisionId ? (thread.conversation ?? []).find(entry => entry.entryId === revisionId) : undefined;
+  const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
   return (
     <section className="work-panel-ui artifact-workspace">
       {selected ? (
@@ -298,6 +304,9 @@ export function ThreadArtifacts({
           command={command}
           currentUserId={currentUserId}
         />
+      ) : selectedRevision && thread.projectId ? (
+        <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision}
+          onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />
       ) : selectedGuidance && thread.projectId ? (
         <GuidanceArtifact key={`${thread.projectId}:${selectedGuidance.id}:${selectedGuidance.record.revision}`}
           thread={thread} guidance={selectedGuidance.record} toolbar={toolbar} currentUserId={currentUserId} />

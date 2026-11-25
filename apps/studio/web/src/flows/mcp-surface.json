@@ -11031,7 +11031,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D53": {
+      "D54": {
         "moves": [
           {
             "kind": "system",
@@ -11064,6 +11064,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "the-side-panel-is-the-threads-work"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D53": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A list page keeps its title, toolbar and table heading row in place while only its list scrolls, through Studio's shared list and table components.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "lists-keep-their-headers"
               }
             ]
           }
@@ -11320,6 +11340,26 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "the-thread-says-how-it-ended"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E20": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Marcus proposes changes to Lena's accepted decision and edits them again, while Lena publishes something unrelated: the thread records one line per real edit, by Marcus, each naming the version it shows and the one before it, and Lena's note adds none.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "only-real-edits-show"
               }
             ]
           }
