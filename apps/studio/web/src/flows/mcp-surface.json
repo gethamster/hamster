@@ -11326,6 +11326,26 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E20": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Marcus proposes changes to Lena's accepted decision and edits them again, while Lena publishes something unrelated: the thread records one line per real edit, by Marcus, each naming the version it shows and the one before it, and Lena's note adds none.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "only-real-edits-show"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [
