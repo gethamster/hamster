@@ -298,10 +298,17 @@ async fn acted_on(
     app_user: &str,
     envelope: &serde_json::Value,
 ) -> AppResult<bool> {
-    let Some(message) = provider.message(envelope, app_user) else {
+    let Some(message) = provider.message(envelope, app_user).or_else(|| {
+        provider
+            .ambient_message(envelope, app_user)
+            .map(|(message, _)| message)
+    }) else {
         return Ok(false);
     };
-    if message.direct || message.mention {
+    // A message that calls the app by name is answered, or asked about, like a mention.
+    let label = super::app_label(state.config.origin());
+    if message.direct || message.mention || super::named(&message.text, &label) != super::Named::No
+    {
         return Ok(true);
     }
     Ok(sqlx::query_scalar(
