@@ -68,6 +68,21 @@
    "when": "she opens the conversation, or her bot reads it or answers it",
    "then": "the question shows once as ended with Dismiss; her bot gets gone with the follow-up as its next step; a reply in the chat carries the conversation on and clears it; dismissed, it never comes back, even when a later session shows it again",
    "falsifier": "The question can still be answered, waits forever as awaiting recovery, or comes back after she replied or dismissed it"
+  },
+  {
+   "id": "a-failed-ask-says-what-failed",
+   "label": "Failed ask",
+   "title": "A failed ask says what failed, whether trying again helps, and its error id",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "The failed reply reads what failed and the one step, with its error id: \"Studio could not start the model call, so the model was not asked\" when Studio failed, never a line that blames the model."
+    }
+   ],
+   "given": "Lena asked Chief from her bot or in Studio, and the turn failed: Studio could not start the model call, the model gave an empty reply, or a step stopped the turn",
+   "when": "her bot reads the ask, Slack posts the outcome, or she opens the conversation in Chief",
+   "then": "every client shows the same plain reason, the one next step and the error id; her bot also gets the failure's code and whether asking again helps, and is told not to ask again when it fails the same way; Studio's log has one line for the failed turn with that error id, the conversation and the turn; a failed tool call is not a failed ask: Chief gets the failure and goes on",
+   "falsifier": "A client shows \"Chief couldn't finish this request\" or blames the selected model for a call that never reached it, shows the agent's or provider's own text, clients disagree on the reason, or the error id is missing from Studio's log"
   }
  ],
  "observed": {
@@ -206,6 +221,50 @@
      "at": "2026-11-25",
      "on": "test instance",
      "build": "oss-system d4072290"
+    }
+   },
+   {
+    "step": "a-failed-ask-says-what-failed",
+    "title": "Each failure kind reads as itself in MCP and on the Chief page, with one error id Studio also logs",
+    "who": "Lena",
+    "given": "Three asks: one while Studio's model admission table was held under an exclusive lock for seven minutes (as the database pool starved admission on Foundry on 25 November); one completed ask followed by the turn the harness records for an empty model reply, added to the stored history because the local model would not reply empty; one that makes Chief open a knowledge document that does not exist",
+    "when": "the harness asked Chief and read each ask; the founder opened the first two in Chief at 1440 and 390 px, light and dark",
+    "then": "The first read failed with \"Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error 53600176-…)\", code model_call_not_started, retryable false and a recovery not to ask again until it is fixed; Studio logged one \"agent turn failed\" warning with the conversation, turn_0, that code, effect none and the same error id (while the lock was held the MCP read itself waited past five minutes). The second read failed with \"The model gave an empty reply. The work before it stands. Send a message to continue. (Error err_empty_7f3a21)\", retryable true and a recovery to continue the same conversation. The Chief page showed each line as MCP did. The third completed: Chief got the tool's failure as a result and answered \"The tool failed because no working file has the path or ID …\"",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "In one sentence, what is this project about?",
+       "elements": [
+        "Your agent (live-eval): In one sentence, what is this project about?",
+        "Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error 53600176-…)"
+       ],
+       "actions": [
+        "Message Chief…"
+       ]
+      }
+     },
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "This is a test of how empty replies are handled.",
+       "elements": [
+        "The model gave an empty reply. The work before it stands. Send a message to continue. (Error err_empty_7f3a21)"
+       ],
+       "actions": [
+        "Message Chief…"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio (agent-browser hung on this Mac), on a local cargo dev stack with a Vertex model",
+    "departs": "The empty-reply turn's events were added to the stored history, not produced by the model",
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance",
+     "build": "oss-system 994bfb17"
     }
    }
   ]

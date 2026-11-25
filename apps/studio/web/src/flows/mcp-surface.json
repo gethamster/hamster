@@ -11785,6 +11785,26 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E32": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When a Chief turn fails, the ask reads failed with what failed in plain words, the one next step and the error id, plus the failure's code and whether asking again helps; Studio logs the failed turn once with that error id.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [
