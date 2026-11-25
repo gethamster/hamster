@@ -4473,6 +4473,15 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
         stale["structuredContent"]["error"]["code"], "conflict",
         "{stale}"
     );
+    // The refusal names who already decided, so the agent tells the person instead of retrying.
+    let recovery = stale["structuredContent"]["error"]["recovery"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        recovery.contains("already accepted this document on")
+            && recovery.contains("no decision is needed"),
+        "{stale}"
+    );
 
     assert_eq!(stale["structuredContent"]["error"]["documentId"], document);
     assert_eq!(

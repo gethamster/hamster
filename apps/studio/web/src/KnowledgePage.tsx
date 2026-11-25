@@ -24,6 +24,7 @@ import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
+import { awaitsDecision, DECISION_REFRESH_MS } from "./decision-freshness.mjs";
 
 type Props = { orgId?: string; active?: boolean };
 type KnowledgePageResult = { revision: string | null; documents?: Summary[]; results?: Summary[]; types: string[]; total: number; nextOffset: number | null };
@@ -119,7 +120,9 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     queryKey: [...scope, "document", id, "current"],
     queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}`, { signal }),
   });
-  const document = useQuery({ ...documentOptions(route.doc || ""), enabled: active && allowed && !!route.doc });
+  // While it waits for a decision, the open document is read again, so a decision or revision by someone else shows.
+  const document = useQuery({ ...documentOptions(route.doc || ""), enabled: active && allowed && !!route.doc,
+    refetchInterval: query => awaitsDecision(query.state.data) ? DECISION_REFRESH_MS : false });
   const documentOutcome = document.error ? failedReadOutcome(document.error, { shown: !!document.data, started: false }) : "silent";
   const listOutcome = list.error ? failedReadOutcome(list.error, { shown: !!list.data, started: false }) : "silent";
   const documentFailed = documentOutcome === "refused" || documentOutcome === "in-place";
@@ -127,6 +130,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const view = allowed && !documentFailed ? document.data : undefined;
   const results = allowed && !listFailed ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
   const types = list.data?.pages[0]?.types ?? [];
+  // A new version of the open document (a decision or edit, read again in the background) also changes its list row.
+  const shownVersion = useRef<{ id?: string; revision?: string }>({});
+  useEffect(() => {
+    const shown = view?.document;
+    if (!shown) return;
+    const before = shownVersion.current;
+    shownVersion.current = { id: shown.id, revision: shown.revision };
+    if (before.id === shown.id && before.revision !== shown.revision) void client.invalidateQueries({ queryKey: [...scope, "list"] });
+  }, [view?.document.id, view?.document.revision]);
   const listError = projectError || (listFailed ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
   const docError = documentFailed ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "";
   useEffect(() => {
@@ -173,7 +185,12 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
       show(view.document.id);
       await refresh();
-    } catch (failure) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
+    } catch (failure) {
+      if ((failure as { status?: number })?.status !== 409) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); return; }
+      // Someone else decided or changed it first: show the latest. The page says what changed, and the reason stays.
+      await client.refetchQueries({ queryKey: documentOptions(view.document.id).queryKey, exact: true }, { throwOnError: true })
+        .catch(() => setDecisionError("The decision was not recorded. Refresh the page."));
+    }
     finally { setPending(false); }
   }
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };

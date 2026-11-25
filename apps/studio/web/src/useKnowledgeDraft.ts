@@ -52,6 +52,13 @@ export function useKnowledgeDraft(projectId: string, view: DocumentView, onSaved
     } catch (failure) { if (alive.current) setError(userMessage(failure)); }
     finally { saving.current = false; if (alive.current) setVersion(value => value + 1); }
   }
+  // A newer version read in the background (someone else's edit or decision) is not an edit here: while the person
+  // has changed nothing, the draft shows the document itself, so it follows the new version instead of saving it.
+  useEffect(() => {
+    const next = { title: view.document.title || "", content: body, revision: view.revision };
+    if (baseline.current.revision === next.revision || saving.current || pendingOperation(identity)) return;
+    if (latest.current.title === next.title && latest.current.content === next.content) baseline.current = next;
+  }, [view.revision, view.document.title, body, identity]);
   const flush = useRef(save); flush.current = save;
   useEffect(() => {
     alive.current = true;
