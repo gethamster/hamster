@@ -7,6 +7,7 @@ import { ChiefStart } from "./chief/ChiefStart";
 import { ChiefMenu } from "./chief/ChiefMenu";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { Kbd } from "./components/ui/kbd";
+import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { ChatTimestamp } from "./components/ChatTimestamp";
@@ -438,7 +439,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {start&&<ChiefStart waiting={waitingCount} onShowWaiting={onOpenSearch} onSuggestion={text=>{setDraft(text);document.getElementById("system-message")?.focus();}}
             composer={<ChatComposer label="Message Chief" value={draft} error={error} disabled={pending} submitLabel="Send message" textareaProps={{id:"system-message",placeholder:"Ask Chief anything…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,onChange:event=>setDraft(event.target.value)}} onSubmit={()=>void send()}/>}/>}
           {threadReferences(orphanThreadAnchors.get(null))}
-          {messages.map((message,index)=><Fragment key={message.id||index}><ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/><MessageBubble author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
+          {messages.map((message,index)=><Fragment key={message.id||index}><ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/><MessageBubble author={message.role==="user"?(current&&current.startedBy!=="studio"&&message.id===messages.find(first=>first.role==="user")?.id?starterLabel(current.startedBy,current.client):"You"):message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
           {(outbox||admissions.length>0)&&<ChatTimestamp at={new Date().toISOString()} previousAt={messages.length?messages.at(-1)!.at??null:undefined}/>}
           {admissions.filter(item=>item.deliveryId!==outbox?.deliveryId).map(item=><MessageBubble key={item.operationId} author="You" outgoing><span>{item.text}</span>{item.result?.code==="workspace_start_failed"?<p role="alert">{item.state==="pending"?"Your message is saved but was not delivered.":"Your message is saved, but delivery is not confirmed."} {item.result.error}</p>:item.result?.code==="workspace_waiting"&&item.state==="pending"?<p role="status">Your message is saved. {item.result.error}</p>:item.state==="rejected"&&<p role="alert">{item.result?.error||"The message could not be delivered."}</p>}</MessageBubble>)}
           {outbox&&<MessageBubble author="You" outgoing>{outbox.text}</MessageBubble>}

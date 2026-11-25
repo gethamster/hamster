@@ -41,7 +41,7 @@ export function useEndedQuestions(conversationId: string | null, active: boolean
     setQuestions([]);
     if (!active || !conversationId) return;
     const abort = new AbortController();
-    request<{ endedQuestions?: EndedQuestion[] }>(`/api/v1/conversations/${conversationId}/inputs`, { signal: abort.signal })
+    request<{ endedQuestions?: EndedQuestion[] }>(`/api/v1/conversations/${conversationId}/ended-questions`, { signal: abort.signal })
       .then(result => setQuestions(result.endedQuestions ?? []))
       .catch(() => { if (!abort.signal.aborted) setQuestions([]); });
     return () => abort.abort();

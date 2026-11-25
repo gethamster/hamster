@@ -541,6 +541,19 @@ fn reply_field(value: Option<&Value>, max: usize) -> AppResult<Option<&str>> {
     }
 }
 
+/// The member's questions whose session ended, from Studio's records alone: reading them never
+/// wakes Chief's workspace.
+pub(super) async fn ended_questions(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<Value>> {
+    conversations::authorized(&state, user.user_id, id, "read").await?;
+    Ok(Json(
+        json!({"endedQuestions":questions::ended(&state.pool,id,user.user_id).await?}),
+    ))
+}
+
 /// Dismisses one of the member's questions whose session ended.
 pub(super) async fn dismiss(
     State(state): State<AppState>,
