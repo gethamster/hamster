@@ -4,7 +4,7 @@ import { request } from './api';
 import { useAuth } from './auth/AuthBoundary';
 import type { ProjectSettingsProps } from './components/ProjectSettings';
 import { Button } from './components/ui/button';
-import { PageHeader } from './components/PageHeader';
+import { ListPanel } from './components/ListPanel';
 import { PageTabs } from './components/PageTabs';
 import { ChangeCollection } from './ChangeCollection';
 import { ChangeReviewHeader } from './ChangeReviewHeader';
@@ -45,9 +45,8 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
   }, [active]);
   const project = session.projects.find(value => value.id === props.projectId && value.orgId === props.orgId);
   const allowed = session.organizations.find(value => value.id === props.orgId)?.canManageOrganization;
-  return <section aria-label="Releases" className="min-w-0">
-    <PageHeader title="Releases" />
-    <PageTabs key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null })}
+  return <ListPanel title="Releases" className="[&>.list-panel-items]:flex [&>.list-panel-items]:flex-col">
+    <PageTabs fill key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null })}
       items={[{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])]}
       panels={{
         changes: project && (allowed || project.canReadGit)
@@ -56,7 +55,7 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
         builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} repository={location.repository} active={active && location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
         tracks: session.canManageInstance ? <SystemReleaseTracks selected={location.track} active={active && location.view === 'tracks'} onSelect={track => navigateReleases(project?.id ?? null, { track })} /> : null,
       }} />
-  </section>;
+  </ListPanel>;
 }
 
 function ProjectChanges({ orgId, projectId, selected, file, imported, canManageReleases, active }: { orgId: string; projectId: string; selected: string | null; file: string | null; imported: boolean; canManageReleases: boolean; active: boolean }) {
