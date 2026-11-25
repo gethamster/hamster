@@ -219,11 +219,13 @@ and you continue with another call. The ask's `status` is one of:
   the session budget; it does not approve product changes or broaden permissions.
 - `working`: the turn outlasted the call (about 50 seconds, whether or not your client shows
   progress), or Chief's workspace is still starting and Supabuild sends the ask when it is up:
-  do not ask again. Follow it with `read discovery/<invocationId>` (`follow.read`): each read
-  waits up to about 50 seconds for the answer. Keep reading until it is no longer working,
-  then tell the person; Supabuild pushes the answer only to a connection with a webhook or
-  an events subscription. `progress` shows steps done, recent tools and
-  `lastActivityAt`; `progress.stalled` explains a long silence or the start.
+  do not ask again. Tell the person `follow.progress` in plain words: what Chief is doing,
+  what it published so far and roughly how long is left. Follow it with
+  `read discovery/<invocationId>` (`follow.read`): each read waits up to about 50 seconds for
+  the answer and brings fresh progress while it works. `follow.updates` says whether the answer
+  is also pushed to this connection or, when it has no receiver, how to set one up (`read help`).
+  `progress` shows steps done, recent tools and `lastActivityAt`; `progress.stalled` explains a
+  long silence or the start.
 
 Chief can ask you one question from a teammate's Discovery ask. The event and
 `read discovery/<invocationId>` then show `teammateAsk: true` and only the questions for

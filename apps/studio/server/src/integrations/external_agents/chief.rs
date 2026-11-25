@@ -411,14 +411,91 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         .take(3)
         .collect();
     recent.reverse();
-    let summary = match (!turn.is_empty(), recent.last()) {
-        (false, _) => "Chief has the ask and is starting.".to_owned(),
-        (true, None) => "Chief is thinking about the ask.".to_owned(),
-        (true, Some(last)) => {
-            format!("Chief is working: {steps} step(s) done, most recently {last}.")
-        }
+    let mut summary = match (!turn.is_empty(), recent.last()) {
+        (false, _) => "Chief has your ask and is starting on it.".to_owned(),
+        (true, None) => "Chief is thinking about your ask.".to_owned(),
+        (true, Some(last)) => format!(
+            "Chief is {}, {steps} {} in.",
+            activity(last),
+            if steps == 1 { "step" } else { "steps" }
+        ),
     };
+    summary.push_str(&so_far(turn));
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
+}
+
+/// What a tool the agent runs is doing, in plain words.
+fn activity(tool: &str) -> String {
+    match tool.trim_start_matches("system_") {
+        "orient" => "reading your project to get oriented".into(),
+        "context" | "knowledge_context" => "checking your team's existing decisions".into(),
+        "knowledge_files" => "reading and drafting your project's knowledge".into(),
+        "memory_search" => "checking team memory".into(),
+        "research_search" | "research_fetch" | "research_read" => "researching on the web".into(),
+        "team_question" | "ask_question" => "preparing a question for you".into(),
+        "create_thread" => "starting a thread for the work".into(),
+        "read_file" => "reading files".into(),
+        "bash" => "working in its workspace".into(),
+        "signals_inspect" => "checking your project's telemetry".into(),
+        other => format!("using its {} tool", other.replace('_', " ")),
+    }
+}
+
+/// The documents and threads the turn produced so far, as a sentence: empty when none.
+fn so_far(turn: &[Value]) -> String {
+    use crate::integrations::conversations::summary::{Output, outputs};
+    let produced = outputs(turn);
+    let titles: Vec<&str> = produced
+        .iter()
+        .filter_map(|o| match o {
+            Output::Document { title, .. } => Some(title.as_str()),
+            Output::Thread(_) => None,
+        })
+        .collect();
+    let threads = produced.len() - titles.len();
+    let mut parts = Vec::new();
+    if !titles.is_empty() {
+        let shown = titles
+            .iter()
+            .take(4)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = titles.len().saturating_sub(4);
+        parts.push(match (titles.len(), more) {
+            (1, _) => format!("1 document ({shown})"),
+            (n, 0) => format!("{n} documents ({shown})"),
+            (n, more) => format!("{n} documents ({shown} and {more} more)"),
+        });
+    }
+    match threads {
+        0 => {}
+        1 => parts.push("started 1 thread".into()),
+        n => parts.push(format!("started {n} threads")),
+    }
+    match parts.as_slice() {
+        [] => String::new(),
+        [only] if threads > 0 && titles.is_empty() => format!(" So far it has {only}."),
+        [docs] => format!(" So far it has published {docs}."),
+        [docs, started] => format!(" So far it has published {docs} and {started}."),
+        _ => String::new(),
+    }
+}
+
+/// How long the ask has run, and how long asks like it usually take.
+fn elapsed(asked_at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    let minutes = (now - asked_at).num_minutes();
+    let ran = match minutes {
+        m if m < 1 => "under a minute".to_owned(),
+        1 => "about a minute".to_owned(),
+        m => format!("about {m} minutes"),
+    };
+    let usual = if minutes < 5 {
+        "Asks like this usually take 2 to 5 minutes."
+    } else {
+        "This one is taking longer than most; it has not failed."
+    };
+    format!(" It has worked for {ran}. {usual}")
 }
 
 /// What a turn that failed had done before it stopped: its steps, its most recent tools and
@@ -696,6 +773,14 @@ pub(crate) async fn invocation(
                     stalled,
                 } => {
                     let mut report = progress(events);
+                    if !facts.queued {
+                        let line = format!(
+                            "{}{}",
+                            report["summary"].as_str().unwrap_or_default(),
+                            elapsed(facts.asked_at, chrono::Utc::now())
+                        );
+                        report["summary"] = json!(line);
+                    }
                     if facts.queued {
                         report["summary"] = json!(match &facts.delivery {
                             Some((_, at)) => liveness::workspace_starting_summary(
@@ -719,26 +804,54 @@ pub(crate) async fn invocation(
     Ok(value)
 }
 
-/// A held call that ends with the ask still working names how to follow it: the client never
-/// asks again, and its next read waits for the answer.
-pub(super) fn with_follow(mut value: Value) -> Value {
+/// A held call that ends with the ask still working tells the person where it stands and
+/// how to get the answer: its progress in plain words, the read that follows it, and whether
+/// the answer is also pushed to this connection (`receiving`) or how to set that up.
+pub(super) fn with_follow(mut value: Value, receiving: bool) -> Value {
     if value["status"] != "working" {
         return value;
     }
-    if let Some(id) = value["invocationId"].as_str().map(str::to_owned) {
-        value["follow"] = json!({
-            "read": format!("discovery/{id}"),
-            "detail": FOLLOW,
-        });
-    }
+    let Some(id) = value["invocationId"].as_str().map(str::to_owned) else {
+        return value;
+    };
+    let progress = value["progress"]["summary"]
+        .as_str()
+        .unwrap_or("Chief is working on your ask.")
+        .to_owned();
+    value["follow"] = json!({
+        "progress": progress,
+        "read": format!("discovery/{id}"),
+        "detail": FOLLOW,
+        "updates": if receiving { RECEIVING } else { NOT_RECEIVING },
+    });
     value
 }
 
 /// What a client does with an ask still working when the call returns.
-const FOLLOW: &str = "Chief is still working on this ask. Do not ask again. \
-    Read this path to follow it: the read waits up to about 50 seconds and returns as soon as the ask \
-    completes, fails or asks a question. Keep reading until it is no longer working, then tell the person. \
-    Supabuild pushes the answer only to a connection with a webhook or an events subscription.";
+const FOLLOW: &str = "Tell the person follow.progress in your own plain words, and that they can \
+    ask you again or you can follow the ask to get the result. Do not ask again. To follow it, read \
+    follow.read: the read waits up to about 50 seconds and returns as soon as the ask completes, \
+    fails or asks a question, with fresh progress while it is still working.";
+/// The answer is pushed to this connection as well.
+const RECEIVING: &str =
+    "This connection receives updates: the answer also arrives there when it is ready.";
+/// This connection receives no pushed updates: one line on how to set them up.
+const NOT_RECEIVING: &str = "This connection receives no pushed updates, so the person hears the \
+    answer only when you follow the ask. Offer once to set up updates: read help and follow its \
+    steps for setting up message delivery (a webhook or an events subscription).";
+
+/// Whether `grant`'s connection receives `discovery.updated` events by webhook or subscription.
+pub(super) async fn receives_updates(state: &AppState, grant: &Grant) -> bool {
+    match crate::system_mcp::events::store::held(&state.pool, grant.id).await {
+        Ok(held) => held
+            .iter()
+            .any(|(event, _, _)| event == crate::system_mcp::events::DISCOVERY_UPDATED),
+        Err(error) => {
+            tracing::warn!(%error, "could not read this connection's update receivers");
+            false
+        }
+    }
+}
 
 /// What the live read of an ask's session saw since the last step.
 #[derive(Debug, PartialEq, Eq)]
@@ -1316,16 +1429,75 @@ mod tests {
         let progress = progress(&events);
         assert_eq!(progress["stepsCompleted"], 2);
         assert_eq!(progress["recentTools"], json!(["orient", "create_thread"]));
-        assert!(
-            progress["summary"]
-                .as_str()
-                .unwrap()
-                .contains("create_thread")
+        assert_eq!(
+            progress["summary"],
+            "Chief is starting a thread for the work, 2 steps in."
         );
         assert_eq!(
             super::progress(&[])["summary"],
-            "Chief has the ask and is starting."
+            "Chief has your ask and is starting on it."
         );
+        // What the turn published so far is named, so the person knows what is coming.
+        let published = |path: &str| json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"changed":[{"id":uuid::Uuid::new_v4().to_string(),"path":path}]}}}}});
+        let drafting = vec![
+            json!({"type":"message.received"}),
+            published("decisions/water-by-bed.md"),
+            published("notes/harvest-window.md"),
+            json!({"type":"action.input.appended","data":{"name":"knowledge_files"}}),
+            json!({"type":"step.completed"}),
+        ];
+        assert_eq!(
+            super::progress(&drafting)["summary"],
+            "Chief is reading and drafting your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
+        );
+    }
+
+    #[test]
+    fn elapsed_names_how_long_it_ran_and_what_is_usual() {
+        let now = chrono::Utc::now();
+        assert_eq!(
+            elapsed(now - chrono::Duration::seconds(20), now),
+            " It has worked for under a minute. Asks like this usually take 2 to 5 minutes."
+        );
+        assert_eq!(
+            elapsed(now - chrono::Duration::minutes(3), now),
+            " It has worked for about 3 minutes. Asks like this usually take 2 to 5 minutes."
+        );
+        assert!(elapsed(now - chrono::Duration::minutes(9), now).contains("longer than most"));
+    }
+
+    /// A working ask says where it stands and how to follow it, and nudges toward updates only
+    /// when this connection has no receiver for them.
+    #[test]
+    fn a_working_ask_says_where_it_stands_and_how_to_hear_the_answer() {
+        let working = json!({"invocationId":"i","status":"working","progress":{"summary":"Chief is reading files, 3 steps in."}});
+        let silent = with_follow(working.clone(), false);
+        assert_eq!(
+            silent["follow"]["progress"],
+            "Chief is reading files, 3 steps in."
+        );
+        assert_eq!(silent["follow"]["read"], "discovery/i");
+        assert!(
+            silent["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("read help")
+        );
+        let pushed = with_follow(working, true);
+        assert!(
+            !pushed["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("read help")
+        );
+        assert!(
+            pushed["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("also arrives")
+        );
+        let done = json!({"invocationId":"i","status":"completed"});
+        assert!(with_follow(done, false).get("follow").is_none());
     }
 
     #[test]

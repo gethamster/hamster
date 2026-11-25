@@ -170,10 +170,10 @@ where
     };
     let live = match tokio::time::timeout_at(deadline, open).await {
         Ok(Ok(Some(live))) => tokio::sync::Mutex::new(live),
-        Ok(Ok(None)) | Err(_) => return Ok(chief::with_follow(first)),
+        Ok(Ok(None)) | Err(_) => return Ok(follow(state, grant, first).await),
         Ok(Err(error)) => {
             tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
-            return Ok(chief::with_follow(first));
+            return Ok(follow(state, grant, first).await);
         }
     };
     let invocation = json!({ "invocationId": first["invocationId"] });
@@ -194,7 +194,17 @@ where
         report(started.elapsed(), activity)
     })
     .await;
-    Ok(chief::with_follow(settled))
+    Ok(follow(state, grant, settled).await)
+}
+
+/// `chief::with_follow` for this connection: its receivers are read only for an ask still
+/// working.
+async fn follow(state: &AppState, grant: &Grant, value: Value) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    let receiving = chief::receives_updates(state, grant).await;
+    chief::with_follow(value, receiving)
 }
 
 /// Whether `operation` holds for the ask to settle: a new ask or follow-up, or a plain read of

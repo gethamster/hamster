@@ -303,6 +303,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         )),
         "an ask still working names how to follow it: {result}"
     );
+    assert!(
+        result["follow"]["progress"]
+            .as_str()
+            .is_some_and(|line| line.starts_with("Chief ") && line.contains("It has worked for")),
+        "a plain progress line with how long it ran: {result}"
+    );
+    assert!(
+        result["follow"]["updates"]
+            .as_str()
+            .is_some_and(|line| line.contains("read help")),
+        "a connection with no receiver is told how to set one up: {result}"
+    );
 
     // Following that ask waits for it: a read that finds it still working at the deadline
     // returns `working` again, and one whose turn settles meanwhile answers at once.
@@ -315,6 +327,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "the read held: {elapsed:?}"
     );
     assert!(followed["follow"].is_object(), "{followed}");
+    // Once this connection receives discovery.updated, the nudge gives way to "it arrives there".
+    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'discovery.updated','{}','https://example.com/hook','whsec_fixture','studio')")
+        .bind(Uuid::new_v4().to_string())
+        .bind(grant.id)
+        .execute(&pool)
+        .await?;
+    let (followed, _) = read_held(&state, &grant, &silent, Duration::from_millis(300)).await?;
+    let updates = followed["follow"]["updates"].as_str().unwrap_or_default();
+    assert!(
+        updates.contains("also arrives") && !updates.contains("read help"),
+        "{followed}"
+    );
     let agent = harness.clone();
     let settle = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(300)).await;

@@ -302,7 +302,7 @@ with the ask's own `status` of `completed` (`result.text`), `failed` (`error`) o
 answer returns the moment the turn ends. A request with `_meta.progressToken` receives
 `notifications/progress` while it waits, naming the tool the agent is running; progress does
 not lengthen the hold, because clients give up on a call within minutes however much progress
-arrives. An ask still working returns `follow`, the read that follows it. Reusing the key with the same body returns the same ask and, once finished, its
+arrives. An ask still working returns `follow`: a plain progress line for the person (what Chief is doing, what it published so far, roughly how long is left), the read that follows it, and whether the answer is also pushed to this connection or how to set up a receiver. Reusing the key with the same body returns the same ask and, once finished, its
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
 
