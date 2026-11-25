@@ -42,7 +42,7 @@ export function PageHeader({
           {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
           {titleAccessory}
         </div>
-        {tabs && <div className="min-w-0 flex-1">{tabs}</div>}
+        {tabs && <div className="min-w-0 flex-1 pl-3">{tabs}</div>}
         {actions && <div className="page-actions ml-auto flex shrink-0 items-center justify-end gap-0.5" data-muted={mutedActions}>{actions}</div>}
       </div>
       {subtitle && <div className="mt-2 text-sm text-muted-foreground">{subtitle}</div>}
