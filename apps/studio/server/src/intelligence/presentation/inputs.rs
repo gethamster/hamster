@@ -917,6 +917,11 @@ pub(crate) async fn channel_reply(
     answer: &str,
 ) -> AppResult<Value> {
     let conversation = conversations::load(state, actor, id, "comment").await?;
+    // An ended question is looked up by question, not by the current session: it says it
+    // ended instead of not being found.
+    if questions::closed(&state.pool, id, request_id).await? {
+        return Err(AppError::AnswerSessionEnded);
+    }
     let mut context = browser_context(
         state,
         actor,
