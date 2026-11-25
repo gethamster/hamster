@@ -413,11 +413,14 @@ async fn postgres_a_member_gets_at_most_twenty_prompts_an_hour() -> anyhow::Resu
         assert_eq!(insert(&pool, install, "U1", &item(100)).await?, Inserted::Capped);
         assert_eq!(insert(&pool, install, "U1", &item(101)).await?, Inserted::Capped);
         let overflow: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE kind='overflow'").fetch_one(&pool).await?;
-        assert_eq!(overflow, 1, "one 'more wait' message an hour");
+        assert_eq!(overflow, 1, "one summary, not one 'more wait' message an hour");
+        // The capped items are recorded, without a post of their own.
+        let quiet: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE detail ? 'quiet'").fetch_one(&pool).await?;
+        assert_eq!(quiet, 2);
         // Another member has their own limit; an hour later the member's limit is free again.
         assert_eq!(insert(&pool, install, "U2", &item(100)).await?, Inserted::New);
         sqlx::query("UPDATE chat_prompts SET created_at=now()-interval '61 minutes' WHERE external_user_id='U1'").execute(&pool).await?;
-        assert_eq!(insert(&pool, install, "U1", &item(100)).await?, Inserted::New);
+        assert_eq!(insert(&pool, install, "U1", &item(102)).await?, Inserted::New);
         Ok(())
     })
     .await
@@ -1108,4 +1111,151 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     detail["buttons"] = json!(false);
     assert!(text(&detail, None).contains("\n1. Region 1\n"));
     assert!(text(&detail, None).contains("\n7. Region 7\n"));
+}
+
+// --- the summary of what waits ---
+
+#[test]
+fn only_the_fixed_pending_phrases_get_the_summary() {
+    for asked in ["what's pending", "What’s pending?", "pending", "Inbox", "what is waiting for me?"] {
+        assert!(asks_pending(asked), "{asked}");
+    }
+    // Anything longer, or about something else, still goes to the agent.
+    for other in ["what's pending on the login thread?", "is the release pending", "send him an update", ""] {
+        assert!(!asks_pending(other), "{other}");
+    }
+    use super::super::command::{Command, parse};
+    assert_eq!(parse("pending", "D1"), Ok(Command::Pending));
+    assert!(parse("pending now", "D1").is_err());
+}
+
+fn chat_subscription(grant: &Grant) -> Subscription {
+    Subscription {
+        id: "sub_1".into(),
+        grant_id: grant.id,
+        event: "message.updated".into(),
+        arguments: json!({}),
+        url: "chat:x".into(),
+        secret: String::new(),
+        previous_secret: None,
+        auth_header: None,
+        observed_through: chrono::Utc::now(),
+        created_at: chrono::Utc::now(),
+        origin: "chat".into(),
+    }
+}
+
+async fn summary_rows(pool: &sqlx::PgPool, user: &str) -> anyhow::Result<Vec<Value>> {
+    Ok(sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE external_user_id=$1 AND kind='overflow'")
+        .bind(user)
+        .fetch_all(pool)
+        .await?)
+}
+
+/// Messages that waited before a link arrive as one event. It records the member's one summary
+/// and no prompt per message; the row holds no body. The summary is read as the member when it
+/// is rendered, so it shows only their own pending messages, and an answered one drops out.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Result<()> {
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_prompt_summary", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let carol = roleplay_eval::teammate(&state, &ana, "Carol").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let mut sent = Vec::new();
+        for (n, body) in ["it works!", "secret plans for the launch", "missing"].iter().enumerate() {
+            let message = worker::run(&state, &ana, "messages.send",
+                json!({"operationId": format!("m{n}"), "body": body, "memberId": bob.actor_id})).await?;
+            sent.push(Uuid::parse_str(message["messageId"].as_str().unwrap())?);
+        }
+        // One for Carol, which Bob's summary must not show.
+        worker::run(&state, &ana, "messages.send",
+            json!({"operationId": "c1", "body": "only for Carol", "memberId": carol.actor_id})).await?;
+        let digest = json!({"name": "message.updated", "data": {"change": "waiting", "count": 3,
+            "messages": [{"messageId": sent[0], "body": "it works!"}], "summary": "3 messages waited"}});
+        record(&state, &chat_subscription(&bob), &digest.to_string()).await?;
+        record(&state, &chat_subscription(&bob), &digest.to_string()).await?;
+        let rows = summary_rows(&pool, "UBOB").await?;
+        assert_eq!(rows.len(), 1, "one summary row, also when the event comes twice");
+        assert_eq!(rows[0]["dirty"], true);
+        assert!(!rows[0].to_string().contains("it works"), "no body in the row: {}", rows[0]);
+        assert_eq!(prompts(&pool).await?.len(), 1, "no prompt per old message");
+        // The summary row is never posted as a prompt of its own.
+        assert!(!post_next(&state).await?);
+
+        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        assert_eq!(total, 3);
+        assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
+        assert!(text.contains("• Ana, just now: “secret plans for the launch”"), "{text}");
+        assert!(!text.contains("only for Carol"), "{text}");
+        // A question and a decision that wait are counted with the messages.
+        insert(&pool, install, "UBOB", &item(1)).await?;
+        insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
+            detail: json!({"card": {"title": "Use Postgres for carts"}}) }).await?;
+        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        assert_eq!(total, 5);
+        assert!(text.starts_with("**3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
+        assert!(text.contains("• Decision: “Use Postgres for carts”"), "{text}");
+        // Bob answers one message: it leaves the summary.
+        worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[2]})).await?;
+        let (text, _) = waiting(&state, install, "UBOB", &bob).await?;
+        assert!(text.starts_with("**2 messages · "), "{text}");
+        assert!(!text.contains("missing"), "{text}");
+        // Carol, with nothing asked of her in this DM, sees her own message only.
+        let (text, total) = waiting(&state, install, "UCAROL", &carol).await?;
+        assert_eq!(total, 1);
+        assert!(text.contains("only for Carol") && !text.contains("secret plans"), "{text}");
+        // A reply under the summary answers nothing.
+        let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE kind='overflow'")).fetch_one(&pool).await?;
+        let note = answer(&state, &bob, &prompt(&row), Given::Text("ok".into()), "chat:e9").await?;
+        assert!(note.starts_with("Open a message to answer it in "), "{note}");
+        // Nobody waits on Ana.
+        assert_eq!(waiting(&state, install, "UANA", &ana).await?, (CAUGHT_UP.to_owned(), 0));
+        Ok(())
+    })
+    .await
+}
+
+/// Past the hourly limit an item is still recorded, without a post of its own, and the member
+/// gets one summary row instead of a "more wait" post each hour. A settling event closes the
+/// quiet item like any other and marks a posted summary for a fresh render.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_overflow", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        for n in 0..HOURLY as u128 {
+            insert(&pool, install, "U1", &item(n)).await?;
+        }
+        sqlx::query("UPDATE chat_prompts SET message_ts='1.0',conversation_id='D1'").execute(&pool).await?;
+        let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
+        let asked = thread_question(thread, question, true);
+        let mut subscription = chat_subscription(&bob);
+        subscription.event = "thread.updated".into();
+        record(&state, &subscription, &asked.to_string()).await?;
+        let quiet: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE target_id=$1").bind(thread).fetch_one(&pool).await?;
+        assert_eq!(quiet["quiet"], true);
+        assert!(!post_next(&state).await?, "a quiet item and the summary get no prompt post");
+        assert_eq!(summary_rows(&pool, "U1").await?.len(), 1);
+        insert(&pool, install, "U1", &item(200)).await?;
+        assert_eq!(summary_rows(&pool, "U1").await?.len(), 1, "still one summary");
+        // The summary was posted and rendered; the question is then answered elsewhere.
+        sqlx::query("UPDATE chat_prompts SET message_ts='2.0',conversation_id='D1',detail=detail-'dirty' WHERE kind='overflow'").execute(&pool).await?;
+        let answered = json!({"name": "thread.updated", "data": {"change": "answered", "threadId": thread,
+            "questions": [{"id": question, "answer": "yes"}]}});
+        record(&state, &subscription, &answered.to_string()).await?;
+        let state_now: String = sqlx::query_scalar("SELECT state FROM chat_prompts WHERE target_id=$1").bind(thread).fetch_one(&pool).await?;
+        assert_eq!(state_now, "closed");
+        assert_eq!(summary_rows(&pool, "U1").await?[0]["dirty"], true, "the live summary follows");
+        Ok(())
+    })
+    .await
 }

@@ -1495,6 +1495,19 @@ pub(in crate::chat) mod tests {
     use uuid::Uuid;
 
     /// An organization with an active Slack install; returns the install id.
+    /// A failed ask is one sentence and the next step; a reason that says the same is dropped.
+    #[test]
+    fn a_failed_ask_says_it_once_with_the_next_step() {
+        let plain = "I could not finish this ask. Reply in this thread to continue it.";
+        assert_eq!(super::failed_text(None), plain);
+        assert_eq!(super::failed_text(Some("Chief couldn't finish this request.")), plain);
+        assert_eq!(super::failed_text(Some("It stopped.")), plain);
+        assert_eq!(
+            super::failed_text(Some("The model is not set up for this project.")),
+            "The model is not set up for this project. Reply in this thread to continue it."
+        );
+    }
+
     pub(in crate::chat) async fn install(pool: &sqlx::PgPool) -> anyhow::Result<(Uuid, Uuid)> {
         let (org, install) = (Uuid::new_v4(), Uuid::new_v4());
         sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Chat test',$2)")
