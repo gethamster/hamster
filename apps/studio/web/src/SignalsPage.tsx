@@ -5,7 +5,6 @@ import { ListPanel } from "./components/ListPanel";
 import { EmptyList } from "./components/EmptyList";
 import { PageAddAction } from "./components/PageAddAction";
 import { ListToolbar } from "./components/ListToolbar";
-import { PageTabs } from "./components/PageTabs";
 import { SearchInput } from "./components/SearchInput";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
 import { useProjectSelection } from "./components/useProjectSelection";
@@ -225,9 +224,9 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
     <Panel id="list" label="Signals" surface="page" fill contentWidth="wide" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
       <ListPanel title="Signals" className="signals-list"
         actions={view === "alerts" ? accessible && project ? <div ref={setAlertActionTarget} /> : <PageAddAction label="Add alert" disabled onClick={() => {}} />
-          : canOpenSuggestions && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
-        <PageTabs variant="tabs" ariaLabel="Signals views" value={view} items={tabs} onChange={nextView => navigate(nextView)} fill
-          toolbar={configured && view !== "alerts" && <ListToolbar
+          : canOpenSuggestions && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}
+        views={{ ariaLabel: "Signals views", value: view, items: tabs, onChange: nextView => navigate(nextView),
+          toolbar: configured && view !== "alerts" && <ListToolbar
               search={<SearchInput label={`Search ${view}`}
                 value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
               pickers={[
@@ -237,7 +236,8 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
                 ...filters,
               ]}
               actions={<Input aria-label="Service" placeholder="Service" className="signal-service-input" value={service} maxLength={128} onChange={event => setService(event.target.value)} />}
-            />}>
+            />,
+        }}>
           {view === "alerts" ? accessible && project ? <Alerts projectId={project} initial={alertDraft}
             onCreated={() => setAlertDraft(undefined)} onOpenAgents={() => { window.location.hash = "settings/agents"; }}
             showDestinations={false} showHeading={false} actionTarget={alertActionTarget} /> : <EmptyList message={unconfigured} /> : <SignalResults {...list} empty={empty}>
@@ -250,7 +250,6 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
             {view === "metrics" && <SignalMore {...metrics} />}
             {view === "errors" && <SignalMore {...errors} />}
           </SignalResults>}
-        </PageTabs>
       </ListPanel>
     </Panel>
     <Panel id="detail" label="Signal details" hidden={!suggestions && !route.signal} minWidth={320}>

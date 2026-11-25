@@ -173,13 +173,14 @@ export function PeopleSettings({
     } });
   }
   return <section className="grid w-full min-w-0 gap-6">
-    <PanelContentHeader title="People" />
+    <PageTabs renderHeader={tabs => <PanelContentHeader title="People" tabs={tabs} />}
+      toolbar={(error || data?.invitationPolicyError || notice || reauthenticate || linkShown) ? <>
     {error && (tab !== 'members' || data) && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
     {linkShown && linkPanel}
-    <PageTabs variant="tabs" ariaLabel="People sections" value={tab}
+      </> : undefined} variant="tabs" ariaLabel="People sections" value={tab}
       onChange={value => void changeTab(value)} items={[
       { value: 'members', label: 'Members' }, { value: 'invitations', label: 'Invitations' },
       ...(manageIdentity ? [{ value: 'accounts' as const, label: 'Accounts' }] : []),

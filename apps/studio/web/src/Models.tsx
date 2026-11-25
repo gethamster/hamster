@@ -90,11 +90,12 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
   const notice=settings?unusableNotice(settings.unusable,scope):'';
 
   return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
-    <PanelContentHeader title="Models"/>
-    {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+    {!settings&&<PanelContentHeader title="Models"/>}
+    {!settings&&error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
     {loading&&<LoadingPulse label="Loading models…" />}
     {settings&&<>
-      <PageTabs variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
+      <PageTabs renderHeader={tabs=><PanelContentHeader title="Models" tabs={tabs}/>}
+        toolbar={error&&<p role="alert" className="text-sm text-destructive">{error}</p>} variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
         {value:'personal',label:'Personal',disabled:!!busy},
         {value:'instance',label:'Instance',disabled:!!busy},
       ]}>
