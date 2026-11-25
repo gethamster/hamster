@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 6;
+pub(crate) const MANIFEST_VERSION: i64 = 7;
 /// The first manifest version with interactivity: an app made from an older one gets prompts
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
@@ -128,6 +128,43 @@ fn configuration_token(token: &str) -> AppResult<&str> {
     Ok(token)
 }
 
+/// The app's picture: the Supabuild mark, black on white, 1024 px (Slack takes 512–2000 px).
+const ICON: &[u8] = include_bytes!("slack/icon.png");
+
+/// Slack manifests have no icon field, so the picture is set with `apps.icon.set` (a
+/// multipart upload with the configuration token). Best effort: the app works without it,
+/// so a refusal is logged and setup goes on.
+async fn set_icon(config_token: &str, app_id: &str) {
+    let boundary = "supabuild-icon-boundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"app_id\"\r\n\r\n{app_id}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"icon.png\"\r\nContent-Type: image/png\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(ICON);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let sent = reqwest::Client::new()
+        .post(format!("{}/apps.icon.set", api::base()))
+        .bearer_auth(config_token)
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await;
+    let answer: Value = match sent {
+        Ok(response) => response.json().await.unwrap_or(Value::Null),
+        Err(error) => {
+            tracing::warn!(%error, app_id, "could not reach slack to set the app icon");
+            return;
+        }
+    };
+    if answer["ok"] != json!(true) {
+        tracing::warn!(slack_error = %answer["error"], app_id, "slack apps.icon.set refused");
+    }
+}
+
 /// Connect: makes the organization's app in Slack with the configuration token.
 pub(crate) async fn create_app(config_token: &str, app: &AppAddress) -> AppResult<Created> {
     let token = configuration_token(config_token)?;
@@ -149,9 +186,12 @@ pub(crate) async fn create_app(config_token: &str, app: &AppAddress) -> AppResul
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let credentials = &response["credentials"];
     match (text(&response["app_id"]), text(&credentials["client_id"]), text(&credentials["client_secret"]), text(&credentials["signing_secret"])) {
-        (Some(app_id), Some(client_id), Some(client_secret), Some(signing)) => Ok(Created {
+        (Some(app_id), Some(client_id), Some(client_secret), Some(signing)) => {
+            set_icon(token, &app_id).await;
+            Ok(Created {
             app_id, client_id, client_secret, verification: Some(signing),
-        }),
+            })
+        }
         _ => Err(AppError::Unavailable("Slack created the app but did not send its credentials. Delete it in Slack and try again.".into())),
     }
 }
@@ -180,6 +220,7 @@ pub(crate) async fn update_app(
             _ => format!("Slack did not update the app ({code}). Try again."),
         }));
     }
+    set_icon(token, app_id).await;
     Ok(response["permissions_updated"] == json!(true))
 }
 
@@ -934,6 +975,12 @@ mod tests {
     }
 
     #[test]
+    fn the_app_icon_is_a_square_png_slack_accepts() {
+        let size = image::load_from_memory(super::ICON).unwrap();
+        assert_eq!((size.width(), size.height()), (1024, 1024));
+    }
+
+    #[test]
     fn manifest_points_slack_at_this_instance() {
         let address = |request: &str, redirect: &str| AppAddress {
             name: super::super::app_name("https://edwin-org.tryhamster.dev"),
@@ -948,10 +995,10 @@ mod tests {
         ))["manifest"]
             .clone();
         // Named after its instance, so several instances' apps in one workspace are told apart.
-        assert_eq!(m["display_information"]["name"], "Supabuild edwin-org");
+        assert_eq!(m["display_information"]["name"], "Supabuild Edwin-org");
         assert_eq!(
             m["features"]["bot_user"]["display_name"],
-            "Supabuild edwin-org"
+            "Supabuild Edwin-org"
         );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],
