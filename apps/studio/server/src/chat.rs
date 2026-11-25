@@ -789,7 +789,14 @@ impl AppAddress {
 
 /// The app's name from the instance's own address, as the GitHub App's is.
 fn app_name(origin: &str) -> String {
-    format!("Supabuild {}", app_label(origin))
+    let label = app_label(origin);
+    let mut chars = label.chars();
+    // Capitalized for display only; the label itself (the host's word) is not changed.
+    let shown: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("Supabuild {shown}")
 }
 
 /// The instance's own word in the app's name: the first label of its host.
@@ -825,7 +832,26 @@ pub fn router() -> axum::Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Named, Provider, named};
+    use super::{Message, Named, Provider, app_label, app_name, named};
+
+    #[test]
+    fn the_app_name_capitalizes_the_instance_word_only_for_display() {
+        assert_eq!(
+            app_name("https://staging.tryhamster.dev"),
+            "Supabuild Staging"
+        );
+        assert_eq!(
+            app_name("https://Edwin-org.tryhamster.dev"),
+            "Supabuild Edwin-org"
+        );
+        assert_eq!(app_name("not a url"), "Supabuild Studio");
+        // Slack allows 35 characters; the label is cut at 20, so the name is at most 30.
+        let long = app_name("https://abcdefghijklmnopqrstuvwxyz0123.example.dev");
+        assert_eq!(long, "Supabuild Abcdefghijklmnopqrst");
+        assert!(long.chars().count() <= 35);
+        // The stored label, used to recognize mentions, stays as the host wrote it.
+        assert_eq!(app_label("https://staging.tryhamster.dev"), "staging");
+    }
 
     #[test]
     fn a_message_that_calls_the_app_by_name_is_answered_like_a_mention() {
