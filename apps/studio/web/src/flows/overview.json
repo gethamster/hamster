@@ -954,6 +954,50 @@
             "file": "24-thread-conversation.json",
             "step": "the-thread-says-how-it-ended"
           }
+        },
+        {
+          "id": "E20",
+          "label": "Chief opens as a clean chat",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "chief-opens-as-a-clean-chat"
+          }
+        },
+        {
+          "id": "E21",
+          "label": "Every conversation has a real title",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "every-conversation-has-a-real-title"
+          }
+        },
+        {
+          "id": "E22",
+          "label": "Find anything with Cmd+K",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "find-anything-with-cmd-k"
+          }
+        },
+        {
+          "id": "E23",
+          "label": "An ended question closes for good",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "an-ended-question-closes"
+          }
         }
       ]
     }
