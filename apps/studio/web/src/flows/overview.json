@@ -169,6 +169,18 @@
             "file": "2-sign-up.json",
             "step": "fill-in-tesseras-knowledge-with-the-first-ask"
           }
+        },
+        {
+          "id": "B15",
+          "label": "Hear a long ask finish through your updates",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "hear-a-long-ask-finish-through-updates"
+          }
         }
       ]
     },

@@ -1345,6 +1345,10 @@
         {
           "flow": "sign-up",
           "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+        },
+        {
+          "flow": "sign-up",
+          "step": "hear-a-long-ask-finish-through-updates"
         }
       ],
       "surface": "path",
@@ -3500,6 +3504,92 @@
   ],
   "flowMap": {
     "actions": {
+        "B15": {
+          "moves": [
+            {
+              "id": "ask-with-updates",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot for work that takes Chief more than a minute.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-long-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/integrations/external_agents.rs"
+                }
+              ],
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "hear-a-long-ask-finish-through-updates"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
+              }
+            },
+            {
+              "id": "answer-arrives-as-an-update",
+              "kind": "system",
+              "actor": "system",
+              "surface": "bot",
+              "text": "Chief's answer reaches the bot as a Discovery update.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+                }
+              ]
+            }
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
         "B14": {
           "moves": [
             {

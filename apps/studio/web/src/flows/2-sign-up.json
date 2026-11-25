@@ -264,13 +264,29 @@
       "cast": "grok",
       "screens": [
         {
-          "missing": "Grok Bot gets the ask back within a minute, follows it without asking again, and tells Lena what Chief published as soon as a read returns it."
+          "missing": "Grok Bot gets the ask back within a minute, tells Lena in plain words what Chief is doing and roughly how long is left, offers once to set up updates, follows the ask without asking again, and tells her what Chief published as soon as a read returns it."
         }
       ],
       "given": "Lena's {bot} is newly connected to Tessera, whose knowledge is empty and whose Chief workspace has never started, and {bot} has no way to receive updates",
       "when": "she says \"Populate knowledge for our new checkout project.\"",
-      "then": "the first call returns within a minute with the ask still working and how to follow it, even though {bot} accepts progress; each follow-up read waits up to about 50 seconds; {bot} tells Lena what Chief published as soon as a read returns it, without her asking again",
-      "falsifier": "a call stays open longer than a minute, {bot} never gets the ask back, the ask is sent twice, or Lena hears about the result only when she asks"
+      "then": "the first call returns within a minute, even though {bot} accepts progress, with a plain progress line {bot} tells Lena (what Chief is doing, what it published so far, roughly how long is left), how to follow the ask, and one line offering to set up updates because {bot} has no receiver; each follow-up read waits up to about 50 seconds and brings the line again, updated; {bot} tells Lena what Chief published as soon as a read returns it, without her asking again",
+      "falsifier": "a call stays open longer than a minute, {bot} never gets the ask back or only a bare status, the ask is sent twice, or Lena hears about the result only when she asks"
+    },
+    {
+      "id": "hear-a-long-ask-finish-through-updates",
+      "title": "Hear a long ask finish through updates",
+      "label": "Ask with updates",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Grok Bot tells Lena what Chief is doing and roughly how long is left, says nothing about setting up updates, and Chief's answer reaches Lena through her updates without her asking again."
+        }
+      ],
+      "given": "Lena's {bot} has updates set up on Tessera (a webhook or events subscription that includes Discovery asks)",
+      "when": "she says \"Draft our harvest-swap rules from what we already know.\" and the ask takes longer than a minute",
+      "then": "the first call returns within a minute with the plain progress line and how to follow the ask, and no line about setting up updates, only that the answer will also arrive there; when Chief finishes, the answer reaches {bot} as an update and {bot} tells Lena what Chief published without her writing first",
+      "falsifier": "{bot} is told to set up updates it already has, the answer waits until Lena asks, or the update and a follow-up read give Lena the answer twice as two different results"
     }
   ],
   "observed": {

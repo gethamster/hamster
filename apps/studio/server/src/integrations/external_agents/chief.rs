@@ -414,6 +414,7 @@ pub(super) fn progress(turn: &[Value]) -> Value {
     let mut summary = match (!turn.is_empty(), recent.last()) {
         (false, _) => "Chief has your ask and is starting on it.".to_owned(),
         (true, None) => "Chief is thinking about your ask.".to_owned(),
+        (true, Some(last)) if steps == 0 => format!("Chief is {}.", activity(last)),
         (true, Some(last)) => format!(
             "Chief is {}, {steps} {} in.",
             activity(last),
@@ -1444,6 +1445,14 @@ mod tests {
         assert_eq!(
             super::progress(&[])["summary"],
             "Chief has your ask and is starting on it."
+        );
+        let first = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"name":"orient"}}),
+        ];
+        assert_eq!(
+            super::progress(&first)["summary"],
+            "Chief is reading your project to get oriented."
         );
         // What the turn published so far is named, so the person knows what is coming.
         let published = |path: &str| json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"changed":[{"id":uuid::Uuid::new_v4().to_string(),"path":path}]}}}}});
