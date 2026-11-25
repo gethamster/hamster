@@ -588,6 +588,7 @@ pub(super) async fn approve(
     .await
 }
 
+#[derive(Clone, Copy)]
 struct Review<'a> {
     state: &'a AppState,
     actor: Uuid,
@@ -603,12 +604,12 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     let Review {
         state,
         actor,
-        org,
         project_id,
         repository,
         number,
         app,
         token,
+        ..
     } = context;
     let id = repository.binder.repository_id;
     let base = input
@@ -626,15 +627,57 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     let change_id = format!("github:{id}:{number}");
     sqlx::query("INSERT INTO source_review_operations(id,project_id,actor_id,change_id,head_sha,base_sha,merge_method) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
         .bind(input.operation_id).bind(project_id).bind(actor).bind(&change_id).bind(&input.head_sha).bind(base).bind(&merge_method).execute(&state.pool).await?;
+    let reviewed = Reviewed {
+        operation: input.operation_id,
+        head: &input.head_sha,
+        base,
+        merge_method: &merge_method,
+    };
+    let claim = claim(&context, &change_id, &reviewed).await?;
+    let result = approve_claimed(&context, &reviewed, claim).await;
+    if result.is_err()
+        && let Err(error) = release(state, input.operation_id, claim).await
+    {
+        tracing::warn!(%error, "Studio could not release an approval claim; it expires on its own");
+    }
+    result
+}
+
+/// How long a claim keeps other approvals of its change out. It is longer than all the
+/// GitHub calls of one approval (each bounded at 20 s), so only a claim left by a Studio
+/// that stopped mid-call expires; the next approval then reads GitHub again.
+const CLAIM_LEASE_SECS: f64 = 300.0;
+
+/// The inputs an approval operation was created with.
+struct Reviewed<'a> {
+    operation: Uuid,
+    head: &'a str,
+    base: &'a str,
+    merge_method: &'a str,
+}
+
+/// Claims the change for this approval in one short transaction, with no GitHub call in it.
+/// The per-change advisory lock makes the check and the claim one step against other
+/// approvals; a fresh claim held by any operation of the change, this one included, makes
+/// this approval lose at once.
+async fn claim(context: &Review<'_>, change_id: &str, reviewed: &Reviewed<'_>) -> AppResult<Uuid> {
+    let Review {
+        state,
+        actor,
+        org,
+        project_id,
+        repository,
+        ..
+    } = *context;
     let mut tx = state.pool.begin().await?;
     state
         .authz
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
-    // Hold the selected source and connection through the external operation.
-    // Configuration changes take an exclusive project lock before switching sources.
+    // The source must still be selected when the approval starts. Configuration changes
+    // take an exclusive project lock before switching sources.
     let selected: Option<i64> = sqlx::query_scalar("SELECT r.repository_id FROM project_repositories r JOIN projects p ON p.id=r.project_id JOIN github_installations i ON i.org_id=r.org_id AND i.installation_id=r.installation_id WHERE r.project_id=$1 AND r.org_id=$2 AND r.repository_id=$3 AND r.installation_id=$4 AND p.archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM our_git_repositories WHERE project_id=$1 AND selected) FOR SHARE OF p,r,i")
-        .bind(project_id).bind(org).bind(id).bind(repository.binder.installation_id).fetch_optional(&mut *tx).await?;
+        .bind(project_id).bind(org).bind(repository.binder.repository_id).bind(repository.binder.installation_id).fetch_optional(&mut *tx).await?;
     if selected.is_none() {
         return Err(AppError::NotFound);
     }
@@ -643,38 +686,83 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
         .execute(&mut *tx)
         .await?;
     let operation = sqlx::query("SELECT * FROM source_review_operations WHERE id=$1 FOR UPDATE")
-        .bind(input.operation_id)
+        .bind(reviewed.operation)
         .fetch_one(&mut *tx)
         .await?;
     if operation.get::<Uuid, _>("project_id") != project_id
         || operation.get::<Uuid, _>("actor_id") != actor
         || operation.get::<String, _>("change_id") != change_id
-        || operation.get::<String, _>("head_sha") != input.head_sha
-        || operation.get::<String, _>("base_sha") != base
-        || operation.get::<String, _>("merge_method") != merge_method
+        || operation.get::<String, _>("head_sha") != reviewed.head
+        || operation.get::<String, _>("base_sha") != reviewed.base
+        || operation.get::<String, _>("merge_method") != reviewed.merge_method
     {
         return Err(AppError::Conflict(
             "The approval operation was already used for different inputs.".into(),
         ));
     }
+    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_review_operations WHERE project_id=$1 AND change_id=$2 AND claim IS NOT NULL AND claimed_at>now()-make_interval(secs=>$3))")
+        .bind(project_id).bind(change_id).bind(CLAIM_LEASE_SECS).fetch_one(&mut *tx).await?;
+    if busy {
+        return Err(AppError::Conflict(
+            "Another approval of this change is in progress. Refresh the change in a moment."
+                .into(),
+        ));
+    }
+    let claim = Uuid::new_v4();
+    sqlx::query("UPDATE source_review_operations SET claim=$2,claimed_at=now() WHERE id=$1")
+        .bind(reviewed.operation)
+        .bind(claim)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(claim)
+}
+
+/// Clears this approval's claim, so a retry starts at once. A claim another approval took
+/// over, or one the recorded merge cleared, is left as it is.
+async fn release(state: &AppState, operation: Uuid, claim: Uuid) -> AppResult<()> {
+    sqlx::query(
+        "UPDATE source_review_operations SET claim=NULL,claimed_at=NULL WHERE id=$1 AND claim=$2",
+    )
+    .bind(operation)
+    .bind(claim)
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// The GitHub calls of a claimed approval, with no transaction open, then the merge
+/// recorded in one short transaction.
+async fn approve_claimed(
+    context: &Review<'_>,
+    reviewed: &Reviewed<'_>,
+    claim: Uuid,
+) -> AppResult<Change> {
+    let Review {
+        state,
+        actor,
+        project_id,
+        repository,
+        number,
+        app,
+        token,
+        ..
+    } = *context;
     let current = read_pr(app, repository, number, token).await?;
     if current["merged"] == true {
-        if current["head"]["sha"] != input.head_sha {
+        if current["head"]["sha"] != reviewed.head {
             return Err(stale());
         }
-        finish(
-            &mut tx,
-            project_id,
-            input.operation_id,
-            current["merge_commit_sha"].as_str(),
-            own_head_ref(&current, repository),
-        )
-        .await?;
-        tx.commit().await?;
+        let merged = Merged {
+            sha: current["merge_commit_sha"].as_str(),
+            head_ref: own_head_ref(&current, repository),
+            fresh: false,
+        };
+        record(context, reviewed, claim, merged).await?;
         record_merge(state, project_id, repository, app, token, &current).await?;
         return Ok(project(&current, repository, true));
     }
-    if current["head"]["sha"] != input.head_sha || current["base"]["sha"] != base {
+    if current["head"]["sha"] != reviewed.head || current["base"]["sha"] != reviewed.base {
         return Err(stale());
     }
     let mut change = project(&current, repository, true);
@@ -682,17 +770,16 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
     if !change.can_approve {
         return Err(AppError::Conflict(change.blockers.join(" ")));
     }
-    let marker = format!("Studio approval {} by {}", input.operation_id, actor);
-    ensure_review(app, repository, number, token, &input.head_sha, &marker).await?;
-    sqlx::query(
-        "UPDATE source_review_operations SET stage='reviewed',updated_at=now() WHERE id=$1",
-    )
-    .bind(input.operation_id)
-    .execute(&mut *tx)
-    .await?;
+    let marker = format!("Studio approval {} by {}", reviewed.operation, actor);
+    ensure_review(app, repository, number, token, reviewed.head, &marker).await?;
+    sqlx::query("UPDATE source_review_operations SET stage='reviewed',updated_at=now() WHERE id=$1 AND claim=$2 AND stage<>'merged'")
+        .bind(reviewed.operation)
+        .bind(claim)
+        .execute(&state.pool)
+        .await?;
     // Re-read immediately before the guarded merge. GitHub remains the branch-policy authority.
     let current = read_pr(app, repository, number, token).await?;
-    if current["head"]["sha"] != input.head_sha || current["base"]["sha"] != base {
+    if current["head"]["sha"] != reviewed.head || current["base"]["sha"] != reviewed.base {
         return Err(stale());
     }
     let merged = app
@@ -700,7 +787,7 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
             Method::PUT,
             &format!("{}/pulls/{number}/merge", repo_path(repository)),
             token,
-            Some(&json!({"sha":input.head_sha,"merge_method":merge_method})),
+            Some(&json!({"sha":reviewed.head,"merge_method":reviewed.merge_method})),
         )
         .await?;
     if merged["merged"] != true {
@@ -708,19 +795,66 @@ async fn approve_with(context: Review<'_>, input: ApprovalInput) -> AppResult<Ch
             "GitHub has not merged this change. Refresh its required reviews and checks.".into(),
         ));
     }
-    finish(
-        &mut tx,
-        project_id,
-        input.operation_id,
-        merged["sha"].as_str(),
-        own_head_ref(&current, repository),
-    )
-    .await?;
-    crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":input.operation_id,"headSha":input.head_sha,"actor":format!("{}[bot]",app.slug)})).await?;
-    tx.commit().await?;
+    let outcome = Merged {
+        sha: merged["sha"].as_str(),
+        head_ref: own_head_ref(&current, repository),
+        fresh: true,
+    };
+    record(context, reviewed, claim, outcome).await?;
     let result = read_pr(app, repository, number, token).await?;
     record_merge(state, project_id, repository, app, token, &result).await?;
     Ok(project(&result, repository, true))
+}
+
+/// A merge GitHub reports for the claimed change.
+struct Merged<'a> {
+    sha: Option<&'a str>,
+    head_ref: Option<&'a str>,
+    /// This approval merged it, rather than reading an earlier merge.
+    fresh: bool,
+}
+
+/// Records the merge and clears the claim in one short transaction. A merge on GitHub is
+/// a fact, so it is recorded even if the claim expired and another approval took it over.
+async fn record(
+    context: &Review<'_>,
+    reviewed: &Reviewed<'_>,
+    claim: Uuid,
+    merged: Merged<'_>,
+) -> AppResult<()> {
+    let Review {
+        state,
+        actor,
+        org,
+        project_id,
+        app,
+        ..
+    } = *context;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT 1 FROM source_review_operations WHERE id=$1 FOR UPDATE")
+        .bind(reviewed.operation)
+        .execute(&mut *tx)
+        .await?;
+    finish(
+        &mut tx,
+        project_id,
+        reviewed.operation,
+        merged.sha,
+        merged.head_ref,
+    )
+    .await?;
+    if merged.fresh {
+        crate::authz::Authorization::bump_in_tx(&mut tx,org,actor,project_id,"source.approve",json!({"provider":"github","operationId":reviewed.operation,"headSha":reviewed.head,"actor":format!("{}[bot]",app.slug)})).await?;
+    }
+    sqlx::query(
+        "UPDATE source_review_operations SET claim=NULL,claimed_at=NULL WHERE id=$1 AND claim=$2",
+    )
+    .bind(reviewed.operation)
+    .bind(claim)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 async fn record_merge(
@@ -865,6 +999,10 @@ async fn ensure_review(
 #[cfg(test)]
 #[path = "github_tests.rs"]
 mod integration_tests;
+
+#[cfg(test)]
+#[path = "github_claim_tests.rs"]
+mod claim_tests;
 
 #[cfg(test)]
 mod tests {
