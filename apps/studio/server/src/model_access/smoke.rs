@@ -215,7 +215,8 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
 }
 
 /// The web app's map (`apps/studio/web/src/model-refusals.json`) is exactly Studio's table:
-/// the same codes, each with Studio's own sentence, and the same earlier sentences.
+/// the same codes, each with Studio's own sentence and `retryable`, and the same earlier
+/// sentences.
 #[test]
 fn the_web_map_holds_studios_refusals_exactly() {
     use std::collections::BTreeMap;
@@ -234,9 +235,41 @@ fn the_web_map_holds_studios_refusals_exactly() {
         .map(|refusal| (refusal.code().into(), refusal.sentence().into()))
         .collect();
     assert_eq!(sentences, studio);
+    let retryable: BTreeMap<String, bool> =
+        serde_json::from_value(web["retryable"].clone()).unwrap();
+    let studio: BTreeMap<String, bool> = ModelRefusal::ALL
+        .iter()
+        .map(|refusal| (refusal.code().into(), refusal.retryable()))
+        .collect();
+    assert_eq!(retryable, studio);
     assert_eq!(
         web["earlierSentences"],
         json!(ModelRefusal::EARLIER_SENTENCES)
+    );
+}
+
+/// The web app's failed-turn sentences (`apps/studio/web/src/turn-failures.json`) are exactly
+/// Studio's (`TurnFailure`), so the Chief page reads a failure as MCP and Slack do.
+#[test]
+fn the_web_failed_turn_sentences_are_studios() {
+    use studio_core::turn_failure::{READER_SENTENCES, UNKNOWN};
+    let web: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../web/src/turn-failures.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let studio: serde_json::Map<String, Value> = READER_SENTENCES
+        .iter()
+        .map(|(code, reason, next)| ((*code).into(), json!({"reason":reason,"next":next})))
+        .collect();
+    assert_eq!(web["failures"], Value::Object(studio));
+    let (code, reason, next) = UNKNOWN;
+    assert_eq!(
+        web["unknown"],
+        json!({"code":code,"reason":reason,"next":next})
     );
 }
 
