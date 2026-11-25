@@ -2,7 +2,6 @@ import { useState } from "react";
 import { BookMarked, Image, Play, Rocket, UserMinus } from "lucide-react";
 import { followGroups, threadAreas } from "./follows.mjs";
 import { Button } from "@/components/ui/button";
-import type { TeamWorkActions } from "./TeamWorkActions";
 import { ThreadArtifactList } from "./ThreadArtifactList";
 import { AddPersonAction } from "./components/AddPersonAction";
 import { ListRow } from "./components/ListRow";
@@ -32,9 +31,8 @@ export type PeopleAdding = {
  * shows it in its side panel or mobile drawer, apart from the conversation. Compact previews may omit Media
  * and Follows. A group with nothing in it is left out.
  */
-export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia, view = "all" }: {
+export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia, view = "all" }: {
   thread: WorkThread;
-  actions: TeamWorkActions;
   onOpenArtifact: (id: string) => void;
   /** Reads an accepted document in the side panel; without it the guidance it follows is not listed. */
   onOpenGuidance?: (id: string) => void;
@@ -55,7 +53,7 @@ export function ThreadWork({ thread, actions, onOpenArtifact, onOpenGuidance, on
   const releases = [...(thread.records?.releases ?? [])].sort((a, b) => b.revision - a.revision);
   const media = panel ? (thread.media ?? []).map(item => mediaTile(item)?.image).filter((tile): tile is MediaTileImage => !!tile).map(drawMedia ?? (tile => tile)) : [];
   return <div className="thread-work grid min-w-0 grid-cols-1 gap-4">
-    {view !== "people" && <ThreadArtifactList thread={thread} actions={actions} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery}
+    {view !== "people" && <ThreadArtifactList thread={thread} onOpenArtifact={onOpenArtifact} onStartDelivery={onStartDelivery}
       hasRelated={!!(releases.length || media.length || followed.length)}>
       {releases.map(release => <li key={release.id}><ListRow icon={<Rocket size={18} aria-hidden="true" />}
         title={release.title || `Version ${release.revision}`} singleLine onClick={onOpenRelease} /></li>)}

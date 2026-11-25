@@ -57,7 +57,6 @@ import { AboutPill, ClampedText } from "./components/MessageAbout";
 import { inTimeOrder } from "./timeline-order.mjs";
 import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
 import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
-import type { TeamWorkActions } from "./TeamWorkActions";
 import type { ThreadDetail } from "./thread-shapes";
 import { EvidenceView, type Listing } from "./EvidenceSection";
 import { CommitId, DetailHeader, DetailTitle, MetaLine, ReleaseDetail } from "./release-parts";
@@ -85,10 +84,6 @@ function EvidenceScreen({ title, headSha, listing, adding, of }: { title: string
       linksFor={media => { const still = fixtureStill(media.caption, sides.get(media.id)); return { src: still, still }; }} />
   </ReleaseDetail>;
 }
-/** Thread actions that do nothing: the thread page's rows are shown, never acted on. */
-const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, stopSurface: null, confirmingStop: false,
-  requestStop: nothing, cancelStop: nothing, stop: async () => {}, decide: async () => {} };
-
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
@@ -119,10 +114,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
     </ThreadInbox>;
   },
   /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its
-   * side panel, for a loaded thread; Open, Accept, Reject and Start delivery do nothing. */
+   * side panel, for a loaded thread; opening rows and starting delivery do nothing. */
   "thread-artifacts": data => {
     const thread = data as ThreadDetail;
-    return <ThreadWork panel thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing}
+    return <ThreadWork panel thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing}
       drawMedia={tile => ({ ...tile, src: standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}) })} />;
   },
   /** The thread page's timeline: its messages with what happened around them by time, then its work, for a loaded thread. Nothing here opens or sends. */
@@ -150,11 +145,10 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
         {at(index)}
         <MessageBubble id={"exchange" in message ? message.id : undefined} author={message.author} attachments={own(message)}
           about={"about" in message && message.about ? <AboutPill about={message.about} /> : undefined}
-          outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}
-          metadata={"metadata" in message ? message.metadata ?? undefined : undefined}>{"exchange" in message ? <ClampedText>{message.text}</ClampedText> : message.text}</MessageBubble>
+          outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}>{"exchange" in message ? <ClampedText>{message.text}</ClampedText> : message.text}</MessageBubble>
       </div>)}
       {at(messages.length)}
-      <ThreadWork thread={thread} actions={inertThreadActions} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
+      <ThreadWork thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
     </>;
   },
   /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`
