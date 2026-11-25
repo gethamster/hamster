@@ -87,7 +87,7 @@ function EvidenceScreen({ title, headSha, listing, adding, of }: { title: string
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
-  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
+  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[] }} onOpen={nothing} onPrefetch={nothing} />,
   "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" orgId="tessera" currentUserId="" onShared={nothing} onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} decisionError="" pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */

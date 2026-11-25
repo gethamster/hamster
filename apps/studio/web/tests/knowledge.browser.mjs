@@ -96,18 +96,14 @@ async function documentStatus(state, label, buttons) {
 }
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/knowledge.html#knowledge&project=${project}`);
-  await page.getByRole('table',{name:'Knowledge items'}).waitFor();
-  await page.locator('.knowledge-table-title, .knowledge-card').first().waitFor();
+  await page.getByRole('list',{name:'Knowledge items'}).waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
   assert.equal(await page.getByRole('textbox',{name:'Search knowledge'}).getAttribute('placeholder'),'Search');
   assert.equal(await page.getByRole('checkbox').count(),0);
   assert.equal(await page.getByRole('button',{name:'Vocabulary changed'}).count(),0);
   assert.equal(await page.locator('.knowledge-result-count').count(),0);
   assert.equal(await page.getByRole('columnheader',{name:'Type',exact:true}).count(),0);
-  const cellPadding=await page.locator('.knowledge-table th, .knowledge-table td').evaluateAll(cells=>cells.map(cell=>{const style=getComputedStyle(cell);return [style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft];}));
-  assert.ok(cellPadding.every(padding=>padding.every(value=>value==='8px')),'shared table cells use equal padding on every side');
-  const statusAlignment=await page.locator('.knowledge-table').evaluate(table=>{const header=table.querySelector('th:last-child');const badge=table.querySelector('.knowledge-standing .status-pill');const cell=badge.closest('td');return {header:getComputedStyle(header).textAlign,edge:Math.abs(cell.getBoundingClientRect().right-parseFloat(getComputedStyle(cell).paddingRight)-badge.getBoundingClientRect().right)};});
-  assert.ok(statusAlignment.header==='right'&&statusAlignment.edge<1,'status header and pills align to the right cell edge');
-  assert.equal(await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).locator('xpath=ancestor::tr').locator('td').last().innerText(),'','ordinary reference knowledge has no review-status badge');
+  assert.equal(await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).locator('xpath=ancestor::li').locator('.knowledge-standing').count(),0,'ordinary reference knowledge has no review-status badge');
   const dotAfterLabel=await page.locator('.knowledge-standing .status-pill').first().evaluate(pill=>{const dot=pill.querySelector('[aria-hidden=true]');const range=document.createRange();range.selectNode(pill.firstChild);return dot.getBoundingClientRect().left>=range.getBoundingClientRect().right;});
   assert.ok(dotAfterLabel,'the review dot follows its status label');
   const plusOpacity=await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>{let opacity=1;for(let node=el;node;node=node.parentElement)opacity*=Number(getComputedStyle(node).opacity);return opacity;});
@@ -135,14 +131,12 @@ try{
       return {
         tableScrolled: scroller.scrollTop > 0,
         controlsStayed: controls.getBoundingClientRect().top === top,
-        headerStayed: Math.abs(table.tHead.getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 1,
         paneOverflow: library.querySelector('.pane-content').scrollHeight - library.querySelector('.pane-content').clientHeight,
         pageOverflow: document.documentElement.scrollHeight - window.innerHeight,
       };
     });
     assert.ok(scrolling.tableScrolled, 'the list content has its own scroll area');
     assert.ok(scrolling.controlsStayed, 'filters remain visible while the table scrolls');
-    assert.ok(scrolling.headerStayed, 'column headers remain at the top of the table while scrolling');
     assert.ok(scrolling.paneOverflow <= 1 && scrolling.pageOverflow <= 1, 'the library and page do not overflow');
     await page.locator('.knowledge-table').evaluate(table => { table.closest('[data-scroll-region]').scrollTop = 0; });
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});
@@ -246,7 +240,7 @@ try{
   await page.getByRole('button',{name:/^Project$/}).waitFor();
   assert.ok(page.url().includes('type=term'));
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
-  await page.locator('.knowledge-table-title, .knowledge-card').first().waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
   const before=calls.filter(url=>url.pathname.endsWith('/search')).length;
   const searched=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/search')&&new URL(response.url()).searchParams.get('q')==='handoffs');
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('handoffs');
@@ -365,19 +359,28 @@ try{
   assert.equal(await page.getByRole('textbox',{name:'Search knowledge'}).inputValue(),'handoffs');
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
   await page.getByRole('button',{name:'Display',exact:true}).click();
-  await page.getByRole('button',{name:'Cards',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Cards',exact:true}).count(),0,'the display menu has no card view');
+  for(const name of ['Updated','Title','Excerpts','Group by type'])assert.ok(await page.getByText(name,{exact:true}).first().isVisible(),`display menu offers ${name}`);
   await page.keyboard.press('Escape');
-  await page.locator('.knowledge-table-title, .knowledge-card').first().waitFor();
-  await page.locator('.knowledge-card').nth(3).waitFor();
-  assert.equal(await page.locator('.knowledge-card .knowledge-standing').count(),0,'gallery cards omit status tags');
-  for(const card of await page.locator('.knowledge-card').all()) {
-    assert.equal(await card.locator('.knowledge-card-title').count(),1,'each card has one title in its header');
-    assert.equal(await card.locator('.knowledge-icon').count(),1,'the type icon stays beside its title');
+  await page.locator('.knowledge-table-title').nth(3).waitFor();
+  assert.equal(await page.locator('.knowledge-card').count(),0,'no card view');
+  for(const row of await page.locator('.knowledge-table-title').all()) {
+    assert.equal(await row.locator('.knowledge-icon').count(),1,'the type icon stays beside its title');
+    assert.equal(await row.locator('.knowledge-excerpt').count(),1,'each row shows an excerpt');
   }
-  await page.locator('.knowledge-card-preview .markdown-view').first().waitFor();
-  assert.ok((await page.locator('.knowledge-card-preview .markdown-view').first().innerText()).length>20,'previews use actual document content');
-  const previewBox=await page.locator('.knowledge-card').first().boundingBox();
-  assert.ok(previewBox.width>=192&&previewBox.width<260&&previewBox.height>previewBox.width&&previewBox.height<340,'document cards use the requested medium portrait size');
+  const firstTitle=page.locator('.knowledge-title').first();
+  assert.equal(await firstTitle.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'titles wrap, never truncate');
+  // j and k step through the rows and Esc closes the pane.
+  await page.keyboard.press('j');
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
+  const opened=await page.evaluate(()=>location.hash);
+  await page.keyboard.press('j');
+  await page.waitForFunction(h=>location.hash!==h,opened);
+  await page.keyboard.press('k');
+  await page.waitForFunction(h=>location.hash===h,opened);
+  await page.keyboard.press('Escape');
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor({state:'detached'});
+  assert.ok(!(await page.evaluate(()=>location.hash)).includes('doc='),'Esc leaves the document out of the address');
   // A failed background preview refresh keeps its cached content and the document can still open.
   docStatus=500;
   const failedOpen=page.waitForResponse(response=>response.url().endsWith(id(1))&&response.status()===500);
@@ -390,7 +393,7 @@ try{
   docStatus=200;
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.mouse.move(0,0);
-  if(process.env.KNOWLEDGE_SCREENSHOTS){await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-cards.png`});}
+  if(process.env.KNOWLEDGE_SCREENSHOTS){await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-list.png`});}
   // First-line icon alignment is measured, including a wrapping title.
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -399,12 +402,12 @@ try{
   }
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-mobile.png`});
   await page.locator('html').evaluate(el=>el.classList.add('dark'));
-  await page.waitForFunction(()=>{const c=getComputedStyle(document.querySelector('.knowledge-card')).backgroundColor;return c===getComputedStyle(document.documentElement).getPropertyValue('--card').trim()});
+  await page.waitForFunction(()=>{const c=getComputedStyle(document.querySelector('.knowledge-table-title')).backgroundColor;return c===getComputedStyle(document.documentElement).getPropertyValue('--card').trim()});
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-dark.png`,animations:'disabled'});
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('no matching document');
   await page.getByText('No matching knowledge. Change or clear the filters.').waitFor();
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
-  await page.locator('.knowledge-table-title, .knowledge-card').first().waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
   await page.setViewportSize({width:1280,height:920});
   // A focus refetch that fails while the list is on screen keeps the list and shows nothing.
   listFailures=0;
@@ -414,7 +417,7 @@ try{
   await failedRefetch;
   await page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
   assert.ok(listFailures>=2,'the refetch and its retry both failed');
-  assert.ok(await page.locator('.knowledge-card').count()>0,'a failed refetch keeps the list on screen');
+  assert.ok(await page.locator('.knowledge-table-title').count()>0,'a failed refetch keeps the list on screen');
   assert.equal(await page.getByRole('alert').count(),0,'a failed refetch with the list on screen shows nothing');
   listStatus=200;
   // A pending revision has one review footer; its accepted document has no second rejection action.
@@ -506,14 +509,14 @@ try{
   const failedProjects=page.waitForResponse(response=>response.url().includes('/api/v1/projects?')&&response.status()===503);
   await page.reload();
   await failedProjects;
-  await page.locator('.knowledge-table-title, .knowledge-card').first().waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
   await painted();
   assert.equal(await page.getByRole('alert').count(),0,'a failed project fetch with projects on screen shows nothing');
   projectsStatus=200;
   deny=true;
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('private');
   await page.getByRole('alert').waitFor();
-  assert.equal(await page.locator('.knowledge-card').count(),0,'access errors hide stale content');
+  assert.equal(await page.locator('.knowledge-table-title').count(),0,'access errors hide stale content');
   assert.deepEqual(errors,[]);
   console.log('Knowledge filtering, pagination, cache reuse, review invalidation, URL state, responsive icons, failure placement and access errors passed.');
 }finally{await browser.close();await server.close();}

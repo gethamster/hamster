@@ -1,7 +1,8 @@
 //! Paginated human browsing over the same authorized, revision-cached graph as MCP.
 use super::*;
 use crate::knowledge_files::graph::Graph;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const PAGE_SIZE: usize = 50;
 
@@ -19,6 +20,50 @@ pub(super) struct Browse {
     #[serde(default)]
     offset: usize,
     revision: Option<Uuid>,
+    /// `updated` lists the most recently changed first; anything else lists by title.
+    #[serde(default)]
+    sort: String,
+}
+
+type Stamps = Arc<HashMap<Uuid, String>>;
+type StampCache = Mutex<VecDeque<((Uuid, Uuid), Stamps)>>;
+static STAMPS: OnceLock<StampCache> = OnceLock::new();
+
+/// When each document's bytes last changed, from the publication history. A revision never
+/// changes, so one read of its whole corpus serves every list of it, whoever asks. Best
+/// effort: without history the rows go without a time and sort last.
+async fn stamps(state: &AppState, project: Uuid, revision: Uuid, storage: &Storage) -> Stamps {
+    let cache = STAMPS.get_or_init(Default::default);
+    if let Some(hit) = cache.lock().ok().and_then(|c| {
+        c.iter()
+            .find(|(key, _)| *key == (project, revision))
+            .map(|(_, stamps)| stamps.clone())
+    }) {
+        return hit;
+    }
+    let found = async {
+        let corpus = retrieval::published_graph(state, project, Some(revision), storage).await?;
+        let ids: Vec<Uuid> = corpus.nodes.keys().copied().collect();
+        super::histories(state, project, &ids, storage).await
+    }
+    .await;
+    let stamps: Stamps = match found {
+        Ok(histories) => Arc::new(
+            histories
+                .into_iter()
+                .filter_map(|(id, h)| Some((id, h.first()?["at"].as_str()?.to_owned())))
+                .collect(),
+        ),
+        Err(error) => {
+            tracing::warn!(?error, %project, "knowledge.list could not read when documents changed");
+            return Arc::default();
+        }
+    };
+    if let Ok(mut cache) = cache.lock() {
+        cache.push_front(((project, revision), stamps.clone()));
+        cache.truncate(8);
+    }
+    stamps
 }
 
 pub(super) async fn search(
@@ -90,10 +135,11 @@ async fn browse(
         }
         Err(error) => return Err(error),
     };
-    Ok(Json(page(&graph, &query)))
+    let stamps = stamps(state, project, graph.revision, &Storage::configured()?).await;
+    Ok(Json(page(&graph, &query, &stamps)))
 }
 
-fn page(graph: &Graph, query: &Browse) -> Value {
+fn page(graph: &Graph, query: &Browse, stamps: &HashMap<Uuid, String>) -> Value {
     let types: Vec<String> = query
         .types
         .split(',')
@@ -135,9 +181,12 @@ fn page(graph: &Graph, query: &Browse) -> Value {
             && (types.is_empty() || types.iter().any(|t| t.eq_ignore_ascii_case(kind)))
     });
     if !searching {
+        let by_updated = query.sort == "updated";
         matches.sort_by_cached_key(|(id, _)| {
             let node = &graph.nodes[id];
             (
+                // Newest first; a document with no time sorts after every dated one.
+                std::cmp::Reverse(by_updated.then(|| stamps.get(id).cloned()).flatten()),
                 node.concept
                     .as_ref()
                     .map(|c| c.title.as_str())
@@ -169,6 +218,7 @@ fn page(graph: &Graph, query: &Browse) -> Value {
         .map(|(id, score)| {
             let mut summary = graph.summary(id);
             summary["snippet"] = json!(graph.snippet(id, &query.q));
+            summary["updatedAt"] = json!(stamps.get(&id));
             if searching {
                 summary["score"] = json!(score);
             }
@@ -200,7 +250,7 @@ mod tests {
             })
             .collect();
         let graph = Graph::build(Uuid::new_v4(), files);
-        let first = page(&graph, &Browse::default());
+        let first = page(&graph, &Browse::default(), &HashMap::new());
         assert_eq!(first["total"], 60);
         assert_eq!(first["documents"].as_array().unwrap().len(), PAGE_SIZE);
         assert_eq!(first["nextOffset"], 50);
@@ -270,7 +320,7 @@ mod tests {
                 .collect()
         };
         let live: Vec<String> = (1..=3).map(|i| Uuid::from_u128(i).to_string()).collect();
-        let list = page(&graph, &Browse::default());
+        let list = page(&graph, &Browse::default(), &HashMap::new());
         assert_eq!(list["total"], 3, "{list}");
         assert_eq!(ids(&list, "documents"), live);
         let search = page(
@@ -304,5 +354,45 @@ mod tests {
         assert_eq!(history["total"], 3, "{history}");
         let historical: Vec<String> = (4..=6).map(|i| Uuid::from_u128(i).to_string()).collect();
         assert_eq!(ids(&history, "documents"), historical);
+    }
+
+    #[test]
+    fn sorting_by_updated_lists_the_newest_first_and_undated_last() {
+        let doc = |i: u128, title: &str| {
+            (
+                Uuid::from_u128(i),
+                format!("{i}.md"),
+                format!("---\ntype: Note\ntitle: {title}\n---\nBody."),
+            )
+        };
+        let graph = Graph::build(
+            Uuid::new_v4(),
+            vec![doc(1, "Alpha"), doc(2, "Beta"), doc(3, "Gamma")],
+        );
+        let stamps: HashMap<Uuid, String> = [
+            (Uuid::from_u128(2), "2026-11-02T00:00:00Z".to_owned()),
+            (Uuid::from_u128(3), "2026-11-03T00:00:00Z".to_owned()),
+        ]
+        .into();
+        let titles = |sort: &str| -> Vec<String> {
+            let found = page(
+                &graph,
+                &Browse {
+                    sort: sort.into(),
+                    ..Browse::default()
+                },
+                &stamps,
+            );
+            found["documents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|d| d["title"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(titles("updated"), ["Gamma", "Beta", "Alpha"]);
+        assert_eq!(titles(""), ["Alpha", "Beta", "Gamma"]);
+        let found = page(&graph, &Browse::default(), &stamps);
+        assert_eq!(found["documents"][1]["updatedAt"], "2026-11-02T00:00:00Z");
     }
 }
