@@ -588,7 +588,9 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
                 .as_array()
                 .cloned()
                 .unwrap_or_default();
-            let buttons = if install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS {
+            // No blocks when Slack cannot show them (too many options): the text keeps its numbers.
+            let fits = !super::slack::prompt_blocks("", prompt.id, &options).is_empty();
+            let buttons = if install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS && fits {
                 options
             } else {
                 Vec::new()
