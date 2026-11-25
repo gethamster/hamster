@@ -8,7 +8,8 @@ import { SettingsRow, SettingsSection, SettingsActions } from './components/Sett
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { LoadingPulse } from './components/LoadingPulse';
+import { SettingsSkeleton } from './components/SettingsSkeleton';
+import { cachedSettings, rememberSettings, settingsKey } from './settings-cache';
 import { ProjectPicker } from './components/ProjectPicker';
 import { StatusPill } from './components/StatusPill';
 import { userMessage } from './api-errors.mjs';
@@ -29,6 +30,14 @@ async function copy(text: string, what: string) {
   catch { toast.error(`Select the ${what.toLowerCase()} and copy it.`, { id: `slack:copy:${what}` }); }
 }
 
+/** A command or address to copy: the text in code, and one button. */
+function CopyCode({ text, what }: { text: string; what: string }) {
+  return <span className="inline-flex max-w-full items-center gap-1 justify-self-start rounded-lg border bg-surface-control py-0.5 pr-0.5 pl-2">
+    <code className="min-w-0 break-all text-xs">{text}</code>
+    <Button size="icon-xs" type="button" variant="ghost" aria-label={`Copy ${what}`} onClick={() => void copy(text, what)}><Copy /></Button>
+  </span>;
+}
+
 const external = (href: string, label: string, variant: 'default' | 'outline' | 'ghost' = 'outline') =>
   <a className={buttonVariants({ size: 'sm', variant })} href={href} target="_blank" rel="noreferrer">{label}<ExternalLink size={14} /></a>;
 
@@ -38,13 +47,16 @@ const external = (href: string, label: string, variant: 'default' | 'outline' | 
  * By hand: create it from the manifest and paste its bot token and signing secret.
  */
 export function SlackSettings({ orgId, projects }: { orgId: string; projects: { id: string; name: string }[] }) {
-  const [settings, setSettings] = useState<Settings | null>(null);
+  // The last answer shows at once and the read below refreshes it (settings-cache.ts).
+  const cacheKey = settingsKey('chat', 'slack', orgId);
+  const [settings, setSettings] = useState<Settings | null>(() => cachedSettings<Settings>(cacheKey));
   const [loadError, setLoadError] = useState('');
   const [mode, setMode] = useState<Mode>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
   const mounted = useRef(true);
+  useEffect(() => { rememberSettings(cacheKey, settings); }, [cacheKey, settings]);
 
   const load = useCallback((signal?: AbortSignal) => loadChat<{ manifest: unknown }>(orgId, 'slack', signal)
     .then(data => { if (mounted.current) setSettings(data); })
@@ -80,9 +92,11 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   }
   const open = (next: Mode) => { setError(''); setMode(next); };
 
-  const section = (children: ReactNode) => <SettingsSection label="Slack" description="People ask your team's agent by messaging or mentioning your Slack app. Answers come back in the same Slack thread.">{children}</SettingsSection>;
-  if (loadError) return section(<p role="alert" className="text-destructive">{loadError}</p>);
-  if (!settings) return section(<LoadingPulse label="Loading Slack settings" />);
+  const section = (children: ReactNode) => <SettingsSection label="Slack">{children}</SettingsSection>;
+  if (!settings && loadError) return section(<p role="alert" className="text-destructive">{loadError}</p>);
+  if (!settings) return <SettingsSkeleton label="Loading Slack settings" />;
+  // An answer without the app's setup (an older or broken server) shows a message, never a crash.
+  if (!settings.setup) return section(<p role="alert" className="text-destructive">Slack settings are unavailable. Reload the page.</p>);
 
   const { install, pending } = settings;
   const manifest = JSON.stringify(settings.setup.manifest, null, 2);
@@ -160,62 +174,56 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     </details>
   </div>;
 
-  const requestUrl = <div className="flex flex-wrap items-center gap-2">
-    <code className="break-all text-xs">{settings.requestUrl}</code>
-    <Button size="sm" type="button" variant="ghost" onClick={() => void copy(settings.requestUrl, 'Request URL')}><Copy size={14} />Copy</Button>
-  </div>;
+  const requestUrl = <CopyCode text={settings.requestUrl} what="Request URL" />;
 
   const manual = <ol className="grid gap-4">
-    <li className="grid gap-2"><b>1. Create the app.</b><span className="text-sm text-muted-foreground">In Slack, choose <b>Create New App</b>, then <b>From a manifest</b>, pick your workspace and paste the manifest.</span>{manifestControls}</li>
-    <li className="grid gap-1"><b>2. Install it to your workspace.</b><span className="text-sm text-muted-foreground">Then copy the Bot User OAuth Token from <b>OAuth &amp; Permissions</b> and the Signing Secret from <b>Basic Information</b>.</span></li>
-    <li className="grid gap-2"><b>3. Paste them here.</b>{credentials}</li>
+    <li className="grid gap-2"><b>1. Create the app</b><span className="text-sm text-muted-foreground">In Slack: Create New App, From a manifest, paste the manifest.</span>{manifestControls}</li>
+    <li className="grid gap-1"><b>2. Install it</b><span className="text-sm text-muted-foreground">Copy the Bot User OAuth Token and the Signing Secret.</span></li>
+    <li className="grid gap-2"><b>3. Paste them here</b>{credentials}</li>
   </ol>;
 
-  const tokenSteps = <>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, scroll to <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>, then <b>Copy</b> under <b>Access Token</b> (not Refresh Token). Studio uses it once and does not keep it.</>;
+  const tokenSteps = <>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, open <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and keeps nothing.</>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
   const guided = <div className="grid gap-4">
     {unavailable}
-    <div className="grid gap-2">
-      <b>1. Paste a token from Slack.</b>
-      <span className="text-sm text-muted-foreground">{tokenSteps}</span>
-    </div>
+    <p className="m-0 text-sm text-muted-foreground">{tokenSteps}</p>
     <form className="grid gap-3" aria-label="Make the Slack app" onSubmit={start}>
       {tokenField}
-      {projects.length > 1 && <Field label="Project asks run in"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
+      {projects.length > 1 && <Field label="Project"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
       {formError}
-      <div className="grid gap-2"><b>2. Allow the app in Slack.</b><span className="text-sm text-muted-foreground">Studio makes the app, then Slack opens. Choose <b>Allow</b>.</span></div>
-      <SettingsActions>
+      <SettingsActions className="justify-start">
         <Button size="sm" type="submit" disabled={busy || !settings.available}>{busy ? 'Making the app…' : 'Continue to Slack'}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open(null)}>Cancel</Button>
+        <span className="text-xs text-muted-foreground">Slack opens next. Choose Allow.</span>
       </SettingsActions>
     </form>
-    <Button size="sm" type="button" variant="link" className="justify-self-start p-0" onClick={() => open('manual')}>Set it up by hand instead</Button>
+    <Button size="sm" type="button" variant="link" className="justify-self-start p-0" onClick={() => open('manual')}>Set up by hand instead</Button>
   </div>;
 
   const pendingRow = pending && <DetailRow icon={<MessageSquare size={16} />} title="Waiting for you in Slack"
-    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack to finish connecting. Closed it? Choose Continue in Slack.'}
+    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack.'}
     actions={<>
       <Button size="sm" disabled={busy} onClick={resume}>Continue in Slack</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { const saved = await cancelChatApp<{ manifest: unknown }>(orgId, 'slack'); if (mounted.current) setSettings(saved); }, 'slack:cancel')}>Cancel</Button>
     </>} />;
 
   if (!install) return section(<DividedList card>
-    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Paste a token from Slack, then allow the app. Studio makes your organization's own Slack app."
+    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Connect your own Slack app."
       actions={!mode && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{unavailable}{manual}</div> : null} />}
   </DividedList>);
 
-  const linked = install.linkedPeople === 1 ? '1 person linked' : `${install.linkedPeople} people linked`;
+  const linked = install.linkedPeople === 0 ? 'No one linked yet' : install.linkedPeople === 1 ? '1 person linked' : `${install.linkedPeople} people linked`;
   const manage = <div className="grid gap-4">
-    <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-sm text-muted-foreground">In your Slack app, under <b>Event Subscriptions</b>.</span>{requestUrl}</div>
+    <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-xs text-muted-foreground">Under Event Subscriptions in your Slack app.</span>{requestUrl}</div>
     <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestControls}</div>
-    {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><span className="text-sm text-muted-foreground">{tokenSteps} If the update adds permissions, Slack asks you to allow the app again.</span>
+    {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><span className="text-sm text-muted-foreground">{tokenSteps} Slack may ask you to allow the app again.</span>
       <form className="grid gap-3" aria-label="Update the Slack app" onSubmit={update}>{tokenField}{formError}
         <SettingsActions><Button size="sm" type="submit" disabled={busy}>{busy ? 'Updating…' : 'Update'}</Button><Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open('manage')}>Cancel</Button></SettingsActions>
       </form></div>
-      : mode === 'replace' ?<div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or regenerate its signing secret. Linked people and open asks stay.</span>{credentials}</div>
-      : mode === 'disconnect' ? <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The app stops answering, everyone's Slack link ends, and Studio deletes the token and signing secret." confirmLabel="Disconnect" busy={busy}
+      : mode === 'replace' ?<div className="grid gap-2"><span className="text-sm font-medium">Replace credentials</span><span className="text-sm text-muted-foreground">After you reinstall the app or change its signing secret. Linked people stay.</span>{credentials}</div>
+      : mode === 'disconnect' ? <ConfirmInline label="Disconnect Slack" message="Disconnect Slack? The app stops answering and everyone's Slack link ends." confirmLabel="Disconnect" busy={busy}
         onConfirm={() => void act(async () => { await disconnectChat(orgId, 'slack'); if (mounted.current) { setSettings({ ...settings, install: null }); setMode(null); } }, 'slack:remove')} onCancel={() => open('manage')} />
       : <div className="flex flex-wrap gap-2">
         <Button size="sm" variant="outline" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
@@ -228,34 +236,37 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   return section(<div className="grid gap-3">
     <DividedList card>
       <DetailRow icon={<MessageSquare size={16} />} title={install.workspaceName || `Slack workspace ${install.workspaceId ?? ''}`.trim()}
-        meta={reachable ? `Connected · ${linked}` : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
+        meta={reachable
+          ? <span className="flex flex-wrap items-center gap-2"><StatusPill tone="done">Connected</StatusPill><span>{linked}</span></span>
+          : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<Button size="sm" variant="ghost" aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={mode && manage}>
-        {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>A newer version of the Slack app is ready.</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
+        {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>Update available</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
         {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
-          <span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it once, then messages arrive. This page updates when it passes.</span>{requestUrl}
+          <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
         </div>}
-        {reachable && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
-          <b>Next:</b> in Slack, send {appName} a direct message, or invite it to a channel with <code className="text-xs">/invite @{appName}</code> and mention it. The first time, each person links their Studio account from the reply.
+        {reachable && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
+          <span><b>Next:</b> in Slack, message {appName}, or add it to a channel:</span>
+          <CopyCode text={`/invite @${appName}`} what="Command" />
         </div>}
       </DetailRow>
       {pendingRow}
     </DividedList>
     <DividedList as="div" card>
-      <SettingsRow label="Project" description={install.projectId ? 'Asks from Slack run here, as the person who asks.' : <span role="alert" className="text-destructive">Choose a project. Slack answers no one until you do.</span>}
+      <SettingsRow label="Project" description={install.projectId ? 'Where Slack asks run.' : <span role="alert" className="text-destructive">Choose a project. Slack answers no one until you do.</span>}
         control={<ProjectPicker variant="field" projects={projects} value={install.projectId ?? ''}
           onChange={id => void act(async () => {
             const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', id);
             if (mounted.current) setSettings(saved);
           }, 'slack:project')} />} />
-      <SettingsRow label="Questions in direct messages" description="Each linked person gets the questions and teammate messages that wait for them in a direct message, and answers by replying there. At most 20 an hour. A person stops them with /hamster dm off."
+      <SettingsRow label="Questions by direct message" description="Waiting questions go to each linked person's DMs."
         control={<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={install.directMessages} disabled={busy}
           onChange={event => { const enabled = event.target.checked; void act(async () => {
             const saved = await chooseChatDirectMessages<{ manifest: unknown }>(orgId, 'slack', enabled);
             if (mounted.current) setSettings(saved);
           }, 'slack:direct-messages'); }} />On</label>} />
-      <SettingsRow label="Quiet time after a note" htmlFor="slack-cooldown-minutes" description="After the app adds a note or reaction nobody asked for, it stays quiet in that channel for this many minutes. 0 turns it off. Mentions and direct messages still get answers."
-        control={<form key={settings.cooldownMinutes} className="flex items-center gap-2" aria-label="Quiet time after a note" onSubmit={saveCooldown}>
+      <SettingsRow label="Quiet time" htmlFor="slack-cooldown-minutes" description="Minutes of silence after an unprompted note. 0 is off."
+        control={<form key={settings.cooldownMinutes} className="flex items-center gap-2" aria-label="Quiet time" onSubmit={saveCooldown}>
           <Input id="slack-cooldown-minutes" name="cooldownMinutes" type="number" min={0} max={MAX_COOLDOWN_MINUTES} step={1} required inputMode="numeric"
             defaultValue={settings.cooldownMinutes} disabled={busy} className="w-24" />
           <span className="text-sm text-muted-foreground">minutes</span>

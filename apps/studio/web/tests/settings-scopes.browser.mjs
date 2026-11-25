@@ -25,7 +25,7 @@ let session = { user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', orga
 const reads = [];
 const overviewReads = [];
 const optionsReads = [];
-await page.route('**/api/**', route => reply(route, []));
+await page.route('**/api/**', route => reply(route, new URL(route.request().url()).pathname === '/api/v1/admin/organizations/org-1/chat/slack' ? { provider: 'slack', available: false, requestUrl: '', setup: { manifest: {} }, install: null, pending: null, cooldownMinutes: 0 } : []));
 await page.route('**/auth/session', route => reply(route, session));
 await page.route('**/api/v1/admin/organizations/org-1', route => {
   overviewReads.push(new URL(route.request().url()).pathname);
@@ -298,7 +298,7 @@ try {
   await pages.click();
   await page.getByRole('option', { name: 'Appearance', exact: true }).waitFor();
   const options = await page.getByRole('option').allTextContents();
-  assert.equal(options.length, 4 + 4 + 4 + 8);
+  assert.equal(options.length, 4 + 4 + 4 + 9);
   assert.equal(new Set(options).size, options.length);
   assert.ok(options.includes('GitHub account') && options.includes('Source'));
   await page.getByRole('option', { name: 'Variables and secrets', exact: true }).click();

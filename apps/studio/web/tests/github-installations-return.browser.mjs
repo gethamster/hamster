@@ -16,6 +16,7 @@ const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
 page.setDefaultTimeout(10000);
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
+await page.addInitScript(() => { window.open = () => null; }); // a blocked popup sends this tab, which the test follows
 await page.route('**/auth/session', route => reply(route, session));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname, method = route.request().method();
