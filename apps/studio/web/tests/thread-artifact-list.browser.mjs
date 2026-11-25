@@ -23,11 +23,13 @@ try {
   assert.equal(await panel('stopped').getByText(/^Waiting for/).count(), 0, 'Stopped work waits for no answer');
   // Failed work refuses the answer too until a retry requeues it, so its sandbox asks for the retry instead.
   await panel('failed').getByText('Which region ships first?').waitFor();
+  await panel('failed').getByRole('button', { name: 'Details', exact: true }).click();
   await panel('failed').getByText(/An authorized teammate can retry it/).first().waitFor();
   assert.equal(await panel('failed').getByText(/^Waiting for/).count(), 0, 'Failed work waits for a retry, not an answer');
 
   // The cost is the delivery sandbox's, on its row.
   const sandbox = panel('spend').getByRole('listitem').filter({ hasText: 'Delivery sandbox' });
+  await sandbox.getByRole('button', { name: 'Details', exact: true }).click();
   await sandbox.getByText('Cost on your bill: about $0.51 · models about $0.03 (184k tokens) · delivery sandbox about $0.48 (3.0 h) · estimate', { exact: true }).waitFor();
   assert.equal(await panel('waiting').getByText(/^Cost on your bill:/).count(), 0, 'Work without metered calls shows no cost');
 
