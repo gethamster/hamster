@@ -541,6 +541,18 @@ fn reply_field(value: Option<&Value>, max: usize) -> AppResult<Option<&str>> {
     }
 }
 
+/// Dismisses one of the member's questions whose session ended.
+pub(super) async fn dismiss(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((id, request)): Path<(Uuid, String)>,
+) -> AppResult<Json<Value>> {
+    conversations::load(&state, user.user_id, id, "comment").await?;
+    questions::dismiss(&state.pool, id, &request, user.user_id)
+        .await
+        .map(Json)
+}
+
 pub(super) async fn reply(
     State(state): State<AppState>,
     user: CurrentUser,
