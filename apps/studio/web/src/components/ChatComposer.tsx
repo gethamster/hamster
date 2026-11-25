@@ -220,7 +220,7 @@ export function ChatComposer({
   return (
     <form
       ref={form}
-      className={cn("chat-composer relative mt-4 in-[.thread-activity-tab+&]:mt-0", dragging && "chat-composer-dragging")}
+      className={cn("chat-composer relative mt-4 [.thread-activity-tab+&]:mt-0", dragging && "chat-composer-dragging")}
       onSubmit={(event) => {
         event.preventDefault();
         // The one place that decides it: while Stop shows, nothing submits (Enter included), so Enter never stops work.

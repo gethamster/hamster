@@ -2385,3 +2385,36 @@ async fn postgres_a_45_second_outage_holds_one_call_and_a_resend_is_answered() -
     scratch.drop().await?;
     outcome
 }
+
+/// Model admission answers while every connection of the shared pool is held, as by a
+/// background job or slow reads (Foundry, 2026-11-25): reserve, claim and settle run on the
+/// admission pool, authorization checks included.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_admission_answers_while_the_shared_pool_is_full() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("admission_pool", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (seeded, scope) = hosted_conversation(&pool).await?;
+        let shared = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(500))
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let held = shared.acquire().await?;
+        let starved = super::admission_pool::over(&seeded, &shared);
+        let cfg = policy(8192, 16_384);
+        let refused = permits::reserve(&starved, &cfg, &request(&scope, "a", 800)).await;
+        assert!(refused.is_err(), "the shared pool is full");
+        let admission = super::admission_pool::over(&starved, &pool);
+        let permit = permits::reserve(&admission, &cfg, &request(&scope, "a", 800)).await?;
+        let lease = claimed(&admission, &cfg, &permit, 800).await?;
+        settle(&admission, &cfg, &lease, "completed", 100).await?;
+        drop(held);
+        shared.close().await;
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}

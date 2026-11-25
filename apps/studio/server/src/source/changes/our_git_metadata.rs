@@ -724,7 +724,7 @@ where
 
 /// The version of a repository's refs, which Studio's Git route moves on every push. A
 /// repository with no push yet is version 0. Unreadable is `None`: ask Our Git.
-async fn refs_version(pool: &sqlx::PgPool, full_name: &str) -> Option<i64> {
+pub(super) async fn refs_version(pool: &sqlx::PgPool, full_name: &str) -> Option<i64> {
     sqlx::query_scalar(
         "SELECT COALESCE((SELECT version FROM source_repository_refs WHERE full_name=$1),0)",
     )
