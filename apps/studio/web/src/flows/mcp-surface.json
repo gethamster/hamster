@@ -11031,6 +11031,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D54": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Releases shows each change, its review, builds and tracks with the thread page's rows, state dots and spacing; on a phone the rows stack inside the page.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "releases-reads-like-the-thread-page"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D37": {
         "moves": [
           {

@@ -3,7 +3,7 @@
 // knowledge, changes and delivery sandboxes. Today a thread has one environment, so the list shows
 // at most one delivery sandbox; a list of a thread's sandboxes waits for its own record.
 import { splitFrontmatter } from './markdown.mjs';
-import { changeLabels } from './change-labels.mjs';
+import { changeLabels, changeTones } from './change-labels.mjs';
 import { knowledgeHash } from './knowledge.mjs';
 import { repositoryLabel } from './repository-label.mjs';
 import { previewLine } from './preview-line.mjs';
@@ -21,12 +21,6 @@ const STANDING_LABELS = {
 
 /** The dot beside a standing: a proposal still waits for a decision, accepted guidance is settled. */
 const STANDING_TONES = { proposed: 'waiting', accepted: 'done', rejected: 'ended', superseded: 'ended', retired: 'ended' };
-
-/** The dot beside a change's state: open ones wait for a person, held ones need attention, merged ones landed. */
-const CHANGE_TONES = {
-  available: 'waiting', pending: 'waiting', approved: 'waiting', merging: 'waiting', draft: 'waiting',
-  held: 'attention', merged: 'done', rejected: 'ended', closed: 'ended',
-};
 
 /** A document's standing from its OKF frontmatter (`supabuild.status`), or `fallback` without one. */
 function standingOf(content, fallback) {
@@ -104,7 +98,7 @@ function changes(thread) {
     return {
       kind: 'change', key: `change:${change.id}`, title: changeTitle(change, thread.teamWork, thread.title), description: changeDescription(change),
       meta: [changeMeta(change), decidedBy(change)].filter(Boolean).join(' · '), state: change.state,
-      label: changeLabels[change.state] ?? change.state, tone: CHANGE_TONES[change.state] ?? null, open: !SETTLED.has(change.state), origin,
+      label: changeLabels[change.state] ?? change.state, tone: changeTones[change.state] ?? null, open: !SETTLED.has(change.state), origin,
       href: `#releases?${new URLSearchParams({ project: thread.projectId, change: change.id })}`,
     };
   });
