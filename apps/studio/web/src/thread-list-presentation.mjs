@@ -48,8 +48,7 @@ export function threadListPresentation(row, node, owner) {
 }
 
 /** The list label for a row, from the server's attention (`team_work/attention.rs`): what the viewer
- * is asked for, or how the work ended. "Done, nothing merged" is completed work with no change merged and
- * none open; completed work with a change still open never reads Done. A state no rule names reads Open.
+ * is asked for, or how the work ended. Done (key `done` or `done_no_change`: nothing merged) needs no change open; completed work with a change still open never reads Done. A state no rule names reads Open.
  * @param {ConversationRow} row
  * @param {ThreadSummary} owner
  * @param {string | undefined} kind
@@ -66,7 +65,6 @@ function statusLabel(row, owner, kind, teamWorkAction) {
   // An older server sends none: a Done state then reads Done.
   const key = owner.teamWork?.attention?.key;
   if (key === 'stopped') return 'Stopped';
-  if (key === 'done_no_change') return 'Done, nothing merged';
   return key === 'done' || row.state === 'Done' ? 'Done' : 'Open';
 
 }
