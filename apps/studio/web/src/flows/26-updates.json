@@ -1,0 +1,118 @@
+{
+  "id": "updates",
+  "title": "Choose where updates reach you, right after connecting",
+  "story": "Priya connects her Hamster instance in her agent and is asked once where updates should reach her; she picks what her client can do, or Slack direct messages, and a test confirms it.",
+  "done": {
+    "given": "Priya connects her instance in Claude, Codex, Orca, Cursor or Grok",
+    "when": "onboarding reaches the instance, or she uses her agent later without having answered",
+    "then": "she is asked once, sets up a destination her client can use (or Slack direct messages), confirms a test arrived, and Settings > Agents shows it",
+    "falsifier": "She is asked again after setting it up or declining, offered something her client cannot do, or told it works without a test"
+  },
+  "steps": [
+    {
+      "id": "ask-where-updates-go",
+      "label": "Where updates go",
+      "title": "Right after connecting, her agent asks where updates should reach her",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Right after the instance's read /, the account hand-off and start guide have the agent read updates; while Priya has nowhere for updates and did not decline, its suggestion asks \"Where should updates reach you?\" with only the choices her client can use."
+        }
+      ],
+      "given": "Priya has just connected her instance in her agent and has nowhere for updates yet",
+      "when": "her agent reads the instance root",
+      "then": "it asks once where updates should reach her, offering only what her client can do: a Claude routine in Claude, an Orca automation inside Orca, another webhook automation, or Slack direct messages",
+      "falsifier": "The question offers a choice her client cannot do, comes again after she answered, or does not come at all"
+    },
+    {
+      "id": "claude-routine-one-token",
+      "label": "Claude routine",
+      "title": "In Claude, her agent makes the routine and she copies one token",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The agent creates the Supabuild updates routine itself and asks only for its API token, then saves the webhook."
+        }
+      ],
+      "given": "Priya uses Claude (on the web or Claude Code)",
+      "when": "she chooses a Claude routine",
+      "then": "her agent creates the routine, she copies only its token, and updates go to it",
+      "falsifier": "She has to copy the routine's URL or write its instructions"
+    },
+    {
+      "id": "orca-automation-copy-url",
+      "label": "Orca automation",
+      "title": "Inside Orca, her agent makes an automation and she pastes its URL",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The agent runs orca automations create with a webhook trigger, then asks her for one thing: Copy URL on its webhook trigger, pasted here."
+        }
+      ],
+      "given": "Priya's agent runs inside Orca (Claude Code or Codex)",
+      "when": "she chooses an Orca automation",
+      "then": "her agent makes the automation, she copies its URL with Copy URL, and Supabuild's signed test reaches it",
+      "falsifier": "She has to write the automation's instructions, or a placeholder URL is saved"
+    },
+    {
+      "id": "slack-direct-messages",
+      "label": "Slack DMs",
+      "title": "Without a receiver, updates come as Slack direct messages",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Choosing Slack records her choice and /hamster updates in Slack links her account; questions, decisions and teammates' messages arrive with replies and buttons, and progress and results as one short line."
+        }
+      ],
+      "given": "Priya uses a client with no receiver (Grok, Codex outside Orca) and the instance's Slack app is connected",
+      "when": "she chooses Slack direct messages",
+      "then": "after linking with /hamster updates, every update reaches her as a direct message from the Supabuild app, even if the admin did not turn on questions in direct messages for everyone",
+      "falsifier": "She gets nothing until an admin turns on the app-wide switch, or a direct message has no link back"
+    },
+    {
+      "id": "test-round-trip",
+      "label": "Test round trip",
+      "title": "Every setup ends with a test she confirms",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Send test reaches each webhook with a visible test and Slack with a test direct message; her agent asks her to confirm it arrived, or says plainly it did not and offers to retry."
+        }
+      ],
+      "given": "Priya just set up a destination",
+      "when": "her agent runs the test round trip",
+      "then": "a test reaches each destination and she confirms it, or her agent says plainly what did not arrive and offers to try again",
+      "falsifier": "Her agent claims updates work without a test, or quotes a delivery error or address"
+    },
+    {
+      "id": "decline-is-remembered",
+      "label": "No, once",
+      "title": "A no is remembered, in every client",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Her no is recorded on the instance, so the instance root carries no question afterwards in any of her connections."
+        }
+      ],
+      "given": "Priya says she does not want updates",
+      "when": "she opens another chat or another client",
+      "then": "no agent asks again; she can still ask for updates any time",
+      "falsifier": "Any client asks again after her no"
+    },
+    {
+      "id": "settings-shows-where-updates-go",
+      "label": "Settings row",
+      "title": "Settings > Agents shows where her updates go, with Send test",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "One row in Settings > Agents: where updates go (webhook host, Slack direct messages), when the last one was delivered, and Send test."
+        }
+      ],
+      "given": "Priya has updates set up",
+      "when": "she opens Settings > Agents",
+      "then": "one row says where her updates go and when the last one arrived, and Send test reports each destination",
+      "falsifier": "The row shows a receiver's full URL or a secret, or Send test says sent when nothing took it"
+    }
+  ]
+}
