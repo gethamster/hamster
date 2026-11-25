@@ -173,6 +173,17 @@ try{
     await page.setViewportSize(viewport);
     for(const dark of [false,true]) {
       await page.locator('html').evaluate((el,dark)=>el.classList.toggle('dark',dark),dark);
+      const toolbarActions = await page.locator('.knowledge-document-toolbar').evaluate(root => {
+        const share = root.querySelector('button[aria-label="Share"]');
+        const close = root.querySelector('button[aria-label="Close knowledge"]');
+        const size = el => { const r=el.getBoundingClientRect();return {width:r.width,height:r.height}; };
+        return {share:size(share),close:size(close),shareText:share.innerText,shareIcon:!!share.querySelector('svg.lucide-share2, svg.lucide-share-2'),shareBorder:getComputedStyle(share).borderColor,closeBorder:getComputedStyle(close).borderColor};
+      });
+      assert.deepEqual(toolbarActions.share,toolbarActions.close,'Share and Close use the same square icon-button size');
+      assert.equal(toolbarActions.share.width,toolbarActions.share.height,'Share keeps a circular icon-button shape');
+      assert.equal(toolbarActions.shareText,'','Share has no hidden text-button padding or visible label');
+      assert.ok(toolbarActions.shareIcon,'The compact Share trigger retains the Share icon');
+      assert.equal(toolbarActions.shareBorder,toolbarActions.closeBorder,'Toolbar icon buttons use the same quiet border treatment');
       for(const tab of ['People','Activity']) {
         await page.getByRole('button',{name:tab,exact:true}).click();
         assert.equal(await page.locator('.knowledge-document footer').count(),0,'document status and decisions stay out of other views');
@@ -426,14 +437,35 @@ try{
   const editor=page.locator('form.knowledge-editor');
   const editorInset=await editor.evaluate(el=>{const pane=el.closest('.pane-content');return parseFloat(getComputedStyle(pane).paddingLeft);});
   assert.equal(editorInset,12,'new knowledge uses the shared compact panel inset');
-  if(process.env.KNOWLEDGE_SCREENSHOTS){
-    await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
-    await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new.png`,animations:'disabled'});
-    await page.setViewportSize({width:390,height:844});
-    await page.locator('.knowledge-panels:not(.is-split)').waitFor();await painted();
-    await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new-mobile.png`,animations:'disabled'});
-    await page.setViewportSize({width:1280,height:920});await page.locator('.knowledge-panels.is-split').waitFor();await painted();
+  // Nested editor scrolling must not clip its toolbar's icon controls.
+  for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);await painted();
+    for(const dark of [true,false]) {
+      await page.locator('html').evaluate((element,dark)=>element.classList.toggle('dark',dark),dark);await painted();
+      if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new-toolbar-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});
+      const controls=await editor.getByRole('button').evaluateAll(buttons=>buttons.filter(button=>button.querySelector('svg')).map(button=>{
+        const rect=button.getBoundingClientRect();
+        const clipped=[];
+        for(let parent=button.parentElement;parent;parent=parent.parentElement){
+          const style=getComputedStyle(parent);const box=parent.getBoundingClientRect();
+          if(/auto|scroll|hidden|clip/.test(style.overflowX)&&(rect.left<box.left-.5||rect.right>box.right+.5))clipped.push('horizontal');
+          if(/auto|scroll|hidden|clip/.test(style.overflowY)&&(rect.top<box.top-.5||rect.bottom>box.bottom+.5))clipped.push('vertical');
+        }
+        const points=[[rect.left+rect.width/2,rect.top+2],[rect.right-2,rect.top+rect.height/2],[rect.left+rect.width/2,rect.bottom-2],[rect.left+2,rect.top+rect.height/2]];
+        return {label:button.getAttribute('aria-label'),clipped,hitEdges:points.every(([x,y])=>button.contains(document.elementFromPoint(x,y)))};
+      }));
+      assert.equal(controls.length,2,'The new document keeps its Document and Close controls');
+      assert.ok(controls.every(control=>!control.clipped.length&&control.hitEdges),`${viewport.width}px toolbar icons are fully visible and clickable: ${JSON.stringify(controls)}`);
+      await editor.getByRole('button',{name:'Document',exact:true}).click();
+      assert.equal(await editor.getByRole('button',{name:'Document',exact:true}).getAttribute('aria-pressed'),'true');
+    }
   }
+  await page.locator('html').evaluate(element=>element.classList.remove('dark'));
+  await page.setViewportSize({width:1280,height:920});await page.locator('.knowledge-panels.is-split').waitFor();await painted();
+  await editor.getByRole('button',{name:'Close knowledge',exact:true}).click();
+  await editor.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
+  await editor.waitFor();
   const editorAlert=editor.getByRole('alert');
   assert.equal(await editor.getByRole('button',{name:'Add',exact:true}).count(),0);
   assert.equal(await editor.locator('input[type=file]').count(),0);

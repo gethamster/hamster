@@ -317,7 +317,11 @@ impl SystemMcp {
         // queue behind a waiting revocation and deadlock on itself.
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let token = context.meta.get_progress_token();
-        let wait = hold(fixed);
+        let wait = if call.is_partial_ask_read() {
+            Duration::ZERO
+        } else {
+            hold(fixed)
+        };
         let peer = context.peer.clone();
         let observation = super::telemetry::Trace::from_context(context);
         // One clock for every report, so progress only ever increases.

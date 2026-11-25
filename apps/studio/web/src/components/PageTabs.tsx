@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { Button } from "@/components/ui/button";
 
@@ -13,6 +13,7 @@ export function PageTabs<T extends string>({
   toolbar,
   actions,
   fill = false,
+  scrollable = false,
 }: {
   items: { value: T; label: ReactNode; disabled?: boolean }[];
   value: T;
@@ -27,7 +28,20 @@ export function PageTabs<T extends string>({
   /** The "tabs" variant fills its column: the tabs and toolbar stay put and only the open tab's content scrolls, as a
    * scroll region a shared `Table` keeps its header row at the top of. */
   fill?: boolean;
+  /** Keep the tab strip on one scrollable row, reserving space for actions. */
+  scrollable?: boolean;
 }) {
+  const strip = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!scrollable) return;
+    const list = strip.current;
+    const selected = list?.querySelector<HTMLElement>("[data-active]");
+    if (!list || !selected) return;
+    const viewport = list.getBoundingClientRect();
+    const tab = selected.getBoundingClientRect();
+    if (tab.left < viewport.left) list.scrollLeft -= viewport.left - tab.left;
+    else if (tab.right > viewport.right) list.scrollLeft += tab.right - viewport.right;
+  }, [scrollable, value]);
   if (variant === "tabs") {
     return (
       <Tabs.Root className={fill ? "flex min-h-0 flex-1 flex-col" : undefined} value={value} onValueChange={(next) => {
@@ -35,7 +49,7 @@ export function PageTabs<T extends string>({
         if (item) onChange(item.value);
       }}>
         <div className="flex shrink-0 items-start gap-2">
-          <Tabs.List className="page-view-tabs min-w-0 flex-1" aria-label={ariaLabel} activateOnFocus>
+          <Tabs.List ref={strip} className={`page-view-tabs min-w-0 flex-1${scrollable ? " page-view-tabs-scrollable" : ""}`} aria-label={ariaLabel} activateOnFocus>
             {items.map(item => <Tabs.Tab key={item.value} value={item.value} disabled={item.disabled}>{item.label}</Tabs.Tab>)}
           </Tabs.List>
           {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}

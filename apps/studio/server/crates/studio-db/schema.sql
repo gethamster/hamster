@@ -875,6 +875,20 @@ CREATE TABLE public.chat_ambient_settings (
 );
 
 --
+-- Name: chat_ask_audiences; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_audiences (
+    org_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    creation_operation text NOT NULL,
+    audience uuid[] NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ask_audiences_audience_check CHECK ((cardinality(audience) <= 501)),
+    CONSTRAINT chat_ask_audiences_creation_operation_check CHECK (((char_length(creation_operation) >= 1) AND (char_length(creation_operation) <= 256)))
+);
+
+--
 -- Name: chat_ask_participants; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4488,6 +4502,13 @@ ALTER TABLE ONLY public.chat_ambient_settings
     ADD CONSTRAINT chat_ambient_settings_pkey PRIMARY KEY (org_id);
 
 --
+-- Name: chat_ask_audiences chat_ask_audiences_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_audiences
+    ADD CONSTRAINT chat_ask_audiences_pkey PRIMARY KEY (org_id, actor_id, creation_operation);
+
+--
 -- Name: chat_ask_participants chat_ask_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7605,6 +7626,20 @@ ALTER TABLE ONLY public.chat_ambient_messages
 
 ALTER TABLE ONLY public.chat_ambient_settings
     ADD CONSTRAINT chat_ambient_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_audiences chat_ask_audiences_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_audiences
+    ADD CONSTRAINT chat_ask_audiences_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_audiences chat_ask_audiences_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_audiences
+    ADD CONSTRAINT chat_ask_audiences_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_ask_participants chat_ask_participants_install_id_conversation_id_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

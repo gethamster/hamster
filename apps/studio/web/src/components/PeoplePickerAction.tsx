@@ -9,7 +9,6 @@ import { StatusPill } from "./StatusPill";
 import { SearchInput } from "./SearchInput";
 import { handleListboxKey } from "./listbox-keys";
 import { overlayPositioning } from "./overlay";
-import "./compact-controls.css";
 import "./panel-add-action.css";
 import "./action-menu.css";
 import "./people-panel.css";
@@ -20,9 +19,11 @@ type DirectoryUser = { id: string; name?: string; email?: string | null };
 /** A button that opens a search over the organization's people; picking one is the whole action.
  * People in `marked` are listed but disabled, with their mark ("In thread", "Asked"); people in
  * `exclude` (such as the viewer) are left out. */
-export function PeoplePickerAction({ trigger, triggerLabel, compact = false, popupLabel, searchLabel, orgId, marked, markLabel, exclude = [], onPick, hint, initiallyOpen = false, variant = "secondary" }: {
+export function PeoplePickerAction({ trigger, triggerLabel, triggerIcon, compact = false, popupLabel, searchLabel, orgId, marked, markLabel, exclude = [], onPick, hint, initiallyOpen = false, variant = "secondary" }: {
   trigger: ReactNode;
   triggerLabel?: string;
+  /** The mark for an icon-only trigger; adding a person defaults to Plus. */
+  triggerIcon?: ReactNode;
   compact?: boolean;
   popupLabel: string;
   searchLabel: string;
@@ -59,7 +60,7 @@ export function PeoplePickerAction({ trigger, triggerLabel, compact = false, pop
     try { if (await onPick(userId, name) !== false) setOpen(false); } finally { setPicking(null); }
   }
   return (
-    <div className="panel-add-action panel-add-action-compact compact-controls">
+    <div className="panel-add-action panel-add-action-compact">
       <Popover.Root open={open} onOpenChange={next => {
           if (picking) return;
           setOpen(next);
@@ -68,7 +69,7 @@ export function PeoplePickerAction({ trigger, triggerLabel, compact = false, pop
         }}>
           <Popover.Trigger render={<Button type="button" data-new-action size={compact ? "icon-sm" : "sm"} variant={compact ? "ghost" : variant}
             aria-label={triggerLabel} title={compact ? triggerLabel : undefined} className={compact ? "text-foreground disabled:opacity-100" : "disabled:opacity-100"} />}>
-            {compact ? <Plus aria-hidden="true" /> : trigger}
+            {compact ? triggerIcon ?? <Plus aria-hidden="true" /> : trigger}
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Positioner side="bottom" align="end" {...overlayPositioning} className="action-menu-positioner">

@@ -15,7 +15,7 @@ const snapshot = {
     { id: 'long', authorId: 'owner', author: 'Local founder with a considerably longer display name for narrow screens', text: 'Long author names still fit at phone width without moving when actions appear.', at: '2026-11-24T15:39:00.000Z' },
   ],
   origin: { conversationId: null, at, by: 'Local founder' },
-  localSessions: [{ memberId: 'other', name: 'Teammate', repository: 'gethamster/oss-system', branch: 'chat-layout', at: '2026-11-24T15:40:00.000Z' }],
+  localSessions: [{ memberId: 'other', name: 'Teammate', repository: 'gethamster/oss-system', branch: 'chat-layout', at: '2026-11-24T15:37:30.000Z' }],
 };
 fixture.set(snapshot);
 fixture.setList([snapshot, { ...threadSnapshot({ delegated: false }), id: 'another-thread', title: 'Another thread' }]);
@@ -36,6 +36,8 @@ try {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 1000 });
     if (width === 390) await page.getByRole('button', { name: 'Close page', exact: true }).click();
     await settle(page);
+    const incoming = conversation.locator('.chat-message').filter({ hasText: snapshot.messages[1].text });
+    assert.equal(await incoming.locator('.chat-message-author').innerText(), 'Teammate', 'The author label contains only the name, even after a local session joined');
     for (const bubble of await outgoing.all()) {
       const geometry = async () => bubble.evaluate(article => {
         const label = article.querySelector('.chat-message-author').lastElementChild;

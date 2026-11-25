@@ -250,7 +250,6 @@
   display: flex;
   flex-direction: column;
 }
-.thread-work-body > .artifact-workspace { overflow: hidden; }
 
 /* A thread document uses Knowledge's entire presentation, with the same pane inset. */
 .pane-content:has(> .knowledge-document) {

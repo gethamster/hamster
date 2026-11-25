@@ -1,16 +1,15 @@
-// What a thread follows, as the side panel shows it: grouped by kind (decisions, scopes, terms,
-// lessons, then everything else), the most relevant first in each group, and one line that counts
-// them while the group is closed. Pure: it presents the list Studio sends, which is the thread's own
+// What a thread follows, ordered by kind (decisions, scopes, terms, lessons, then everything else),
+// the most relevant first within each kind. Pure: it orders the thread's own
 // guidance (`acceptedKnowledge`, the records of `guidance`: a delivery's binding, or a selection
 // seeded from the thread).
 
-/** Group order and the words each group is counted with. */
+/** Kind order and labels used when ordering followed documents. */
 const KINDS = [
-  ['decision', 'Decisions', 'decision', 'decisions'],
-  ['scope', 'Scopes', 'scope', 'scopes'],
-  ['term', 'Terms', 'term', 'terms'],
-  ['lesson', 'Lessons', 'lesson', 'lessons'],
-  ['other', 'Other', 'document', 'documents'],
+  ['decision', 'Decisions'],
+  ['scope', 'Scopes'],
+  ['term', 'Terms'],
+  ['lesson', 'Lessons'],
+  ['other', 'Other'],
 ];
 const FOLDERS = [['vocabulary/', 'term'], ['terms/', 'term'], ['notes/lessons/', 'lesson'], ['decisions/', 'decision'], ['scopes/', 'scope']];
 
@@ -49,22 +48,6 @@ export function followGroups(records, context) {
     return { kind, label, items };
   }).filter(group => group.items.length > 0);
 }
-
-/** "7 decisions and scopes", "1 term", "4 decisions, 2 scopes and 3 terms" → counted in one phrase. */
-export function followSummary(records) {
-  const groups = followGroups(records, null);
-  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
-  if (!total) return '';
-  const names = groups.map(group => {
-    const [, , one, many] = KINDS.find(([kind]) => kind === group.kind);
-    return group.items.length === 1 && groups.length === 1 ? one : many;
-  });
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `${total} ${list}`;
-}
-
-/** How many of a group show before Show all. */
-export const FOLLOWS_SHOWN = 3;
 
 /** The areas the thread's own documents apply to (`applies_to: [a, b]` in their front matter). */
 export function threadAreas(contents) {

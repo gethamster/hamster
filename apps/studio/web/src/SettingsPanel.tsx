@@ -209,7 +209,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <div className="grid grid-cols-1 gap-8"><AgentConnections orgId={orgId} /><GitConnections /></div>}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /><SlackSettings orgId={orgId} projects={projects} /><SlackDecisions orgId={orgId} /></section>}
+            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /><SlackSettings key={orgId} orgId={orgId} projects={projects} /><SlackDecisions orgId={orgId} /></section>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}

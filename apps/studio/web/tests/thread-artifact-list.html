@@ -2,7 +2,6 @@
   import React from 'react';
   import { createRoot } from 'react-dom/client';
   import { ThreadArtifactList, ThreadQuestions } from '/src/ThreadArtifactList.tsx';
-  import { useTeamWorkActions } from '/src/TeamWorkActions.tsx';
   import '/src/index.css';
   const h = React.createElement;
   const members = [{ id: 'ada', name: 'Ada Lovelace' }];
@@ -12,14 +11,12 @@
   const asked = { stage: 'Question for you', state: 'Needs you', waitingFor: { kind: 'question', message: question.question, questionId: question.id, respondentId: 'ada', actionRequired: true, actorId: 'ada' } };
   const stopped = { stage: 'Execution stopped', state: 'Done', waitingFor: null };
   const failed = { stage: 'Execution failed', state: 'Needs you', waitingFor: { kind: 'failed', message: 'The delivery session failed. An authorized teammate can retry it.', deliveryId: null, actionRequired: true, actorId: null } };
-  const command = async () => ({});
   const thread = teamWork => ({ id: 'thread', projectId: 'project', records: { artifacts: [] }, knowledgeProposals: [], teamWork });
   // The list never offers a stop (the composer and the header do), so no stop surface and not stoppable here.
   const Case = ({ teamWork }) => {
-    const actions = useTeamWorkActions(command, null, false);
     return h('div', null,
       h(ThreadQuestions, { work: teamWork, members }),
-      h(ThreadArtifactList, { thread: thread(teamWork), actions, onOpenArtifact: () => {} }));
+      h(ThreadArtifactList, { thread: thread(teamWork), onOpenArtifact: () => {} }));
   };
   createRoot(document.getElementById('root')).render(h('div', null,
     h('div', { 'data-case': 'waiting' }, h(Case, { teamWork: work('waiting', asked) })),

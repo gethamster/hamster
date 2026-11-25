@@ -12,7 +12,6 @@ export function MessageBubble({
   assistant = false,
   children,
   actions,
-  metadata,
   showAuthor = true,
   attachments,
   about,
@@ -23,7 +22,6 @@ export function MessageBubble({
   /** The element id a reply's pill scrolls to. */
   id?: string;
   actions?: ReactNode;
-  metadata?: ReactNode;
   showAuthor?: boolean;
   author: string;
   outgoing?: boolean;
@@ -52,8 +50,7 @@ export function MessageBubble({
           )}
         >
           {outgoing && actions}
-          {showAuthor && <span className={cn("min-w-0 break-words", outgoing && "text-right")}>{name}</span>}
-          {showAuthor && metadata && <span className="chat-message-metadata font-normal break-words">· {metadata}</span>}
+          {showAuthor && <span className={cn("min-w-0 truncate", outgoing && "text-right")}>{name}</span>}
           {!outgoing && actions}
         </div>
       )}

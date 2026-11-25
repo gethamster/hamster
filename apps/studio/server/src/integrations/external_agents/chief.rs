@@ -48,6 +48,11 @@ fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     Ok((base.clone(), format!("{base}-start")))
 }
 
+/// The creation operation of the conversation a new ask with `key` starts in `project`.
+pub(crate) fn creation_operation(project: Uuid, key: &str) -> AppResult<String> {
+    operations(project, key).map(|(create, _)| create)
+}
+
 fn message(args: &Value) -> AppResult<String> {
     args["message"]
         .as_str()

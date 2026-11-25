@@ -6,7 +6,7 @@ import { Badge } from './components/ui/badge';
 import { SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
-import { LoadingPulse } from './components/LoadingPulse';
+import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { PillPicker } from './components/PillPicker';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
@@ -65,7 +65,7 @@ export function SlackDecisions({ orgId }: { orgId: string }) {
 
   const section = (children: React.ReactNode) => <SettingsSection label="Slack decisions" description="Label what the bot decided on quiet messages. The labels show how often its notes help.">{children}</SettingsSection>;
   if (loadError && !decisions) return section(<SettingsStatus label="Decisions did not load" description={<span role="alert">{loadError}</span>} action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>} />);
-  if (!decisions || !summary) return section(<LoadingPulse label="Loading decisions" />);
+  if (!decisions || !summary) return <SettingsSkeleton label="Loading Slack decisions" rows={2} controls={false} />;
 
   const filters = <div className="flex flex-wrap items-center gap-2">
     <PillPicker ariaLabel="Bot action" value={filter.posted} onChange={value => setFilter({ ...filter, posted: value as DecisionFilter['posted'] })}

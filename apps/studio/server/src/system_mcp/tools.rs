@@ -1152,6 +1152,12 @@ impl Call {
         self.route.operation
     }
 
+    /// Whether this reads only part of an ask (`discovery/<invocationId>/requests`), which
+    /// answers at once instead of waiting for the ask to settle.
+    pub fn is_partial_ask_read(&self) -> bool {
+        self.route.operation == "chief.get" && self.route.project.is_some()
+    }
+
     /// Whether this reads a whole delivery thread (`threads/<threadId>`).
     pub fn is_thread(&self) -> bool {
         self.route.operation == "team.get" && self.route.project.is_none()

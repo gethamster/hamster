@@ -150,7 +150,10 @@ where
         guard.commit().await?;
     }
     let first = first?;
-    if !holds(operation, arguments) || first["status"] != "working" || first["teammateAsk"] == true
+    if wait.is_zero()
+        || !holds(operation, arguments)
+        || first["status"] != "working"
+        || first["teammateAsk"] == true
     {
         return Ok(first);
     }
@@ -598,8 +601,9 @@ mod chief;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
-    ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED, invocation as discovery_invocation,
-    keep_alive, studio_ask,
+    ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
+    creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
+    studio_ask,
 };
 #[cfg(test)]
 mod held_ask_smoke;

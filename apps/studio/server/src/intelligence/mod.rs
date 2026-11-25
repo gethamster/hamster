@@ -386,6 +386,7 @@ async fn native_context(
     context.project_id = row.get("project_id");
     context.initiating_actor_id = row.get("creator_id");
     context.external_grant_id = claims.external_grant_id;
+    chat_audience(state, &mut context, id).await?;
     // System has two agents, Chief and a thread's delivery agent, and neither starts child
     // sessions. A claim that names another agent or a parent session is refused.
     if claims.specialist.is_some()
@@ -400,6 +401,26 @@ async fn native_context(
     crate::team_work::scope(state, &mut context).await?;
     sources::revalidate(state, &context).await?;
     Ok(context)
+}
+
+/// An ask started from a shared chat conversation reads only what everyone there may read
+/// (feature faee83e1 section 3.3): its stored audience joins `context.audience`, so every
+/// audience check on a read covers them too. Other conversations are unchanged.
+pub(crate) async fn chat_audience(
+    state: &AppState,
+    context: &mut ExecutionContext,
+    conversation: Uuid,
+) -> AppResult<()> {
+    let chat: Option<Vec<Uuid>> = sqlx::query_scalar("SELECT a.audience FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
+        .bind(conversation)
+        .fetch_optional(&state.pool)
+        .await?;
+    if let Some(chat) = chat {
+        context.audience.extend(chat);
+        context.audience.sort_unstable();
+        context.audience.dedup();
+    }
+    Ok(())
 }
 
 /// Discovery metadata only; commands still use their owning target authorization.

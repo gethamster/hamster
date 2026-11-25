@@ -227,3 +227,119 @@ async fn postgres_inline_media_in_a_shared_conversation_only_when_every_person_r
     })
     .await
 }
+
+/// Feature faee83e1 section 3.3: Chief's reads for an ask started in a shared conversation stay
+/// within what everyone there may read, whoever speaks. Runs the worker's narrowing, the native
+/// context's widening of the audience and the read check Chief's thread reads go through.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL"]
+async fn postgres_chief_reads_in_a_shared_conversation_stay_within_what_everyone_there_reads()
+-> anyhow::Result<()> {
+    use crate::chat::audience::readers;
+    use serde_json::json;
+    let ok = |members: &[&str]| json!({"ok": true, "members": members, "response_metadata": {"next_cursor": ""}});
+    let private = json!({"ok": true, "channel": {"is_private": true}});
+    let base = slack_stub(json!({
+        "conversations.info": {
+            "GMIXED": private, "GREADERS": private, "GSTRANGER": private,
+            "CPUBLIC": {"ok": true, "channel": {"is_private": false}},
+        },
+        "conversations.members": {
+            "GMIXED": ok(&["UAPP", "UREADER", "UOUTSIDER"]),
+            "GREADERS": ok(&["UAPP", "UREADER", "UOWNER"]),
+            "GSTRANGER": ok(&["UAPP", "UREADER", "USTRANGER"]),
+            "CPUBLIC": ok(&["UAPP", "UREADER"]),
+        },
+        "users.info": {
+            "USTRANGER": {"ok": true, "user": {"id": "USTRANGER", "is_bot": false}},
+        },
+    }))
+    .await?;
+    // SAFETY: this ignored test runs alone in its process, before any other thread reads the environment.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base) };
+    studio_db::test_util::isolated("chat_ask_audience", |pool| async move {
+        let (owner, reader, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let state = state(&pool, authz);
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner'),($2,'Reader'),($3,'Outsider')")
+            .bind(owner).bind(reader).bind(outsider).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2),($1,$3)")
+            .bind(org).bind(reader).bind(outsider).execute(&mut *tx).await?;
+        tx.commit().await?;
+        let project = Uuid::new_v4();
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Chat','chat')")
+            .bind(project).bind(org).execute(&pool).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&pool).await?;
+        // The speaker reads the thread; the outsider, a member with no access, does not.
+        let thread_id = thread(&pool, org, project, owner).await;
+        grant(&pool, org, project, reader, &["read"]).await;
+        let install_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id) VALUES($1,$2,'slack','T1','UAPP','token-ref',6,$3)")
+            .bind(install_id).bind(org).bind(project).execute(&pool).await?;
+        let link = |user: &'static str, member: Uuid| {
+            let pool = pool.clone();
+            async move {
+                let connection = Uuid::new_v4();
+                sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',md5($1::text),now()+interval '1 day')")
+                    .bind(connection).bind(member).bind(org).bind(project).execute(&pool).await?;
+                sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+                    .bind(Uuid::new_v4()).bind(install_id).bind(user).bind(member).bind(connection).execute(&pool).await?;
+                anyhow::Ok(crate::agent_access::Grant { id: connection, actor_id: member, org_id: org, project_id: project, client_id: "slack".into() })
+            }
+        };
+        let speaker = link("UREADER", reader).await?;
+        link("UOUTSIDER", outsider).await?;
+        link("UOWNER", owner).await?;
+        let install = crate::chat::Install {
+            id: install_id,
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            project_id: Some(project),
+            app_version: 6,
+        };
+        let sorted = |mut ids: Vec<Uuid>| {
+            ids.sort_unstable();
+            ids
+        };
+
+        // Who bounds the reads: the linked members, or the project's readers when that is unknown.
+        assert_eq!(readers(&state, &install, org, project, "GMIXED").await?, sorted(vec![reader, outsider]));
+        assert_eq!(readers(&state, &install, org, project, "GREADERS").await?, sorted(vec![owner, reader]));
+        for unknown in ["GSTRANGER", "CPUBLIC", "GUNKNOWN"] {
+            let floor = readers(&state, &install, org, project, unknown).await?;
+            assert!(floor.contains(&reader) && !floor.contains(&outsider), "{unknown}: {floor:?}");
+        }
+
+        // End to end: the worker narrows the ask, Chief's context for its conversation carries
+        // the audience, and a thread read the outsider may not make is refused.
+        for (conversation, reads) in [
+            ("GMIXED", false), // a wide-access speaker in a mixed channel
+            ("GREADERS", true), // every person there reads the thread
+            ("D0DIRECT", true), // a direct message keeps the speaker's reach
+            ("GSTRANGER", true), // an unlinked person: what every project reader may read
+            ("GUNKNOWN", true), // unknown audience: the same floor, never the speaker's reach
+        ] {
+            let key = format!("chat:{conversation}");
+            crate::chat::worker::narrow(&state, &install, &speaker, conversation, &key, project).await?;
+            let creation = crate::integrations::external_agents::ask_creation_operation(project, &key)?;
+            let stored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_ask_audiences WHERE creation_operation=$1)")
+                .bind(&creation).fetch_one(&pool).await?;
+            assert_eq!(stored, !conversation.starts_with('D'), "{conversation}: audience on record");
+            let ask = Uuid::new_v4();
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$2,'conversation',true,$4)")
+                .bind(ask).bind(org).bind(project).bind(reader).execute(&pool).await?;
+            sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,application_id) VALUES($1,$2,$3,$4,$5,'system-agent')")
+                .bind(ask).bind(org).bind(project).bind(reader).bind(&creation).execute(&pool).await?;
+            let mut context = crate::intelligence::browser_context(&state, reader, org, None).await?;
+            crate::intelligence::chat_audience(&state, &mut context, ask).await?;
+            let read = crate::intelligence::workspace::audience_read(&state, &context, thread_id).await;
+            assert_eq!(read.is_ok(), reads, "{conversation}: {read:?}");
+        }
+        Ok(())
+    })
+    .await
+}

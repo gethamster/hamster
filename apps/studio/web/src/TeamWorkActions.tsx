@@ -8,15 +8,12 @@ import { ConfirmPopover } from "./components/ConfirmPopover";
 import type { ThreadCommand } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import { useThreadAction } from "./thread-action";
-import type { KnowledgeProposal } from "./thread-shapes";
 
 /** Where stop is offered: the thread's own composer while the work moves and the draft is empty, otherwise the header menu. */
 export type StopSurface = "composer" | "header";
 
 export type TeamWorkActions = {
-  /** A proposal decision is in flight. */
-  pending: boolean;
-  /** A stop is in flight. Stop and decisions are unrelated, so each has its own guard. */
+  /** A stop is in flight. */
   stopping: boolean;
   /** Where stop is shown: where an open confirmation was opened, otherwise where it is offered. */
   stopSurface: StopSurface | null;
@@ -24,7 +21,6 @@ export type TeamWorkActions = {
   requestStop: () => void;
   cancelStop: () => void;
   stop: () => Promise<void>;
-  decide: (proposal: KnowledgeProposal, action: "accept" | "reject") => Promise<void>;
 };
 
 /**
@@ -34,10 +30,8 @@ export type TeamWorkActions = {
  * the person closes it, when the stop succeeds, or when the work can no longer be stopped.
  */
 export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface | null, stoppable: boolean): TeamWorkActions {
-  const [pending, setPending] = useState(false);
   const [stopping, setStopping] = useState(false);
   const [confirmingOn, setConfirmingOn] = useState<StopSurface | null>(null);
-  const deciding = useRef(false);
   const stopInFlight = useRef(false);
   const runThreadAction = useThreadAction();
   if (confirmingOn && !stoppable && !stopInFlight.current) setConfirmingOn(null);
@@ -54,7 +48,6 @@ export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface 
     finally { guard.current = false; setBusy(false); }
   }
   return {
-    pending,
     stopping,
     stopSurface,
     confirmingStop: open !== null,
@@ -69,12 +62,6 @@ export function useTeamWorkActions(command: ThreadCommand, offered: StopSurface 
       // thread's header, which the header menu's confirmation would cover.
       if (outcome === "uncertain") setConfirmingOn(null);
     },
-    decide: async (proposal: KnowledgeProposal, action: "accept" | "reject") => { await run(
-      deciding, setPending,
-      () => command("accept_knowledge", { fileId: proposal.fileId, revision: proposal.revision, action }),
-      "work:proposal-decision",
-      "The decision could not be recorded. Refresh the page.",
-    ); },
   };
 }
 
