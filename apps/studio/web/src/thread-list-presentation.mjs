@@ -5,17 +5,18 @@
  * @template {{ id: string, ownerId: string, parentId: string | null }} T
  * @param {T[]} rows */
 export const threadRows = (rows) => rows.filter((row) => row.id === row.ownerId && row.parentId === null);
-// Attention states in the order the filter tabs present them (summaries and conversationState emit these).
-/** @type {(string | undefined)[]} */
-const stateOrder = ['Needs you', 'Working', 'Open', 'Done'];
-/** @param {string | undefined} state */
-const stateRank = (state) => (stateOrder.indexOf(state) + 1 || stateOrder.length + 1);
-/** Status groups ordered by the most urgent attention state among their rows; ties keep list order.
- * @param {Map<string, { state?: string }[]>} grouped */
+/** The groups the list sorts its statuses into, in the order it shows them. */
+export const STATUS_GROUPS = ['Needs you', 'Waiting on others', 'In progress', 'Done'];
+/** @type {Record<string, string>} */
+const GROUP_OF = { needs_you: 'Needs you', failed: 'Needs you', waiting: 'Waiting on others', in_progress: 'In progress', idle: 'In progress', not_started: 'In progress', done: 'Done', stopped: 'Done' };
+/** The group a status key belongs to; a key this build does not know reads as In progress.
+ * @param {string | undefined} key */
+export const statusGroup = (key) => GROUP_OF[key ?? ''] ?? 'In progress';
+/** Status groups in the fixed order of `STATUS_GROUPS`; a label that is none of them comes last.
+ * @param {Map<string, unknown>} grouped */
 export function statusGroupOrder(grouped) {
-  /** @param {{ state?: string }[]} rows */
-  const rank = (rows) => Math.min(...rows.map((row) => stateRank(row.state)));
-  return [...grouped.entries()].sort(([, left], [, right]) => rank(left) - rank(right)).map(([label]) => label);
+  const rank = (/** @type {string} */ label) => (STATUS_GROUPS.indexOf(label) + 1 || STATUS_GROUPS.length + 1);
+  return [...grouped.keys()].sort((left, right) => rank(left) - rank(right));
 }
 
 /** The first prose line of Markdown, without headings, list markers or link syntax.
@@ -44,7 +45,11 @@ export function threadListPresentation(row, node, owner) {
   // An open execution question for the viewer, or team work naming the action it needs
   // (e.g. "Connect a coding subscription"), is shown as it is worded.
   const teamWorkAction = !row.parentId && row.state === 'Needs you' && owner.teamWork.attention.waitingFor?.actionRequired;
-  return { description, status: statusLabel(row, owner, kind, teamWorkAction) };
+  // The server's status (`team_work/status.rs`) names root threads' state, reason and action. An older
+  // server sends none: the label then comes from the attention's stage and state.
+  const server = row.parentId ? undefined : owner.teamWork?.attention?.status;
+  if (server) return { description, status: server.label, statusKey: server.key, detail: server.detail ?? '', action: server.action ?? null };
+  return { description, status: statusLabel(row, owner, kind, teamWorkAction), statusKey: undefined, detail: '', action: null };
 }
 
 /** The list label for a row, from the server's attention (`team_work/attention.rs`): what the viewer
@@ -56,8 +61,6 @@ export function threadListPresentation(row, node, owner) {
 function statusLabel(row, owner, kind, teamWorkAction) {
   if (row.stage === 'Question for you' || teamWorkAction) return row.stage;
   if (row.stage === 'New message') return 'New message';
-  // Completed work whose branch was never raised as a change: the key, not the stage text, says so.
-  if (owner.teamWork?.attention?.key === 'not_raised') return 'Not raised';
   if (row.state === 'Needs you') {
     if (kind || ['prototype', 'review'].includes(owner.phase)) return 'Review needed';
     return row.stage === 'Waiting for your message' || owner.phase === 'discovery' ? 'Reply' : 'Needs you';

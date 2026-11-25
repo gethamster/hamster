@@ -71,7 +71,7 @@ pub(super) async fn list(
     Ok((changes, errors))
 }
 
-/// The threads among `threads` (id and title) whose branch has commits ahead of the base that no
+/// The threads among `threads` (id and title) with the repository and head of their branch, when it has commits ahead of the base that no
 /// change was ever raised for: not merged, and no submission recorded at the branch's head (a
 /// rejected one counts: someone decided). `list` shows the same branches as live changes. A branch
 /// Git cannot be asked about is left out, so a failure reads as no finding, never as one.
@@ -81,7 +81,7 @@ pub(crate) async fn unraised(
     org: Uuid,
     project: Uuid,
     threads: Vec<(Uuid, String)>,
-) -> std::collections::HashSet<Uuid> {
+) -> std::collections::HashMap<Uuid, (Uuid, String)> {
     let ids: Vec<Uuid> = threads.iter().map(|(id, _)| *id).collect();
     let live: Vec<Change> = list_threads(state, actor, org, project, threads)
         .await
@@ -105,10 +105,11 @@ pub(crate) async fn unraised(
     live.into_iter()
         .filter_map(|c| {
             let thread = c.thread_id?;
+            let repository = c.repository_id.parse::<Uuid>().ok()?;
             (!raised
                 .iter()
                 .any(|(t, head)| *t == thread && *head == c.head_sha))
-            .then_some(thread)
+            .then_some((thread, (repository, c.head_sha)))
         })
         .collect()
 }

@@ -40,10 +40,23 @@ export interface ThreadMessage {
 export interface TeamWorkAttention {
   stage: string;
   state: AttentionState;
-  /** How the work stands, for labels: done, done_no_change, stopped, in_progress, open, not_raised or needs_you. Absent from an older server. */
+  /** How the work stands, for labels: done, done_no_change, stopped, in_progress, open or needs_you. Absent from an older server. */
   key?: string;
   /** Every waiting reason carries its message and whether a person must act (`attention.rs`). */
   waitingFor: { kind: string; message: string; actionRequired: boolean; actorId?: string | null; exhausted?: boolean; [field: string]: unknown } | null;
+  /** What the list shows (`team_work/status.rs`). Absent from an older server. */
+  status?: ThreadStatus;
+}
+
+/** A thread's status as the list shows it: one of needs_you, waiting, idle, not_started, in_progress, failed, done, stopped. */
+export interface ThreadStatus {
+  key: string;
+  label: string;
+  /** The reason line; a warning for finished work whose commits were not sent for review. */
+  detail: string | null;
+  waitingOn: { id: string; name?: string | null } | null;
+  /** What the list offers: nudge the person it waits on, or send the thread's commits for review. */
+  action: { kind: "nudge"; recipientId: string; recipientName?: string | null } | { kind: "send_for_review"; repositoryId: string; head: string } | null;
 }
 
 /** A review of an artifact's current version. */

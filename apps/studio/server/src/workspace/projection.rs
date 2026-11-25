@@ -730,13 +730,12 @@ pub(crate) fn thread_attention(
 }
 
 /// A machine key for a thread's state: `done`, `done_no_change` (completed with no change merged),
-/// `stopped`, `in_progress`, `open`, `not_raised` (completed, its branch never raised as a change) or `needs_you`. Stages are display words and may change.
+/// `stopped`, `in_progress`, `open` or `needs_you`. Stages are display words and may change.
 pub(crate) fn state_key(stage: &str, state: &str) -> &'static str {
     match (state, stage) {
         ("Done", "Execution complete") => "done_no_change",
         ("Done", "Execution stopped") => "stopped",
         ("Done", _) => "done",
-        ("Needs you", "Not raised") => crate::team_work::not_raised::KEY,
         ("Working", _) => "in_progress",
         ("Open", _) => "open",
         _ => "needs_you",

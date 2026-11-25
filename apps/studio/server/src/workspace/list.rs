@@ -63,8 +63,8 @@ pub async fn list_thread_page(
     let mut result =
         list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit).await?;
     tx.commit().await?;
-    // Git is asked after the read snapshot ends, and only about completed work with no change.
-    crate::team_work::not_raised::mark_summaries(state, actor, &mut result.0).await;
+    // Git is asked after the read snapshot ends, and only about completed work with no change; every summary gains its `status`.
+    crate::team_work::status::add_to_summaries(state, actor, &mut result.0).await;
     Ok(result)
 }
 

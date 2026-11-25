@@ -136,7 +136,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             vec![(thread, "Fix login".into())],
         )
     };
-    assert!(unraised().await.contains(&thread));
+    assert!(unraised().await.contains_key(&thread));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_submissions")
             .fetch_one(&pool)
