@@ -40,7 +40,8 @@ import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
-import { ThreadInbox, ThreadListGroup } from "./ThreadInbox";
+import { ThreadInbox } from "./ThreadInbox";
+import { ThreadTable, type ThreadTableGroup } from "./ThreadTable";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
@@ -107,9 +108,15 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "thread-list": data => {
     const { rows } = data as { rows: { id: string; title: string; description: string; status: string }[] };
     return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group="None" onGroup={nothing} onAskChief={nothing}>
-      <ThreadListGroup>
-        {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
-      </ThreadListGroup>
+      {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
+    </ThreadInbox>;
+  },
+  /** Studio's threads page as it lists threads, one table under the page's header and toolbar, grouped by `data.groups`
+   * (a label each, "" for none). Rows hold only text; sorting and opening do nothing. */
+  "thread-table": data => {
+    const { groups } = data as { groups: ThreadTableGroup[] };
+    return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group={groups.some(group => group.label) ? "Status" : "None"} onGroup={nothing} onAskChief={nothing}>
+      <ThreadTable groups={groups} sort={{ key: "updated", direction: "desc" }} onSort={nothing} onOpen={nothing} />
     </ThreadInbox>;
   },
   /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its

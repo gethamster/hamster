@@ -31,4 +31,7 @@ through the shadcn token names in `src/index.css` (`:root` and `.dark`), so ligh
    such as `chat-message`, `chat-composer-bar`, `timeline-event` and `list-row-title`. Keep the class on the
    rebuilt element; it carries no style.
 
+7. **Page headers and table headers stay put; only content scrolls.** Build a list page on `ListPanel` and a table on
+   the shared `Table`, and it is automatic: no page-by-page sticky CSS (decision `6470e3f4`).
+
 Check a changed screen in light, dark and at 390px, as the thread page's evidence does.

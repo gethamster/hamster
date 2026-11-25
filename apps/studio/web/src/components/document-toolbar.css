@@ -1,2 +1,2 @@
 /* Each toolbar action owns its hover/focus contrast through PanelActions. */
-.reorderable-panel .document-toolbar { opacity: 1; }
+.reorderable-panel .document-toolbar, .reorderable-panel .document-toolbar > * { opacity: 1; }

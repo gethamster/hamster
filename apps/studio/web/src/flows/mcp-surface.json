@@ -11051,6 +11051,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D53": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A list page keeps its title, toolbar and table heading row in place while only its list scrolls, through Studio's shared list and table components.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "lists-keep-their-headers"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D15": {
         "moves": [
           {

@@ -106,8 +106,10 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
-/* Panel fill: a list page that scrolls inside itself and, alone, reads as the page. */
-.reorderable-panel[data-fill] > .pane-content { display: flex; flex-direction: column; overflow: hidden; }
+/* Panel fill: a list page that scrolls inside itself and, alone, reads as the page. A pane holding a ListPanel
+   lays out the same way, so its header and toolbar stay put and only the list content scrolls. */
+.reorderable-panel[data-fill] > .pane-content,
+.pane-content:has(> .list-panel) { display: flex; flex-direction: column; overflow: hidden; }
 .reorderable-panels:not(.is-split) > .reorderable-panel[data-fill] { border: 0; }
 .reorderable-panels:not(.is-split) > .reorderable-panel[data-fill] > .pane-content { padding: 0; }
 .panel-drag-handle {
@@ -216,6 +218,11 @@
   align-items: center;
   gap: var(--space-1);
   margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--space-3);
+  /* A side pane's heading stays at the pane's top while its content scrolls. */
+  position: sticky;
+  top: calc(-1 * var(--pane-content-inset));
+  z-index: 3;
+  background: var(--surface-panel);
 }
 .workspace-panes .page-header {
   margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--space-4);
@@ -283,23 +290,24 @@
   flex-shrink: 0;
 }
 
-/* Keep pane actions quiet at rest, with full contrast during interaction. */
-.reorderable-panel .docked-page-heading,
+/* Keep pane actions quiet at rest, with full contrast during interaction. The heading fades its contents, not
+   itself, so its own surface stays opaque over content scrolling under it. */
+.reorderable-panel .docked-page-heading > *,
 .reorderable-panel .page-actions,
 .reorderable-panel .panel-muted-actions {
   opacity: 0.4;
   transition: opacity var(--duration-fast) var(--ease-standard);
 }
-.reorderable-panel:hover .docked-page-heading,
+.reorderable-panel:hover .docked-page-heading > *,
 .reorderable-panel:hover .page-actions,
-.reorderable-panel:focus-within .docked-page-heading,
+.reorderable-panel:focus-within .docked-page-heading > *,
 .reorderable-panel:focus-within .page-actions,
 .reorderable-panel:hover .panel-muted-actions,
 .reorderable-panel:focus-within .panel-muted-actions {
   opacity: 1;
 }
 @media (hover: none), (prefers-reduced-motion: reduce) {
-  .reorderable-panel .docked-page-heading,
+  .reorderable-panel .docked-page-heading > *,
   .reorderable-panel .page-actions,
 .reorderable-panel .panel-muted-actions {
     opacity: 1;
