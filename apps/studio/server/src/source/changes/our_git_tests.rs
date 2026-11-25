@@ -126,16 +126,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .unwrap();
     assert_eq!(original["title"], "Fix login");
     assert_eq!(original["state"], "available");
-    // Its commits were never raised as a change: the Threads list reads that as Not raised.
-    let unraised = || {
-        changes::unraised(
-            &state,
-            actor,
-            org,
-            project,
-            vec![(thread, "Fix login".into())],
-        )
-    };
+    // Its commits were never raised as a change. Once asked, Git's answer is kept and read with
+    // no Git call (`our_git_heads.rs`): the Threads list shows that thread as Done with a warning.
+    let binding: crate::source::RepositoryBinding = serde_json::from_value(
+        json!({"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}),
+    )?;
+    let threads = [thread];
+    let unraised = || changes::unraised(&pool, &threads);
+    assert!(unraised().await.is_empty(), "nothing is kept before Git is asked");
+    changes::keep_branch_head(&state, &binding, &[thread]).await?;
     assert!(unraised().await.contains_key(&thread));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_submissions")

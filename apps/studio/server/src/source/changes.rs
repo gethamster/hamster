@@ -22,7 +22,7 @@ pub(crate) use github::thread_merge as github_thread_merge;
 mod merge_fixtures;
 pub(super) mod our_git;
 pub(crate) use our_git::backfill::keep_change_counts;
-pub(crate) use our_git::unraised;
+pub(crate) use our_git::heads::{keep as keep_branch_head, keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 

@@ -1,3 +1,5 @@
+//! The Threads list's two writes: Nudge, and a member's own status.
+//!
 //! Nudge: a member's short prompt to the person a thread waits on, from the Threads list.
 //!
 //! One per sender, recipient and thread in 24 hours; a second answers `alreadySent`. The nudge is
@@ -8,13 +10,15 @@ use crate::auth::CurrentUser;
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::post,
+    routing::{post, put},
 };
 
 const NOTE_MAX: usize = 500;
 
 pub fn router() -> Router<AppState> {
-    Router::new().route("/api/v1/threads/{id}/nudge", post(nudge))
+    Router::new()
+        .route("/api/v1/threads/{id}/nudge", post(nudge))
+        .route("/api/v1/threads/{id}/status", put(set_status))
 }
 
 #[derive(serde::Deserialize)]
@@ -82,6 +86,56 @@ pub(crate) async fn send(
     .fetch_optional(&state.pool)
     .await?;
     Ok(sent.is_some())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusInput {
+    /// `done`, `in_progress`, `idle` or `stopped`; none clears the member's word.
+    status: Option<String>,
+}
+
+/// A member's own status for a thread. It holds until the thread sees new activity (the status
+/// then reads from the thread again) or a member clears it. Needs `comment` on the thread, as
+/// marking a record thread finished does.
+async fn set_status(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(thread): Path<Uuid>,
+    Json(input): Json<StatusInput>,
+) -> AppResult<Json<Value>> {
+    set(&state, user.user_id, thread, input.status.as_deref()).await?;
+    Ok(Json(json!({"threadId": thread, "status": input.status})))
+}
+
+pub(crate) async fn set(
+    state: &AppState,
+    member: Uuid,
+    thread: Uuid,
+    status: Option<&str>,
+) -> AppResult<()> {
+    if status.is_some_and(|s| !["done", "in_progress", "idle", "stopped"].contains(&s)) {
+        return Err(AppError::Invalid(
+            "Choose done, in_progress, idle or stopped, or clear the status.".into(),
+        ));
+    }
+    let org: Uuid = sqlx::query_scalar("SELECT org_id FROM resources WHERE id=$1 AND kind='thread'")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    state.authz.check(member, org, thread, "comment").await?;
+    match status {
+        Some(status) => {
+            sqlx::query("INSERT INTO thread_status_overrides(thread_id,status,set_by) VALUES($1,$2,$3) ON CONFLICT (thread_id) DO UPDATE SET status=EXCLUDED.status,set_by=EXCLUDED.set_by,set_at=now()")
+                .bind(thread).bind(status).bind(member).execute(&state.pool).await?;
+        }
+        None => {
+            sqlx::query("DELETE FROM thread_status_overrides WHERE thread_id=$1")
+                .bind(thread).execute(&state.pool).await?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

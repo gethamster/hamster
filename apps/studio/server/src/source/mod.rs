@@ -32,7 +32,7 @@ mod revisions;
 mod selection;
 pub(crate) use changes::{
     ThreadChange, approve_as_member, change_as_member, changes_as_member, github_thread_merge,
-    keep_change_counts, raise_as_member, reject_as_member, submit_as_member, submit_thread_head,
+    keep_branch_heads, keep_change_counts, raise_as_member, reject_as_member, submit_as_member, submit_thread_head,
     thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};

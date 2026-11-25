@@ -19,7 +19,8 @@ mod code_checkpoint;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
-pub(crate) mod nudge;
+pub(crate) mod actions;
+pub(crate) mod idle;
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
@@ -353,7 +354,7 @@ pub(crate) async fn status_with(
         view.asked,
     );
     let mut attention = attention;
-    status::add_one(state, actor, org, thread, title, &mut attention).await;
+    status::add_one(state, actor, org, thread, &mut attention).await;
     let activity = attention::project_activity(
         activities.remove(&thread),
         view.execution,
