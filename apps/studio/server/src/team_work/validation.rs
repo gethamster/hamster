@@ -14,6 +14,7 @@ const MAX_JSON: usize = 16 * 1024;
 const MAX_OUTPUT: usize = 8000;
 
 /// Set VERDICT_MODE in the project's Variables settings; absence means report.
+/// VERDICT_FROZEN_CONTRACT in the same settings names the supplied contract path.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 enum VerdictMode {

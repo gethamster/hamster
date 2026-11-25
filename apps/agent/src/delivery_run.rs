@@ -295,6 +295,20 @@ fn tail(text: &str, limit: usize) -> String {
         .collect()
 }
 
+fn frozen_contract_path(
+    configured: Option<&str>,
+    environment: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    configured
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            environment
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+}
+
 fn named(harness: Harness) -> &'static str {
     match harness {
         Harness::Claude => "Claude",
@@ -1285,7 +1299,10 @@ async fn after<E: Effects>(
                         "--brief".into(),
                     ],
                     directory,
-                    frozen_contract_path: status["frozenContractPath"].as_str().map(PathBuf::from),
+                    frozen_contract_path: frozen_contract_path(
+                        status["frozenContractPath"].as_str(),
+                        std::env::var_os("OSS_VERDICT_FROZEN_CONTRACT").as_deref(),
+                    ),
                 })
                 .await?;
             if verdict["passed"] != true {
