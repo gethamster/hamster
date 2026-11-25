@@ -457,11 +457,35 @@ async fn route(
     }
     // The provider's event id makes a retried event reuse the same ask.
     let key = format!("chat:{event_id}");
+    // The speaker's own ask continues only while the conversation's audience is the one its
+    // reads were kept to; otherwise the turn starts a new ask, as for another speaker.
+    let widened_or_narrowed = match &ask {
+        Some(row)
+            if row.get::<bool, _>("last_speaker")
+                && row.get::<String, _>("last_event_id") != event_id
+                && !matches!(
+                    row.get::<String, _>("state").as_str(),
+                    "working" | "posting" | "waiting"
+                ) =>
+        {
+            audience_moved(
+                state,
+                install,
+                &grant,
+                &message.conversation,
+                row.get("invocation_id"),
+                project,
+            )
+            .await?
+        }
+        _ => false,
+    };
     match ask {
         // A re-run of the event that started or continued this ask (a retry after a crash or
         // restart) already did its work.
         Some(row) if row.get::<String, _>("last_event_id") == event_id => {}
         None => {
+            narrow(state, install, &grant, &message.conversation, &key, project).await?;
             let started = run(
                 state,
                 &grant,
@@ -503,7 +527,8 @@ async fn route(
         // Another participant spoke last. A Discovery ask belongs to the member who started
         // it, so this turn is a new ask as the speaker, with the shared history compacted to
         // the thread's posted messages; the chat ask moves to it.
-        Some(row) if !row.get::<bool, _>("last_speaker") => {
+        Some(row) if !row.get::<bool, _>("last_speaker") || widened_or_narrowed => {
+            narrow(state, install, &grant, &message.conversation, &key, project).await?;
             let started = run(
                 state,
                 &grant,
@@ -550,6 +575,55 @@ async fn thread_ask(
 }
 
 /// Records that `member` takes part in the thread's ask. Joining again changes nothing.
+/// Keeps the reads of the ask `key` starts to what the shared `conversation`'s audience may
+/// read (feature faee83e1 section 3.3), before the ask is sent: Chief's reads for it then also
+/// need each of [`super::audience::readers`]. A direct message keeps the speaker's own reach.
+pub(crate) async fn narrow(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    key: &str,
+    project: Uuid,
+) -> AppResult<()> {
+    if install.provider.private_conversation(conversation) {
+        return Ok(());
+    }
+    let creation = crate::integrations::external_agents::ask_creation_operation(project, key)?;
+    let readers =
+        super::audience::readers(state, install, grant.org_id, project, conversation).await?;
+    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,updated_at=now()")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(&creation)
+        .bind(&readers)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
+}
+
+/// Whether the shared `conversation`'s audience is no longer the one the ask `earlier` keeps
+/// its reads to, so its session may hold what the audience now may not read. An ask with no
+/// audience on record (one from before the check) counts as moved. A direct message never moves.
+async fn audience_moved(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    earlier: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    if install.provider.private_conversation(conversation) {
+        return Ok(false);
+    }
+    let kept: Option<Vec<Uuid>> = sqlx::query_scalar("SELECT a.audience FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
+        .bind(earlier)
+        .fetch_optional(&state.pool)
+        .await?;
+    let now = super::audience::readers(state, install, grant.org_id, project, conversation).await?;
+    Ok(kept.as_ref() != Some(&now))
+}
+
 async fn join(
     pool: &sqlx::PgPool,
     install: Uuid,

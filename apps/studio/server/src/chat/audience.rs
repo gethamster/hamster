@@ -1,5 +1,6 @@
-//! Who reads a shared conversation, for inline media (decision 622a0587, section 6.6, as
-//! revised on thread 1b51f22a).
+//! Who reads a shared conversation: for inline media (decision 622a0587, section 6.6, as
+//! revised on thread 1b51f22a), and for what Chief may read in an ask started there
+//! ([`readers`], feature faee83e1 section 3.3).
 //!
 //! An image shown inline in a shared conversation is fetched through the asking member's
 //! own link, and everyone in the conversation sees it. So it shows only when every person in
@@ -56,15 +57,22 @@ pub(crate) async fn may_inline(
     }
 }
 
-/// The conversation's members as the check sees them, or `None` when the provider says the
-/// conversation is public or larger than [`MAX_MEMBERS`].
-async fn members(
+/// One person in the conversation, before any read check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Person {
+    App,
+    Bot,
+    Linked(Uuid),
+    Unlinked,
+}
+
+/// The conversation's people, or `None` when the provider says the conversation is public or
+/// larger than [`MAX_MEMBERS`]. Stops at the first unlinked person: one settles both checks.
+async fn people(
     state: &AppState,
     install: &Install,
-    grant: &Grant,
     conversation: &str,
-    threads: &[Uuid],
-) -> AppResult<Option<Vec<Member>>> {
+) -> AppResult<Option<Vec<Person>>> {
     let Some(ids) = install
         .provider
         .private_members(install, conversation, MAX_MEMBERS)
@@ -72,18 +80,43 @@ async fn members(
     else {
         return Ok(None);
     };
-    let mut members = Vec::with_capacity(ids.len());
+    let mut people = Vec::with_capacity(ids.len());
     for id in ids {
-        let member = if id == install.app_user_id {
-            Member::App
+        let person = if id == install.app_user_id {
+            Person::App
         } else if let Some(actor) = linked_actor(state, install.id, &id).await? {
-            Member::Linked {
-                reads: reads_all(state, actor, grant, threads).await?,
-            }
+            Person::Linked(actor)
         } else if install.provider.is_bot(install, &id).await? {
-            Member::Bot
+            Person::Bot
         } else {
-            Member::Unlinked
+            return Ok(Some(vec![Person::Unlinked]));
+        };
+        people.push(person);
+    }
+    Ok(Some(people))
+}
+
+/// The conversation's members as the media check sees them, or `None` when the provider says
+/// the conversation is public or larger than [`MAX_MEMBERS`].
+async fn members(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    threads: &[Uuid],
+) -> AppResult<Option<Vec<Member>>> {
+    let Some(people) = people(state, install, conversation).await? else {
+        return Ok(None);
+    };
+    let mut members = Vec::with_capacity(people.len());
+    for person in people {
+        let member = match person {
+            Person::App => Member::App,
+            Person::Bot => Member::Bot,
+            Person::Unlinked => Member::Unlinked,
+            Person::Linked(actor) => Member::Linked {
+                reads: reads_all(state, actor, grant, threads).await?,
+            },
         };
         // One person who cannot read settles it; skip the remaining calls.
         if !everyone_reads(&[member]) {
@@ -92,6 +125,51 @@ async fn members(
         members.push(member);
     }
     Ok(Some(members))
+}
+
+/// The members whose read access bounds what the app may surface in the shared `conversation`
+/// (feature faee83e1 section 3.3): the linked members there. With an unlinked person, a public,
+/// shared or larger conversation, or any failure to tell, every member who can read the bound
+/// `project` instead, so only what all of them may read is surfaced. Sorted, without repeats;
+/// more than 500 makes every read refuse.
+pub(crate) async fn readers(
+    state: &AppState,
+    install: &Install,
+    org: Uuid,
+    project: Uuid,
+    conversation: &str,
+) -> AppResult<Vec<Uuid>> {
+    let people = match people(state, install, conversation).await {
+        Ok(people) => people,
+        Err(error) => {
+            tracing::info!(%error, install = %install.id, "chat audience unknown: reads kept to the project's readers");
+            None
+        }
+    };
+    let mut readers = match people {
+        Some(people) if !people.contains(&Person::Unlinked) => people
+            .into_iter()
+            .filter_map(|person| match person {
+                Person::Linked(actor) => Some(actor),
+                _ => None,
+            })
+            .collect(),
+        _ => project_readers(state, org, project).await?,
+    };
+    readers.sort_unstable();
+    readers.dedup();
+    Ok(readers)
+}
+
+/// Every active member who can read `project`, up to 501 so that a larger set refuses reads.
+async fn project_readers(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT m.user_id FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.active AND u.active AND authz_permission_valid($1,m.user_id,$2,'read',false,ARRAY[]::uuid[]) ORDER BY m.user_id LIMIT 501",
+    )
+    .bind(org)
+    .bind(project)
+    .fetch_all(&state.pool)
+    .await?)
 }
 
 /// The member a chat user is linked to, while the link and its connection are live.

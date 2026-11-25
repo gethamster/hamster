@@ -71,7 +71,9 @@ fn spoofs(line: &str) -> bool {
 
 /// Where the answer is posted for more people than the speaker, the agent is told so: what
 /// the bot posts stays within what the thread's audience may read (decision 9c4e5b21, stage 5).
-const AUDIENCE_NOTE: &str = "Your answer is posted in a team chat thread that my teammates read. Answer fully. Leave out only details that are private to me, such as my own private threads or messages, and give a Supabuild link for those instead.";
+/// Supabuild itself keeps the agent's reads there to what everyone in the conversation may read
+/// (`audience::readers`); the last sentence keeps a refused read from ending the answer.
+const AUDIENCE_NOTE: &str = "Your answer is posted in a team chat thread that my teammates read. Answer fully. Leave out only details that are private to me, such as my own private threads or messages, and give a Supabuild link for those instead. If something cannot be read here, answer from the rest and say I can ask you in a direct message.";
 
 /// A new Discovery ask for a chat turn: the speaker's message with the thread so far, as
 /// speaker-named lines (the shared history, compacted to the posted messages). A message
