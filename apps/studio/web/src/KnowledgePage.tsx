@@ -8,7 +8,7 @@ import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
-import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, LIST_STANDINGS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, KNOWLEDGE_GROUPS, LIST_STANDINGS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
 import { ArrowLeft, X } from "lucide-react";
 import { PageAddAction } from "./components/PageAddAction";
 import { ListDisplay } from "./components/ListDisplay";
@@ -203,7 +203,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     finally { setPending(false); }
   }
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
-  const shownIds = useMemo(() => listedDocuments(results, display.groupByType).flatMap(group => group.items.map(item => item.id)), [results, display.groupByType]);
+  const shownIds = useMemo(() => listedDocuments(results, display.group === "Type").flatMap(group => group.items.map(item => item.id)), [results, display.group]);
   // j and k step through the shown rows; Esc closes the open document. Typing in a field or an open menu keeps its keys.
   useEffect(() => {
     if (!active) return;
@@ -249,9 +249,8 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
           { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: LIST_STANDINGS.map(([value, label]) => ({ value, label })) },
           { ariaLabel: "Filter knowledge type", singularLabel: "Type", pluralLabel: "Types", values: filters.types, onChange: types => changeFilters({ ...filters, types, includeSystem: filters.includeSystem || types.includes("term") }), options: [...new Set([...types, ...filters.types])].sort().map(value => ({ value, label: knowledgeTypeLabel(value) })) },
         ]}
-        toolbarActions={<ListDisplay sections={[
+        toolbarActions={<ListDisplay label="Group by" ariaLabel="Group knowledge" group={display.group} onGroup={value => setDisplay({ ...display, group: value === "Type" ? "Type" : "None" })} groups={KNOWLEDGE_GROUPS.map(value => ({ value, label: value }))} sections={[
           { label: "Sort by", ariaLabel: "Knowledge sort", value: display.sort, onChange: value => setDisplay({ ...display, sort: value === "title" ? "title" : "updated" }), options: [{ value: "updated", label: "Updated" }, { value: "title", label: "Title" }] },
-          { label: "Group by type", ariaLabel: "Group knowledge by type", value: display.groupByType ? "on" : "off", onChange: value => setDisplay({ ...display, groupByType: value === "on" }), options: [{ value: "off", label: "Off" }, { value: "on", label: "On" }] },
           { label: "Excerpts", ariaLabel: "Show excerpts", value: display.excerpts ? "on" : "off", onChange: value => setDisplay({ ...display, excerpts: value === "on" }), options: [{ value: "on", label: "On" }, { value: "off", label: "Off" }] },
         ]} />}>
         {(filters.query || filters.standings.length > 0 || filters.types.length > 0) && <div className="knowledge-library-options -mt-1 mb-3 flex min-h-(--height-control) flex-wrap items-center justify-between gap-2">
@@ -261,7 +260,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
         {!listError && allowed && <>
           {list.isPending ? <LoadingPulse label="Loading knowledge…" /> : <>
             {!results.length ? <EmptyList className="knowledge-empty" message={filters.query || filters.standings.length || filters.types.length ? "No matching knowledge. Change or clear the filters." : "No knowledge here yet. Add a document to get started."} />
-              : <KnowledgeList items={results} groupByType={display.groupByType} showExcerpts={display.excerpts} selectedId={route.doc} onOpen={open} onPrefetch={id => { if (active) void client.prefetchQuery(documentOptions(id)); }} />}
+              : <KnowledgeList items={results} groupByType={display.group === "Type"} showExcerpts={display.excerpts} selectedId={route.doc} onOpen={open} onPrefetch={id => { if (active) void client.prefetchQuery(documentOptions(id)); }} />}
             {list.hasNextPage && <Button className="knowledge-load-more mx-auto my-5 flex" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
               const outcome = failedReadOutcome(failure, { shown: true, started: true });
               if (outcome === "toast") toast.error(userMessage(failure, "Knowledge is unavailable. Refresh the page."), { id: "knowledge:load-more" });
