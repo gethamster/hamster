@@ -27,6 +27,9 @@ try {
   await page.addInitScript(() => { if (location.protocol === 'http:') { localStorage.removeItem('studio-thread-panel:owner'); sessionStorage.clear(); } });
   await page.addInitScript(() => { if (location.protocol === 'http:') { localStorage.removeItem('studio-thread-panel:owner'); sessionStorage.clear(); } });
   await page.route('**/api/v1/projects/*/knowledge/documents/*', route => {
+    const documentId = new URL(route.request().url()).pathname.split('/').at(-1);
+    const followed = shownSnapshot.acceptedKnowledge?.find(record => record.fileId === documentId);
+    if (followed) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: followed.revision, head: followed.revision, canDecide: false, canEdit: false, document: { id: followed.fileId, path: followed.path, revision: followed.revision, title: followed.title, type: followed.type, standing: 'accepted', content: `# ${followed.title}\n\nFollowed guidance opens in the shared document pane.` }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) });
     const record = shownSnapshot.records.artifacts[0];
     return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false, document: { id: record.documentId || record.id, path: record.path, revision: 'rev-1', title: record.title, type: record.kind, standing: 'reference', content: record.content }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) });
   });
@@ -168,13 +171,16 @@ try {
   // One presentation: the side panel is the thread's work itself (Changes, Artifacts, Releases on their own card,
   // Media, Follows, People), and while it is open the timeline does not repeat it.
   {
+    const followed = [{ id: 'g-1', fileId: 'guide-1', path: 'decisions/payments.md', revision: 'rev-9', type: 'decision', title: 'Payments retry at most once', status: 'accepted', appliesTo: ['checkout'] },
+      ...Array.from({ length: 4 }, (_, index) => ({ id: `g-${index + 2}`, fileId: `guide-${index + 2}`, path: `decisions/followed-${index + 2}.md`, revision: 'rev-9', type: 'decision', title: `Followed payment decision ${index + 2}`, status: 'accepted', appliesTo: [] }))];
+    await page.evaluate(() => localStorage.setItem('studio-thread-follows-open', 'closed'));
     await open(thread({ delegated: false, stage: 'Idea', state: null }, {
       revision: 1,
       records: { artifacts: [{ ...artifact, content: decision('accepted') }], prototypes: [], approvals: [],
         releases: [{ id: 'release-1', threadId, title: 'Version 1', revision: 1, prototypeId: 'p-1', artifactIds: [], artifactVersions: null, at: '2026-11-12T13:00:00.000Z' }] },
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:3', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'merged', sourceBranch: 'grace/retry-payments', raisedBy: 'Grace Hopper', approvedBy: 'Owner', subject: 'feat(checkout): retry a failed payment once' }] },
       media: [{ id: '00000000-0000-4000-8000-000000000001', attachmentId: 'a-1', kind: 'image', mediaType: 'image/png', caption: 'Checkout retries once', source: 'upload', byId: 'grace', by: 'Grace Hopper', at: '2026-11-12T12:30:00.000Z' }],
-      acceptedKnowledge: [{ id: 'g-1', fileId: 'guide-1', path: 'decisions/payments.md', revision: 'rev-9', type: 'decision', title: 'Payments retry at most once', status: 'accepted', appliesTo: ['checkout'] }],
+      acceptedKnowledge: [...followed, { ...followed[0], id: 'own-guidance', fileId: artifact.fileId, title: 'Already listed as an artifact' }],
     }));
     await changes.getByText('shop · Raised by Grace Hopper from grace/retry-payments · Merged by Owner', { exact: true }).waitFor();
     const panel = page.locator('[data-panel-id="page"]');
@@ -183,6 +189,21 @@ try {
     await panel.getByRole('tab', { name: 'Artifacts', exact: true }).click();
     await panel.getByRole('region', { name: 'Releases' }).getByText('Version 1', { exact: true }).waitFor();
     for (const name of ['Changes', 'Artifacts', 'Media', 'Follows']) await panel.getByRole('region', { name }).waitFor();
+    const follows = panel.getByRole('region', { name: 'Follows', exact: true });
+    assert.equal(await follows.getByRole('button').count(), followed.length, 'Every followed document is immediately available, including beyond the old three-row limit');
+    assert.equal(await follows.getByRole('heading').count(), 0, 'The shared list adds no repeated section or type headings');
+    assert.equal(await follows.locator('.list-row-subtitle, [aria-expanded]').count(), 0, 'Followed rows have no filenames or collapsible controls');
+    for (const record of followed) {
+      const row = follows.getByRole('button', { name: record.title, exact: true });
+      assert.equal(await row.innerText(), record.title, 'A followed row shows only its title');
+      assert.equal(await row.locator('svg').count(), 1, 'A followed row keeps its document icon');
+    }
+    await follows.getByRole('button', { name: followed[0].title, exact: true }).click();
+    await panel.getByText('Followed guidance opens in the shared document pane.', { exact: true }).waitFor();
+    await panel.getByRole('button', { name: 'Close knowledge', exact: true }).click();
+    await follows.getByRole('button', { name: followed[0].title, exact: true }).waitFor();
+    await follows.scrollIntoViewIfNeeded();
+    await capture('followed-list');
     assert.equal(await detail.getByRole('region', { name: 'Changes', exact: true }).count(), 1, 'The open panel is the one copy of the work');
     await capture('side-panel');
     await panel.getByRole('button', { name: 'Open Checkout retries once' }).click();

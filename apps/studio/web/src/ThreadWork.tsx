@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { BookMarked, ChevronDown, Play, Rocket, UserMinus } from "lucide-react";
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { FOLLOWS_SHOWN, followGroups, followSummary, threadAreas } from "./follows.mjs";
+import { BookMarked, Play, Rocket, UserMinus } from "lucide-react";
+import { followGroups, threadAreas } from "./follows.mjs";
 import { Button } from "@/components/ui/button";
 import type { TeamWorkActions } from "./TeamWorkActions";
 import { ThreadArtifactList } from "./ThreadArtifactList";
@@ -16,7 +15,7 @@ import { displayTitle } from "./display-title.mjs";
 import { formatHistoryDate } from "./history-timeline.mjs";
 import { mediaTile, type MediaTileImage } from "./media-card.mjs";
 import { involvedPeople } from "./thread-artifacts.mjs";
-import type { AcceptedKnowledge, ThreadDetail } from "./thread-shapes";
+import type { ThreadDetail } from "./thread-shapes";
 
 type WorkThread = Pick<ThreadDetail, "id" | "projectId" | "records" | "knowledgeProposals" | "teamWork" | "title" | "members"
   | "localSessions" | "media" | "acceptedKnowledge">;
@@ -108,55 +107,22 @@ function ThreadMedia({ thread, draw = tile => tile }: { thread: WorkThread; draw
   </WorkGroup>;
 }
 
-/** The accepted knowledge the thread follows and did not produce: one closed line that counts it ("Follows 7 decisions
- * and scopes"); opened, grouped by kind with the most relevant first and Show all for the rest. A document reads in
- * the side panel at the revision it follows. Opening the group is remembered with the panel's own state. */
+/** Followed knowledge uses the same clickable rows as artifacts, with the most relevant first within each kind. */
 function ThreadGuidance({ thread, onOpen }: { thread: WorkThread; onOpen: (id: string) => void }) {
   // What the thread produced itself is under Artifacts already.
   const own = new Set([...(thread.records?.artifacts ?? []).map(artifact => artifact.fileId), ...(thread.knowledgeProposals ?? []).map(proposal => proposal.fileId)]);
   const guidance = thread.projectId ? (thread.acceptedKnowledge ?? []).filter(record => !own.has(record.fileId)) : [];
-  const [open, setOpen] = useState(() => readFollowsOpen());
   if (!guidance.length) return null;
   const context = { title: thread.title, areas: threadAreas((thread.records?.artifacts ?? []).map(artifact => artifact.content)) };
-  const toggle = (next: boolean) => { setOpen(next); writeFollowsOpen(next); };
-  return <section className="work-group min-w-0" aria-label="Follows">
-    <Collapsible open={open} onOpenChange={toggle}>
-      <CollapsibleTrigger className="group/follows flex min-h-(--height-control) w-full cursor-pointer items-center gap-3 rounded-none border-0 border-b bg-transparent p-0 pb-1 text-left outline-none hover:text-foreground focus-visible:text-foreground">
-        <h3 className="m-0 text-label text-muted-foreground uppercase">Follows</h3>
-        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{followSummary(guidance)}</span>
-        <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[panel-open]/follows:rotate-180" />
-      </CollapsibleTrigger>
-      <CollapsibleContent className="grid grid-cols-1 gap-4 pt-3">
-        {followGroups(guidance, context).map(group => <FollowGroup key={group.kind} label={group.label} items={group.items} onOpen={onOpen} />)}
-      </CollapsibleContent>
-    </Collapsible>
+  return <section className="min-w-0" aria-label="Follows">
+    <DividedList aria-label="Followed knowledge">
+      {followGroups(guidance, context).flatMap(group => group.items).map(record => <li key={record.fileId}>
+        <ListRow singleLine icon={<BookMarked size={18} aria-hidden="true" />}
+          title={displayTitle(record, "Document")} onClick={() => onOpen(`guidance:${record.fileId}`)} />
+      </li>)}
+    </DividedList>
   </section>;
 }
-
-/** One kind of followed document: its label and count, the first few, then Show all. */
-function FollowGroup({ label, items, onOpen }: { label: string; items: AcceptedKnowledge[]; onOpen: (id: string) => void }) {
-  const [all, setAll] = useState(false);
-  const shown = all ? items : items.slice(0, FOLLOWS_SHOWN);
-  return <div className="grid min-w-0 grid-cols-1 gap-1" role="group" aria-label={label}>
-    <h4 className="m-0 text-xs text-muted-foreground">{label} <span className="tabular-nums">{items.length}</span></h4>
-    <DividedList as="div" divided={false} aria-label={`Follows: ${label}`}>
-      {shown.map(record => <ListRow key={record.fileId} singleLine
-        icon={<BookMarked size={16} aria-hidden="true" />}
-        title={displayTitle(record, "Document")}
-        subtitle={record.path}
-        onClick={() => onOpen(`guidance:${record.fileId}`)}
-      />)}
-    </DividedList>
-    {items.length > FOLLOWS_SHOWN && <Button variant="link" size="xs" className="justify-self-start px-0 text-muted-foreground" onClick={() => setAll(!all)}>
-      {all ? "Show fewer" : `Show all ${items.length}`}
-    </Button>}
-  </div>;
-}
-
-/** Whether the viewer last left Follows open; closed by default and where storage is refused. */
-const FOLLOWS_KEY = "studio-thread-follows-open";
-function readFollowsOpen() { try { return window.localStorage.getItem(FOLLOWS_KEY) === "open"; } catch { return false; } }
-function writeFollowsOpen(open: boolean) { try { window.localStorage.setItem(FOLLOWS_KEY, open ? "open" : "closed"); } catch { /* a convenience only */ } }
 
 /** The members on the thread and the local sessions working on it, with Add person for a viewer who may add one. */
 function ThreadPeople({ thread, adding, showHeading = true }: { thread: WorkThread; adding?: PeopleAdding; showHeading?: boolean }) {
