@@ -17,7 +17,8 @@ use super::{
     message::{self, MessageKey},
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
-        decision_payload, describe, finish_summary, invocation_payload, thread_payload, with_card,
+        decision_change, decision_payload, describe, finish_summary, invocation_payload,
+        thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -140,6 +141,24 @@ impl Observed for DecisionKey {
     }
     fn payload(change: &str, status: &Value) -> Value {
         decision_payload(change, status)
+    }
+    /// A change agrees with the newest receipt: an accepted revision ends historical.
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| {
+                let change = match decision_change(change, status) {
+                    "accepted" => "accepted",
+                    _ => change,
+                };
+                (change, String::new(), Self::payload(change, status))
+            })
+            .collect()
     }
 }
 
