@@ -141,7 +141,7 @@ export function ThreadArtifacts({
   const revisionId = browsing ? null : revisionEntryId(selectedRecordId);
   const selectedRevision = revisionId ? (thread.conversation ?? []).find(entry => entry.entryId === revisionId) : undefined;
   const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
-  if (selectedRevision && thread.projectId) return <section className="work-panel-ui artifact-workspace">
+  if (selectedRevision && thread.projectId) return <section className="work-panel-ui artifact-workspace overflow-hidden">
     <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision} onClose={onCloseDocument}
       onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />
   </section>;

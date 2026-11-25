@@ -34,6 +34,26 @@ pub fn connect_options(database_url: &str) -> Result<PgConnectOptions, sqlx::Err
     Ok(options)
 }
 
+/// Keeps a pooled connection only when it is outside a server transaction.
+///
+/// sqlx 0.8 leaves `BEGIN` open on the server when a `begin()` future is
+/// dropped before it completes, and its rollback guard does nothing at that
+/// depth. Reusing the connection would run later queries inside that stray
+/// transaction, and the next `SET TRANSACTION ISOLATION LEVEL` would fail.
+/// A bare string runs over the simple protocol, where `now()` equals
+/// `statement_timestamp()` unless an earlier statement opened the transaction.
+pub async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
+    use sqlx::{Executor, Row};
+    let idle: bool = conn
+        .fetch_one("SELECT now() = statement_timestamp()")
+        .await?
+        .try_get(0)?;
+    if !idle {
+        tracing::warn!(target: "studio", "Discarded a pooled connection left inside a transaction");
+    }
+    Ok(idle)
+}
+
 /// Watch for long transactions until Studio stops. A failed read is logged once per outage
 /// and retried on the next tick.
 pub fn start(options: PgConnectOptions, pool: sqlx::PgPool) {
@@ -133,6 +153,52 @@ pub async fn long_transactions(
 mod tests {
     use sqlx::{Acquire, Executor};
     use std::time::Duration;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+    async fn postgres_pool_discards_untracked_transactions() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("db_pool_transaction", |schema_pool| async move {
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .test_before_acquire(false)
+                .before_acquire(|conn, _| Box::pin(super::outside_transaction(conn)))
+                .connect_with(schema_pool.connect_options().as_ref().clone())
+                .await?;
+            let mut leaked = pool.acquire().await?;
+            let original: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *leaked)
+                .await?;
+            // A canceled begin leaves PostgreSQL in a transaction with sqlx's depth still zero.
+            // Raw BEGIN reproduces that state without relying on a cancellation timing race.
+            leaked.execute("BEGIN").await?;
+            leaked.execute("SELECT 1").await?;
+            drop(leaked);
+
+            let mut fresh = pool.acquire().await?;
+            let replacement: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *fresh)
+                .await?;
+            assert_ne!(
+                original, replacement,
+                "the untracked transaction was discarded"
+            );
+            let mut tx = fresh.begin().await?;
+            sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("SELECT 1").execute(&mut *tx).await?;
+            tx.commit().await?;
+            drop(fresh);
+
+            let reused: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(replacement, reused, "healthy connections remain reusable");
+            pool.close().await;
+            Ok(())
+        })
+        .await
+    }
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
