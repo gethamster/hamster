@@ -60,7 +60,7 @@ try {
       const header = list.closest('header'), title = header.querySelector('h1,h2').getBoundingClientRect(), strip = list.getBoundingClientRect();
       return { titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
     });
-    assert.ok(geometry.stripLeft > geometry.titleRight, `${item.title}: tabs follow the title`);
+    assert.ok(geometry.stripLeft - geometry.titleRight >= 24, `${item.title}: title and tabs have the shared doubled gap`);
     assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1, `${item.title}: title and tabs share one row`);
     await list.getByRole('tab').first().focus();
     await page.keyboard.press('End');
