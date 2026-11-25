@@ -592,14 +592,14 @@ export function McpAppsIndex() {
           <Button key={item.value} variant="ghost" className="nav-row" aria-current={view.tab === item.value ? "page" : undefined} onClick={() => set({ tab: item.value })}>{item.label}</Button>)}
       </nav>
       {view.tab === "flows" && <>
-        <div className="journey-index-search"><SearchInput value={search} onChange={setSearch} label="Search artboards" placeholder="Search artboards" /></div>
+        <div className="journey-index-search"><SearchInput value={search} onChange={setSearch} label="Search artboards" /></div>
         <ArtboardIndex label="Artboards" items={[
           ...(overview.entryName.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()) ? [{ id: "overview", title: overview.entryName, status: undefined }] : []),
           ...matchingFlows.map(item => ({ id: item.flow.id, title: item.title, status: <JourneyStatus flow={item.flow} platform={platform} /> })),
         ]} selected={activeArtboard} onSelect={id => set({ artboard: id, flow: "", step: 1 })} empty="No matching artboards" />
       </>}
       {view.tab === "evals" && <>
-        <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" placeholder="Search artboards" /></div>
+        <div className="journey-index-search"><SearchInput value={evalSearch} onChange={setEvalSearch} label="Search evals" /></div>
         <ArtboardIndex label="Evals" items={matchingEvals.map(item => ({ id: item.id, title: item.title, status: <EvalStatus status={item.status} compact /> }))} selected={scenario.id} onSelect={id => set({ eval: id })} empty="No matching evals" />
       </>}
       {view.tab === "components" && <nav className="journey-component-sections" aria-label="Component views">

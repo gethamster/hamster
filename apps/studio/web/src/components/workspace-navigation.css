@@ -183,6 +183,7 @@
     margin: 0;
     padding: 0 var(--space-1_5);
   }
+  :root:has(.has-navigation > .workspace-nav) { --navigation-top: var(--space-12); }
   .has-navigation:has(.workspace-nav) .page-shell { --navigation-top: var(--space-12); }
 }
 .mobile-navigation-header > button,

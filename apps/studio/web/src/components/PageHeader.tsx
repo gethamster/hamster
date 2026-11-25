@@ -10,6 +10,7 @@ export function PageHeader({
   subtitle,
   count,
   actions,
+  mutedActions = false,
   titleRef,
   leading,
   align = "start",
@@ -22,6 +23,7 @@ export function PageHeader({
   subtitle?: ReactNode;
   count?: number;
   actions?: ReactNode;
+  mutedActions?: boolean;
   titleRef?: Ref<HTMLHeadingElement>;
   children?: ReactNode;
 }) {
@@ -38,7 +40,7 @@ export function PageHeader({
           {count !== undefined && <span className="text-xs text-muted-foreground">{count}</span>}
           {titleAccessory}
         </div>
-        {actions && <div className="page-actions ml-auto flex shrink-0 items-center justify-end gap-0.5">{actions}</div>}
+        {actions && <div className="page-actions ml-auto flex shrink-0 items-center justify-end gap-0.5" data-muted={mutedActions}>{actions}</div>}
       </div>
       {subtitle && <div className="mt-2 text-sm text-muted-foreground">{subtitle}</div>}
       {children}

@@ -27,6 +27,8 @@ export function PanelAddAction({
       <Button
         type="button"
         disabled={disabled}
+        data-new-action={!open || undefined}
+        className={!open ? "text-foreground disabled:opacity-100" : undefined}
         size={compact ? "icon-sm" : "sm"}
         variant={compact ? "ghost" : "secondary"}
         aria-label={open ? "Cancel" : label}

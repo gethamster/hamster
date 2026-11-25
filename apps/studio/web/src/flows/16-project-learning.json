@@ -178,56 +178,10 @@
       "cast": "claude"
     },
     {
-      "id": "correct-preferred-word",
-      "title": "Find the wording to correct",
-      "who": "Ana",
-      "given": "The current vocabulary uses an older name for the export concept",
-      "when": "Ana looks up the old name and opens Vocabulary changed to correct it",
-      "then": "The client shows the current name and points Ana to the Studio correction",
-      "falsifier": "The client claims the vocabulary lookup changed the term",
-      "screens": [
-        {
-          "conversation": {
-            "who": "Ana",
-            "bot": "ChatGPT",
-            "screens": [
-              {
-                "chat": [
-                  {
-                    "from": "person",
-                    "text": "What do we call a cart a shopper can return to?"
-                  },
-                  {
-                    "from": "bot",
-                    "text": "The preferred name is Cart bundle.",
-                    "mcp": [
-                      "search vocabulary?q=Cart%20bundle"
-                    ]
-                  },
-                  {
-                    "from": "person",
-                    "text": "We should call it Saved cart. Where can I fix it?"
-                  },
-                  {
-                    "from": "bot",
-                    "text": "Open **Vocabulary changed** in Studio Knowledge and choose **Correct** on the term."
-                  }
-                ]
-              }
-            ]
-          }
-        }
-      ],
-      "evals": [
-        "LEARN-07"
-      ],
-      "cast": "chatgpt"
-    },
-    {
       "id": "use-corrected-wording",
       "title": "Inspect the corrected term",
       "who": "Ben",
-      "given": "Ana used Correct in Studio’s Vocabulary changed feed to set Saved cart as the preferred name",
+      "given": "The project vocabulary records Saved cart as the preferred name after Ana’s correction",
       "when": "Ana checks the old wording from her connected client",
       "then": "The client resolves it to Saved cart and the term shows Ana’s correction",
       "falsifier": "The learned wording remains preferred or the origin shows System vocabulary",
@@ -304,8 +258,8 @@
       "id": "leave-undone-term-historical",
       "title": "Keep an undone term out of current vocabulary",
       "who": "Ben",
-      "given": "In a separate case Ben used Undo on an unwanted learned term in the Vocabulary changed feed",
-      "when": "Ben checks the wording through his client after undoing it in Studio",
+      "given": "In a separate case, an unwanted learned term was undone and remains historical",
+      "when": "Ben checks the wording through his client after the change",
       "then": "The undone term remains historical and does not return as current vocabulary",
       "falsifier": "The next run reintroduces the same unwanted term",
       "screens": [

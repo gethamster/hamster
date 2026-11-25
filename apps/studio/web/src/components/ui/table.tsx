@@ -2,13 +2,15 @@
 import * as React from 'react';
 
 import { cn } from 'cn';
+import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react';
+import { Button } from './button';
 
-/** The table's own box scrolls sideways when it is wider than its column. Inside a scroll region (`data-scroll-region`,
- * as `ListPanel` content is) it does not scroll at all: the region scrolls it, and the header row stays at the
- * region's top while the rows scroll under it. */
-const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plain' | 'filled' }> = ({
+const headingTypography = 'font-sans text-sm leading-5 font-medium text-muted-foreground';
+
+const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plain' | 'filled'; responsive?: 'stacked' }> = ({
   className,
   surface = 'filled',
+  responsive,
   ...props
 }) => (
   <div
@@ -19,7 +21,8 @@ const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plai
     )}
   >
     <table
-      className={cn('w-full caption-bottom text-sm', className)}
+      data-responsive={responsive}
+      className={cn('group/table w-full border-separate border-spacing-0 caption-bottom text-sm data-[responsive=stacked]:max-md:block', className)}
       {...props}
     />
   </div>
@@ -34,10 +37,7 @@ const TableHeader: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   <thead
     // Header rows are TableRow too, so they inherit the body row hover tint —
     // suppress it so the header keeps no highlight on hover.
-    className={cn(
-      'sticky top-0 z-10 bg-surface-panel in-data-[surface=filled]:bg-background [&_tr]:border-b-0 [&_tr]:hover:bg-transparent [&_th]:shadow-[inset_0_-1px_0_var(--border)]',
-      className,
-    )}
+    className={cn('sticky top-0 z-10 bg-surface-panel in-data-[surface=filled]:bg-background [&_tr]:border-b-0 [&_tr]:hover:bg-transparent [&_th]:shadow-[inset_0_-1px_0_var(--border)] group-data-[responsive=stacked]/table:max-md:hidden', className)}
     {...props}
   />
 );
@@ -46,7 +46,7 @@ const TableBody: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   className,
   ...props
 }) => (
-  <tbody className={cn('[&_tr:last-child]:border-0', className)} {...props} />
+  <tbody className={cn('[&_tr:last-child>td]:border-b-0 [&_tr:last-child]:border-0 group-data-[responsive=stacked]/table:max-md:block', className)} {...props} />
 );
 
 const TableFooter: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
@@ -68,7 +68,8 @@ const TableRow: React.FC<React.HTMLAttributes<HTMLTableRowElement>> = ({
 }) => (
   <tr
     className={cn(
-      'group/row border-b transition-colors hover:bg-hover data-[state=selected]:bg-muted',
+      'group/row transition-colors hover:bg-hover data-[state=selected]:bg-muted [&>th]:border-b [&>td]:border-b',
+      'group-data-[responsive=stacked]/table:max-md:flex group-data-[responsive=stacked]/table:max-md:flex-wrap group-data-[responsive=stacked]/table:max-md:items-center group-data-[responsive=stacked]/table:max-md:gap-x-3 group-data-[responsive=stacked]/table:max-md:gap-y-1 group-data-[responsive=stacked]/table:max-md:border-b group-data-[responsive=stacked]/table:max-md:p-2 group-data-[responsive=stacked]/table:max-md:[&>td]:border-b-0',
       className,
     )}
     {...props}
@@ -81,7 +82,8 @@ const TableHead: React.FC<React.ThHTMLAttributes<HTMLTableCellElement>> = ({
 }) => (
   <th
     className={cn(
-      'h-8 px-2 text-left align-middle font-medium text-muted-foreground [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]',
+      'h-11 p-2 text-left align-middle last:text-right only:text-left [&>[role=checkbox]]:translate-y-[2px]',
+      headingTypography,
       className,
     )}
     {...props}
@@ -94,7 +96,8 @@ const TableCell: React.FC<React.TdHTMLAttributes<HTMLTableCellElement>> = ({
 }) => (
   <td
     className={cn(
-      'px-2 py-1.5 align-middle [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]',
+      'h-11 p-2 align-middle last:text-right only:text-left [&>[role=checkbox]]:translate-y-[2px]',
+      'group-data-[responsive=stacked]/table:max-md:h-auto group-data-[responsive=stacked]/table:max-md:p-0 group-data-[responsive=stacked]/table:max-md:text-xs group-data-[responsive=stacked]/table:max-md:first:w-full group-data-[responsive=stacked]/table:max-md:first:text-sm group-data-[responsive=stacked]/table:max-md:last:ml-auto',
       className,
     )}
     {...props}
@@ -111,6 +114,25 @@ const TableCaption: React.FC<React.HTMLAttributes<HTMLTableCaptionElement>> = ({
   />
 );
 
+/** Sort controls inherit the cell's text edge and alignment; they add no extra inset. */
+function TableSortHead({ children, direction, onSort, ...props }: Omit<React.ComponentProps<typeof TableHead>, 'aria-sort'> & {
+  direction?: 'asc' | 'desc'; onSort: () => void;
+}) {
+  const Icon = !direction ? ChevronsUpDown : direction === 'asc' ? ArrowUp : ArrowDown;
+  return <TableHead {...props} aria-sort={!direction ? 'none' : direction === 'asc' ? 'ascending' : 'descending'}>
+    <Button variant="ghost" size="sm" className={cn('h-6 gap-1 rounded-sm border-0 p-0 hover:bg-transparent', headingTypography)} onClick={onSort}>
+      {children}<Icon className="size-3" aria-hidden="true" />
+    </Button>
+  </TableHead>;
+}
+
+/** The same title hit target and baseline in every table; the row may also be clickable. */
+function TableTitle({ children, onClick, className, ...props }: React.ComponentProps<typeof Button>) {
+  return <Button {...props} variant="ghost" className={cn('h-6 w-full min-w-0 justify-start gap-2 rounded-sm border-0 p-0 text-left hover:bg-transparent', className)} onClick={event => { event.stopPropagation(); onClick?.(event); }}>
+    {children}
+  </Button>;
+}
+
 export {
   Table,
   TableHeader,
@@ -120,4 +142,6 @@ export {
   TableRow,
   TableCell,
   TableCaption,
+  TableSortHead,
+  TableTitle,
 };

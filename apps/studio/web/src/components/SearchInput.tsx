@@ -10,7 +10,6 @@ export function SearchInput({
   onChange,
   label,
   autoFocus = false,
-  placeholder = "Search",
   inputProps,
   renderInput = props => <input {...props} />,
 }: {
@@ -18,7 +17,6 @@ export function SearchInput({
   onChange: (value: string) => void;
   label: string;
   autoFocus?: boolean;
-  placeholder?: string;
   inputProps?: InputHTMLAttributes<HTMLInputElement>;
   renderInput?: (props: ComponentProps<"input">) => ReactNode;
 }) {
@@ -27,7 +25,7 @@ export function SearchInput({
   return (
     <FieldShell compact className="search-input">
       <Search className="search-input-icon" size={15} aria-hidden="true" />
-      {renderInput({ ...inputProps, "aria-label": label, placeholder, autoFocus, value, ref: input,
+      {renderInput({ ...inputProps, "aria-label": label, placeholder: "Search", autoFocus, value, ref: input,
         onChange: event => onChange(event.target.value) })}
       {value && (
         <Button

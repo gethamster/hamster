@@ -15,13 +15,13 @@ type ListPanelProps = Omit<ComponentProps<typeof PageHeader>, "children"> & Pick
  * top of. `list-panel` and `list-panel-items` are hooks for pages that adjust the layout. */
 export function ListPanel({ toolbarActions, filters, tabs, pickers, search, children, className = "", ...header }: ListPanelProps) {
   return (
-    <PageContent className={cn("list-panel flex min-h-0 flex-1 flex-col", className)} aria-label={header.title}>
+    <PageContent fill className={cn("list-panel flex min-h-0 flex-1 flex-col", className)} aria-label={header.title}>
       <PageHeader {...header} />
       {(filters || tabs || pickers?.length || search || toolbarActions) && (
         <ListToolbar filters={filters} tabs={tabs} pickers={pickers} search={search} actions={toolbarActions} />
       )}
       {/* The inline bleed keeps row focus rings and full-width rows inside the scroll region's clip. */}
-      <div className="list-panel-items -mx-2 min-h-0 min-w-0 flex-1 overflow-auto px-2" data-scroll-region="">{children}</div>
+      <div className="list-panel-items -mx-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-auto px-2" data-scroll-region="">{children}</div>
     </PageContent>
   );
 }

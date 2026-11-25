@@ -404,7 +404,7 @@ function WorkspaceApp() {
   const visible:ListItem[]=sortThreads(listItems.filter(row=>matchingIds.has(row.id)),sort);
   // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
   const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
-  function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="title"?"asc":"desc"});}
+  function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="updated"?"desc":"asc"});}
   const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.

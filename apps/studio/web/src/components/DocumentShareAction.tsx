@@ -18,7 +18,7 @@ export function DocumentShareAction({ projectId, documentId, orgId, standing, cu
   onShared: (sharedWith: SharedWith[]) => void;
 }) {
   const proposal = standing === "proposed";
-  return <PeoplePickerAction variant="outline" trigger={<><Share2 size={14} aria-hidden="true" />Share</>}
+  return <PeoplePickerAction variant="outline" trigger={<><Share2 size={14} aria-hidden="true" /><span className="@max-lg/document-toolbar:sr-only">Share</span></>}
     popupLabel={proposal ? "Ask someone to review" : "Share with someone"} searchLabel="Search people…"
     hint={shareWords(standing, "").hint} orgId={orgId} exclude={[currentUserId]}
     marked={sharedWith.filter(person => person.review || !proposal).map(person => ({ id: person.memberId }))}

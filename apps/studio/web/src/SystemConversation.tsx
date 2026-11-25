@@ -2,7 +2,7 @@ import { agentStreamStart, type AgentStreamCursor, projectAgentConversation, app
 import { agentDeliveryError, agentResponseError } from "./agent-delivery.mjs";
 import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from "./api";
 import { Fragment,useEffect,useRef,useState } from "react";
-import { History,Plus,MessageCircle,Bot } from "lucide-react";
+import { History,MessageCircle,Bot } from "lucide-react";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
 import { ChatTimestamp } from "./components/ChatTimestamp";
@@ -12,9 +12,9 @@ import { MarkdownView } from "./MarkdownView";
 import { CHIEF_MESSAGE_LIMIT_BYTES, withinTextLimit } from "./text-limit.mjs";
 import { isNearBottom } from "./scroll-pin.mjs";
 import { singleFlight } from "./single-flight.mjs";
-import { PageHeader } from "./components/PageHeader";
 import { PanelActions } from "./components/PanelActions";
 import { ListPanel } from "./components/ListPanel";
+import { PageAddAction } from "./components/PageAddAction";
 import { EmptyList } from "./components/EmptyList";
 import { ListRow } from "./components/ListRow";
 import { useLocalDraft } from "./components/useLocalDraft";
@@ -422,9 +422,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
     {label:"Conversation history",icon:History,active:historyOpen,onClick:()=>{onThreadReferencesChange(historyOpen&&hasThreadReferences);setHistoryOpen(value=>!value);}},
     {label:"Connect your agent",icon:Bot,onClick:onConnectAgent},
   ]}/>;
-  const actions=<PanelActions size="icon" ariaLabel="Chief conversations" items={[
-    {label:"New conversation",icon:Plus,disabled:pending,onClick:()=>startNew()},
-  ]}/>;
+  const actions=<PageAddAction label="New conversation" disabled={pending} onClick={()=>startNew()}/>;
   // projectAgentConversation already deduplicates each turn's references; a child created again in a later turn shows there too.
   function threadReferences(ids:string[]|undefined){
     return ids?.map(id=><div key={id} data-chief-thread-reference={id} className="flex items-center gap-2 text-sm">
@@ -432,22 +430,22 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
       <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief"/>
     </div>);
   }
-  if(historyOpen&&active)return <ListPanel title="Chief" titleAccessory={titleActions} actions={actions}>
-    {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
-    {catalogError
-      ? catalog.length ? <p role="alert">{catalogError}</p> : <EmptyList role="alert" message={catalogError}/>
-      : catalogLoaded&&!catalog.length&&<EmptyList message="No conversations." action={{label:"New conversation",disabled:pending,onClick:()=>startNew()}}/>}
-  </ListPanel>;
   const empty=messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length;
   return <ReorderablePanels scope="chief-panes" className="workspace-panes" hidden={!active}>
     <Panel id="chat" label="Chief" contentWidth="wide" surface="page">
-      <PageContent width="conversation" className="conversation-header shrink-0">
-        <PageHeader title="Chief" titleAccessory={titleActions} actions={actions}/>
+      <ListPanel title="Chief" titleAccessory={titleActions} actions={actions}>
+      {historyOpen ? <>
+        {catalog.map(item=><ListRow key={item.id} icon={<MessageCircle size={20}/>} title={item.title||`Chief conversation ${item.id.slice(0,8)}`} subtitle={item.createdAt?new Date(item.createdAt).toLocaleString():undefined} onClick={()=>select(item.id)}/>)}
+        {catalogError
+          ? catalog.length ? <p role="alert">{catalogError}</p> : <EmptyList role="alert" message={catalogError}/>
+          : catalogLoaded&&!catalog.length&&<EmptyList message="No conversations."/>}
+      </> : <>
+      <PageContent width="conversation" className="shrink-0">
         <ConnectionRequests key={conversationId||"new"} conversationId={conversationId||undefined} active={active&&!historyOpen} revision={connectionRevision} onRevoked={refreshConnections}/>
       </PageContent>
-      <section className="conversation data-empty:justify-center data-empty:pb-16 [&[data-empty]>.messages]:flex-none" aria-label="Chief conversation" data-empty={empty||undefined}>
-        <div className="messages" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation">
-          {empty&&!accessError&&((loadError||catalogError)?<p role="alert">{loadError||catalogError}</p>:<p className="m-0 text-center text-muted-foreground">What’s on your mind?</p>)}
+      <section className="conversation" aria-label="Chief conversation" data-empty={empty||undefined}>
+        <div className="messages flex flex-col" ref={container} role="log" aria-label="Conversation" aria-live="polite" aria-busy={responding} onScroll={event=>{followLatest.current=isNearBottom(event.currentTarget);}}><PageContent width="conversation" fill={empty}>
+          {empty&&!accessError&&((loadError||catalogError)?<EmptyList role="alert" message={loadError||catalogError}/>:<EmptyList message="What’s on your mind?"/>)}
           {threadReferences(orphanThreadAnchors.get(null))}
           {messages.map((message,index)=><Fragment key={message.id||index}><ChatTimestamp at={message.at} previousAt={index?messages[index-1].at??null:undefined}/><MessageBubble author={message.role==="user"?"You":message.author||"Chief"} outgoing={message.role==="user"} assistant={message.role==="assistant"}>{message.role==="assistant"?<><MarkdownView compact frontmatter={false} content={message.text}/>{threadReferences(threadAnchors.get(message.id))}</>:message.text}</MessageBubble>{threadReferences(orphanThreadAnchors.get(message.id))}</Fragment>)}
           {(outbox||admissions.length>0)&&<ChatTimestamp at={new Date().toISOString()} previousAt={messages.length?messages.at(-1)!.at??null:undefined}/>}
@@ -463,6 +461,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
         </PageContent></div>
         <PageContent width="conversation" className="conversation-composer shrink-0"><ChatComposer label="Message Chief" liftToasts={!empty} value={draft} error={error} disabled={pending} submitDisabled={responding} submitLabel={responding?"Waiting for Chief":pendingOperation(`chief-message:${conversationId}`)?"Retry message":"Send message"} textareaProps={{id:"system-message",placeholder:"Message Chief…",maxLength:CHIEF_MESSAGE_LIMIT_BYTES,readOnly:!!pendingOperation(`chief-message:${conversationId}`),onChange:event=>setDraft(event.target.value)}} recoveryAction={recoveryAction} onSubmit={()=>void send()}/></PageContent>
       </section>
+      </>}
+      </ListPanel>
     </Panel>
   </ReorderablePanels>;
 }

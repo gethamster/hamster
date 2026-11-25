@@ -1,6 +1,5 @@
 import type { ReactNode } from "react";
-import { MessageCircle } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { PageAddAction } from "./components/PageAddAction";
 import { ListDisplay } from "./components/ListDisplay";
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
@@ -31,8 +30,7 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
     <ListPanel
       className="thread-inbox"
       title="Threads"
-      // Below md the mobile top bar already carries Ask Chief.
-      actions={<Button variant="ghost" size="icon" className="max-md:hidden" aria-label="Ask Chief" title="Ask Chief" onClick={onAskChief}><MessageCircle size={18} /></Button>}
+      actions={<PageAddAction label="Ask Chief" onClick={onAskChief} />}
       search={<SearchInput label="Search threads" value={query} onChange={onQuery} />}
       filters={[
         { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: onFilter,
@@ -41,7 +39,7 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
       ]}
       toolbarActions={<ListDisplay group={group} onGroup={onGroup} groups={THREAD_GROUPS.map(value => ({ value, label: value }))} />}
     >
-      <div className="thread-list">{children}</div>
+      <div className="thread-list flex min-h-0 flex-1 flex-col">{children}</div>
     </ListPanel>
   );
 }

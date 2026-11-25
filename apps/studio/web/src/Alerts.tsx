@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Bell } from 'lucide-react';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PanelAddAction } from './components/PanelAddAction';
+import { PageAddAction } from './components/PageAddAction';
+import { EmptyList } from './components/EmptyList';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -35,13 +38,15 @@ function delivery(rule: AlertRule) {
   return 'No notifications yet';
 }
 
-export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestinations = true, showHeading = true }: {
+export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestinations = true, showHeading = true, actionTarget }: {
   onOpenAgents: () => void;
   projectId?: string;
   initial?: AlertInput;
   onCreated?: () => void;
   showDestinations?: boolean;
   showHeading?: boolean;
+  /** The containing list page owns its header action placement. Settings keeps its panel add action. */
+  actionTarget?: HTMLElement | null;
 }) {
   const [data, setData] = useState<AlertSettings | null>(null);
   const [form, setForm] = useState<{ id?: string; input: AlertInput; contextual?: boolean } | null>(() => initial ? { input: initial, contextual: true } : null);
@@ -117,24 +122,28 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
     } });
   }
 
-  return <section className="grid gap-4" aria-label="Alerts" aria-busy={busy || (!data && !loadError)}>
+  const page = actionTarget !== undefined;
+  return <section className={page ? 'flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto' : 'grid gap-4'} aria-label="Alerts" aria-busy={busy || (!data && !loadError)}>
+    {actionTarget && createPortal(<PageAddAction label="Add alert" disabled={busy || !!form || !visible?.projects.length} onClick={() => begin()} />, actionTarget)}
     {showHeading && <PanelContentHeader title="Alerts" />}
     {loadError && <div role="alert" className="grid gap-2 text-sm text-destructive"><p>{loadError}</p>{!refused && <Button variant="outline" size="sm" className="justify-self-start" onClick={() => void refresh(undefined, true)}>Reload</Button>}</div>}
     {!data && !loadError && <LoadingPulse label="Loading…" />}
     {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
     {visible && <>
       {showDestinations && <AlertDestinations destinations={visible.destinations} alerts={visible.items} onEditAlert={begin} onChanged={() => refresh(undefined, true)} />}
-      {!showDestinations && <Button variant="link" className="justify-self-end p-0" render={<a href="#settings/alerts" />} nativeButton={false}>Manage destinations</Button>}
-      <PanelAddAction label="Add alert" open={form !== null} disabled={busy || !visible.projects.length}
-        onToggle={() => { if (form) { setForm(null); setFormError(''); } else begin(); }} />
-      {!visible.projects.length && <SettingsStatus label="No projects available for alerts" />}
+      {!page && <PanelAddAction label="Add alert" open={form !== null} disabled={busy || !visible.projects.length}
+        onToggle={() => { if (form) { setForm(null); setFormError(''); } else begin(); }} />}
+      {!visible.projects.length && !page && <SettingsStatus label="No projects available for alerts" />}
       {form && <AlertForm key={form.id ?? 'new'} initial={form.input} contextual={form.contextual} data={visible} busy={busy} error={formError} onOpenAgents={onOpenAgents}
+        onCancel={page ? () => { setForm(null); setFormError(''); onCreated?.(); } : undefined}
         onSave={(input, operationId) => void act(async () => {
           const saved = await saveAlert(input, form.id, operationId);
           if (!mounted.current) return;
           accepted(saved); setForm(null); onCreated?.(); await refresh(undefined, true);
         }, true)} />}
-      {!form && !visible.items.length && visible.projects.length > 0 && <SettingsStatus label="No alerts configured" />}
+      {!form && !visible.items.length && (page
+        ? <EmptyList message={visible.projects.length ? 'No alerts configured' : 'No projects available for alerts'} />
+        : visible.projects.length > 0 && <SettingsStatus label="No alerts configured" />)}
       {visible.items.length > 0 && <DividedList card>{visible.items.map(rule => {
         const project = visible.projects.find(item => item.id === rule.projectId);
         const agent = visible.agents.find(item => item.id === rule.agentId);
@@ -166,9 +175,10 @@ export function Alerts({ onOpenAgents, projectId, initial, onCreated, showDestin
   </section>;
 }
 
-function AlertForm({ initial, contextual = false, data, busy, error, onSave, onOpenAgents }: {
+function AlertForm({ initial, contextual = false, data, busy, error, onSave, onOpenAgents, onCancel }: {
   initial: AlertInput; contextual?: boolean; data: AlertSettings; busy: boolean; error: string;
   onSave: (input: AlertInput, operationId: string) => void; onOpenAgents: () => void;
+  onCancel?: () => void;
 }) {
   const [input, setInput] = useState(initial);
   const [editingCondition, setEditingCondition] = useState(!contextual);
@@ -209,6 +219,6 @@ function AlertForm({ initial, contextual = false, data, busy, error, onSave, onO
     }} /> : <SettingsStatus label="No notification destination for this project" action={<Button type="button" size="sm" variant="secondary" disabled={busy} onClick={onOpenAgents}>Set up agent</Button>} />}
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={input.enabled} disabled={busy} onChange={event => update({ ...input, enabled: event.target.checked })} />Enabled</label>
     {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-    <SettingsActions><Button type="submit" disabled={busy || !eligible}>{busy ? 'Saving…' : 'Save'}</Button></SettingsActions>
+    <SettingsActions>{onCancel && <Button type="button" variant="ghost" disabled={busy} onClick={onCancel}>Cancel</Button>}<Button type="submit" disabled={busy || !eligible}>{busy ? 'Saving…' : 'Save'}</Button></SettingsActions>
   </form>;
 }

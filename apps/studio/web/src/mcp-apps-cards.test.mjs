@@ -101,7 +101,7 @@ test("show_decision drops frontmatter and turns links into chips with Studio URL
   assert.deepEqual(cardModel("decision", ok({ document: { ...summary(DOC, "A", "accepted"), appliesTo: ["reports", " ", "exports"] } })).document.appliesTo, ["reports", "exports"]);
   assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Supersedes", "Keep org checks"], ["Superseded by", "Newer rule"], ["References", "Notes"]]);
   assert.equal(card.links[0].studioUrl, docUrl(OTHER));
-  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted guidance"], ["proposed", "Proposal"], ["reference", "Reference"]]);
+  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted"], ["proposed", "Proposal"], ["reference", "Reference"]]);
 });
 
 test("decision cards carry canDecide and the reviewed revision", () => {
@@ -788,7 +788,7 @@ test("a decided card's pill says what happened when the document records it, els
   assert.equal(decisionLabel(card("historical", "superseded")), "Superseded");
   assert.equal(decisionLabel(card("historical", "retired")), "Retired");
   assert.equal(decisionLabel(card("historical", "")), "Historical");
-  assert.equal(decisionLabel(card("accepted", "accepted")), "Accepted guidance");
+  assert.equal(decisionLabel(card("accepted", "accepted")), "Accepted");
   assert.equal(decisionLabel(card("proposed", "proposed")), "Proposal");
 });
 

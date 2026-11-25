@@ -23,7 +23,7 @@ test("a pinned revision opens the current version; only a version link names one
 });
 
 test("standing labels distinguish guidance from proposals and history", () => {
-  assert.equal(standingLabel("accepted"), "Accepted guidance");
+  assert.equal(standingLabel("accepted"), "Accepted");
   assert.equal(standingLabel("proposed"), "Proposal");
   assert.equal(standingLabel("historical"), "Historical");
   assert.equal(standingLabel("other"), "Reference");
@@ -42,13 +42,13 @@ test("filters round-trip in document links and page requests pin their revision"
 });
 
 test("a receipt reads in Studio's Activity words, with the card channel named", () => {
-  assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Accepted this version as project guidance");
-  assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Stopped using this version as project guidance");
-  assert.equal(receiptSentence({ action: "reject", channel: "mcp-app" }), "Rejected this proposal from a card in chat");
+  assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Accepted this version");
+  assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Rejected this version");
+  assert.equal(receiptSentence({ action: "reject", channel: "mcp-app" }), "Rejected this version from a card in chat");
 });
 
 test("the standings' group labels are the Knowledge list's", () => {
-  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
+  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
 });
 
 test("the Knowledge list offers no historical status, and an old link cannot ask for one", () => {

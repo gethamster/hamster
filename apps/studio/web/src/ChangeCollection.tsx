@@ -46,7 +46,7 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
     && [change.title, change.threadTitle, change.description, change.repository, change.branch, change.baseBranch, change.author, change.headSha, changeLabels[change.state]]
       .some(value => value?.toLocaleLowerCase().includes(normalizedQuery))), [changes, statuses, sources, normalizedQuery]);
   const open = (change: ReleaseChange) => navigateReleases(projectId, { change: change.id, file: null });
-  return <div className="min-w-0">
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <ListToolbar search={<SearchInput label="Search changes" value={query} onChange={setQuery} />} filters={[
       { ariaLabel: 'Filter change status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses,
         options: Object.entries(changeLabels).map(([value, label]) => ({ value, label })) },
