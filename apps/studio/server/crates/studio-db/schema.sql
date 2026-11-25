@@ -469,6 +469,20 @@ CREATE TABLE public.agent_connections (
 );
 
 --
+-- Name: agent_conversation_outputs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_conversation_outputs (
+    conversation_id uuid NOT NULL,
+    kind text NOT NULL,
+    target_id uuid NOT NULL,
+    title text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_conversation_outputs_kind_check CHECK ((kind = ANY (ARRAY['thread'::text, 'document'::text]))),
+    CONSTRAINT agent_conversation_outputs_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 300)))
+);
+
+--
 -- Name: agent_conversations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -486,7 +500,11 @@ CREATE TABLE public.agent_conversations (
     application_revision text,
     execution_tenant text,
     execution_project text,
-    isolated boolean DEFAULT false NOT NULL
+    isolated boolean DEFAULT false NOT NULL,
+    title text,
+    title_source text,
+    started_by text DEFAULT 'studio'::text NOT NULL,
+    started_client text
 );
 
 --
@@ -1190,6 +1208,20 @@ CREATE TABLE public.conversation_events (
     event jsonb NOT NULL,
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT conversation_events_harness_index_check CHECK ((harness_index >= 0))
+);
+
+--
+-- Name: conversation_question_dismissals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.conversation_question_dismissals (
+    conversation_id uuid NOT NULL,
+    input_request_id text NOT NULL,
+    reason text NOT NULL,
+    dismissed_by uuid NOT NULL,
+    dismissed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT conversation_question_dismissals_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
+    CONSTRAINT conversation_question_dismissals_reason_check CHECK ((reason = ANY (ARRAY['dismissed'::text, 'replied'::text])))
 );
 
 --
@@ -4131,6 +4163,13 @@ ALTER TABLE ONLY public.agent_connections
     ADD CONSTRAINT agent_connections_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: agent_conversation_outputs agent_conversation_outputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_outputs
+    ADD CONSTRAINT agent_conversation_outputs_pkey PRIMARY KEY (conversation_id, kind, target_id);
+
+--
 -- Name: agent_conversations agent_conversations_org_id_creator_id_creation_operation_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4143,6 +4182,34 @@ ALTER TABLE ONLY public.agent_conversations
 
 ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_pkey PRIMARY KEY (id);
+
+--
+-- Name: agent_conversations agent_conversations_started_by_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_started_by_check CHECK ((started_by = ANY (ARRAY['studio'::text, 'own_agent'::text, 'teammate_agent'::text, 'automation'::text]))) NOT VALID;
+
+--
+-- Name: agent_conversations agent_conversations_started_client_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_started_client_check CHECK (((started_client IS NULL) OR ((char_length(started_client) >= 1) AND (char_length(started_client) <= 200)))) NOT VALID;
+
+--
+-- Name: agent_conversations agent_conversations_title_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_title_check CHECK (((title IS NULL) OR ((char_length(title) >= 1) AND (char_length(title) <= 200)))) NOT VALID;
+
+--
+-- Name: agent_conversations agent_conversations_title_source_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_title_source_check CHECK (((title_source IS NULL) OR (title_source = ANY (ARRAY['person'::text, 'thread'::text, 'document'::text, 'question'::text, 'message'::text])))) NOT VALID;
 
 --
 -- Name: agent_oauth_registrations agent_oauth_registrations_client_id_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4535,6 +4602,13 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.conversation_events
     ADD CONSTRAINT conversation_events_pkey PRIMARY KEY (conversation_id, generation, harness_index);
+
+--
+-- Name: conversation_question_dismissals conversation_question_dismissals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_dismissals
+    ADD CONSTRAINT conversation_question_dismissals_pkey PRIMARY KEY (conversation_id, input_request_id);
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -7159,6 +7233,13 @@ ALTER TABLE ONLY public.agent_connections
     ADD CONSTRAINT agent_connections_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id);
 
 --
+-- Name: agent_conversation_outputs agent_conversation_outputs_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_outputs
+    ADD CONSTRAINT agent_conversation_outputs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
 -- Name: agent_conversations agent_conversations_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7654,6 +7735,13 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.conversation_events
     ADD CONSTRAINT conversation_events_conversation_id_generation_fkey FOREIGN KEY (conversation_id, generation) REFERENCES public.conversation_sessions(conversation_id, generation);
+
+--
+-- Name: conversation_question_dismissals conversation_question_dismissals_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_dismissals
+    ADD CONSTRAINT conversation_question_dismissals_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
 
 --
 -- Name: conversation_sessions conversation_sessions_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
