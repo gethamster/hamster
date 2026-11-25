@@ -244,12 +244,28 @@ async fn record_tx(
         }
         return Ok(json!({"fileId":input.file_id,"action":prior.get::<String, _>("action"),"reviewedRevision":prior.get::<Uuid, _>("revision"),"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
     }
-    if head != Some(input.revision) {
-        return Err(AppError::Conflict(
-            "Published knowledge changed; review the current revision first.".into(),
-        ));
-    }
     let storage = Storage::configured()?;
+    // The head moves with every publication in the project. A decision on text that did not
+    // change since review applies at the head; one on text that changed names what did.
+    let input = match head {
+        Some(head) if head != input.revision => {
+            unchanged_since(
+                state,
+                project,
+                input.file_id,
+                input.revision,
+                head,
+                &storage,
+            )
+            .await?;
+            Decide {
+                revision: head,
+                ..input
+            }
+        }
+        Some(_) => input,
+        None => return Err(changed_since_review(input.file_id, None)),
+    };
     let snapshot = load_unchecked(state, project, Some(input.revision), &storage).await?;
     let graph = Graph::build(
         snapshot.revision,
@@ -426,10 +442,102 @@ async fn record_tx(
             },
         )
         .await?;
+        // Deciding is taking part: the decider is among the thread's people and follows it.
+        crate::thread_conversation::take_part(
+            tx,
+            org,
+            on,
+            actor,
+            crate::thread_conversation::Reason::Decided,
+        )
+        .await?;
     }
     Ok(
         json!({"fileId":input.file_id,"action":action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false,"repaired":outcome.repair}),
     )
+}
+
+/// Refuses a decision when document `file` changed between the `reviewed` revision and the
+/// `head`, with a refusal that names its current state: who decided it, or that it changed.
+async fn unchanged_since(
+    state: &AppState,
+    project: Uuid,
+    file: Uuid,
+    reviewed: Uuid,
+    head: Uuid,
+    storage: &Storage,
+) -> AppResult<()> {
+    let before = file_unchecked(state, project, reviewed, file, storage).await?;
+    let now = file_unchecked(state, project, head, file, storage).await?;
+    let (Some((_, before, _)), Some((_, now, _))) = (before, now) else {
+        return Err(changed_since_review(file, None));
+    };
+    if before == now {
+        return Ok(());
+    }
+    let decided = match okf::parse(&now).ok().and_then(|c| c.status) {
+        Some(Status::Proposed) | None => None,
+        Some(standing) => latest_decision(state, project, file, standing).await?,
+    };
+    Err(changed_since_review(file, decided))
+}
+
+/// Who decided a document, what that left it as, and when.
+struct Decided {
+    name: String,
+    action: String,
+    standing: Status,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Who last decided `file`, now in `standing`: its newest receipt.
+async fn latest_decision(
+    state: &AppState,
+    project: Uuid,
+    file: Uuid,
+    standing: Status,
+) -> AppResult<Option<Decided>> {
+    let row = sqlx::query("SELECT a.action,a.accepted_at,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND (a.file_id=$2 OR a.superseded ? $2::text) ORDER BY a.accepted_at DESC LIMIT 1")
+        .bind(project)
+        .bind(file)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|r| Decided {
+        name: r.get("name"),
+        action: r.get("action"),
+        standing,
+        at: r.get("accepted_at"),
+    }))
+}
+
+/// The refusal for a decision on text that changed after review. With who decided it, it says
+/// that nothing more is needed; otherwise it asks for the current text first.
+fn changed_since_review(file: Uuid, decided: Option<Decided>) -> AppError {
+    let Some(Decided {
+        name,
+        action,
+        standing,
+        at,
+    }) = decided
+    else {
+        return AppError::ConflictWithRecovery {
+            message: "This document changed after you read it. Read the current version, then decide again.".into(),
+            recovery: format!("Nothing changed. Read knowledge/{file} for its current text and revision, tell the person what changed, and decide again with that revision and a new key only if they still want to."),
+        };
+    };
+    let did = match (standing, action.as_str()) {
+        (Status::Superseded, _) => "replaced",
+        (_, "accept") => "accepted",
+        (_, "retire") => "archived",
+        _ => "rejected",
+    };
+    let when = at.format("%-d %b %Y at %H:%M UTC");
+    AppError::ConflictWithRecovery {
+        message: format!("{name} already {did} this document on {when}. Nothing more is needed."),
+        recovery: format!(
+            "Nothing changed. Tell the person {name} already {did} this document on {when}, so no decision is needed. Only if they want to change that decision, read knowledge/{file} for its current revision and decide again with a new key."
+        ),
+    }
 }
 
 /// A pending version's text as the next version of `target`: without `revises`, and with

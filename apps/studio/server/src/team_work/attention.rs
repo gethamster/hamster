@@ -513,6 +513,8 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
 
 #[path = "outside_attention.rs"]
 mod outside_attention;
+/// The timeline entries that show work on a thread.
+pub(crate) use outside_attention::WORK_KINDS;
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

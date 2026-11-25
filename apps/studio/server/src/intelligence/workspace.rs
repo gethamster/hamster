@@ -107,6 +107,12 @@ async fn projected_thread(
     crate::workspace::project_thread(state, context.actor_id, thread).await
 }
 
+/// The 100 most recently updated threads the actor may read. `kind='thread'` lets the
+/// planner walk `resources_authorized_listing` newest first and stop at the hundredth visible
+/// thread. Without it, the policy function ran on every thread of the organization before the
+/// sort: about 13 s per orientation on Foundry, 2026-11-25, on a pooled connection.
+const ORIENTATION_THREADS: &str = "SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.kind='thread' AND EXISTS(SELECT 1 FROM workspace_threads t WHERE t.id=r.id) AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 100";
+
 pub async fn execute(
     state: &AppState,
     context: &ExecutionContext,
@@ -115,7 +121,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     match operation {
         "workspace.orient" => {
-            let ids:Vec<Uuid>=sqlx::query_scalar("SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE r.org_id=$1 AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 100").bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
+            let ids:Vec<Uuid>=sqlx::query_scalar(ORIENTATION_THREADS).bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
             let mut work = Vec::new();
             for resource in ids {
                 if audience_read(state, context, resource).await.is_err() {
@@ -328,7 +334,7 @@ fn thread_summary(thread: &Value) -> Value {
 }
 
 async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
-    let ids:Vec<Uuid>=sqlx::query_scalar("SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id WHERE r.org_id=$1 AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 100").bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
+    let ids:Vec<Uuid>=sqlx::query_scalar(ORIENTATION_THREADS).bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
     let mut visible = Vec::new();
     for thread in ids {
         match projected_thread(state, context, thread).await {

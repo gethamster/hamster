@@ -221,11 +221,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(replay["revision"], accepted["revision"]);
     assert_eq!(replay["replayed"], json!(true));
     let r2: Uuid = serde_json::from_value(accepted["revision"].clone())?;
-    let stale = w
+    // Another document's decision moved the head, not this one's text: a decision reviewed
+    // at the older revision applies at the head.
+    let rebased = w
         .decide("accept-control-stale", control, r1, "accept")
-        .await;
-    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
-    w.decide("accept-control", control, r2, "accept").await?;
+        .await?;
+    assert_eq!(rebased["reviewedRevision"], json!(r2));
+    assert_eq!(rebased["action"], "accept");
+    let again = w
+        .decide("accept-control", control, w.head().await?, "accept")
+        .await?;
+    assert_eq!(again["unchanged"], json!(true));
     w.decide("accept-method", method, w.head().await?, "accept")
         .await?;
     let decided = w
@@ -638,13 +644,21 @@ async fn native_decision(
     let replay = execute_native(&w.state, owner, "knowledge.decide", &args).await?;
     assert_eq!(replay["revision"], accepted["revision"]);
     assert_eq!(replay["replayed"], true);
+    // A decision on the text before it was accepted names who accepted it, and changes nothing.
     let mut stale = args.clone();
     stale["operationId"] = json!("native-stale");
     stale["action"] = json!("reject");
-    assert!(matches!(
-        execute_native(&w.state, owner, "knowledge.decide", &stale).await,
-        Err(AppError::Conflict(_))
-    ));
+    match execute_native(&w.state, owner, "knowledge.decide", &stale).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => {
+            assert!(
+                message.contains("already accepted this document on"),
+                "{message}"
+            );
+            assert!(message.ends_with("Nothing more is needed."), "{message}");
+            assert!(recovery.contains("no decision is needed"), "{recovery}");
+        }
+        other => panic!("{other:?}"),
+    }
     Ok(())
 }
 
@@ -979,6 +993,19 @@ async fn revisions(w: &World) -> anyhow::Result<()> {
     // Rejected, then revised: it reopens as a proposal and keeps the rejection.
     w.decide("revise-reject", id, w.head().await?, "reject")
         .await?;
+    // Deciding a proposal on a thread makes the decider one of its people, and a follower.
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM workspace_thread_members WHERE thread_id=$1 AND user_id=$2",
+    )
+    .bind(thread)
+    .bind(w.owner)
+    .fetch_optional(&w.state.pool)
+    .await?;
+    assert_eq!(role.as_deref(), Some("member"));
+    let mut conn = w.state.pool.acquire().await?;
+    let followers = crate::thread_conversation::followers(&mut conn, thread).await?;
+    assert!(followers.contains(&w.owner), "{followers:?}");
+    drop(conn);
     let reopened = w
         .agent(
             &w.b,
@@ -1806,7 +1833,7 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
     );
     assert_eq!(bound_methods(&proposed), bound_methods(&baseline));
 
-    // A person accepts the exact reviewed revision; a stale review is refused.
+    // A person accepts what they reviewed: an unrelated edit since does not stale the review.
     let reviewed = w.head().await?;
     w.publish(
         &w.a,
@@ -1814,10 +1841,8 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
         vec![json!({"id":id(),"path":"notes/aside.md","content":"---\ntype: Note\n---\nAside.\n"})],
     )
     .await?;
-    let stale = w.decide("learn-02-stale", first, reviewed, "accept").await;
-    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
     let accepted = w
-        .decide("learn-02-accept", first, w.head().await?, "accept")
+        .decide("learn-02-accept", first, reviewed, "accept")
         .await?;
     let head = w.head().await?;
     assert_eq!(accepted["revision"], json!(head));

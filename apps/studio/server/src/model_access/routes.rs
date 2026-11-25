@@ -263,6 +263,7 @@ async fn claim(
             "max_output_tokens",
         ],
     )?;
+    let state = admission_pool::state(&state);
     Ok(private(permits::claim(&state, &cfg, &args).await?))
 }
 async fn authorize(
@@ -283,6 +284,7 @@ async fn authorize(
             "connection_revision",
         ],
     )?;
+    let state = admission_pool::state(&state);
     Ok(private(permits::authorize(&state, &cfg, &args).await?))
 }
 async fn complete(
@@ -307,6 +309,7 @@ async fn complete(
             "output_tokens",
         ],
     )?;
+    let state = admission_pool::state(&state);
     let error_code = headers
         .get("x-hamster-model-error-code")
         .and_then(|value| value.to_str().ok());

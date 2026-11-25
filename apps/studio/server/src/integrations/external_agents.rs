@@ -548,11 +548,12 @@ async fn execute_observed(
                     operation_id: operation_id(args)?.into(),
                     expected_version: None,
                     action: "finish".into(),
-                    payload: json!({}),
+                    // "More coming, because X": the thread stays out of Done and shows X.
+                    payload: json!({"reason": args.get("reason").filter(|v| !v.is_null())}),
                 },
             )
             .await?;
-            Ok(json!({"threadId": thread, "finished": true}))
+            Ok(json!({"threadId": thread, "finished": args.get("reason").is_none_or(Value::is_null)}))
         }
         // Threads start only from Chief (decision ee25dd77, rule 4): an old client is told
         // where the idea goes instead of opening a bare thread record.

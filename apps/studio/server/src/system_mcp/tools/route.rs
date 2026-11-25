@@ -622,10 +622,11 @@ pub(super) static ROUTES: [Route; 132] = [
         )
     },
     // A local session marks the record thread it built finished; Done also needs no open change.
+    // With a body, it closes out as "more coming, because <body>": the thread stays out of Done.
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
-        body: Body::None,
+        body: Body::Optional("reason"),
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("completion")],
             "threads.finish",

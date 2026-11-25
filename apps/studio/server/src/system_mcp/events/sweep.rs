@@ -17,7 +17,8 @@ use super::{
     message::{self, MessageKey},
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
-        decision_payload, describe, finish_summary, invocation_payload, thread_payload, with_card,
+        decision_change, decision_payload, describe, finish_summary, invocation_payload,
+        thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -39,6 +40,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const INTERVAL: Duration = Duration::from_secs(5);
+/// The advisory lock that lets one Studio sweep at a time.
+pub(super) const SWEEP_LOCK: &str = "studio.mcp-events-sweep";
 /// Rows committed late can carry an earlier timestamp; look back this far each sweep.
 /// Recorded observations keep the overlap from repeating an event.
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(30);
@@ -141,6 +144,21 @@ impl Observed for DecisionKey {
     fn payload(change: &str, status: &Value) -> Value {
         decision_payload(change, status)
     }
+    /// A change agrees with the newest receipt: an accepted revision ends historical.
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| {
+                let change = decision_change(change, status);
+                (change, String::new(), Self::payload(change, status))
+            })
+            .collect()
+    }
 }
 
 impl Observed for MessageKey {
@@ -191,18 +209,13 @@ pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
     // Two Studios run while a release replaces one. Each observation is recorded under
     // its own lock, but a sweep reads a resource before it records it, so two sweeps
     // at once could record states out of order and send a stale event. One sweeps at a
-    // time; the other skips this pass.
-    let mut alone = state.pool.begin().await?;
-    let owner: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.mcp-events-sweep',0))",
-    )
-    .fetch_one(&mut *alone)
-    .await?;
-    if !owner {
+    // time; the other skips this pass. The pass reads agent history and other services, so
+    // the lock is held on its own connection, never in a pooled transaction.
+    let Some(alone) = crate::db_lock::Exclusive::try_take(&state.pool, SWEEP_LOCK).await? else {
         return Ok(());
-    }
+    };
     let swept = sweep_alone(state, sender).await;
-    alone.commit().await?;
+    alone.release().await?;
     swept
 }
 
