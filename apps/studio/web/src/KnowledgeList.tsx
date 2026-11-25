@@ -23,7 +23,7 @@ const STANDING_TONES: Record<string, StatusTone> = { accepted: "done", proposed:
 export function KnowledgeStanding({ item, showReference = false, label }: { item: Summary; showReference?: boolean; label?: string }) {
   if (item.standing === "reference" && !showReference) return null;
   return <span className="knowledge-standing flex justify-end" data-standing={item.standing}>
-    <StatusPill tone={STANDING_TONES[item.standing ?? ""]}>{label ?? standingLabel(item.standing)}</StatusPill>
+    <StatusPill tone={STANDING_TONES[item.standing ?? ""]}>{label ?? standingLabel(item.standing, item.status)}</StatusPill>
   </span>;
 }
 
@@ -36,7 +36,7 @@ export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch, r
   const [sort, setSort] = useState<{ key: "title" | "standing"; direction: "asc" | "desc" } | null>(null);
   const sortBy = (key: "title" | "standing") => setSort(current => ({ key, direction: current?.key === key && current.direction === "asc" ? "desc" : "asc" }));
   const ordered = useMemo(() => !sort ? items : [...items].sort((left, right) => {
-    const value = (item: Summary) => sort.key === "title" ? displayTitle(item) : item.standing === "reference" ? "" : standingLabel(item.standing);
+    const value = (item: Summary) => sort.key === "title" ? displayTitle(item) : item.standing === "reference" ? "" : standingLabel(item.standing, item.status);
     return (sort.direction === "asc" ? 1 : -1) * value(left).localeCompare(value(right));
   }), [items, sort]);
   const prefetch = (id: string) => ({ onFocus: () => onPrefetch(id), onPointerEnter: () => onPrefetch(id) });

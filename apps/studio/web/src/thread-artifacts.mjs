@@ -4,7 +4,7 @@
 // at most one delivery sandbox; a list of a thread's sandboxes waits for its own record.
 import { splitFrontmatter } from './markdown.mjs';
 import { changeLabels, changeTones } from './change-labels.mjs';
-import { knowledgeHash } from './knowledge.mjs';
+import { knowledgeHash, statusLabel } from './knowledge.mjs';
 import { repositoryLabel } from './repository-label.mjs';
 import { previewLine } from './preview-line.mjs';
 import { changeDescription, changeMeta, changeOrigin, changeTitle } from './change-title.mjs';
@@ -13,11 +13,8 @@ import { kindLabel, knowledgeKind } from './knowledge-kind.mjs';
 
 export { changeOrigin };
 
-/** A knowledge document's standing in the words the thread page shows. */
-const STANDING_LABELS = {
-  proposed: 'Proposed', accepted: 'Accepted', rejected: 'Rejected', superseded: 'Superseded',
-  retired: 'Retired', reference: 'Reference',
-};
+/** A knowledge document's standings on the thread page, each in Knowledge's words (`statusLabel`). */
+const STANDINGS = ['proposed', 'accepted', 'rejected', 'superseded', 'retired', 'reference'];
 
 /** The dot beside a standing: a proposal still waits for a decision, accepted guidance is settled. */
 const STANDING_TONES = { proposed: 'waiting', accepted: 'done', rejected: 'ended', superseded: 'ended', retired: 'ended' };
@@ -25,7 +22,7 @@ const STANDING_TONES = { proposed: 'waiting', accepted: 'done', rejected: 'ended
 /** A document's standing from its OKF frontmatter (`supabuild.status`), or `fallback` without one. */
 function standingOf(content, fallback) {
   const status = splitFrontmatter(content).meta.find(([key]) => key === 'supabuild.status')?.[1];
-  return status && STANDING_LABELS[status] ? status : fallback;
+  return STANDINGS.includes(status) ? status : fallback;
 }
 
 /** A proposal's standing from its file: proposed when the file says so (or cannot be read), reference
@@ -66,7 +63,7 @@ function knowledge(thread) {
       const type = knowledgeKind(artifact.content, artifact.path);
       return {
         kind: 'knowledge', key: `artifact:${artifact.id}`, title: artifact.title || titleOf(artifact.content, artifact.path),
-        path: artifact.path ?? null, type, meta: metaOf(type, artifact.path), standing, label: STANDING_LABELS[standing], tone: STANDING_TONES[standing] ?? null,
+        path: artifact.path ?? null, type, meta: metaOf(type, artifact.path), standing, label: statusLabel(standing), tone: STANDING_TONES[standing] ?? null,
         // A decided proposal offers no decision; its standing says how it was decided.
         artifactId: artifact.id, href: null, proposal: standing === 'proposed' ? proposal : null,
       };
@@ -78,7 +75,7 @@ function knowledge(thread) {
       return {
         kind: 'knowledge', key: `proposal:${proposal.fileId}:${proposal.revision}`,
         title: titleOf(proposal.file?.content, proposal.file?.path), path: proposal.file?.path ?? null,
-        type, meta: metaOf(type, proposal.file?.path), standing, label: STANDING_LABELS[standing], tone: STANDING_TONES[standing] ?? null, artifactId: null,
+        type, meta: metaOf(type, proposal.file?.path), standing, label: statusLabel(standing), tone: STANDING_TONES[standing] ?? null, artifactId: null,
         href: thread.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: proposal.fileId })}` : null,
         proposal: standing === 'proposed' ? proposal : null,
       };
