@@ -89,6 +89,7 @@ mod tests {
             title: "t".into(),
             kind: "decision".into(),
             standing: "accepted".into(),
+            status: String::new(),
             snippet: "s".into(),
             score: 1.0,
         };

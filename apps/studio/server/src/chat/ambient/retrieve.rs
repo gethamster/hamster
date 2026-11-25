@@ -34,6 +34,8 @@ pub(super) struct Hit {
     pub title: String,
     pub kind: String,
     pub standing: String,
+    /// The stored status behind a knowledge standing; empty for other sources.
+    pub status: String,
     pub snippet: String,
     pub score: f64,
 }
@@ -57,6 +59,7 @@ pub(super) fn merge(knowledge: Vec<Hit>, threads: Vec<Hit>, signals: Vec<Hit>) -
                 title: hit.title,
                 kind: hit.kind,
                 standing: hit.standing,
+                status: hit.status,
                 snippet: hit.snippet,
                 score: hit.score,
             });
@@ -109,6 +112,7 @@ pub(super) fn thread_hits(
                 title: title.clone(),
                 kind: "thread".into(),
                 standing: phase.clone(),
+                status: String::new(),
                 snippet: brief.chars().take(300).collect(),
                 score,
             })
@@ -164,6 +168,7 @@ pub(super) fn signals_hits(
                 title: title.chars().take(160).collect(),
                 kind: kind.clone(),
                 standing: "open".into(),
+                status: String::new(),
                 snippet: format!(
                     "{kind} issue ({place}), last seen {}",
                     last_seen.format("%Y-%m-%d")
@@ -256,6 +261,7 @@ async fn knowledge_hits(
                 title: summary["title"].as_str().unwrap_or_default().to_owned(),
                 kind: summary["type"].as_str().unwrap_or_default().to_owned(),
                 standing: graph.standing(id).to_owned(),
+                status: summary["status"].as_str().unwrap_or_default().to_owned(),
                 snippet: graph.snippet(id, text).chars().take(300).collect(),
                 score,
             }
@@ -330,6 +336,7 @@ mod tests {
             title: id.into(),
             kind: String::new(),
             standing: String::new(),
+            status: String::new(),
             snippet: String::new(),
             score,
         }
