@@ -328,6 +328,28 @@ pub(crate) async fn post_private(
         .map_err(|error| slack_refused("chat.postEphemeral", error))
 }
 
+/// Like [`post_private`], with Block Kit `blocks` below `text`. The notification and the
+/// no-blocks fallback show `text` without link targets, so a one-time link never shows as text.
+pub(crate) async fn post_private_blocks(
+    token: &str,
+    channel: &str,
+    user: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+    blocks: Vec<Value>,
+) -> AppResult<()> {
+    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_ephemeral};
+    let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.user = Some(user.to_owned());
+    options.thread_ts = thread_ts.map(str::to_owned);
+    options.text = Some(bounded(&plain(text)));
+    options.blocks = Some(blocks);
+    post_slack_ephemeral(&options)
+        .await
+        .map(drop)
+        .map_err(|error| slack_refused("chat.postEphemeral", error))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

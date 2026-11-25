@@ -18,6 +18,9 @@ use uuid::Uuid;
 
 /// How long a link offer can be used.
 const OFFER_MINUTES: i32 = 15;
+/// A message is answered after linking only if it is at most this much older than the offer's
+/// lifetime (the offer is made a moment after the message arrives).
+const RESUME_GRACE_MINUTES: i32 = 5;
 
 pub fn router() -> Router<AppState> {
     // The token travels in the body, never the path, so request logs do not hold it.
@@ -45,20 +48,23 @@ pub(super) fn one_time_token() -> AppResult<String> {
 }
 
 /// A new offer for `chat_user`, as the Studio URL to send privately. `None` when an offer
-/// went out in the last two minutes, so a burst of messages sends one link.
+/// went out in the last two minutes, so a burst of messages sends one link. `event` is the
+/// message that needed the link: confirming the link answers it ([`resume`]).
 pub(crate) async fn offer(
     state: &AppState,
     install: Uuid,
     chat_user: &str,
+    event: Option<&str>,
 ) -> AppResult<Option<String>> {
     let token = one_time_token()?;
     let inserted = sqlx::query(
-        "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at) SELECT $1,$2,$3,now()+make_interval(mins=>$4) WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes')",
+        "INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at,event_id) SELECT $1,$2,$3,now()+make_interval(mins=>$4),$5 WHERE NOT EXISTS (SELECT 1 FROM chat_link_offers WHERE install_id=$2 AND external_user_id=$3 AND created_at>now()-interval '2 minutes')",
     )
     .bind(digest(&token))
     .bind(install)
     .bind(chat_user)
     .bind(OFFER_MINUTES)
+    .bind(event)
     .execute(&state.pool)
     .await?
     .rows_affected();
@@ -77,7 +83,7 @@ async fn live_offer(
     lock: bool,
 ) -> AppResult<sqlx::postgres::PgRow> {
     let sql = format!(
-        "SELECT o.install_id,o.external_user_id,o.used_at,o.expires_at<now() AS expired,i.org_id,i.workspace_id,i.workspace_name,i.provider,i.project_id,p.name AS project_name FROM chat_link_offers o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL LEFT JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL WHERE o.token_hash=$1{}",
+        "SELECT o.install_id,o.external_user_id,o.event_id,o.used_at,o.expires_at<now() AS expired,i.org_id,i.workspace_id,i.workspace_name,i.provider,i.project_id,p.name AS project_name FROM chat_link_offers o JOIN chat_installs i ON i.id=o.install_id AND i.revoked_at IS NULL LEFT JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL WHERE o.token_hash=$1{}",
         if lock { " FOR UPDATE OF o" } else { "" }
     );
     let row = sqlx::query(&sql)
@@ -147,7 +153,7 @@ async fn confirm(
     user: CurrentUser,
     Json(Offer { token }): Json<Offer>,
 ) -> AppResult<Json<Value>> {
-    let (install, chat_user, project, provider) = {
+    let (install, chat_user, project, provider, event) = {
         let mut conn = state.pool.acquire().await?;
         let row = live_offer(&mut conn, &token, false).await?;
         (
@@ -155,6 +161,7 @@ async fn confirm(
             row.get::<String, _>("external_user_id"),
             row.get::<Uuid, _>("project_id"),
             provider(&row)?,
+            row.get::<Option<String>, _>("event_id"),
         )
     };
     // Checks `read` on the project for this member; a member without it gets no connection.
@@ -193,14 +200,65 @@ async fn confirm(
         .bind(grant.id)
         .execute(&mut *tx)
         .await?;
+    let resumed = match &event {
+        Some(event) => resume(&mut tx, install, event).await?,
+        None => false,
+    };
     tx.commit().await?;
-    tracing::info!(%install, provider = provider.as_str(), actor = %user.user_id, "chat user linked");
-    let linked = format!(
-        "You are linked. To ask your team's agent, {}.",
-        provider.how_to_ask()
-    );
+    tracing::info!(%install, provider = provider.as_str(), actor = %user.user_id, resumed, "chat user linked");
+    let linked = if resumed {
+        "You are linked. I am answering your message now.".to_owned()
+    } else {
+        format!(
+            "You are linked. To ask your team's agent, {}.",
+            provider.how_to_ask()
+        )
+    };
     if let Err(error) = super::worker::tell_direct(&state, install, &chat_user, &linked).await {
         tracing::warn!(%install, %error, "could not confirm the link in the chat");
     }
-    Ok(Json(json!({"linked": true})))
+    Ok(Json(json!({"linked": true, "resumed": resumed})))
+}
+
+/// Queues the message that needed the link again, so the worker answers it as the member who
+/// just linked. Only a message received within the offer's lifetime, and handled already (the
+/// link offer was its answer), is queued; anything older needs a new message.
+async fn resume(conn: &mut sqlx::PgConnection, install: Uuid, event: &str) -> AppResult<bool> {
+    Ok(sqlx::query("UPDATE chat_events SET state='queued',attempts=0,failure_code=NULL,next_attempt_at=now(),updated_at=now() WHERE install_id=$1 AND event_id=$2 AND state='done' AND received_at>now()-make_interval(mins=>$3)")
+        .bind(install)
+        .bind(event)
+        .bind(OFFER_MINUTES + RESUME_GRACE_MINUTES)
+        .execute(&mut *conn)
+        .await?
+        .rows_affected()
+        == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use uuid::Uuid;
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_confirming_a_link_answers_only_a_recent_handled_message() -> anyhow::Result<()>
+    {
+        studio_db::test_util::isolated("chat_link_resume", |pool| async move {
+            let (_, install) = crate::chat::worker::tests::install(&pool).await?;
+            for (id, state, age) in [("fresh", "done", "1 minute"), ("old", "done", "30 minutes"), ("failed", "failed", "1 minute")] {
+                sqlx::query(&format!("INSERT INTO chat_events(install_id,event_id,envelope,state,attempts,received_at) VALUES($1,$2,'{{}}',$3,1,now()-interval '{age}')"))
+                    .bind(install).bind(id).bind(state).execute(&pool).await?;
+            }
+            let mut conn = pool.acquire().await?;
+            assert!(super::resume(&mut conn, install, "fresh").await?, "the message that got the link is answered");
+            assert!(!super::resume(&mut conn, install, "fresh").await?, "and only once");
+            assert!(!super::resume(&mut conn, install, "old").await?, "a message older than the link's lifetime is not");
+            assert!(!super::resume(&mut conn, install, "failed").await?, "a failed message is not");
+            assert!(!super::resume(&mut conn, Uuid::new_v4(), "fresh").await?, "another install's event is not");
+            let (state, attempts): (String, i64) = sqlx::query_as("SELECT state,attempts FROM chat_events WHERE event_id='fresh'")
+                .fetch_one(&pool).await?;
+            assert_eq!((state.as_str(), attempts), ("queued", 0));
+            Ok(())
+        })
+        .await
+    }
 }

@@ -875,6 +875,22 @@ CREATE TABLE public.chat_ambient_settings (
 );
 
 --
+-- Name: chat_ask_participants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_participants (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    member_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    joined_via text NOT NULL,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ask_participants_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_ask_participants_joined_via_check CHECK ((joined_via = ANY (ARRAY['originator'::text, 'mention'::text, 'addressed_reply'::text])))
+);
+
+--
 -- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1053,6 +1069,17 @@ CREATE TABLE public.chat_installs (
 );
 
 --
+-- Name: chat_intros; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_intros (
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    introduced_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_intros_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
+);
+
+--
 -- Name: chat_link_offers; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1063,6 +1090,8 @@ CREATE TABLE public.chat_link_offers (
     expires_at timestamp with time zone NOT NULL,
     used_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    event_id text,
+    CONSTRAINT chat_link_offers_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
     CONSTRAINT chat_link_offers_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
     CONSTRAINT chat_link_offers_token_hash_check CHECK ((char_length(token_hash) = 64))
 );
@@ -3314,6 +3343,8 @@ CREATE TABLE public.source_review_operations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     head_ref text,
+    claim uuid,
+    claimed_at timestamp with time zone,
     CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
     CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
 );
@@ -4457,6 +4488,13 @@ ALTER TABLE ONLY public.chat_ambient_settings
     ADD CONSTRAINT chat_ambient_settings_pkey PRIMARY KEY (org_id);
 
 --
+-- Name: chat_ask_participants chat_ask_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_pkey PRIMARY KEY (install_id, conversation_id, thread_id, external_user_id);
+
+--
 -- Name: chat_asks chat_asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4532,6 +4570,13 @@ ALTER TABLE ONLY public.chat_events
 
 ALTER TABLE ONLY public.chat_installs
     ADD CONSTRAINT chat_installs_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_intros chat_intros_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_intros
+    ADD CONSTRAINT chat_intros_pkey PRIMARY KEY (install_id, external_user_id);
 
 --
 -- Name: chat_link_offers chat_link_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7562,6 +7607,20 @@ ALTER TABLE ONLY public.chat_ambient_settings
     ADD CONSTRAINT chat_ambient_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
+-- Name: chat_ask_participants chat_ask_participants_install_id_conversation_id_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_install_id_conversation_id_thread_id_fkey FOREIGN KEY (install_id, conversation_id, thread_id) REFERENCES public.chat_asks(install_id, conversation_id, thread_id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_participants chat_ask_participants_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
 -- Name: chat_asks chat_asks_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7644,6 +7703,13 @@ ALTER TABLE ONLY public.chat_installs
 
 ALTER TABLE ONLY public.chat_installs
     ADD CONSTRAINT chat_installs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_intros chat_intros_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_intros
+    ADD CONSTRAINT chat_intros_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_link_offers chat_link_offers_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -10,6 +10,8 @@ export function PageTabs<T extends string>({
   variant = "segmented",
   children,
   panels,
+  toolbar,
+  fill = false,
 }: {
   items: { value: T; label: ReactNode; disabled?: boolean }[];
   value: T;
@@ -18,10 +20,15 @@ export function PageTabs<T extends string>({
   variant?: "segmented" | "tabs";
   children?: ReactNode;
   panels?: Partial<Record<T, ReactNode>>;
+  /** Controls for the open tab, between the tabs and its content (the "tabs" variant). */
+  toolbar?: ReactNode;
+  /** The "tabs" variant fills its column: the tabs and toolbar stay put and only the open tab's content scrolls, as a
+   * scroll region a shared `Table` keeps its header row at the top of. */
+  fill?: boolean;
 }) {
   if (variant === "tabs") {
     return (
-      <Tabs.Root value={value} onValueChange={(next) => {
+      <Tabs.Root className={fill ? "flex min-h-0 flex-1 flex-col" : undefined} value={value} onValueChange={(next) => {
         const item = items.find((item) => item.value === next);
         if (item) onChange(item.value);
       }}>
@@ -32,10 +39,12 @@ export function PageTabs<T extends string>({
             </Tabs.Tab>
           ))}
         </Tabs.List>
+        {toolbar && <div className="shrink-0 pt-5">{toolbar}</div>}
         {items.map((item) => (
-          panels ? <RetainedPanel key={item.value} value={item.value} active={item.value === value}>
+          panels ? <RetainedPanel key={item.value} value={item.value} active={item.value === value} fill={fill}>
             {panels[item.value]}
-          </RetainedPanel> : <Tabs.Panel key={item.value} value={item.value} className="grid gap-5 pt-5">
+          </RetainedPanel> : <Tabs.Panel key={item.value} value={item.value} data-scroll-region={fill ? "" : undefined}
+              className={fill ? "-mx-2 mt-5 grid min-h-0 flex-1 content-start gap-5 overflow-auto px-2" : "grid gap-5 pt-5"}>
               {item.value === value ? children : null}
             </Tabs.Panel>
         ))}
@@ -60,10 +69,11 @@ export function PageTabs<T extends string>({
   );
 }
 
-function RetainedPanel({ value, active, children }: { value: string; active: boolean; children: ReactNode }) {
+function RetainedPanel({ value, active, fill, children }: { value: string; active: boolean; fill: boolean; children: ReactNode }) {
   const [visited, setVisited] = useState(active);
   useEffect(() => { if (active) setVisited(true); }, [active]);
-  return <Tabs.Panel value={value} keepMounted className="grid gap-5 pt-5">
+  return <Tabs.Panel value={value} keepMounted data-scroll-region={fill ? "" : undefined}
+    className={fill ? "-mx-2 mt-5 grid min-h-0 flex-1 content-start gap-5 overflow-auto px-2" : "grid gap-5 pt-5"}>
     {(active || visited) && children}
   </Tabs.Panel>;
 }

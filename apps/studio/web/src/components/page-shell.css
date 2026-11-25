@@ -35,3 +35,12 @@ html {
   background: transparent;
   border-color: transparent;
 }
+
+/* A list page (ListPanel) fills the card and scrolls only its content, so its header and toolbar stay put. A retained
+   page (App's RetainedPage, the visible one) holds its ListPanel one level down. */
+.page-shell:has(> .list-panel, > div:not([hidden]) > .list-panel) {
+  display: flex;
+  flex-direction: column;
+  height: var(--page-shell-height);
+  min-height: 0;
+}

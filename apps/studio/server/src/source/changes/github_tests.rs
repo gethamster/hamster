@@ -10,23 +10,25 @@ use axum::{
 };
 use std::sync::{Arc, Mutex};
 
-struct Fixture {
-    head: String,
-    marker: Option<String>,
-    reviews: usize,
-    merges: usize,
-    merged: bool,
-    lose_review: bool,
-    lose_merge: bool,
-    checks_passed: bool,
-    checks_forbidden: bool,
+pub(super) struct Fixture {
+    pub(super) head: String,
+    pub(super) marker: Option<String>,
+    pub(super) reviews: usize,
+    pub(super) merges: usize,
+    pub(super) merged: bool,
+    pub(super) lose_review: bool,
+    pub(super) lose_merge: bool,
+    pub(super) checks_passed: bool,
+    pub(super) checks_forbidden: bool,
     /// The pull requests the repository lists.
-    pulls: Vec<Value>,
+    pub(super) pulls: Vec<Value>,
     /// The pull request's head branch.
-    head_ref: String,
+    pub(super) head_ref: String,
+    /// When set, the merge call says it started, then waits to be released.
+    pub(super) hold_merge: Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>,
 }
 
-async fn respond(
+pub(super) async fn respond(
     State(fixture): State<Arc<Mutex<Fixture>>>,
     Path(path): Path<String>,
     method: axum::http::Method,
@@ -34,6 +36,11 @@ async fn respond(
     body: Bytes,
 ) -> Response {
     assert_eq!(headers["authorization"], "Bearer fixture-token");
+    let hold = fixture.lock().unwrap().hold_merge.clone();
+    if let Some((started, release)) = hold.filter(|_| path.ends_with("/merge")) {
+        started.notify_one();
+        release.notified().await;
+    }
     let mut state = fixture.lock().unwrap();
     let result = if path.contains("/git/commits/") {
         json!({"sha":"c".repeat(40),"tree":{"sha":"e".repeat(40)}})
@@ -138,6 +145,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         checks_forbidden: false,
         pulls: Vec::new(),
         head_ref: branch.clone(),
+        hold_merge: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
@@ -309,13 +317,13 @@ async fn postgres_a_thread_pull_request_is_its_github_change_for_an_administrato
 }
 
 /// A GitHub repository as the fixtures select it: installation, repository id, full name.
-type Repo = (i64, i64, &'static str);
+pub(super) type Repo = (i64, i64, &'static str);
 /// `owner/repo` (id 9, base `main`) through GitHub App installation 1.
-const OWNER_REPO: Repo = (1, 9, "owner/repo");
+pub(super) const OWNER_REPO: Repo = (1, 9, "owner/repo");
 
 /// An organization with project `repo` selected (base `main`): its state, administrator,
 /// organization and project.
-async fn github_project(
+pub(super) async fn github_project(
     pool: &sqlx::PgPool,
     (installation, id, name): Repo,
 ) -> anyhow::Result<(AppState, Uuid, Uuid, Uuid)> {
@@ -470,6 +478,7 @@ async fn thread_change(pool: sqlx::PgPool) -> anyhow::Result<()> {
         checks_forbidden: false,
         pulls: Vec::new(),
         head_ref: "fix-login".into(),
+        hold_merge: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));
@@ -652,6 +661,7 @@ async fn merge_own_thread(pool: sqlx::PgPool) -> anyhow::Result<()> {
         checks_forbidden: false,
         pulls: Vec::new(),
         head_ref: format!("system/{}-green", &own.to_string()[..8]),
+        hold_merge: None,
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let app = GitHubApp::fixture(&format!("http://{}", listener.local_addr()?));

@@ -210,6 +210,72 @@ impl Message {
     }
 }
 
+/// The name people call the app by when they do not mention it ("Supabuild, …").
+pub(crate) const APP_WORD: &str = "supabuild";
+
+/// How a message that does not mention the app uses its name.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Named {
+    /// It speaks to the app: the text after the name, to answer as if it were a mention.
+    Clear(String),
+    /// It may speak to the app. The sender gets a private question, never an answer.
+    Unsure,
+    No,
+}
+
+/// Whether `text` speaks to the app by name. `label` is the instance's own word in the app's
+/// name ("Supabuild foundry"), skipped after the name. Clear: the message starts with the name
+/// (after an optional greeting) and the name is followed by punctuation or the rest is a
+/// question. Unsure: it starts with the name otherwise, or names the app anywhere in a question.
+// ponytail: one fixed word plus the instance label; read the app's display name from the
+// provider if teams rename it.
+pub(crate) fn named(text: &str, label: &str) -> Named {
+    const GREETINGS: [&str; 6] = ["hey", "hi", "hello", "yo", "ok", "okay"];
+    let bare = |w: &str| {
+        w.trim_start_matches('@')
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let start = usize::from(
+        words
+            .first()
+            .is_some_and(|w| GREETINGS.contains(&bare(w).as_str())),
+    );
+    let Some(first) = words.get(start).filter(|w| bare(w) == APP_WORD) else {
+        let asks = text.contains('?');
+        return if asks && words.iter().any(|w| bare(w) == APP_WORD) {
+            Named::Unsure
+        } else {
+            Named::No
+        };
+    };
+    let mut next = start + 1;
+    let mut punctuated = first.ends_with([',', ':', '!', '?', '.']);
+    if !punctuated
+        && words
+            .get(next)
+            .is_some_and(|w| bare(w) == label.to_lowercase())
+    {
+        punctuated = words[next].ends_with([',', ':', '!', '?', '.']);
+        next += 1;
+    }
+    let rest = words[next..].join(" ");
+    if punctuated || rest.trim_end().ends_with('?') {
+        Named::Clear(rest)
+    } else {
+        Named::Unsure
+    }
+}
+
+/// A button under a private note.
+pub(crate) enum Button<'a> {
+    /// Opens `url` (for a one-time link, so the link never shows as text).
+    Link { label: &'a str, url: &'a str },
+    /// Sends `value` back as a click from the person it was shown to.
+    Action { label: &'a str, value: &'a str },
+}
+
 impl Provider {
     pub const ALL: [Provider; 1] = [Provider::Slack];
 
@@ -520,6 +586,32 @@ impl Provider {
         }
     }
 
+    /// Posts `text` with one `button` that only `user` sees, in `conversation` and `thread`.
+    async fn post_private_button(
+        self,
+        install: &Install,
+        conversation: &str,
+        user: &str,
+        thread: Option<&str>,
+        text: &str,
+        button: Button<'_>,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::button_blocks(text, &button);
+                slack::api::post_private_blocks(
+                    &install.token,
+                    conversation,
+                    user,
+                    thread,
+                    text,
+                    blocks,
+                )
+                .await
+            }
+        }
+    }
+
     /// Shows in `thread` that the app is working, as `status` (for example "is thinking…").
     /// The provider clears it when the app next posts there.
     async fn show_working(
@@ -697,17 +789,20 @@ impl AppAddress {
 
 /// The app's name from the instance's own address, as the GitHub App's is.
 fn app_name(origin: &str) -> String {
+    format!("Supabuild {}", app_label(origin))
+}
+
+/// The instance's own word in the app's name: the first label of its host.
+pub(crate) fn app_label(origin: &str) -> String {
     let host = url::Url::parse(origin)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned));
-    let label: String = host
-        .as_deref()
+    host.as_deref()
         .and_then(|host| host.split('.').next())
         .unwrap_or("studio")
         .chars()
         .take(20)
-        .collect();
-    format!("Supabuild {label}")
+        .collect()
 }
 
 pub(crate) fn public_origin(state: &AppState) -> String {
@@ -730,7 +825,39 @@ pub fn router() -> axum::Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Provider};
+    use super::{Message, Named, Provider, named};
+
+    #[test]
+    fn a_message_that_calls_the_app_by_name_is_answered_like_a_mention() {
+        let clear = |text: &str, rest: &str| {
+            assert_eq!(named(text, "foundry"), Named::Clear(rest.into()), "{text}")
+        };
+        clear(
+            "Supabuild what do I need to focus on next?",
+            "what do I need to focus on next?",
+        );
+        clear("supabuild foundry what is open?", "what is open?");
+        clear("Supabuild, summarize the release", "summarize the release");
+        clear("hey Supabuild: what changed today", "what changed today");
+        clear(
+            "@supabuild which threads are mine?",
+            "which threads are mine?",
+        );
+        clear("Supabuild?", "");
+        for unsure in [
+            "Supabuild summarize the release",
+            "can supabuild tell me what changed?",
+        ] {
+            assert_eq!(named(unsure, "foundry"), Named::Unsure, "{unsure}");
+        }
+        for no in [
+            "I pushed it to supabuild yesterday",
+            "what is next?",
+            "supabuilds are fun?",
+        ] {
+            assert_eq!(named(no, "foundry"), Named::No, "{no}");
+        }
+    }
 
     #[test]
     fn acks_and_handoffs_run_no_turn() {

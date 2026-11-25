@@ -343,6 +343,17 @@
           }
         },
         {
+          "id": "D54",
+          "label": "Releases reads like the thread",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "releases-reads-like-the-thread-page"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",
@@ -406,6 +417,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "the-side-panel-is-the-threads-work"
+          }
+        },
+        {
+          "id": "D53",
+          "label": "List pages keep their headers in place",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "lists-keep-their-headers"
           }
         },
         {
@@ -957,6 +979,17 @@
         },
         {
           "id": "E20",
+          "label": "See each real edit to a proposal, and open its changes",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "only-real-edits-show"
+          }
+        },
+        {
+          "id": "E21",
           "label": "Chief opens as a clean chat",
           "actor": "you",
           "built": true,
@@ -967,7 +1000,7 @@
           }
         },
         {
-          "id": "E21",
+          "id": "E22",
           "label": "Every conversation has a real title",
           "actor": "bot",
           "built": true,
@@ -978,7 +1011,7 @@
           }
         },
         {
-          "id": "E22",
+          "id": "E23",
           "label": "Find anything with Cmd+K",
           "actor": "you",
           "built": true,
@@ -989,7 +1022,7 @@
           }
         },
         {
-          "id": "E23",
+          "id": "E24",
           "label": "An ended question closes for good",
           "actor": "system",
           "built": true,

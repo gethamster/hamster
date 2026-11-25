@@ -10,7 +10,7 @@ import { Label } from "./components/ui/label";
 import { Empty, EmptyDescription } from "./components/ui/empty";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
-import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, LIST_STANDINGS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
 import { VocabularyChanges } from "./VocabularyChanges";
 import { ListDisplay } from "./components/ListDisplay";
@@ -178,14 +178,14 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
   return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels h-full min-h-0">
     <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" fill contentWidth="wide" minWidth={320}>
-      <ListPanel className="knowledge-page flex min-h-0 flex-1 flex-col [&>.list-panel-items]:flex [&>.list-panel-items]:min-h-0 [&>.list-panel-items]:flex-1 [&>.list-panel-items]:flex-col" title="Knowledge"
+      <ListPanel className="knowledge-page [&>.list-panel-items]:flex [&>.list-panel-items]:flex-col" title="Knowledge"
         actions={<>
           <Button variant="ghost" size="icon" aria-label="Vocabulary changed" aria-pressed={feed} disabled={!allowed} onClick={() => setFeed(value => !value)}><History size={18} /></Button>
           <Button variant="outline" size="sm" disabled={!allowed || archived} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project, filters }); }}><Plus size={16} />Add knowledge</Button>
         </>}
         search={<SearchInput label="Search knowledge" placeholder="Search knowledge…" value={filters.query} onChange={query => changeFilters({ ...filters, query })} />}
         filters={[
-          { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: STANDING_GROUPS.map(([value, label]) => ({ value, label })) },
+          { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: LIST_STANDINGS.map(([value, label]) => ({ value, label })) },
           { ariaLabel: "Filter knowledge type", singularLabel: "Type", pluralLabel: "Types", values: filters.types, onChange: types => changeFilters({ ...filters, types, includeSystem: filters.includeSystem || types.includes("term") }), options: [...new Set([...types, ...filters.types])].sort().map(value => ({ value, label: knowledgeTypeLabel(value) })) },
         ]}
         toolbarActions={<ListDisplay view={layout === "grid" ? "grid" : "table"} onView={value => setLayout(value === "grid" ? "grid" : "table")}

@@ -383,9 +383,9 @@ pub(crate) async fn exchange(
     ))
 }
 
-/// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
-/// from a manifest through the API, even when the manifest is saved again (both confirmed live
-/// 2026-11-20); the admin verifies it once, on the app's App Manifest page in the workspace.
+/// Connect: the App Manifest page of an app Studio made. Slack shows its Request URL as not
+/// verified, but still sends it events once the app is allowed (confirmed live 2026-11-25), so
+/// the first event marks the install verified and the admin does nothing here.
 pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
     format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
 }
@@ -660,6 +660,25 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
     ];
     (text, blocks)
+}
+
+/// A note with one button below it. A link button opens its URL; an action button sends its
+/// value back as a click (`action`).
+pub(crate) fn button_blocks(text: &str, button: &super::Button<'_>) -> Vec<Value> {
+    let element = match button {
+        super::Button::Link { label, url } => json!({
+            "type": "button", "action_id": "open_link", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }),
+        super::Button::Action { label, value } => json!({
+            "type": "button", "action_id": "ask_action", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "value": value,
+        }),
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": [element]}),
+    ]
 }
 
 /// Command: a verified slash-command request (a form body). `None` for anything else.

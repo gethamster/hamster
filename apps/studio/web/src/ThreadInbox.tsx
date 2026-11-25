@@ -45,12 +45,3 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
     </ListPanel>
   );
 }
-
-/** One group of the threads page, under its small uppercase label when the page is grouped. Rows off screen skip
- * layout and paint, so a long loaded list stays cheap without windowing. `thread-list-group` is a test hook. */
-export function ThreadListGroup({ label, children }: { label?: string; children: ReactNode }) {
-  return <section className="thread-list-group [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
-    {label && <h2 className="m-0 pt-4 pb-2 font-sans text-label font-medium tracking-wider text-muted-foreground uppercase">{label}</h2>}
-    {children}
-  </section>;
-}

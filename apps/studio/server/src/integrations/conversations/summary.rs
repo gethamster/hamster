@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 /// A title's longest first sentence, in characters, before it is cut at a word boundary.
 const SENTENCE_LIMIT: usize = 80;
-/// The column's own limit (migration 0198).
+/// The column's own limit (migration 0201).
 const TITLE_LIMIT: usize = 200;
 /// Events read to title a conversation: its first turn is near the start.
 const TITLE_EVENTS: i64 = 400;

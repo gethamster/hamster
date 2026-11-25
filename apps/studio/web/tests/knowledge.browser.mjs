@@ -85,11 +85,11 @@ try{
   moreStatus=200;
   await page.getByRole('button',{name:'Load more',exact:true}).click();
   await page.getByRole('button',{name:/Local development notes Start/}).waitFor();
-  // A short viewport must scroll the table, leaving the library controls in place.
+  // A short viewport scrolls the list's scroll region, leaving the library controls and the table's header row in place.
   for (const viewport of [{width:1280,height:480}, {width:390,height:600}]) {
     await page.setViewportSize(viewport);
     const scrolling = await page.locator('.knowledge-table').evaluate(table => {
-      const scroller = table.parentElement;
+      const scroller = table.closest('[data-scroll-region]');
       const library = table.closest('[data-panel-id="library"]');
       const controls = library.querySelector('.list-panel-toolbar');
       const top = controls.getBoundingClientRect().top;
@@ -102,11 +102,11 @@ try{
         pageOverflow: document.documentElement.scrollHeight - window.innerHeight,
       };
     });
-    assert.ok(scrolling.tableScrolled, 'the table has its own scroll area');
+    assert.ok(scrolling.tableScrolled, 'the list content has its own scroll area');
     assert.ok(scrolling.controlsStayed, 'filters remain visible while the table scrolls');
     assert.ok(scrolling.headerStayed, 'column headers remain at the top of the table while scrolling');
     assert.ok(scrolling.paneOverflow <= 1 && scrolling.pageOverflow <= 1, 'the library and page do not overflow');
-    await page.locator('.knowledge-table').evaluate(table => { table.parentElement.scrollTop = 0; });
+    await page.locator('.knowledge-table').evaluate(table => { table.closest('[data-scroll-region]').scrollTop = 0; });
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});
   }
   await page.setViewportSize({width:1280,height:920});

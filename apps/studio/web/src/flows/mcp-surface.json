@@ -11031,6 +11031,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D54": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Releases shows each change, its review, builds and tracks with the thread page's rows, state dots and spacing; on a phone the rows stack inside the page.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "releases-reads-like-the-thread-page"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D37": {
         "moves": [
           {
@@ -11044,6 +11064,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "the-side-panel-is-the-threads-work"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D53": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A list page keeps its title, toolbar and table heading row in place while only its list scrolls, through Studio's shared list and table components.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "lists-keep-their-headers"
               }
             ]
           }
@@ -11312,6 +11352,26 @@
           {
             "kind": "system",
             "actor": "system",
+            "surface": "bot",
+            "text": "Marcus proposes changes to Lena's accepted decision and edits them again, while Lena publishes something unrelated: the thread records one line per real edit, by Marcus, each naming the version it shows and the one before it, and Lena's note adds none.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "only-real-edits-show"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E21": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
             "surface": "studio",
             "text": "Studio opens Chief as a new, empty chat: one centred composer with starting points, Search, New chat and a labelled menu, and one quiet line when a question from Chief waits.",
             "id": "move-1",
@@ -11327,7 +11387,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "E21": {
+      "E22": {
         "moves": [
           {
             "kind": "system",
@@ -11347,7 +11407,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "E22": {
+      "E23": {
         "moves": [
           {
             "kind": "system",
@@ -11367,7 +11427,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "E23": {
+      "E24": {
         "moves": [
           {
             "kind": "system",
