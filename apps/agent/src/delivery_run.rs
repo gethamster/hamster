@@ -84,8 +84,10 @@ pub struct Input {
     /// you continue the same round.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// repositoryId of each repository to check out. Needed only when a result of
-    /// `chooseRepositories` asked for it.
+    /// repositoryId of each repository to check out: when a result of `chooseRepositories`
+    /// asked for it, or to add a repository of the project the work also needs (it is checked
+    /// out beside the thread's existing checkouts, with its Git credential). Never clone a
+    /// project repository by hand: only a checkout has a credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
     /// Set only when the request names a coding harness (`native` is the built-in coding
@@ -376,6 +378,12 @@ fn also(harness: Harness) -> String {
     }
 }
 
+/// Whether delivery may start Cursor sessions. Off since Foundry, November 2026: every Cursor
+/// start in a thread sandbox failed with "Start coding provider: Permission denied", and a
+/// connected Cursor was chosen before the built-in session. Claude and Codex come first in
+/// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end.
+const CURSOR_ON: bool = false;
+
 /// The harness of a new session: the one the request names, or the first the member has
 /// connected, the built-in coding session last (`connected` lists it last when Studio offers
 /// it). `Err` is the result when none of those can start.
@@ -384,15 +392,29 @@ fn also(harness: Harness) -> String {
 /// that sentence, the session started with Claude, and the member had only Codex
 /// connected. It failed twice before the thread said so.
 fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Value> {
+    if asked == Some(Harness::Cursor) && !CURSOR_ON {
+        return Err(failed(
+            match connected.first() {
+                Some(other) => format!(
+                    "Cursor coding sessions are turned off for now. {} can start: call delivery_run again without harness.",
+                    sentence_start(*other)
+                ),
+                None => "Cursor coding sessions are turned off for now, and no other coding session can start.".into(),
+            },
+            "Tell the member that Cursor is turned off for now. When another session can start, use it; otherwise ask the member with team_question and waitForAnswer true to connect Claude or Codex in Studio Settings, then end the turn. Never simulate the work.",
+        ));
+    }
     const NEXT: &str = "Ask the member with team_question and waitForAnswer true to connect it in Studio Settings, then end the turn. The thread resumes when they do. Never simulate the work.";
     const NEXT_ANY: &str = "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, or an organization admin to turn on the hosted model for coding, then end the turn. The thread resumes when one is ready. Never simulate the work.";
     match asked {
         Some(asked) if connected.contains(&asked) => Ok(asked),
         Some(Harness::Native) => Err(failed(
             match connected.first() {
+                // Not offered means Studio turned the hosted model off for coding, or Settings
+                // chose another Delivery model: never because of a connected subscription.
                 Some(other) => format!(
-                    "The built-in coding session is not available in this thread. The member has {} connected.",
-                    named(*other)
+                    "The built-in coding session is not available in this thread. {} can start: call delivery_run again without harness.",
+                    sentence_start(*other)
                 ),
                 None => "The built-in coding session is not available in this thread, and the member has no coding subscription connected.".into(),
             },
@@ -595,48 +617,71 @@ fn task(
 }
 
 /// Where the code is: the checkouts there are, or the ones made now, with the lines that
-/// name those the starter cannot push to. `Err` is the result to return instead: one that
-/// asks the model which repositories to check out, or one that stops before the work because
-/// the starter can push to none of them. Checkouts that already exist, as in a follow-up
-/// thread, are checked at the first turn of a round; later calls of the round only wait.
+/// name those the starter cannot push to, and the checkouts this call added to ones that
+/// already existed. `Err` is the result to return instead: one that asks the model which
+/// repositories to check out, or one that stops before the work because the starter can push
+/// to none of them. Checkouts that already exist, as in a follow-up thread, are checked at
+/// the first turn of a round; later calls of the round only wait.
+///
+/// Foundry, 25 November 2026: a thread with oss-system checked out named oss-verdict in
+/// `repositories`, and the call ignored it because a checkout existed. The coding session
+/// then cloned it by hand without a credential and Our Git answered 403. A repository the
+/// call names that is not checked out yet is now checked out beside the others.
 async fn places<E: Effects>(
     effects: &E,
     input: &Input,
     first_turn: bool,
-) -> anyhow::Result<Result<(Vec<PathBuf>, Option<String>), Value>> {
-    let existing = effects.checkouts();
+) -> anyhow::Result<Result<(Vec<PathBuf>, Option<String>, Vec<PathBuf>), Value>> {
+    let mut existing = effects.checkouts();
     if !existing.is_empty() {
-        if !first_turn {
-            return Ok(Ok((existing, None)));
+        if !first_turn && input.repositories.is_empty() {
+            return Ok(Ok((existing, None, Vec::new())));
         }
         // The same check stops work on existing checkouts the starter cannot push to; only a
         // list that fails skips it, and the work runs as before the check existed.
         let offered = match effects.repositories().await {
             Ok(offered) => offered,
-            Err(error) => {
+            Err(error) if input.repositories.is_empty() => {
                 tracing::warn!(error = %format!("{error:#}"), "the push check on existing checkouts was skipped: the repositories could not be listed");
-                return Ok(Ok((existing, None)));
+                return Ok(Ok((existing, None, Vec::new())));
             }
+            Err(error) => return Err(error),
         };
-        let checked_out: Vec<&Repository> = offered
-            .iter()
-            .filter(|repository| {
-                let directory = repository.directory.as_deref().map(std::ffi::OsStr::new);
-                directory.is_some_and(|directory| {
-                    existing
-                        .iter()
-                        .any(|path| path.file_name() == Some(directory))
-                })
+        let is_checked_out = |repository: &Repository| {
+            let directory = repository.directory.as_deref().map(std::ffi::OsStr::new);
+            directory.is_some_and(|directory| {
+                existing
+                    .iter()
+                    .any(|path| path.file_name() == Some(directory))
             })
+        };
+        let checked_out: Vec<&Repository> = offered.iter().filter(|r| is_checked_out(r)).collect();
+        let added: Vec<&Repository> = requested(&offered, &input.repositories)?
+            .into_iter()
+            .filter(|r| !is_checked_out(r))
             .collect();
-        return Ok(push_check(&checked_out).map(|lines| (existing, lines)));
+        let checked: Vec<&Repository> = if first_turn {
+            checked_out.iter().chain(&added).copied().collect()
+        } else {
+            added.clone()
+        };
+        let lines = match push_check(&checked) {
+            Ok(lines) => lines,
+            Err(stop) => return Ok(Err(stop)),
+        };
+        let mut new = Vec::with_capacity(added.len());
+        for repository in added {
+            new.push(effects.checkout(&repository.repository_id).await?);
+        }
+        existing.extend(new.iter().cloned());
+        return Ok(Ok((existing, lines, new)));
     }
     let offered = effects.repositories().await?;
     if offered.is_empty() {
         let application = effects
             .application()
             .context("This thread has no repository and no application source to work on")?;
-        return Ok(Ok((vec![application], None)));
+        return Ok(Ok((vec![application], None, Vec::new())));
     }
     let chosen: Vec<&Repository> = if input.repositories.is_empty() {
         if offered.len() > AUTO_CHECKOUT {
@@ -646,20 +691,7 @@ async fn places<E: Effects>(
         }
         offered.iter().collect()
     } else {
-        let chosen: Vec<&Repository> = offered
-            .iter()
-            .filter(|repository| input.repositories.contains(&repository.repository_id))
-            .collect();
-        ensure!(
-            chosen.len() == input.repositories.len(),
-            "repositories names a repository this thread cannot access. It can access: {}",
-            offered
-                .iter()
-                .map(|r| format!("{} ({})", r.full_name, r.repository_id))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        chosen
+        requested(&offered, &input.repositories)?
     };
     let lines = match push_check(&chosen) {
         Ok(lines) => lines,
@@ -669,7 +701,26 @@ async fn places<E: Effects>(
     for repository in chosen {
         paths.push(effects.checkout(&repository.repository_id).await?);
     }
-    Ok(Ok((paths, lines)))
+    Ok(Ok((paths, lines, Vec::new())))
+}
+
+/// The repositories of `offered` that `ids` names; an error names what the thread can access
+/// when one of `ids` is not among them.
+fn requested<'a>(offered: &'a [Repository], ids: &[String]) -> anyhow::Result<Vec<&'a Repository>> {
+    let chosen: Vec<&Repository> = offered
+        .iter()
+        .filter(|repository| ids.contains(&repository.repository_id))
+        .collect();
+    ensure!(
+        chosen.len() == ids.len(),
+        "repositories names a repository this thread cannot access. It can access: {}",
+        offered
+            .iter()
+            .map(|r| format!("{} ({})", r.full_name, r.repository_id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(chosen)
 }
 
 /// A repository the model can choose, with the starter's push answer when there is one.
@@ -1640,7 +1691,7 @@ pub(crate) async fn run<E: Effects>(
         effects.save(&progress)?;
     }
     let first_turn = progress.turns == 0;
-    let (places, unpushable) = match places(effects, input, first_turn).await? {
+    let (places, unpushable, added) = match places(effects, input, first_turn).await? {
         Ok(places) => places,
         Err(choose) => return Ok(choose),
     };
@@ -1666,9 +1717,11 @@ pub(crate) async fn run<E: Effects>(
     // A round that names another harness than the thread's session runs on replaces the
     // session. Foundry, 12 November 2026: rounds that named Claude and Cursor were given
     // to the thread's Codex session, which could not connect, and failed as Codex had.
+    // A thread's Cursor session is replaced as well while Cursor is off ([`CURSOR_ON`]).
     let replaces = progress.turns == 0
         && progress.attempt_id.is_some()
-        && matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current);
+        && (matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current)
+            || (!CURSOR_ON && progress.harness == Some(Harness::Cursor)));
     let mut harness = match progress
         .harness
         .filter(|_| progress.attempt_id.is_some() && !replaces)
@@ -1706,6 +1759,22 @@ pub(crate) async fn run<E: Effects>(
         let follow_up = match (follow_up, fresh) {
             (Some(follow_up), Some(fresh)) => Some(format!("{follow_up}\n\n{fresh}")),
             (follow_up, fresh) => follow_up.or(fresh),
+        };
+        // A session that is already running learns of a checkout only from its turn.
+        let follow_up = match (
+            follow_up,
+            progress.attempt_id.is_some() && !added.is_empty(),
+        ) {
+            (follow_up, true) => {
+                let listed = added
+                    .iter()
+                    .map(|path| format!("- {}", path.display()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let line = format!("Repositories now checked out for this thread:\n{listed}");
+                Some(follow_up.map_or_else(|| line.clone(), |text| format!("{text}\n\n{line}")))
+            }
+            (follow_up, false) => follow_up,
         };
         latest = Some(
             turn(
@@ -1849,7 +1918,8 @@ impl Effects for Sandbox {
             (Harness::Codex, snapshot("SYSTEM_CODEX_ACCESS_TOKEN")),
             (
                 Harness::Cursor,
-                std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
+                CURSOR_ON
+                    && std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
             ),
         ]
         .into_iter()

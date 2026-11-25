@@ -470,7 +470,7 @@ fn native_tool_definitions(
             concat!(
                 "List the connected repositories this Thread can access. ",
                 crate::delivery_run::push_meaning!(),
-                " delivery_run lists and checks out the project's repositories itself: use this only to find a repositoryId for restore_code_checkpoint, or when a delivery_run result asks you to choose repositories."
+                " delivery_run lists and checks out the project's repositories itself: use this to find a repositoryId for restore_code_checkpoint, when a delivery_run result asks you to choose repositories, or when the work also needs another repository of the project (pass it in delivery_run repositories)."
             )
         );
         tool!(
@@ -478,7 +478,7 @@ fn native_tool_definitions(
             "repository_checkout",
             "team.source.checkout",
             Collaboration,
-            "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. delivery_run checks out the project's repositories itself: use this only before restore_code_checkpoint in a follow-up thread."
+            "Check out a connected repository by its ID from repositories_list. Returns its path in this Thread's workspace. Existing work is preserved. delivery_run checks out the project's repositories itself, including one more named in its repositories: use this only before restore_code_checkpoint in a follow-up thread. A checkout carries the repository's Git credential; a hand-made clone has none and is refused."
         );
         tool!(
             crate::source_checkout::SubmitInput,
