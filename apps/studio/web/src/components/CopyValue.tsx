@@ -24,7 +24,7 @@ export function CopyValue({ value, label, secret = false, disabled = false, toas
     });
     if (outcome === 'ok') setCopied(true);
   }
-  return <><Button variant="outline" size="sm" className="max-w-full justify-start gap-2" disabled={disabled}
+  return <><Button variant="outline" size="sm" className="w-fit max-w-full justify-start gap-2" disabled={disabled}
     aria-label={copied ? `${label} copied` : `Copy ${label.toLowerCase()}`} title={copied ? 'Copied' : `Copy ${label.toLowerCase()}`} onClick={() => void copy()}>
     {displayValue ? <span>{copied ? 'Copied' : displayValue}</span> : <code className="min-w-0 truncate select-all font-mono">{shown ? value : '•'.repeat(32)}</code>}
     {copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}

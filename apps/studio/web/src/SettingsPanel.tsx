@@ -20,9 +20,8 @@ import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
 import { GitConnections } from "./GitConnections";
-import { GitHubAccount, GitHubOrganization } from "./GitHubSettings";
-import { SlackSettings } from "./SlackSettings";
-import { SlackDecisions } from "./SlackDecisions";
+import { GitHubAccount } from "./GitHubSettings";
+import { IntegrationsSettings } from "./IntegrationsSettings";
 import { SourceSettings } from "./SourceSettings";
 import { SignInSettings } from "./admin/SignInSettings";
 import { AccountSecurity } from "./AccountSecurity";
@@ -50,7 +49,6 @@ const organizationPages: SettingsNavItem[] = [
   { id: "projects", label: "Projects", icon: Folder },
   { id: "groups", label: "Groups", icon: Users },
   { id: "roles", label: "Roles", icon: BadgeCheck },
-  { id: "access", label: "Access", icon: LockKeyhole },
   { id: "activity", label: "Activity", icon: History },
   { id: "usage", label: "Usage", icon: Receipt },
 ];
@@ -59,6 +57,7 @@ const projectPages: SettingsNavItem[] = [
   { id: "dependencies", label: "Dependencies", icon: Package },
   { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
   { id: "telemetry", label: "Telemetry", icon: Radio },
+  { id: "access", label: "Access", icon: LockKeyhole },
 ];
 const instancePages: SettingsNavItem[] = [
   { id: "alerts", label: "Alerts", icon: Bell },
@@ -79,13 +78,13 @@ export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
 // Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
-  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)(?:\?.*)?$/.exec(hash);
+  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
-  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry)(?:\?.*)?$/.exec(hash);
+  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
@@ -146,9 +145,9 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const activeProjectId = unknownProject ? projects[0]?.id ?? "" : settingsProjectId || projects[0]?.id || "";
   const canManageAccess = !!projects.find(project => project.id === activeProjectId)?.canManageAccess;
   const canManageSource = !!projects.find(project => project.id === activeProjectId)?.canManageSource;
-  const orgPages = orgId ? organizationPages.filter(item => item.id === "access" ? canManageAccess : managesOrg) : [];
+  const orgPages = orgId && managesOrg ? organizationPages : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
-  const projPages = !orgId || !hasProject ? [] : managesOrg ? projectPages : projectPages.filter(p => p.id === "dependencies" || p.id === "telemetry" || (p.id === "source" && canManageSource));
+  const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : managesOrg || p.id === "dependencies" || p.id === "telemetry" || (p.id === "source" && canManageSource));
   const instPages = instancePages.filter(p => ["updates", "networks", "build-providers"].includes(p.id) ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);
@@ -158,7 +157,12 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   useEffect(() => { if (open) replaceHash(`#settings/${destination}`); }, [open, destination]);
   const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(id); };
   // Choosing a project from another page opens that project's first page.
-  const chooseProject = (id: string) => { setSettingsProjectId(id); if (!onProjectPage) setPage(projPages[0].id); };
+  const chooseProject = (id: string) => {
+    setSettingsProjectId(id);
+    if (!onProjectPage || (page === "access" && !projects.find(project => project.id === id)?.canManageAccess)) {
+      setPage(projPages.find(item => item.id !== "access")?.id ?? "appearance");
+    }
+  };
   const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;
   const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={page === id ? "page" : undefined} onClick={() => openPage(id)}
     className="w-full min-w-0 justify-start gap-2 px-2 font-normal text-muted-foreground hover:bg-hover-solid hover:text-foreground aria-[current=page]:bg-secondary aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:hover:bg-hover-secondary aria-[current=page]:focus-visible:bg-hover-secondary [&_svg]:opacity-80 aria-[current=page]:[&_svg]:opacity-100">
@@ -191,7 +195,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         </nav>
         <div className="grid gap-2 sm:hidden">
           <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value => openPage(value as SettingsPage)} options={[
-            ...[...personalPages, ...instPages, ...projPages, ...orgPages].map(item => ({ value: item.id, label: item.label })),
+            ...([["Personal", personalPages], ["Instance", instPages], ["Project", projPages], ["Organization", orgPages]] as const).flatMap(([group, items]) => items.map(item => ({ value: item.id, label: item.label, group }))),
           ]} />
           {onProjectPage && projectPicker("field")}
         </div>
@@ -207,11 +211,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
             {open && page === "providers" && <Providers />}
             {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
-            {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" />}
+            {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" onOpenNetworks={() => setPage("networks")} />}
             {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
             {open && page === "agents" && <div className="grid grid-cols-1 gap-8"><AgentConnections orgId={orgId} /><GitConnections /></div>}
             {open && page === "github" && <GitHubAccount />}
-            {open && page === "integrations" && orgId && <section className="grid gap-5"><PanelContentHeader title="Integrations" /><GitHubOrganization orgId={orgId} manageApp={session.canManageInstance} /><SlackSettings key={orgId} orgId={orgId} projects={projects} /><SlackDecisions orgId={orgId} /></section>}
+            {open && page === "integrations" && orgId && <IntegrationsSettings orgId={orgId} manageApp={session.canManageInstance} projects={projects} />}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}

@@ -630,6 +630,12 @@ try {
   await page.route('**/api/v1/admin/organizations/org-1/usage?*', route => {
     if (usageState === 'failure') return reply(route, { error: 'Usage is temporarily unavailable.' }, 503);
     if (usageState === 'unbilled') return reply(route, { billed: false });
+    if (usageState === 'populated') {
+      const amounts = { billedUsd: 12, modelUsd: 9, sandboxUsd: 3, tokens: 10000, sandboxSeconds: 3600 };
+      return reply(route, { billed: true, month: '2026-11', total: amounts,
+        projects: [{ id: 'p1', name: 'Website', ...amounts }], members: [{ id: 'm1', name: 'Morgan Member', ...amounts }],
+        threads: [{ id: 't1', title: 'Update account settings', projectName: 'Website', memberName: 'Morgan Member', running: true, ...amounts }] });
+    }
     return reply(route, { billed: true, month: '2026-11', total: { billedUsd: 0, modelUsd: 0, sandboxUsd: 0, tokens: 0, sandboxSeconds: 0 }, projects: [], members: [], threads: [] });
   });
   await open('usage');
@@ -642,6 +648,23 @@ try {
   await open('usage');
   await page.getByText('No billed use in November 2026.', { exact: true }).waitFor();
   await capture('usage-zero');
+
+  usageState = 'populated';
+  await open('usage');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const threadCosts = page.getByRole('table', { name: 'Cost by thread', exact: true });
+  await threadCosts.waitFor();
+  await page.getByRole('dialog', { name: 'Settings', exact: true }).evaluate(async element => { await Promise.all(element.getAnimations().map(animation => animation.finished)); });
+  assert.ok(await threadCosts.evaluate(table => table.offsetWidth >= 768 && table.parentElement.scrollWidth > table.parentElement.clientWidth), 'Usage keeps readable columns inside its shared horizontal scroll region');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'Usage stays within the phone viewport');
+  for (const [name, label] of [['Projects', 'Cost by project'], ['Members', 'Cost by member']]) {
+    await page.getByRole('combobox', { name: 'Group by', exact: true }).click();
+    await page.getByRole('option', { name, exact: true }).click();
+    const table = page.getByRole('table', { name: label, exact: true });
+    await table.waitFor();
+    assert.ok(await table.evaluate(element => element.offsetWidth >= 512), `${label} preserves readable columns`);
+  }
+  await page.setViewportSize({ width: 1280, height: 1000 });
 
   canManageOrganization = false;
   await open('identity');

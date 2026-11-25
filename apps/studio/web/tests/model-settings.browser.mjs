@@ -24,6 +24,8 @@ const connection = { id: 'mine', libraryId: 'openrouter', name: 'OpenRouter', sc
 let settings = complete;
 const writes = [];
 let saveFailure = '';
+let settingsFailure = 0;
+let catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }];
 await page.route('**/api/**', route => reply(route, []));
 const catalogRequests = [];
 await page.route('**/api/v1/models/settings', route => {
@@ -37,6 +39,7 @@ await page.route('**/api/v1/models/settings', route => {
     ] };
     return reply(route, { saved: true });
   }
+  if (settingsFailure) return route.fulfill({ status: settingsFailure, contentType: 'application/json', body: JSON.stringify({ error: 'Model settings could not be loaded. Try again.' }) });
   return reply(route, settings);
 });
 await page.route('**/api/v1/models/reasoning', route => {
@@ -50,7 +53,7 @@ await page.route('**/api/v1/models/reasoning', route => {
 });
 await page.route('**/api/v1/models/catalog?*', route => {
   catalogRequests.push(new URL(route.request().url()).searchParams.get('connectionId'));
-  return reply(route, { models: [{ id: 'particle-ai/particle-1', name: 'Particle' }] });
+  return reply(route, { models: catalogModels });
 });
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'user-1', name: 'Local test' }, csrfToken: 'fixture',
@@ -93,8 +96,15 @@ try {
   const provider = defaultModel.getByRole('combobox', { name: 'Default provider', exact: true });
   await provider.filter({ hasText: 'Use instance default · Vertex AI' }).waitFor();
   await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
-  await defaultModel.getByText('Installation configuration', { exact: true }).waitFor();
+  await defaultModel.getByText('Inherited from installation configuration', { exact: true }).waitFor();
   assert.equal(await dialog.getByRole('alert').count(), 0);
+
+  settingsFailure = 503;
+  await open();
+  await dialog.getByRole('alert').getByText('Model settings could not be loaded. Try again.', { exact: true }).waitFor();
+  settingsFailure = 0;
+  await dialog.getByRole('button', { name: 'Try again', exact: true }).click();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
 
   settings = { ...complete, installationDefault: null };
   await open();
@@ -105,10 +115,10 @@ try {
   await open();
   await provider.filter({ hasText: 'OpenRouter' }).waitFor();
   await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'particle-ai/particle-1' }).waitFor();
-  await defaultModel.getByText('Personal', { exact: true }).waitFor();
+  assert.equal(await defaultModel.getByText('Source', { exact: true }).count(), 0);
   const discovery = dialog.getByRole('region', { name: 'Discovery model', exact: true });
   await discovery.getByText('particle-ai/particle-1', { exact: true }).waitFor();
-  await discovery.getByText('Personal', { exact: true }).waitFor();
+  await discovery.getByText('Inherited from personal', { exact: true }).waitFor();
   // The installation default takes no reasoning level, so Discovery says how to get one.
   await discovery.getByText('Choose a provider and model above to set how much the model reasons.', { exact: true }).waitFor();
 
@@ -157,14 +167,14 @@ try {
   await provider.click();
   await page.getByRole('option', { name: 'Use instance default · Vertex AI', exact: true }).click();
   await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
-  await defaultModel.getByText('Installation configuration', { exact: true }).waitFor();
+  await defaultModel.getByText('Inherited from installation configuration', { exact: true }).waitFor();
   assert.deepEqual(writes, [{ scope: 'personal', role: 'system', connectionId: null, modelId: null }]);
 
   settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
     defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
   await open();
   await defaultModel.getByText('particle-ai/particle-1', { exact: true }).waitFor();
-  await defaultModel.getByText('Instance', { exact: true }).waitFor();
+  await defaultModel.getByText('Inherited from instance', { exact: true }).waitFor();
 
   const transportMessage = refusals.sentences.hosted_provider_transport_not_configured;
   const unavailableConnection = { ...connection, usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage };
@@ -199,8 +209,24 @@ try {
   await page.getByRole('option', { name: 'OpenRouter', exact: true }).click();
   await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).click();
   await page.getByRole('option', { name: 'Particle · particle-ai/particle-1', exact: true }).click();
-  await defaultModel.getByText('Personal', { exact: true }).waitFor();
+  assert.equal(await defaultModel.getByText('Source', { exact: true }).count(), 0);
   assert.deepEqual(writes.at(-1), { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'particle-ai/particle-1' }, 'usable connections still save model choices');
+  // Providers without a catalog use an explicit submit; moving focus must not save a partial ID.
+  catalogModels = [];
+  settings = { ...complete, connections: [connection] };
+  await open();
+  await provider.click();
+  await page.getByRole('option', { name: 'OpenRouter', exact: true }).click();
+  const manual = defaultModel.getByRole('textbox', { name: 'Default model ID', exact: true });
+  await manual.fill('example/manual-model');
+  const writesBeforeManual = writes.length;
+  await manual.press('Tab');
+  assert.equal(writes.length, writesBeforeManual, 'blur does not save a manual model ID');
+  const manualSaved = page.waitForResponse(response => response.url().endsWith('/api/v1/models/settings') && response.request().method() === 'GET');
+  await defaultModel.getByRole('button', { name: 'Save', exact: true }).click();
+  await manualSaved;
+  assert.deepEqual(writes.at(-1), { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'example/manual-model' });
+  catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }];
   // An admin whose only provider is a personal Codex: the instance tab explains
   // that personal providers don't cover shared work, and names the fallback.
   const codex = { ...connection, id: 'codex', libraryId: 'codex', name: 'Codex' };

@@ -77,6 +77,6 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
         {item.status.logTail && <EvidenceDisclosure label="Build details"><pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre></EvidenceDisclosure>}
       </DetailRow>;
     })}</DividedList>}
-    {uncertain && <p className="text-sm text-destructive" role="alert">{uncertain.message}</p>}
+    {uncertain && <p className="uncertain-line text-sm text-destructive" role="alert">{uncertain.message}</p>}
   </section>;
 }

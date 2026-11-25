@@ -30,7 +30,7 @@ const GROUPS = [
   { value: 'projects', label: 'Projects' },
   { value: 'members', label: 'Members' },
 ];
-const num = 'text-right tabular-nums';
+const num = 'text-right whitespace-nowrap tabular-nums';
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 const monthName = (month: string) =>
   new Date(`${month}-01T00:00:00Z`).toLocaleString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -61,7 +61,7 @@ function Stat({ label, value, detail }: { label: string; value: ReactNode; detai
 }
 
 function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; group: Group }) {
-  if (group === 'threads') return <Table surface="plain" aria-label="Cost by thread">
+  if (group === 'threads') return <Table surface="plain" className="min-w-192" aria-label="Cost by thread">
     <TableHeader><TableRow><TableHead>Thread</TableHead><TableHead>Project</TableHead><TableHead>Started by</TableHead><AmountHeads /></TableRow></TableHeader>
     <TableBody>{usage.threads.map(thread => <TableRow key={thread.id}>
       <TableCell className="max-w-72">
@@ -76,7 +76,7 @@ function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; 
     </TableRow>)}</TableBody>
   </Table>;
   const rows = group === 'projects' ? usage.projects : usage.members;
-  return <Table surface="plain" aria-label={group === 'projects' ? 'Cost by project' : 'Cost by member'}>
+  return <Table surface="plain" className="min-w-128" aria-label={group === 'projects' ? 'Cost by project' : 'Cost by member'}>
     <TableHeader><TableRow><TableHead>{group === 'projects' ? 'Project' : 'Member'}</TableHead><AmountHeads /></TableRow></TableHeader>
     <TableBody>{rows.map(row => <TableRow key={row.id}><TableCell>{row.name}</TableCell><AmountCells amounts={row} /></TableRow>)}</TableBody>
     {rows.length > 1 && <TableFooter><TableRow><TableCell>Total</TableCell><AmountCells amounts={usage.total} strong /></TableRow></TableFooter>}
@@ -89,7 +89,7 @@ function DecisionsSection({ decisions }: { decisions?: Decisions }) {
   const cost = (row: DecisionAmounts) => row.calls === row.unpricedCalls ? '—' : usd(row.costUsd);
   return <SettingsSection label="Decisions"
     description={<>Calls the chat bot made to a decision model to choose whether to answer. Cost is what the provider reported for each call.</>}>
-    <Table surface="plain" aria-label="Decisions by project">
+    <Table surface="plain" className="min-w-128" aria-label="Decisions by project">
       <TableHeader><TableRow><TableHead>Project</TableHead><TableHead className={num}>Calls</TableHead><TableHead className={num}>Input tokens</TableHead><TableHead className={num}>Cost</TableHead></TableRow></TableHeader>
       <TableBody>{decisions.projects.map(row => <TableRow key={row.id}>
         <TableCell>{row.name}</TableCell><TableCell className={num}>{row.calls}</TableCell>
