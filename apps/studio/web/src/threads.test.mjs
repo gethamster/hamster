@@ -14,6 +14,8 @@ test('search matches title, project and concrete work case-insensitively', () =>
 test('filters intersect with search without modifying fixtures', () => {
  const before = JSON.stringify(threads);
  for (const filter of ['Needs you', 'Working', 'Done']) assert.ok(filterThreads(threads, filter, '').every(t => t.state === filter));
+ // A row with a status key filters by it.
+ assert.deepEqual(filterThreads([{ title: 'a', state: 'Working', statusKey: 'idle' }, { title: 'b', state: 'Working', statusKey: 'waiting' }], ['idle'], '').map(t => t.title), ['a']);
  assert.deepEqual(filterThreads(threads, 'Done', 'canary'), []);
  assert.equal(JSON.stringify(threads), before);
 });

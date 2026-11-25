@@ -311,11 +311,16 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Mark the thread finished** when this session's work on it is done (nothing more
-   will be built here): `update threads/<threadId>/completion?key=<key>`, no body. The
-   thread then reads Done once none of its changes is still open (pending, held or
-   approved); until then it reads as waiting on that change. Skip it when more work on
-   the thread will follow, and when the instance refuses the path (an older instance):
-   the thread then reads Done after 3 quiet days once its changes merged. Joining the
-   thread again reopens it.
+8. **Close the thread out** with one of two words when this session's work on it ends:
+   - **Done** (nothing more will be built): `update threads/<threadId>/completion?key=<key>`,
+     no body. The thread then reads Done once none of its changes is still open (pending,
+     held or approved) and no question waits; until then it reads as waiting on that.
+   - **More coming, because X**: the same path with X as the body, in one short sentence
+     (for example "the migration lands in a second change"). The thread stays out of Done
+     and shows X as its detail. Close out again with no body when the rest is done.
+
+   With no close-out, the thread reads Idle after 24 quiet hours, and stays Idle until
+   someone closes it out or sets its status by hand; its creator is told once when it goes
+   idle. When the instance refuses the path (an older instance), skip this step. Joining
+   the thread again reopens it.
 9. Tick the close-out items. Give the developer the links.

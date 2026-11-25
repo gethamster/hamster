@@ -5,7 +5,11 @@ import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 
 /** The statuses the threads page filters by. A thread has no type: every thread is listed the same way. */
-export const THREAD_STATUS_FILTERS = ["Needs you", "Pinned", "Working", "Open", "Done"];
+export const THREAD_STATUS_FILTERS = [
+  { value: "needs_you", label: "Needs you" }, { value: "waiting", label: "Waiting" }, { value: "in_progress", label: "In progress" },
+  { value: "idle", label: "Idle" }, { value: "not_started", label: "Not started" }, { value: "failed", label: "Failed" },
+  { value: "done", label: "Done" }, { value: "stopped", label: "Stopped" }, { value: "Pinned", label: "Pinned" },
+];
 /** How the threads page can group its rows. */
 export const THREAD_GROUPS = ["None", "Status"];
 
@@ -34,7 +38,7 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
       search={<SearchInput label="Search threads" value={query} onChange={onQuery} />}
       filters={[
         { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: onFilter,
-          options: THREAD_STATUS_FILTERS.map(value => ({ value, label: value })) },
+          options: THREAD_STATUS_FILTERS },
         ...(ownerOptions.length ? [{ ariaLabel: "Filter thread owner", singularLabel: "Owner", pluralLabel: "Owners", values: owners, onChange: onOwners, options: ownerOptions }] : []),
       ]}
       toolbarActions={<ListDisplay group={group} onGroup={onGroup} groups={THREAD_GROUPS.map(value => ({ value, label: value }))} />}
