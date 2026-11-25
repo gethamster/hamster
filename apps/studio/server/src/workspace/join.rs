@@ -250,3 +250,35 @@ mod tests {
         assert!(session(&json!("text")).is_err());
     }
 }
+
+/// Marks a record thread finished: the session says its work is done. The thread reads Done once no
+/// change on it is open (`team_work::outside_attention`); a later `joined` entry reopens it.
+pub(crate) async fn finish_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    actor: Uuid,
+    thread: Uuid,
+    operation: &str,
+) -> AppResult<()> {
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    crate::thread_conversation::record(
+        tx,
+        crate::thread_conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "outcome",
+            subject: None,
+            addressed: Vec::new(),
+            body: None,
+            data: json!({"state": "finished"}),
+            operation: format!("finished:{thread}:{actor}:{operation}"),
+        },
+    )
+    .await?;
+    Ok(())
+}

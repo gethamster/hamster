@@ -90,6 +90,7 @@ started: <YYYY-MM-DD>
 - [ ] Branch pushed and raised as a change on the thread, with its own title and description
 - [ ] Evidence attached to the change
 - [ ] Lessons saved
+- [ ] Thread marked finished, when this session's work is done
 - [ ] Stale terms or decisions flagged
 ```
 
@@ -310,4 +311,11 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. Tick the close-out items. Give the developer the links.
+8. **Mark the thread finished** when this session's work on it is done (nothing more
+   will be built here): `update threads/<threadId>/completion?key=<key>`, no body. The
+   thread then reads Done once none of its changes is still open (pending, held or
+   approved); until then it reads as waiting on that change. Skip it when more work on
+   the thread will follow, and when the instance refuses the path (an older instance):
+   the thread then reads Done after 3 quiet days once its changes merged. Joining the
+   thread again reopens it.
+9. Tick the close-out items. Give the developer the links.
