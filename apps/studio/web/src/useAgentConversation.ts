@@ -7,7 +7,7 @@ import { isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { agentFailureReason } from "./agent-delivery.mjs";
 
 /** The thread's agent conversation. `failedTurn` is the sentence of a turn that failed on the live
- * stream (a coded refusal's sentence, else the fixed line; never the event's `message`),
+ * stream (its typed failure's sentence and error id, never the event's `message`),
  * until the next turn starts. A refused read or stream (401, 403, 404) replaces the
  * messages with `refusal` and stops reading. Any other failed read or stream shows nothing: the
  * 3 s read retries, and the messages already shown stay. */

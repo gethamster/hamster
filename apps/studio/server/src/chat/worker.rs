@@ -908,6 +908,31 @@ pub(super) async fn run(
     .await
 }
 
+/// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
+/// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
+/// can find.
+fn failed_ask(error: &Value) -> String {
+    let failure = &error["failure"];
+    let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
+    let Some(reason) = sentence("reason") else {
+        let reason = error["message"].as_str().unwrap_or("It stopped.");
+        return format!(
+            "Chief could not finish this ask. {reason} Reply in this thread to continue it."
+        );
+    };
+    // A reply in the thread is the next message, so it is the step when one can help.
+    let next = match sentence("next") {
+        _ if failure["retryable"] == true => "Reply in this thread to continue it.",
+        Some(next) => next,
+        None => "Replying again will not help until that is fixed.",
+    };
+    let mut text = format!("Chief could not finish this ask. {reason} {next}");
+    if let Some(id) = failure["errorId"].as_str() {
+        text.push_str(&format!(" Error `{id}`."));
+    }
+    text
+}
+
 /// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
 async fn next_answer(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(
@@ -989,12 +1014,8 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         }
         Some("failed") => {
             remember_deliveries(state, &ask, link, &result).await?;
-            let reason = result["error"]["message"].as_str().unwrap_or("It stopped.");
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
-            let text = format!(
-                "The agent could not finish this ask. {reason} Reply in this thread to continue it.{}",
-                media.text
-            );
+            let text = format!("{}{}", failed_ask(&result["error"]), media.text);
             ask.post_once_with(state, &install, ask.state, "failed", &text, &media.images)
                 .await?;
         }
@@ -1414,6 +1435,33 @@ fn questions(result: &Value, origin: &str) -> String {
 #[cfg(test)]
 pub(in crate::chat) mod tests {
     use super::bridge_key;
+
+    /// A failed ask names what failed, the step, and the error id; a failure a reply cannot
+    /// fix does not invite one.
+    #[test]
+    fn a_failed_ask_says_what_failed_and_whether_replying_helps() {
+        let not_started = serde_json::json!({"code":-32000,"message":"…","failure":{
+            "code":"model_call_not_started",
+            "reason":"Studio could not start the model call, so the model was not asked.",
+            "next":"Ask the people who run this Studio installation to check Studio, then send your message again.",
+            "retryable":false,"errorId":"01JDXV"}});
+        assert_eq!(
+            super::failed_ask(&not_started),
+            "Chief could not finish this ask. Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. Error `01JDXV`."
+        );
+        let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
+            "reason":"The model gave an empty reply.","next":"Send a message to continue.",
+            "retryable":true,"errorId":null}});
+        assert_eq!(
+            super::failed_ask(&empty),
+            "Chief could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
+        );
+        let liveness = serde_json::json!({"message":"Chief stopped responding."});
+        assert_eq!(
+            super::failed_ask(&liveness),
+            "Chief could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
+        );
+    }
 
     #[test]
     fn a_first_timer_is_introduced_and_offered_the_link_as_a_button() {

@@ -3,10 +3,27 @@
     "invocationId": "7a2e3d4c-5b6f-4071-9b8c-0d1e2f3a4b5c",
     "createdAt": "2026-11-04T07:30:00.000Z",
     "status": "failed",
-    "error": { "code": -32000, "message": "Chief couldn't finish this request." },
+    "error": {
+      "code": -32000,
+      "message": "Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error err_7c1)",
+      "failure": {
+        "code": "model_call_not_started",
+        "reason": "Studio could not start the model call, so the model was not asked.",
+        "next": "Ask the people who run this Studio installation to check Studio, then send your message again.",
+        "retryable": false,
+        "errorId": "err_7c1"
+      }
+    },
     "studioUrl": "{origin}/#knowledge&project={project}",
-    "untrusted": ["error"]
+    "untrusted": [
+      "error"
+    ]
   },
   "isError": false,
-  "_meta": { "supabuild/card": { "kind": "capture", "title": "Capture" } }
+  "_meta": {
+    "supabuild/card": {
+      "kind": "capture",
+      "title": "Capture"
+    }
+  }
 }
