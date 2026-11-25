@@ -417,7 +417,8 @@ async fn execute_observed(
             )
             .await
         }
-        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel" => {
+        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel"
+        | "chief.list" | "chief.dismiss" => {
             chief::execute(state, grant, operation, args).await
         }
         "projects.list" => {

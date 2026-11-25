@@ -2666,7 +2666,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             Some("gone"),
             &json!("The session that asked this question ended. Send your answer as a message."),
             &json!(
-                "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body."
+                "Do not retry the answer. Send it as a follow-up in the same conversation, which keeps its context: message discovery/<invocationId>?key=<key> with the question and your answer in body. Or dismiss the question: update discovery/<invocationId>/requests/<requestId>/dismissal."
             )
         ),
         "{error}"

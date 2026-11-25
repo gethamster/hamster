@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 125] = [
+pub(super) static ROUTES: [Route; 127] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -731,6 +731,17 @@ pub(super) static ROUTES: [Route; 125] = [
         &[Seg::Lit("discovery"), Seg::Lit("requests")],
         "chief.waiting",
     ),
+    // The member's conversations with Chief, newest first: title, who started it, what it
+    // produced and whether a question waits or ended.
+    Route {
+        query: &[
+            Q,
+            Query::Text("startedBy", "startedBy"),
+            Query::Text("waiting", "waiting"),
+            LIMIT,
+        ],
+        ..base(&[Seg::Lit("discovery")], "chief.list")
+    },
     base(&[Seg::Lit("discovery"), INVOCATION], "chief.get"),
     Route {
         project: Some(("inputRequests", Empty::Map)),
@@ -773,6 +784,23 @@ pub(super) static ROUTES: [Route; 125] = [
         ..base(
             &[Seg::Lit("discovery"), INVOCATION, Seg::Lit("cancellation")],
             "chief.cancel",
+        )
+    },
+    // Dismisses a question whose conversation's session ended: it can no longer be answered.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("discovery"),
+                INVOCATION,
+                Seg::Lit("requests"),
+                Seg::Name {
+                    name: "requestId",
+                    arg: "requestId",
+                },
+                Seg::Lit("dismissal"),
+            ],
+            "chief.dismiss",
         )
     },
     Route {

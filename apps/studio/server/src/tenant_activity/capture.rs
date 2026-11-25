@@ -25,6 +25,7 @@ pub(super) fn meaningful(operation: &str) -> bool {
             operation,
             "chief.get"
                 | "chief.waiting"
+                | "chief.list"
                 | "team.get"
                 | "threads.list"
                 | "collaboration.decisions"

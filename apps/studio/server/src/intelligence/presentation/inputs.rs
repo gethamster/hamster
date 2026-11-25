@@ -6,7 +6,8 @@ use crate::{
     error::{AppError, AppResult},
     integrations::{
         clients::{Clients, json_response},
-        conversations, operations,
+        conversations::{self, questions},
+        operations,
     },
     intelligence::{ExecutionContext, browser_context, sources},
 };
@@ -237,7 +238,7 @@ pub(super) async fn inputs(
 ) -> AppResult<Json<Value>> {
     let conversation = conversations::load(&state, user.user_id, id, "read").await?;
     Ok(Json(
-        json!({"inputs":native_inputs(&state,user.user_id,&conversation).await?}),
+        json!({"inputs":native_inputs(&state,user.user_id,&conversation).await?,"endedQuestions":questions::ended(&state.pool,id,user.user_id).await?}),
     ))
 }
 
@@ -257,7 +258,8 @@ pub(super) async fn native_inputs(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context, conversation).await?;
-    let rows=sqlx::query("SELECT * FROM intelligence_native_inputs WHERE conversation_id=$1 AND org_id=$2 ORDER BY created_at DESC LIMIT 100").bind(id).bind(conversation.org).fetch_all(&state.pool).await?;
+    // A question whose session ended is listed apart (`endedQuestions`), never as answerable.
+    let rows=sqlx::query(&format!("SELECT * FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.org_id=$2 AND {} ORDER BY i.created_at DESC LIMIT 100",questions::open())).bind(id).bind(conversation.org).fetch_all(&state.pool).await?;
     let mut result = vec![];
     for row in rows {
         if !visible(state, &context, row.get("target_id"), "read").await? {
@@ -551,6 +553,10 @@ pub(super) async fn reply(
 async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppResult<Value> {
     operations::validate_operation(&input.operation_id)?;
     let conversation = conversations::load(state, actor, id, "comment").await?;
+    // Its session will never read the answer; a message in the conversation carries it on.
+    if questions::closed(&state.pool, id, &input.input_request_id).await? {
+        return Err(AppError::AnswerSessionEnded);
+    }
     let mut context = browser_context(
         state,
         actor,
@@ -955,7 +961,7 @@ pub(crate) async fn stored_channel_requests(
             "Recorded questions await recovery of their Discovery session.".into(),
         ));
     }
-    Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state='pending' AND reply_operation_id IS NULL ORDER BY input_request_id")
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state='pending' AND i.reply_operation_id IS NULL AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
 
@@ -974,7 +980,7 @@ pub(crate) async fn channel_requests(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context, &conversation).await?;
-    Ok(sqlx::query_scalar("SELECT native_request FROM intelligence_native_inputs WHERE conversation_id=$1 AND session_id=$2 AND state!='resolved' ORDER BY input_request_id")
+    Ok(sqlx::query_scalar(&format!("SELECT native_request FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.session_id=$2 AND i.state!='resolved' AND {} ORDER BY i.input_request_id",questions::open()))
         .bind(id).bind(&conversation.session).fetch_all(&state.pool).await?)
 }
 
