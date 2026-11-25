@@ -761,6 +761,12 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
     };
     let origin = state.config.origin().trim_end_matches('/').to_owned();
     let mut card = None;
+    // Where a card's button opens: the item's own link, or Supabuild itself.
+    let mut link = prompt.detail["link"]
+        .as_str()
+        .filter(|link| !link.is_empty())
+        .unwrap_or(&origin)
+        .to_owned();
     let (text, section, buttons) = if prompt.kind == "relink" {
         // A lapsed link: one "link again" message with a new offer.
         let Some(url) = super::link::offer(state, install.id, &prompt.user, None).await? else {
@@ -786,6 +792,10 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
                 match message_read(state, connection, prompt.target).await? {
                     Some(read) => {
                         card = Some(message_card(&prompt.detail, &read));
+                        // A message about a thread opens on that thread.
+                        if let Some(thread) = read["thread"]["threadId"].as_str() {
+                            link = format!("{origin}/#thread={thread}");
+                        }
                         Some(preview(read["body"].as_str().unwrap_or_default()))
                     }
                     // Answered elsewhere, or no longer readable: nothing to ask.
@@ -830,8 +840,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             &section,
             prompt.id,
             &buttons,
-            card.as_ref()
-                .map(|card| (card, prompt.detail["link"].as_str().unwrap_or_default())),
+            card.as_ref().map(|card| (card, link.as_str())),
         )
         .await?;
     sqlx::query(
@@ -951,6 +960,11 @@ const SUMMARY_HOURS: i32 = 24;
 const SUMMARY_POSTS: i64 = 10;
 /// A summary is rendered this long after the last change, so a burst is one edit.
 const SUMMARY_SETTLE_SECONDS: i32 = 3;
+/// A posted summary that still lists something is read again this often: a member who answers in
+/// Supabuild gets no event for it, so nothing else would bring the summary to "All caught up".
+// ponytail: one read per member with a non-empty summary per interval; an event for the
+// member's own answers would replace it.
+const SUMMARY_REFRESH_MINUTES: i32 = 5;
 /// How many items a summary previews.
 const SUMMARY_LINES: usize = 5;
 const SUMMARY_QUOTE_CHARS: usize = 80;
@@ -1036,7 +1050,16 @@ pub(crate) async fn waiting(
     let verb = if total == 1 { "waits" } else { "wait" };
     let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
     let now = chrono::Utc::now();
-    let quoted = |text: &str| format!("“{}”", cut_to(&flat(text), SUMMARY_QUOTE_CHARS));
+    // A member's words: cut first, then made plain, so `<!channel>` or `<@U1>` in them pings nobody.
+    let quoted = |text: &str| {
+        let cut = cut_to(&flat(text), SUMMARY_QUOTE_CHARS);
+        format!(
+            "“{}”",
+            cut.replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;")
+        )
+    };
     let previews = messages
         .iter()
         .map(|m| {
@@ -1076,7 +1099,7 @@ fn hashed(text: &str) -> String {
 /// there was one.
 pub(crate) async fn summary_next(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts c SET detail=detail-'dirty',attempts=attempts+1 WHERE id=(SELECT id FROM chat_prompts WHERE kind='overflow' AND detail @> '{{\"summary\":true,\"dirty\":true}}' AND attempts<{MAX_POSTS} AND updated_at<=now()-make_interval(secs=>{SUMMARY_SETTLE_SECONDS}) ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
+        "UPDATE chat_prompts c SET detail=detail-'dirty',attempts=attempts+1 WHERE id=(SELECT id FROM chat_prompts WHERE kind='overflow' AND detail @> '{{\"summary\":true}}' AND attempts<{MAX_POSTS} AND ((detail @> '{{\"dirty\":true}}' AND updated_at<=now()-make_interval(secs=>{SUMMARY_SETTLE_SECONDS})) OR (message_ts IS NOT NULL AND (detail->>'total')::int>0 AND updated_at<=now()-make_interval(mins=>{SUMMARY_REFRESH_MINUTES}))) ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
          RETURNING {PROMPT},conversation_id,message_ts, \
          (message_ts IS NOT NULL AND (to_timestamp(message_ts::float8)<now()-make_interval(hours=>{SUMMARY_HOURS}) OR (SELECT count(*) FROM chat_prompts p WHERE p.install_id=c.install_id AND p.external_user_id=c.external_user_id AND p.id<>c.id AND p.message_ts IS NOT NULL AND p.conversation_id=c.conversation_id AND p.message_ts::float8>c.message_ts::float8)>{SUMMARY_POSTS})) AS stale"
     ))
@@ -1124,6 +1147,8 @@ async fn render_summary(
     let button =
         (!origin.is_empty() && total > 0).then_some(("Open in Supabuild", origin.as_str()));
     let unchanged = prompt.detail["hash"] == hash.as_str();
+    // Posted again only for something new: an edit notifies nobody, a new post does.
+    let stale = stale && total as u64 > prompt.detail["total"].as_u64().unwrap_or(0);
     let mut posted = None;
     match &at {
         Some(_) if unchanged && !stale => {}
@@ -1162,8 +1187,8 @@ async fn render_summary(
         }
     }
     let (conversation, ts) = posted.or(at).unzip();
-    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,detail=detail||jsonb_build_object('hash',$4::text) WHERE id=$1")
-        .bind(prompt.id).bind(conversation).bind(ts).bind(hash)
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int) WHERE id=$1")
+        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32)
         .execute(&state.pool).await?;
     Ok(())
 }

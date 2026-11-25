@@ -1181,7 +1181,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let install = app(&pool, &ana).await?;
         link(&pool, install, "UBOB", &bob).await?;
         let mut sent = Vec::new();
-        for (n, body) in ["it works!", "secret plans for the launch", "missing"].iter().enumerate() {
+        for (n, body) in ["it works! <!channel>", "secret plans for the launch", "missing"].iter().enumerate() {
             let message = worker::run(&state, &ana, "messages.send",
                 json!({"operationId": format!("m{n}"), "body": body, "memberId": bob.actor_id})).await?;
             sent.push(Uuid::parse_str(message["messageId"].as_str().unwrap())?);
@@ -1205,6 +1205,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
         assert!(text.contains("• Ana, just now: “secret plans for the launch”"), "{text}");
+        assert!(text.contains("it works! &lt;!channel&gt;"), "a quote pings nobody: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
         // A question and a decision that wait are counted with the messages.
         insert(&pool, install, "UBOB", &item(1)).await?;
