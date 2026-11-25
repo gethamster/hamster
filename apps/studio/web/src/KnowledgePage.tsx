@@ -130,6 +130,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const view = allowed && !documentFailed ? document.data : undefined;
   const results = allowed && !listFailed ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
   const types = list.data?.pages[0]?.types ?? [];
+  // A new version of the open document (a decision or edit, read again in the background) also changes its list row.
+  const shownVersion = useRef<{ id?: string; revision?: string }>({});
+  useEffect(() => {
+    const shown = view?.document;
+    if (!shown) return;
+    const before = shownVersion.current;
+    shownVersion.current = { id: shown.id, revision: shown.revision };
+    if (before.id === shown.id && before.revision !== shown.revision) void client.invalidateQueries({ queryKey: [...scope, "list"] });
+  }, [view?.document.id, view?.document.revision]);
   const listError = projectError || (listFailed ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
   const docError = documentFailed ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "";
   useEffect(() => {
