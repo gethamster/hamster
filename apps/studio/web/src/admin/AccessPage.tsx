@@ -9,9 +9,11 @@ import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
-import { SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
+import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
+import { EvidenceDisclosure } from '@/components/EvidenceDisclosure';
+import { useAdminForm } from './useAdminForm';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
@@ -71,6 +73,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
   projectId: string; access: Access | null; loading: boolean; error: string; retryable: boolean; reload: () => Promise<void>;
 }) {
   const [adding, setAdding] = useState(false);
+  const form = useAdminForm(mutate);
   const [subjectType, setSubjectType] = useState('user');
   const [subjectId, setSubjectId] = useState('');
   const [roleId, setRoleId] = useState('');
@@ -102,7 +105,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     if (!current || !role || !canSave || busy) return;
     const values = new FormData(event.currentTarget);
     const expiry = formValue(values, 'expiry');
-    const success = await mutate(`${base}/grants`, {
+    const success = await form.submit(`${base}/grants`, {
       resourceId: selected, subjectType, subjectId, roleId: role.id,
       effect: isTier ? 'allow' : effect, delegable: !isTier && values.has('delegable'), expiresAt: expiry ? new Date(expiry).toISOString() : null,
     });
@@ -119,26 +122,26 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     return resource.projectId === chosen.projectId;
   }) : [];
   return <>
-    <PanelContentHeader title="Access" actions={current && canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); }} />} />
+    <PanelContentHeader title="Access" actions={current && canAdd && <PanelAddAction label="Add access" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setInheritance(false); setMoving(false); form.clear(); }} />} />
     {!selected && <SettingsStatus label={data.projects.length ? 'Open a project to manage its access.' : 'No projects available'} />}
     {loading && <LoadingPulse label="Loading access…" />}
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
-      <SettingsSection label={current.resource.name || data.projects.find(project => project.id === selected)?.name || 'Selected resource'}
-        description={`Your permissions: ${permissions(current.effectiveActions) || 'None'}`} className="gap-3">
+      <SettingsSection label={current.resource.name || data.projects.find(project => project.id === selected)?.name || 'Selected resource'}>
+        <EvidenceDisclosure label="Your permissions"><p>{`Your permissions: ${permissions(current.effectiveActions) || 'None'}`}</p></EvidenceDisclosure>
         <DividedList as="div" card><SettingsRow label="Inheritance" description={current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'} control={current.canChangeInheritance && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change inheritance</Button>} />
-          {canManageOrganization && chosen && chosen.kind !== 'organization' && <SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} onClick={() => setMoving(!moving)}>{moving ? 'Cancel' : 'Change parent'}</Button>} />}</DividedList>
-        {current.canChangeInheritance && inheritance && <div className="grid gap-3 border-l-2 border-border pl-4">
-          <p className="text-sm">{current.resource.private ? 'Allow permissions from parent resources? Parent denials continue to apply.' : 'Stop inheriting allowed permissions? Direct access and participants remain. Parent denials continue to apply.'}</p>
-          <div className="flex flex-wrap gap-2"><Button size="sm" disabled={busy} onClick={() => void changeInheritance()}>{current.resource.private ? 'Enable inheritance' : 'Restrict inherited access'}</Button><Button variant="ghost" size="sm" disabled={busy} onClick={() => setInheritance(false)}>Cancel</Button></div>
-        </div>}
-        {canManageOrganization && moving && <form className={formClass} onSubmit={async event => {
+          {canManageOrganization && chosen && chosen.kind !== 'organization' && <SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="ghost" disabled={busy} aria-expanded={moving} onClick={() => { setMoving(!moving); setAdding(false); setInheritance(false); form.clear(); }}>{moving ? 'Cancel' : 'Change parent'}</Button>} />}</DividedList>
+        {current.canChangeInheritance && inheritance && <ConfirmInline label="Change inheritance"
+          message={current.resource.private ? 'Allow permissions from parent resources? Parent denials continue to apply.' : 'Stop inheriting allowed permissions? Direct access and participants remain. Parent denials continue to apply.'}
+          confirmLabel={current.resource.private ? 'Enable inheritance' : 'Restrict inherited access'} busy={busy}
+          onConfirm={() => void changeInheritance()} onCancel={() => setInheritance(false)} />}
+        {canManageOrganization && moving && <form className={formClass} aria-describedby={form.describedBy} onSubmit={async event => {
           event.preventDefault(); const values = new FormData(event.currentTarget);
-          if (await mutate(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') })) { setMoving(false); await reload(); }
+          if (await form.submit(`${base}/resources/${selected}/parent`, { parentId: formValue(values, 'parent') })) { setMoving(false); await reload(); }
         }}><fieldset disabled={busy} className="grid gap-3"><Choice label="New parent" name="parent" items={parentChoices.map(resource => ({ id: resource.id, name: resourceLabel(resource) }))} defaultValue={current.resource.parentId || ''} disabled={busy} />
-          <p className="text-sm text-muted-foreground">Inherited permissions and denials will follow the new parent.</p><FormActions busy={busy} label="Change parent" /></fieldset></form>}
+          <p className="text-sm text-muted-foreground">Inherited permissions and denials will follow the new parent.</p>{form.feedback}<FormActions busy={busy} label="Change parent" /></fieldset></form>}
       </SettingsSection>
-      {canAdd && adding && <form onSubmit={submit} className={formClass}>
+      {canAdd && adding && <form onSubmit={submit} className={formClass} aria-describedby={form.describedBy}>
         <fieldset disabled={busy} className="grid gap-4">
           <Choice label="Share with" items={[{ id: 'user', name: 'Person' }, { id: 'group', name: 'Group' }]} value={subjectType} onValueChange={value => { setSubjectType(value); setSubjectId(''); }} disabled={busy} />
           <Choice key={subjectType} label={subjectType === 'user' ? 'Person' : 'Group'} name="subject" items={subjects} value={subjectId} onValueChange={setSubjectId} disabled={busy} />
@@ -151,7 +154,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
             <SettingsRow label="Allow further sharing of these permissions" htmlFor={delegableId} control={<Checkbox id={delegableId} name="delegable" value="on" />} />
           </>}
           <Field label="Expires (optional)"><Input name="expiry" type="datetime-local" /></Field>
-          <Button type="submit" disabled={busy || !canSave} className="justify-self-start">{busy ? 'Saving…' : 'Save access'}</Button>
+          {form.feedback}<SettingsActions busy={busy} disabled={!canSave} submitLabel="Save access" />
         </fieldset>
       </form>}
       <SettingsSection label="Who has access">

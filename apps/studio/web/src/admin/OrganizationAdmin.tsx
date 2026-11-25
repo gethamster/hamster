@@ -77,11 +77,11 @@ export function OrganizationAdmin({ orgId, projectId, page }: { orgId: string; p
       return false;
     }
   }
-  const mutate: Mutate = async (path, body, { method = 'POST', toastId } = {}) => {
+  const mutate: Mutate = async (path, body, { method = 'POST', toastId, onFormError } = {}) => {
     setBusy(true);
     setError('');
     try {
-      if (await runAction(() => request(path, { method, body: JSON.stringify(body) }), { toastId, onFormError: message => { if (mounted.current) setError(message); },
+      if (await runAction(() => request(path, { method, body: JSON.stringify(body) }), { toastId, onFormError: message => { if (mounted.current) (onFormError ?? setError)(message); },
         describe: failure => userMessage(failure, 'The change could not be saved. Refresh the page.') }) !== 'ok') return false;
       await refreshSession();
       if (!mounted.current) return false;
