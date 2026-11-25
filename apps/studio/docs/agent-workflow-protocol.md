@@ -300,8 +300,9 @@ with the ask's own `status` of `completed` (`result.text`), `failed` (`error`) o
 `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with
 `pollAfterMs`) after about 50 seconds. Studio reads the agent's session as it runs, so the
 answer returns the moment the turn ends. A request with `_meta.progressToken` receives
-`notifications/progress` while it waits, up to 600 seconds, naming the tool the agent is
-running. Reusing the key with the same body returns the same ask and, once finished, its
+`notifications/progress` while it waits, naming the tool the agent is running; progress does
+not lengthen the hold, because clients give up on a call within minutes however much progress
+arrives. An ask still working returns `follow`, the read that follows it. Reusing the key with the same body returns the same ask and, once finished, its
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
 
@@ -317,8 +318,8 @@ ask's conversation so the agent keeps its context; the result keeps that
 reports the conversation's latest ask. A follow-up is refused while an earlier message
 there is unconfirmed.
 
-`read discovery/<invocationId>` reads stored state: `working` (poll after
-`pollAfterMs`; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and,
+`read discovery/<invocationId>` reads stored state; on a working ask the caller started it
+waits like the ask, up to about 50 seconds, for the turn to settle: `working` (read again; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and,
 after 10 minutes of silence or an unconfirmed delivery, `stalled: {reason, recovery}`),
 `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). It
 copies the session's latest events into Studio first.

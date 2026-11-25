@@ -78,14 +78,11 @@ fn unavailable() -> ErrorData {
     ErrorData::internal_error("Verified agent grant unavailable", None)
 }
 
-/// How long a Discovery ask is held: the card's own hold, or by default until the answer
-/// (`ASK_WAIT`), and longer while progress keeps the client's stream alive.
-fn hold(fixed: Option<Duration>, progress: bool) -> Duration {
-    fixed.unwrap_or(if progress {
-        external_agents::ASK_WAIT_WITH_PROGRESS
-    } else {
-        external_agents::ASK_WAIT
-    })
+/// How long a Discovery ask is held: the card's own hold, or `ASK_WAIT`. Progress does not
+/// lengthen it: clients give up on a call within minutes however much progress arrives, and a
+/// client that gave up never learns the ask it started.
+fn hold(fixed: Option<Duration>) -> Duration {
+    fixed.unwrap_or(external_agents::ASK_WAIT)
 }
 
 pub(super) enum InvitationOffer {
@@ -320,7 +317,7 @@ impl SystemMcp {
         // queue behind a waiting revocation and deadlock on itself.
         let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
         let token = context.meta.get_progress_token();
-        let wait = hold(fixed, token.is_some());
+        let wait = hold(fixed);
         let peer = context.peer.clone();
         let observation = super::telemetry::Trace::from_context(context);
         // One clock for every report, so progress only ever increases.
@@ -2056,14 +2053,12 @@ fn definitions() -> Vec<Tool> {
 mod tests {
     use super::*;
 
-    /// A card's own hold applies whether or not the client receives progress, and receiving
-    /// progress never turns reporting off.
+    /// A card's own hold applies as it is, and an ask otherwise holds `ASK_WAIT`, under the
+    /// 60 s many clients give a call whatever progress they receive.
     #[test]
-    fn a_fixed_hold_keeps_progress() {
-        let capture = mcp_apps::Card::Capture.wait();
-        assert_eq!(hold(capture, true), mcp_apps::CAPTURE_WAIT);
-        assert_eq!(hold(capture, false), mcp_apps::CAPTURE_WAIT);
-        assert_eq!(hold(None, true), external_agents::ASK_WAIT_WITH_PROGRESS);
-        assert_eq!(hold(None, false), external_agents::ASK_WAIT);
+    fn a_hold_stays_under_a_minute() {
+        assert_eq!(hold(mcp_apps::Card::Capture.wait()), mcp_apps::CAPTURE_WAIT);
+        assert_eq!(hold(None), external_agents::ASK_WAIT);
+        assert!(hold(None) < Duration::from_secs(60));
     }
 }

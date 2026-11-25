@@ -255,6 +255,22 @@
       "then": "a read of knowledge shows that decision Accepted, with a receipt naming Lena and channel mcp-app",
       "falsifier": "a Chief turn was needed, the receipt names the bot or anyone but Lena, or repeating the request creates a second document",
       "friction": "She has to say \"accept it\" on her own proposal, and the receipt reads \"from a card in chat\" though Grok Bot showed no card; a sole decider's rule should save as accepted, and the receipt should say chat."
+    },
+    {
+      "id": "fill-in-tesseras-knowledge-with-the-first-ask",
+      "title": "Fill in Tessera's knowledge with the first ask",
+      "label": "First ask",
+      "who": "Lena",
+      "cast": "grok",
+      "screens": [
+        {
+          "missing": "Grok Bot gets the ask back within a minute, follows it without asking again, and tells Lena what Chief published as soon as a read returns it."
+        }
+      ],
+      "given": "Lena's {bot} is newly connected to Tessera, whose knowledge is empty and whose Chief workspace has never started, and {bot} has no way to receive updates",
+      "when": "she says \"Populate knowledge for our new checkout project.\"",
+      "then": "the first call returns within a minute with the ask still working and how to follow it, even though {bot} accepts progress; each follow-up read waits up to about 50 seconds; {bot} tells Lena what Chief published as soon as a read returns it, without her asking again",
+      "falsifier": "a call stays open longer than a minute, {bot} never gets the ask back, the ask is sent twice, or Lena hears about the result only when she asks"
     }
   ],
   "observed": {

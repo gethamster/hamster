@@ -13,14 +13,12 @@ mod liveness;
 pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
-/// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
-/// tool-call timeout common MCP clients use, so a long turn returns `working` and the
-/// client continues with `read discovery/<invocationId>`.
+/// How long a `create discovery` ask, or a read of a working ask, holds the call open for the
+/// turn to settle, whether or not the client receives progress: below the 60 s tool-call
+/// timeout common MCP clients use (progress does not extend it in every client), so a long
+/// turn returns `working` and the client follows with `read discovery/<invocationId>`, which
+/// waits again.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
-/// How long a held `create discovery` ask waits when the client asked for progress: a
-/// notification on each step and harness heartbeat keeps the stream alive, so long turns
-/// still answer in the same call instead of falling back to `read discovery/<invocationId>` polling.
-pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
 /// Longest a held `create discovery` ask goes without re-checking its grant and stored status
 /// while the agent is quiet. Turn events re-check at once.
 pub(super) const ASK_REVALIDATE: Duration = Duration::from_secs(10);
@@ -715,6 +713,27 @@ pub(crate) async fn invocation(
     }
     Ok(value)
 }
+
+/// A held call that ends with the ask still working names how to follow it: the client never
+/// asks again, and its next read waits for the answer.
+pub(super) fn with_follow(mut value: Value) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    if let Some(id) = value["invocationId"].as_str().map(str::to_owned) {
+        value["follow"] = json!({
+            "read": format!("discovery/{id}"),
+            "detail": FOLLOW,
+        });
+    }
+    value
+}
+
+/// What a client does with an ask still working when the call returns.
+const FOLLOW: &str = "Chief is still working on this ask. Do not ask again. \
+    Read this path to follow it: the read waits up to about 50 seconds and returns as soon as the ask \
+    completes, fails or asks a question. Keep reading until it is no longer working, then tell the person. \
+    Supabuild pushes the answer only to a connection with a webhook or an events subscription.";
 
 /// What the live read of an ask's session saw since the last step.
 #[derive(Debug, PartialEq, Eq)]
@@ -1704,7 +1723,6 @@ mod tests {
     #[test]
     fn the_held_ask_stays_below_client_tool_timeouts() {
         assert!(ASK_WAIT < Duration::from_secs(60) && ASK_REVALIDATE < ASK_WAIT);
-        assert!(ASK_WAIT_WITH_PROGRESS > ASK_WAIT);
     }
 
     #[test]

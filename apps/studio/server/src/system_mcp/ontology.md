@@ -181,7 +181,7 @@ own, named by its `invocationId`.
 | create | `discovery?key=<key>` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change the person's edit permission allows or new delivery the person asked for, not to look something up. |
 | message | `discovery/<invocationId>?key=<key>` | required: the follow-up | Follows up a finished ask in the same conversation, so the agent keeps its context. |
 | read | `discovery[?q=<words>][&startedBy=studio\|own_agent\|teammate_agent\|automation][&waiting=true][&limit=1-100]` | none | Your conversations with Chief in this project, newest first, as Studio's search shows them: each `conversations` item has `invocationId`, `title`, `startedBy`, `client` (your agent connection's name), `createdAt`, `firstAsk`, `produced` (threads and documents with `studioUrl`), `waiting`, `endedQuestions` and `state` (`waiting`, `ended` or `active`). `q` matches the title, first ask and what it produced. Asks made over MCP carry `readWith`. |
-| read | `discovery/<invocationId>` | none | The ask's state. Reads stored state; call it as often as you need. |
+| read | `discovery/<invocationId>` | none | The ask's state. While your ask is working, the read waits up to about 50 seconds and returns as soon as it completes, fails or asks a question. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
 | read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it, with `read messages?state=pending`, when the person asks what waits for them. |
 | read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
@@ -190,7 +190,7 @@ own, named by its `invocationId`.
 | update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Supabuild record, returned as the tool result's content:
-`{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?}`;
+`{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?, follow?}`;
 `createdAt` is when its latest message was delivered.
 These are fields of the ask, not MCP protocol states: the tool call itself always completes,
 and you continue with another call. The ask's `status` is one of:
@@ -217,9 +217,12 @@ and you continue with another call. The ask's `status` is one of:
   token budget is exhausted. Present its exact `continue` or `stop` options and
   submit the person's choice through the same request update. This renews or stops
   the session budget; it does not approve product changes or broaden permissions.
-- `working`: the turn outlasted the call (about 50 seconds), or Chief's workspace is still
-  starting and Supabuild sends the ask when it is up: do not ask again. Wait `pollAfterMs`, then
-  `read discovery/<invocationId>`. `progress` shows steps done, recent tools and
+- `working`: the turn outlasted the call (about 50 seconds, whether or not your client shows
+  progress), or Chief's workspace is still starting and Supabuild sends the ask when it is up:
+  do not ask again. Follow it with `read discovery/<invocationId>` (`follow.read`): each read
+  waits up to about 50 seconds for the answer. Keep reading until it is no longer working,
+  then tell the person; Supabuild pushes the answer only to a connection with a webhook or
+  an events subscription. `progress` shows steps done, recent tools and
   `lastActivityAt`; `progress.stalled` explains a long silence or the start.
 
 Chief can ask you one question from a teammate's Discovery ask. The event and

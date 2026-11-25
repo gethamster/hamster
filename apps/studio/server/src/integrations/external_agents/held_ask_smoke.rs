@@ -118,6 +118,28 @@ async fn ask_reporting(
     Ok((result, elapsed, reports))
 }
 
+/// One `read discovery/<invocationId>` as MCP runs it; returns the result and how long it took.
+async fn read_held(
+    state: &AppState,
+    grant: &Grant,
+    invocation: &Value,
+    wait: Duration,
+) -> anyhow::Result<(Value, Duration)> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let started = Instant::now();
+    let result = call(
+        state,
+        guard,
+        grant,
+        "chief.get",
+        invocation,
+        wait,
+        |_, _| async {},
+    )
+    .await?;
+    Ok((result, started.elapsed()))
+}
+
 /// The `nth` session the harness created, once the ask's message reached it.
 async fn received(harness: &Harness, nth: usize) -> String {
     let session = format!("session-{nth}");
@@ -273,6 +295,51 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         2,
         "a quiet turn is not polled"
     );
+    assert_eq!(
+        result["follow"]["read"],
+        json!(format!(
+            "discovery/{}",
+            result["invocationId"].as_str().unwrap()
+        )),
+        "an ask still working names how to follow it: {result}"
+    );
+
+    // Following that ask waits for it: a read that finds it still working at the deadline
+    // returns `working` again, and one whose turn settles meanwhile answers at once.
+    let silent = json!({"invocationId": result["invocationId"]});
+    let (followed, elapsed) =
+        read_held(&state, &grant, &silent, Duration::from_millis(700)).await?;
+    assert_eq!(followed["status"], "working", "{followed}");
+    assert!(
+        elapsed >= Duration::from_millis(600),
+        "the read held: {elapsed:?}"
+    );
+    assert!(followed["follow"].is_object(), "{followed}");
+    let agent = harness.clone();
+    let settle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        agent.emit(
+            "session-2",
+            json!({"type":"message.completed","data":{"message":"Still Friday."}}),
+        );
+        agent.emit(
+            "session-2",
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        );
+    });
+    let (followed, elapsed) = read_held(&state, &grant, &silent, Duration::from_secs(10)).await?;
+    settle.await?;
+    assert_eq!(followed["status"], "completed", "{followed}");
+    assert_eq!(followed["result"], json!({"text":"Still Friday."}));
+    assert!(followed.get("follow").is_none(), "{followed}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "answered as the turn settled: {elapsed:?}"
+    );
+    // A settled ask reads at once.
+    let (again, elapsed) = read_held(&state, &grant, &silent, Duration::from_secs(10)).await?;
+    assert_eq!(again["status"], "completed", "{again}");
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 
     // The sandbox is replaced mid-ask: the ask fails as soon as the loss is seen.
     let agent = harness.clone();
