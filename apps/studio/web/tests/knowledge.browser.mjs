@@ -437,14 +437,35 @@ try{
   const editor=page.locator('form.knowledge-editor');
   const editorInset=await editor.evaluate(el=>{const pane=el.closest('.pane-content');return parseFloat(getComputedStyle(pane).paddingLeft);});
   assert.equal(editorInset,12,'new knowledge uses the shared compact panel inset');
-  if(process.env.KNOWLEDGE_SCREENSHOTS){
-    await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
-    await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new.png`,animations:'disabled'});
-    await page.setViewportSize({width:390,height:844});
-    await page.locator('.knowledge-panels:not(.is-split)').waitFor();await painted();
-    await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new-mobile.png`,animations:'disabled'});
-    await page.setViewportSize({width:1280,height:920});await page.locator('.knowledge-panels.is-split').waitFor();await painted();
+  // Nested editor scrolling must not clip its toolbar's icon controls.
+  for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);await painted();
+    for(const dark of [true,false]) {
+      await page.locator('html').evaluate((element,dark)=>element.classList.toggle('dark',dark),dark);await painted();
+      if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new-toolbar-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});
+      const controls=await editor.getByRole('button').evaluateAll(buttons=>buttons.filter(button=>button.querySelector('svg')).map(button=>{
+        const rect=button.getBoundingClientRect();
+        const clipped=[];
+        for(let parent=button.parentElement;parent;parent=parent.parentElement){
+          const style=getComputedStyle(parent);const box=parent.getBoundingClientRect();
+          if(/auto|scroll|hidden|clip/.test(style.overflowX)&&(rect.left<box.left-.5||rect.right>box.right+.5))clipped.push('horizontal');
+          if(/auto|scroll|hidden|clip/.test(style.overflowY)&&(rect.top<box.top-.5||rect.bottom>box.bottom+.5))clipped.push('vertical');
+        }
+        const points=[[rect.left+rect.width/2,rect.top+2],[rect.right-2,rect.top+rect.height/2],[rect.left+rect.width/2,rect.bottom-2],[rect.left+2,rect.top+rect.height/2]];
+        return {label:button.getAttribute('aria-label'),clipped,hitEdges:points.every(([x,y])=>button.contains(document.elementFromPoint(x,y)))};
+      }));
+      assert.equal(controls.length,2,'The new document keeps its Document and Close controls');
+      assert.ok(controls.every(control=>!control.clipped.length&&control.hitEdges),`${viewport.width}px toolbar icons are fully visible and clickable: ${JSON.stringify(controls)}`);
+      await editor.getByRole('button',{name:'Document',exact:true}).click();
+      assert.equal(await editor.getByRole('button',{name:'Document',exact:true}).getAttribute('aria-pressed'),'true');
+    }
   }
+  await page.locator('html').evaluate(element=>element.classList.remove('dark'));
+  await page.setViewportSize({width:1280,height:920});await page.locator('.knowledge-panels.is-split').waitFor();await painted();
+  await editor.getByRole('button',{name:'Close knowledge',exact:true}).click();
+  await editor.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
+  await editor.waitFor();
   const editorAlert=editor.getByRole('alert');
   assert.equal(await editor.getByRole('button',{name:'Add',exact:true}).count(),0);
   assert.equal(await editor.locator('input[type=file]').count(),0);

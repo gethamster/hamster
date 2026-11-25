@@ -54,7 +54,7 @@ export function KnowledgeEditor({ projectId, onCreated, onClose }: { projectId: 
   }, []);
 
   return <form className="knowledge-editor grid gap-4" aria-describedby={error ? errorId : undefined} onSubmit={event => { event.preventDefault(); void create(); }}>
-    <DocumentToolbar onDocument={() => {}} onClose={() => { void create(); onClose(); }} />
+    <DocumentToolbar docked={false} onDocument={() => {}} onClose={() => { void create(); onClose(); }} />
     <InlineDocumentField title autoFocus value={title} onChange={setTitle} onCommit={() => void create()} label="Document title" placeholder="Untitled" readOnly={locked} />
     <InlineDocumentField value={content} onChange={setContent} onCommit={() => void create()} label="Document content" placeholder="Start writing" readOnly={locked} renderValue={value => <MarkdownView content={splitFrontmatter(value).body} frontmatter={false} />} />
     {error && <p id={errorId} role="alert">{error}</p>}
