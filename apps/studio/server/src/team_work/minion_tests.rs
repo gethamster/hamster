@@ -2774,7 +2774,7 @@ async fn stopped_thread(
     ] {
         let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
         let mut tx = pool.begin().await?;
-        super::super::stop_in_tx(&mut tx, stopper, thread).await?;
+        super::super::stop_in_tx(&mut tx, stopper, thread, None).await?;
         tx.commit().await?;
         let progress: String =
             sqlx::query_scalar("SELECT progress FROM team_work WHERE thread_id=$1")

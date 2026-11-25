@@ -224,13 +224,17 @@ async fn serve() -> anyhow::Result<()> {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
     };
+    let connect = crate::db_watch::connect_options(&config.database_url)?;
     let pool = PgPoolOptions::new()
-        .max_connections(12)
+        .max_connections(crate::db_watch::MAX_CONNECTIONS)
+        .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
         // The check below replaces the idle ping, so an acquire stays one round trip.
         .test_before_acquire(false)
         .before_acquire(|conn, _| Box::pin(outside_transaction(conn)))
-        .connect(&config.database_url)
+        .connect_with(connect.clone())
         .await?;
+    studio_core::db_pool::register(&pool);
+    crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
         let role_sync = studio_identity::auth::role_sync();
@@ -370,13 +374,21 @@ async fn serve() -> anyhow::Result<()> {
     );
     // Thread titles cut mid-word at 85 characters, from before titles ended at a word, are
     // rewritten once; the task stops after one pass.
-    let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(state.pool.clone()));
+    let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(
+        state.pool.clone(),
+    ));
+    // Proposal revision lines recorded for publications that did not change the proposal are
+    // removed once, and the real ones get the two versions a reader compares.
+    let revision_lines = tokio::spawn(crate::knowledge_files::revision_lines::repair(
+        state.clone(),
+    ));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;
     // A replacement Studio binds the same port before this one stops, so requests stay
     // answered during an update.
     let listener = listener::bind_shared(config.bind)?;
+    crate::source::listening_on(config.bind);
     tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
     let mut app = crate::router(state);
     // Studio's own proxy replaces `X-Real-IP` and sends its secret, so the request limits
@@ -435,6 +447,7 @@ async fn serve() -> anyhow::Result<()> {
     vocabulary_watch.abort();
     continuation_links.abort();
     cut_titles.abort();
+    revision_lines.abort();
     our_git_policies.abort();
     tier_roles.abort();
     if let Some(child) = our_git_child {

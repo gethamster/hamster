@@ -516,6 +516,10 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
         .bind(quiet)
         .execute(&mut *tx)
         .await?;
+        if quiet == "failed" && observed.rows_affected() == 1 {
+            crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None)
+                .await?;
+        }
         if lapsed && observed.rows_affected() == 1 {
             super::record_owner_lapse(&mut tx, thread).await?;
         }

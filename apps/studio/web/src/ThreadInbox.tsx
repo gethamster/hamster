@@ -31,7 +31,8 @@ export function ThreadInbox({ query, onQuery, filter, onFilter, group, onGroup, 
     <ListPanel
       className="thread-inbox"
       title="Threads"
-      actions={<Button variant="ghost" size="icon" aria-label="Ask Chief" title="Ask Chief" onClick={onAskChief}><MessageCircle size={18} /></Button>}
+      // Below md the mobile top bar already carries Ask Chief.
+      actions={<Button variant="ghost" size="icon" className="max-md:hidden" aria-label="Ask Chief" title="Ask Chief" onClick={onAskChief}><MessageCircle size={18} /></Button>}
       search={<SearchInput label="Search threads" value={query} onChange={onQuery} />}
       filters={[
         { ariaLabel: "Filter thread status", singularLabel: "Status", pluralLabel: "Statuses", values: filter, onChange: onFilter,

@@ -16,7 +16,7 @@ pub(crate) mod attention;
 pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
-mod completion;
+pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
 pub(crate) use completion::pull_request as delivery_pull_request;
@@ -534,6 +534,8 @@ struct Submitter {
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
     /// The change's own summary, kept with its file counts (`our_git::kept_stats`).
     subject: Option<String>,
+    /// The change's short description, when its raiser or its delivery gave one.
+    description: Option<String>,
     raised_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
     rejected_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -542,7 +544,7 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -553,7 +555,13 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
-            subject: row.get("subject"),
+            // The change's own title, as every surface names it (`source::change_title`).
+            subject: crate::source::change_title::own_title(
+                row.get::<Option<String>, _>("subject").as_deref(),
+                row.get::<Option<String>, _>("subject_from").as_deref(),
+                row.get::<Option<String>, _>("delivered_title").as_deref(),
+            ),
+            description: row.get("description"),
             raised_at: row.get("created_at"),
             updated_at: row.get("updated_at"),
             rejected_at: row.get("rejected_at"),
@@ -598,6 +606,9 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         if let Some(subject) = &submission.subject {
             change["subject"] = json!(subject);
         }
+        if let Some(description) = &submission.description {
+            change["description"] = json!(description);
+        }
     }
 }
 
@@ -640,6 +651,24 @@ async fn admit_external(
         .await;
         // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
         status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
+        // What it follows, in short; threads/<threadId>/guidance has the lessons' text.
+        match crate::knowledge_files::guidance::for_thread(
+            state,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            thread,
+        )
+        .await
+        {
+            Ok(Some(guidance)) => {
+                status["guidance"] = crate::knowledge_files::guidance::summary(&guidance);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(thread = %thread, error = %error, "the thread's guidance could not be read for the thread read");
+            }
+        }
         // What happened around it, attributed, and whether this member follows it
         // (`thread_conversation`): the newest entries; the conversation path pages back.
         {
@@ -889,7 +918,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        stop_in_tx(&mut tx, grant.actor_id, thread).await?;
+        stop_in_tx(&mut tx, grant.actor_id, thread, stop_reason(args)?).await?;
     } else {
         return Err(AppError::Invalid(
             "Studio does not support this action. Reload the page and try again.".into(),
@@ -1092,7 +1121,7 @@ pub(crate) async fn member_stop(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    stop_in_tx(&mut tx, actor, thread).await?;
+    stop_in_tx(&mut tx, actor, thread, None).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1107,6 +1136,7 @@ async fn stop_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     actor: Uuid,
     thread: Uuid,
+    reason: Option<&str>,
 ) -> AppResult<()> {
     let lifecycle: String =
         sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
@@ -1124,7 +1154,31 @@ async fn stop_in_tx(
         _ => {}
     }
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
-    end_in_tx(tx, thread, &lead, "stopped").await
+    let ending = Ending::Stopped { by: actor, reason };
+    end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Why delivery work ended for good.
+#[derive(Clone, Copy)]
+enum Ending<'a> {
+    /// A member stopped it, saying why or not.
+    Stopped { by: Uuid, reason: Option<&'a str> },
+    /// Its change was merged.
+    ChangeMerged,
+}
+
+/// The optional reason a stop gives, in plain words.
+fn stop_reason(args: &Value) -> AppResult<Option<&str>> {
+    match args.get("reason").and_then(Value::as_str).map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(reason) if reason.chars().count() > crate::thread_conversation::REASON_MAX => {
+            Err(AppError::Invalid(format!(
+                "Say why in at most {} characters.",
+                crate::thread_conversation::REASON_MAX
+            )))
+        }
+        Some(reason) => Ok(Some(reason)),
+    }
 }
 
 /// The change whose merge Studio has just recorded, by what names the one thread that made it.
@@ -1185,7 +1239,7 @@ pub(crate) async fn end_merged_in_tx(
             tx,
             thread,
             "Its change was merged, so its work ended.",
-            "change_merged",
+            Ending::ChangeMerged,
         )
         .await?;
     }
@@ -1202,8 +1256,12 @@ async fn end_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     lead: &str,
-    failure_code: &str,
+    ending: Ending<'_>,
 ) -> AppResult<()> {
+    let failure_code = match ending {
+        Ending::Stopped { .. } => "stopped",
+        Ending::ChangeMerged => "change_merged",
+    };
     sqlx::query("UPDATE team_work SET state='stopped',ended_by=$3,progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
         .bind(lead)
@@ -1211,8 +1269,8 @@ async fn end_in_tx(
         .execute(&mut **tx)
         .await?;
     // A merge that ends the work is the change's own entry, not an outcome.
-    if failure_code == "stopped" {
-        crate::thread_conversation::record_outcome(tx, thread, "stopped", None).await?;
+    if let Ending::Stopped { by, reason } = ending {
+        crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(by), reason).await?;
     }
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
@@ -2185,8 +2243,9 @@ async fn scoped_work(
             .join("\n")
     };
     let vocabulary = vocabulary_block(&binding["vocabulary"]);
+    let lessons = lessons_block(&binding["lessons"]);
     let work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -2977,6 +3036,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     let observed = sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
         .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&mut *tx).await?;
+    // A failure is on the thread's timeline with what failed, as its progress says.
+    if lifecycle == "failed" && observed.rows_affected() == 1 {
+        crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None).await?;
+    }
     if lapsed && observed.rows_affected() == 1 {
         record_owner_lapse(&mut tx, thread).await?;
     }
@@ -3127,6 +3190,7 @@ mod tests {
                 approved_by: None,
                 approved_at: None,
                 subject: None,
+                description: None,
                 raised_at: at,
                 updated_at: at,
                 rejected_at: None,
@@ -3138,6 +3202,7 @@ mod tests {
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
                 subject: Some("feat(studio): name who merged".into()),
+                description: Some("Names who merged.".into()),
                 raised_at: at,
                 updated_at: at,
                 rejected_at: None,
@@ -3155,6 +3220,7 @@ mod tests {
         // The thread page's timeline places and names the change by these.
         assert_eq!(changes[0]["raisedAt"], "2026-11-11T00:54:00Z");
         assert_eq!(changes[0]["subject"], "feat(studio): name who merged");
+        assert_eq!(changes[0]["description"], "Names who merged.");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
     }
@@ -3518,6 +3584,35 @@ pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:
 /// the preferred name to use, the names never to use, and where each lives in code.
+/// Lessons to know, with their text: what earlier work learned that matches this scope.
+/// They do not bind like decisions; the prompt says to know and apply them.
+pub(crate) fn lessons_block(lessons: &Value) -> String {
+    let lines: Vec<String> = lessons
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|lesson| {
+            format!(
+                "- {} ({}, file {}):\n  {}",
+                lesson["title"].as_str().unwrap_or("Lesson"),
+                lesson["path"].as_str().unwrap_or(""),
+                lesson["fileId"],
+                lesson["excerpt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .replace('\n', "\n  ")
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nLessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}",
+        lines.join("\n")
+    )
+}
+
 fn vocabulary_block(terms: &Value) -> String {
     let lines: Vec<String> = terms
         .as_array()

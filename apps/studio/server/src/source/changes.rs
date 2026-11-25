@@ -69,7 +69,15 @@ impl MergeCheck {
 pub(super) struct Change {
     id: String,
     provider: String,
+    /// The change's own title: the title it was raised with, else its first own commit's
+    /// subject. A change with neither is named by its delivery or thread.
     title: String,
+    /// The name of the thread the change is on, shown as context beside its own title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_title: Option<String>,
+    /// The change's short Markdown description: what changed, why and how it was checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     repository_id: String,
     repository: String,
     branch: String,
@@ -954,7 +962,8 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     };
     json!({
         "id": change.id, "provider": change.provider, "state": change.state,
-        "title": change.title, "repositoryId": change.repository_id,
+        "title": change.title, "threadTitle": change.thread_title,
+        "description": change.description, "repositoryId": change.repository_id,
         "repository": change.repository, "branch": change.branch,
         "baseBranch": change.base_branch, "headSha": change.head_sha,
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
@@ -1128,6 +1137,7 @@ pub(crate) async fn raise_as_member(
     branch: String,
     head_sha: String,
     title: Option<String>,
+    description: Option<String>,
     operation: Uuid,
 ) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
@@ -1144,6 +1154,7 @@ pub(crate) async fn raise_as_member(
             branch,
             head_sha,
             title,
+            description,
         },
     )
     .await?;
@@ -1273,6 +1284,8 @@ mod tests {
         let change = |provider: &str, url: Option<&str>| Change {
             id: "github:9:109".into(),
             provider: provider.into(),
+            thread_title: None,
+            description: None,
             title: "Add a line to the README".into(),
             repository_id: "9".into(),
             repository: "owner/repo".into(),
@@ -1341,6 +1354,8 @@ mod tests {
         let change = |provider: &str| Change {
             id: "github:9:7".into(),
             provider: provider.into(),
+            thread_title: None,
+            description: None,
             title: "Fix login".into(),
             repository_id: "9".into(),
             repository: "owner/repo".into(),

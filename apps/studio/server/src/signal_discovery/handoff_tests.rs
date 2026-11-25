@@ -452,3 +452,47 @@ async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Re
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_refused_handoff_renewal_waits_before_trying_again() -> anyhow::Result<()> {
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_handoff_refused", |pool| async move {
+        let state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (old, _) = member.connect().await?;
+        let (org, actor): (Uuid, Uuid) =
+            sqlx::query_as("SELECT org_id,actor_id FROM agent_connections WHERE id=$1")
+                .bind(old)
+                .fetch_one(&state.pool)
+                .await?;
+        sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by) VALUES($1,$2,$3,$4)")
+            .bind(member.project).bind(org).bind(old).bind(actor).execute(&state.pool).await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
+        let handoffs = || {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND client_id=$2")
+                    .bind(actor).bind(handoff::CLIENT).fetch_one(&pool).await
+            }
+        };
+
+        // The member made 50 connections in the last 5 minutes, so none can be made for them.
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at,revoked_at) SELECT gen_random_uuid(),$1,$2,$3,'filler','Filler',now()+interval '30 days',now() FROM generate_series(1,50)")
+            .bind(actor).bind(org).bind(member.project).execute(&state.pool).await?;
+        handoff::renew(&state).await?;
+        assert_eq!(handoffs().await?, 0, "the member is at the connection limit");
+
+        // Room frees up, but the refusal was this worker's last try under 5 minutes ago.
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE actor_id=$1 AND client_id='filler'")
+            .bind(actor).execute(&state.pool).await?;
+        handoff::renew(&state).await?;
+        assert_eq!(handoffs().await?, 0, "a refused renewal is not tried again inside the wait");
+        let held: Uuid = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")
+            .bind(member.project).fetch_one(&state.pool).await?;
+        assert_eq!(held, old);
+        Ok(())
+    })
+    .await
+}

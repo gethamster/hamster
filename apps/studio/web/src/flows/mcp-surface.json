@@ -5814,6 +5814,54 @@
           }
         ]
       },
+      "B13": {
+        "moves": [
+          {
+            "id": "add-held-repository",
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Tick the repository in the project's Source settings and press Save.",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "22-our-git-access.json",
+                "step": "an-admin-adds-a-repository-another-project-holds"
+              },
+              {
+                "kind": "source",
+                "server": "instance",
+                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                "path": "apps/studio/web/src/SourceSettings.tsx"
+              }
+            ],
+            "place": "studio-source",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null,
+            "verification": {
+              "status": "holds",
+              "reason": "Adding an existing Our Git repository of the instance to a project has no System MCP path; MCP creates a new repository or selects GitHub ones only.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "22-our-git-access.json",
+                  "step": "an-admin-adds-a-repository-another-project-holds"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/web/src/SourceSettings.tsx"
+                }
+              ],
+              "departure": true
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "B10": {
         "moves": [
           {
@@ -10243,6 +10291,86 @@
         "findings": [],
         "otherPaths": []
       },
+      "D51": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "After about 30 minutes of work with nothing on the thread, the kit asks your coding agent once for a short comment, and it says in plain words what it is doing and what is next.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "20-agent-kit.json",
+                "step": "a-long-quiet-stretch-gets-one-reminder"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D48": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your coding agent publishes a lesson on the thread with no status: it applies at once, and a near-copy for the same work is refused, naming the lesson to revise or supersede.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-lesson-applies-without-an-accept"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D49": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The next delivery the lesson matches is bound with it: its prompt and the coding session's task carry it with its text, and the thread's Follows and guidance read list it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "the-next-thread-knows-the-lesson"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D50": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "A local session on the thread reads the thread's guidance before any code and works from the same lessons as the delivery sandbox.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-local-session-starts-from-the-threads-guidance"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D47": {
         "moves": [
           {
@@ -10276,6 +10404,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "raise-the-pushed-branch-as-a-change"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D52": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The coding agent raises each branch with its own one-line title and a short description of what changed, why and how it was checked; Releases, the thread and reads show each change by its own title.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "each-change-has-its-own-title"
               }
             ]
           }
@@ -10903,6 +11051,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D53": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A list page keeps its title, toolbar and table heading row in place while only its list scrolls, through Studio's shared list and table components.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "lists-keep-their-headers"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D15": {
         "moves": [
           {
@@ -11016,6 +11184,162 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "the-timeline-stays-quiet"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E15": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio draws the thread from its shared components: every timeline line is a row on one rail in one type size, the fold opens on the same rail, the side panel uses the same rows, pills and avatars as every screen, and nothing scrolls sideways at phone width.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "one-rail-at-any-width"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E16": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Lena shares her proposal with Marcus (or her bot calls create knowledge/<documentId>/shares): it now waits on him and he hears of it; a note shared with Priya only tells her.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "share-a-document"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "C8": {
+        "moves": [
+          {
+            "kind": "person",
+            "actor": "you",
+            "surface": "studio",
+            "text": "Open Settings, Access for the project and read who has access and how.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "3-teammate.json",
+                "step": "see-the-team-in-settings"
+              }
+            ],
+            "place": "studio-access",
+            "owner": "ours",
+            "mustBeBrowser": false,
+            "mcpPath": null,
+            "verification": {
+              "status": "holds",
+              "reason": "Journey and source describe this person action; same-actor ownership and browser facts determine any exit.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "3-teammate.json",
+                  "step": "see-the-team-in-settings"
+                }
+              ],
+              "departure": true
+            }
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E17": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio draws the Threads list and Knowledge from its shared components: rows line up with the search box, every Knowledge status is a pill with a dot, a proposal's review uses the shared fields, and nothing scrolls sideways at phone width.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-lists-line-up"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E18": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Lena's proposal waits on Marcus, who may approve: his bot hears it once, as decision.requested, and not again as the thread entry; Priya, named but unable to approve, hears the thread entry.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "one-notice-for-the-decider"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E19": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Lena stops the delivery with a reason (update threads/<threadId>/cancellation, the reason as body), or it fails: the thread records who stopped it and why, or what failed, and followers hear the same line.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-thread-says-how-it-ended"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E20": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Marcus proposes changes to Lena's accepted decision and edits them again, while Lena publishes something unrelated: the thread records one line per real edit, by Marcus, each naming the version it shows and the one before it, and Lena's note adds none.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "only-real-edits-show"
               }
             ]
           }

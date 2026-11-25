@@ -51,12 +51,14 @@
 pub mod addressee;
 pub mod ambient;
 pub mod app;
+pub mod audience;
 pub mod channels;
 pub mod command;
 pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod notice;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
@@ -208,6 +210,72 @@ impl Message {
     }
 }
 
+/// The name people call the app by when they do not mention it ("Supabuild, …").
+pub(crate) const APP_WORD: &str = "supabuild";
+
+/// How a message that does not mention the app uses its name.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Named {
+    /// It speaks to the app: the text after the name, to answer as if it were a mention.
+    Clear(String),
+    /// It may speak to the app. The sender gets a private question, never an answer.
+    Unsure,
+    No,
+}
+
+/// Whether `text` speaks to the app by name. `label` is the instance's own word in the app's
+/// name ("Supabuild foundry"), skipped after the name. Clear: the message starts with the name
+/// (after an optional greeting) and the name is followed by punctuation or the rest is a
+/// question. Unsure: it starts with the name otherwise, or names the app anywhere in a question.
+// ponytail: one fixed word plus the instance label; read the app's display name from the
+// provider if teams rename it.
+pub(crate) fn named(text: &str, label: &str) -> Named {
+    const GREETINGS: [&str; 6] = ["hey", "hi", "hello", "yo", "ok", "okay"];
+    let bare = |w: &str| {
+        w.trim_start_matches('@')
+            .trim_end_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+    };
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let start = usize::from(
+        words
+            .first()
+            .is_some_and(|w| GREETINGS.contains(&bare(w).as_str())),
+    );
+    let Some(first) = words.get(start).filter(|w| bare(w) == APP_WORD) else {
+        let asks = text.contains('?');
+        return if asks && words.iter().any(|w| bare(w) == APP_WORD) {
+            Named::Unsure
+        } else {
+            Named::No
+        };
+    };
+    let mut next = start + 1;
+    let mut punctuated = first.ends_with([',', ':', '!', '?', '.']);
+    if !punctuated
+        && words
+            .get(next)
+            .is_some_and(|w| bare(w) == label.to_lowercase())
+    {
+        punctuated = words[next].ends_with([',', ':', '!', '?', '.']);
+        next += 1;
+    }
+    let rest = words[next..].join(" ");
+    if punctuated || rest.trim_end().ends_with('?') {
+        Named::Clear(rest)
+    } else {
+        Named::Unsure
+    }
+}
+
+/// A button under a private note.
+pub(crate) enum Button<'a> {
+    /// Opens `url` (for a one-time link, so the link never shows as text).
+    Link { label: &'a str, url: &'a str },
+    /// Sends `value` back as a click from the person it was shown to.
+    Action { label: &'a str, value: &'a str },
+}
+
 impl Provider {
     pub const ALL: [Provider; 1] = [Provider::Slack];
 
@@ -323,20 +391,44 @@ impl Provider {
         }
     }
 
-    /// Prompt: posts `text` to `user` in their direct conversation with the app, with a button
-    /// for each of `options` when given. Returns the conversation and the message's id there.
+    /// Prompt: posts to `user` in their direct conversation with the app: `section` above a
+    /// button for each of `options` when given, and `text` (the full prompt, options numbered)
+    /// where buttons do not show. Returns the conversation and the message's id there.
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
         text: &str,
+        section: &str,
         prompt: Uuid,
         options: &[Value],
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::prompt_blocks(text, prompt, options);
-                slack::api::post_blocks(&install.token, user, text, blocks).await
+                let blocks = slack::prompt_blocks(section, prompt, options);
+                slack::api::post_blocks(&install.token, user, None, text, blocks).await
+            }
+        }
+    }
+
+    /// Prompt: replaces the prompt's message at `ts` with its question and its outcome
+    /// (`detail.outcome`), with no buttons left.
+    async fn show_outcome(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        question: &str,
+        detail: &Value,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::outcome_blocks(question, detail);
+                // A message that can no longer be edited keeps its old look; the answer is
+                // already recorded, so nothing is posted in its place.
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
             }
         }
     }
@@ -378,6 +470,62 @@ impl Provider {
     ) -> AppResult<()> {
         match self {
             Provider::Slack => slack::api::post(&install.token, conversation, thread, text).await,
+        }
+    }
+
+    /// Posts `text` as [`Provider::post`] does, with `images` shown inline below it. Where the
+    /// provider cannot show them (the text is too long to sit beside images, or it refuses an
+    /// image, for example one it could not fetch), posts `text` alone: the text already
+    /// carries each item's caption and link.
+    async fn post_with_images(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: Option<&str>,
+        text: &str,
+        images: &[media::Image],
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                if let Some(blocks) = slack::image_blocks(text, images) {
+                    match slack::api::post_blocks(
+                        &install.token,
+                        conversation,
+                        thread,
+                        text,
+                        blocks,
+                    )
+                    .await
+                    {
+                        Ok(_) => return Ok(()),
+                        Err(error) if slack::refused_blocks(&error) => {
+                            tracing::warn!(%error, install = %install.id, "chat media posted as links: Slack refused the images");
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                slack::api::post(&install.token, conversation, thread, text).await
+            }
+        }
+    }
+
+    /// The members of `conversation` when only they can read it, at most `max` of them, or
+    /// `None` when others can read it too or it is larger.
+    async fn private_members(
+        self,
+        install: &Install,
+        conversation: &str,
+        max: usize,
+    ) -> AppResult<Option<Vec<String>>> {
+        match self {
+            Provider::Slack => slack::private_members(&install.token, conversation, max).await,
+        }
+    }
+
+    /// Whether `user` is an app or bot rather than a person.
+    async fn is_bot(self, install: &Install, user: &str) -> AppResult<bool> {
+        match self {
+            Provider::Slack => slack::is_bot(&install.token, user).await,
         }
     }
 
@@ -438,6 +586,32 @@ impl Provider {
         }
     }
 
+    /// Posts `text` with one `button` that only `user` sees, in `conversation` and `thread`.
+    async fn post_private_button(
+        self,
+        install: &Install,
+        conversation: &str,
+        user: &str,
+        thread: Option<&str>,
+        text: &str,
+        button: Button<'_>,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::button_blocks(text, &button);
+                slack::api::post_private_blocks(
+                    &install.token,
+                    conversation,
+                    user,
+                    thread,
+                    text,
+                    blocks,
+                )
+                .await
+            }
+        }
+    }
+
     /// Shows in `thread` that the app is working, as `status` (for example "is thinking…").
     /// The provider clears it when the app next posts there.
     async fn show_working(
@@ -480,6 +654,66 @@ impl Provider {
     pub fn mention(self, user: &str) -> String {
         match self {
             Provider::Slack => format!("<@{user}>"),
+        }
+    }
+
+    /// Card text from people or agents, made inert: it cannot mention, link or format.
+    pub fn escape(self, text: &str) -> String {
+        match self {
+            Provider::Slack => text
+                .replace('&', "&amp;")
+                .replace('<', "&lt;")
+                .replace('>', "&gt;"),
+        }
+    }
+
+    /// A time of day (unix seconds) that each reader sees in their own time zone.
+    pub fn time(self, unix: i64) -> String {
+        match self {
+            Provider::Slack => {
+                let fallback = chrono::DateTime::from_timestamp(unix, 0)
+                    .map(|at| at.format("%H:%M UTC").to_string())
+                    .unwrap_or_default();
+                format!("<!date^{unix}^{{time}}|{fallback}>")
+            }
+        }
+    }
+
+    /// Posts `card` in `thread`, with `text` where cards do not show (and in the notification).
+    /// Returns the message's id, to edit it later.
+    pub(crate) async fn post_card(
+        self,
+        install: &Install,
+        conversation: &str,
+        thread: Option<&str>,
+        card: &adam_channel_slack::card::CardElement,
+        text: &str,
+    ) -> AppResult<String> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::card_blocks(card, install.app_version);
+                slack::api::post_blocks(&install.token, conversation, thread, text, blocks)
+                    .await
+                    .map(|(_, ts)| ts)
+            }
+        }
+    }
+
+    /// Replaces the card `message_id` posted. `Ok(false)` when it can no longer be edited.
+    pub(crate) async fn update_card(
+        self,
+        install: &Install,
+        conversation: &str,
+        message_id: &str,
+        card: &adam_channel_slack::card::CardElement,
+        text: &str,
+    ) -> AppResult<bool> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::card_blocks(card, install.app_version);
+                slack::api::update_blocks(&install.token, conversation, message_id, text, blocks)
+                    .await
+            }
         }
     }
 
@@ -555,17 +789,20 @@ impl AppAddress {
 
 /// The app's name from the instance's own address, as the GitHub App's is.
 fn app_name(origin: &str) -> String {
+    format!("Supabuild {}", app_label(origin))
+}
+
+/// The instance's own word in the app's name: the first label of its host.
+pub(crate) fn app_label(origin: &str) -> String {
     let host = url::Url::parse(origin)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned));
-    let label: String = host
-        .as_deref()
+    host.as_deref()
         .and_then(|host| host.split('.').next())
         .unwrap_or("studio")
         .chars()
         .take(20)
-        .collect();
-    format!("Supabuild {label}")
+        .collect()
 }
 
 pub(crate) fn public_origin(state: &AppState) -> String {
@@ -588,7 +825,39 @@ pub fn router() -> axum::Router<AppState> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Provider};
+    use super::{Message, Named, Provider, named};
+
+    #[test]
+    fn a_message_that_calls_the_app_by_name_is_answered_like_a_mention() {
+        let clear = |text: &str, rest: &str| {
+            assert_eq!(named(text, "foundry"), Named::Clear(rest.into()), "{text}")
+        };
+        clear(
+            "Supabuild what do I need to focus on next?",
+            "what do I need to focus on next?",
+        );
+        clear("supabuild foundry what is open?", "what is open?");
+        clear("Supabuild, summarize the release", "summarize the release");
+        clear("hey Supabuild: what changed today", "what changed today");
+        clear(
+            "@supabuild which threads are mine?",
+            "which threads are mine?",
+        );
+        clear("Supabuild?", "");
+        for unsure in [
+            "Supabuild summarize the release",
+            "can supabuild tell me what changed?",
+        ] {
+            assert_eq!(named(unsure, "foundry"), Named::Unsure, "{unsure}");
+        }
+        for no in [
+            "I pushed it to supabuild yesterday",
+            "what is next?",
+            "supabuilds are fun?",
+        ] {
+            assert_eq!(named(no, "foundry"), Named::No, "{no}");
+        }
+    }
 
     #[test]
     fn acks_and_handoffs_run_no_turn() {

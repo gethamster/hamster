@@ -857,6 +857,22 @@ CREATE TABLE public.chat_ambient_settings (
 );
 
 --
+-- Name: chat_ask_participants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_participants (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    member_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    joined_via text NOT NULL,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ask_participants_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_ask_participants_joined_via_check CHECK ((joined_via = ANY (ARRAY['originator'::text, 'mention'::text, 'addressed_reply'::text])))
+);
+
+--
 -- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -876,6 +892,17 @@ CREATE TABLE public.chat_asks (
     CONSTRAINT chat_asks_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
     CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
     CONSTRAINT chat_asks_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
+-- Name: chat_channel_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_channel_notices (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    posted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_channel_notices_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
 );
 
 --
@@ -1024,6 +1051,17 @@ CREATE TABLE public.chat_installs (
 );
 
 --
+-- Name: chat_intros; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_intros (
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    introduced_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_intros_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
+);
+
+--
 -- Name: chat_link_offers; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1034,6 +1072,8 @@ CREATE TABLE public.chat_link_offers (
     expires_at timestamp with time zone NOT NULL,
     used_at timestamp with time zone,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    event_id text,
+    CONSTRAINT chat_link_offers_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
     CONSTRAINT chat_link_offers_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
     CONSTRAINT chat_link_offers_token_hash_check CHECK ((char_length(token_hash) = 64))
 );
@@ -1666,7 +1706,8 @@ CREATE TABLE public.intelligence_channel_threads (
     last_notice text,
     open_question uuid,
     origin_channel text,
-    origin_thread text
+    origin_thread text,
+    notice_card jsonb
 );
 
 --
@@ -3296,7 +3337,8 @@ CREATE TABLE public.source_submissions (
     rejected_by uuid,
     rejected_at timestamp with time zone,
     file_stats jsonb,
-    source_branch text
+    source_branch text,
+    description text
 );
 
 --
@@ -3735,7 +3777,6 @@ CREATE TABLE public.thread_activity (
     CONSTRAINT thread_activity_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT thread_activity_check CHECK (((thread_id IS NOT NULL) OR (subject_kind = 'document'::text))),
     CONSTRAINT thread_activity_check1 CHECK (((subject_kind IS NULL) = (subject_id IS NULL))),
-    CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))),
     CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
     CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200))),
     CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text])))
@@ -4378,11 +4419,25 @@ ALTER TABLE ONLY public.chat_ambient_settings
     ADD CONSTRAINT chat_ambient_settings_pkey PRIMARY KEY (org_id);
 
 --
+-- Name: chat_ask_participants chat_ask_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_pkey PRIMARY KEY (install_id, conversation_id, thread_id, external_user_id);
+
+--
 -- Name: chat_asks chat_asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_channel_notices chat_channel_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_notices
+    ADD CONSTRAINT chat_channel_notices_pkey PRIMARY KEY (install_id, conversation_id);
 
 --
 -- Name: chat_channels chat_channels_ambient_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4446,6 +4501,13 @@ ALTER TABLE ONLY public.chat_events
 
 ALTER TABLE ONLY public.chat_installs
     ADD CONSTRAINT chat_installs_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_intros chat_intros_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_intros
+    ADD CONSTRAINT chat_intros_pkey PRIMARY KEY (install_id, external_user_id);
 
 --
 -- Name: chat_link_offers chat_link_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4824,6 +4886,13 @@ ALTER TABLE ONLY public.intelligence_channel_cursors
 
 ALTER TABLE public.intelligence_channel_threads
     ADD CONSTRAINT intelligence_channel_threads_last_notice_check CHECK ((char_length(last_notice) <= 128)) NOT VALID;
+
+--
+-- Name: intelligence_channel_threads intelligence_channel_threads_notice_card_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_threads
+    ADD CONSTRAINT intelligence_channel_threads_notice_card_check CHECK ((pg_column_size(notice_card) <= 8192)) NOT VALID;
 
 --
 -- Name: intelligence_channel_threads intelligence_channel_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5817,6 +5886,13 @@ ALTER TABLE ONLY public.source_review_operations
     ADD CONSTRAINT source_review_operations_pkey PRIMARY KEY (id);
 
 --
+-- Name: source_submissions source_submissions_description_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_description_check CHECK (((description IS NULL) OR ((char_length(description) >= 1) AND (char_length(description) <= 1000)))) NOT VALID;
+
+--
 -- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6074,6 +6150,13 @@ ALTER TABLE ONLY public.telemetry_alert_deliveries
 
 ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
+
+--
+-- Name: thread_activity thread_activity_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.thread_activity
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))) NOT VALID;
 
 --
 -- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6813,10 +6896,28 @@ CREATE INDEX source_change_patches_format_idx ON public.source_change_patches US
 CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
 
 --
+-- Name: source_submissions_head_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_head_idx ON public.source_submissions USING btree (repository_id, head_sha);
+
+--
 -- Name: source_submissions_open_branch_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE UNIQUE INDEX source_submissions_open_branch_idx ON public.source_submissions USING btree (thread_id, repository_id, source_branch) WHERE ((source_branch IS NOT NULL) AND (state = ANY (ARRAY['pending'::text, 'held'::text])));
+
+--
+-- Name: source_submissions_project_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_project_idx ON public.source_submissions USING btree (project_id, updated_at);
+
+--
+-- Name: source_submissions_thread_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_thread_idx ON public.source_submissions USING btree (thread_id, repository_id, created_at);
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
@@ -7423,6 +7524,20 @@ ALTER TABLE ONLY public.chat_ambient_settings
     ADD CONSTRAINT chat_ambient_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
+-- Name: chat_ask_participants chat_ask_participants_install_id_conversation_id_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_install_id_conversation_id_thread_id_fkey FOREIGN KEY (install_id, conversation_id, thread_id) REFERENCES public.chat_asks(install_id, conversation_id, thread_id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_participants chat_ask_participants_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
 -- Name: chat_asks chat_asks_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7435,6 +7550,13 @@ ALTER TABLE ONLY public.chat_asks
 
 ALTER TABLE ONLY public.chat_asks
     ADD CONSTRAINT chat_asks_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.chat_links(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_channel_notices chat_channel_notices_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_notices
+    ADD CONSTRAINT chat_channel_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_channels chat_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7498,6 +7620,13 @@ ALTER TABLE ONLY public.chat_installs
 
 ALTER TABLE ONLY public.chat_installs
     ADD CONSTRAINT chat_installs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_intros chat_intros_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_intros
+    ADD CONSTRAINT chat_intros_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: chat_link_offers chat_link_offers_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

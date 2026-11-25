@@ -264,13 +264,14 @@
 @container work-pane (max-width: 620px) {
   .workspace-panes .docked-page-heading {
     grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: repeat(2, minmax(var(--height-control), auto));
+    /* A second row only while a document's toolbar fills it: an empty slot reserves nothing. */
+    grid-template-rows: minmax(var(--height-control), auto);
+    grid-auto-rows: minmax(var(--height-control), auto);
   }
   .docked-page-heading > .panel-toolbar-actions { grid-column: 2; }
   .artifact-toolbar-slot { grid-column: 1 / -1; grid-row: 2; }
 }
-.artifact-approval-toolbar,
-.artifact-approval-action {
+.artifact-approval-toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -280,8 +281,6 @@
 .artifact-approver-positioner {
   z-index: 100;
 }
-/* Option rows are overlay-item buttons (components/overlay.css); select-like rounding, as on pill picker options. */
-.artifact-approver-option { border-radius: var(--radius-control); }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .artifact-reviewer-badge {

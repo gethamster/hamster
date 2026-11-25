@@ -8,6 +8,8 @@ mod create;
 pub(crate) mod decision_items;
 mod drafts;
 pub(crate) mod graph;
+pub(crate) mod guidance;
+mod lessons;
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
@@ -15,6 +17,7 @@ pub(crate) mod okf;
 mod own;
 pub(crate) mod request_scope;
 mod retrieval;
+pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
 mod studio;
@@ -260,31 +263,29 @@ fn terms(files: &[File]) -> AppResult<()> {
     Ok(())
 }
 
-/// A lesson (ADR 0010) is scoped guidance derived from a captured correction or
-/// verified outcome: it names its applicability, provenance and a stable capture
-/// ID, and one capture yields at most one lesson so retries cannot duplicate it.
+/// A lesson is what earlier work learned, written so later work matching it knows it. It
+/// applies without an accept, so it needs no provenance to be published; a capture ID, when
+/// given, still yields at most one lesson so retries cannot duplicate it. Near-duplicates of
+/// a lesson already published are refused by `lessons::duplicate_guard`.
 fn lessons(files: &[File]) -> AppResult<()> {
     let mut captures = BTreeSet::new();
     for file in files {
         let Ok(concept) = okf::parse(&file.content) else {
             continue;
         };
-        if !concept.kind.eq_ignore_ascii_case("lesson") {
+        if !okf::is_lesson(&concept.kind) {
             continue;
         }
-        let Some(capture) = concept.capture_id.as_deref() else {
+        if concept.title.trim().is_empty() {
             return Err(invalid(
-                "A lesson needs supabuild.capture_id, the stable ID of the correction or outcome it captures.",
-            ));
-        };
-        if concept.applies_to.is_empty() || concept.sources.is_empty() {
-            return Err(invalid(
-                "A lesson needs supabuild.applies_to (the work it changes) and supabuild.source (its evidence).",
+                "A lesson needs a title: the symptom and the fix in a few words.",
             ));
         }
-        if !captures.insert(capture.to_owned()) {
+        if let Some(capture) = concept.capture_id.as_deref()
+            && !captures.insert(capture.to_owned())
+        {
             return Err(AppError::Conflict(format!(
-                "Capture {capture} already has a lesson; revise that proposal instead of adding another."
+                "Capture {capture} already has a lesson; revise that lesson instead of adding another."
             )));
         }
     }
@@ -904,6 +905,7 @@ async fn publish(
     validate(&proposed_set)?;
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
+    lessons::duplicate_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
     let proposed = proposed_set.clone();
     let titles: std::collections::HashMap<Uuid, String> = proposed_set
@@ -993,23 +995,50 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
             .flatten()
             .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
             .collect();
-        let named: Vec<(Uuid, String)> =
-            sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
-                .bind(&deciders)
-                .fetch_all(&mut *conn)
-                .await?;
-        // Naming deciders routes the request; who may accept is unchanged here.
-        found["waitingOn"] = if named.is_empty() {
-            json!({"everyApprover": true, "members": []})
-        } else {
-            json!({"everyApprover": false, "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>()})
-        };
+        found["waitingOn"] = waiting_on(&mut conn, &deciders, &found["discussion"]).await?;
     }
     Ok(found)
 }
 
+/// Who a proposal waits on: its named deciders, and the people asked to review it (shared with
+/// them, `crate::thread_conversation::operations::share_document`). `everyApprover` stays true
+/// while it names no deciders who are members. Naming or asking routes the request; who may accept is unchanged.
+pub(crate) async fn waiting_on(
+    conn: &mut sqlx::PgConnection,
+    deciders: &[Uuid],
+    discussion: &Value,
+) -> AppResult<Value> {
+    let mut wanted: Vec<Uuid> = deciders.to_vec();
+    wanted.extend(
+        discussion
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["kind"] == "review_requested")
+            .flat_map(|e| e["to"].as_array().cloned().unwrap_or_default())
+            .filter_map(|m| {
+                m["memberId"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            }),
+    );
+    wanted.sort_unstable();
+    wanted.dedup();
+    let named: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
+            .bind(&wanted)
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(json!({
+        "everyApprover": !named.iter().any(|(id, _)| deciders.contains(id)),
+        "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>(),
+    }))
+}
+
 /// Each proposal this publication changed, on a thread, gets a revision entry there: v<n> →
-/// v<n+1>, what changed, and who revised it (`crate::thread_conversation`).
+/// v<n+1>, what changed against its previous version, and who revised it
+/// (`crate::thread_conversation`). A publication carries the whole project, so only a file whose
+/// own text changed is a revision (`revision_lines::replaced`).
 async fn record_revisions(
     state: &AppState,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
@@ -1021,6 +1050,7 @@ async fn record_revisions(
 ) -> AppResult<()> {
     use crate::thread_conversation::{self as conversation, Subject};
     let status = |content: &str| okf::parse(content).ok().and_then(|c| c.status);
+    let before: Vec<(Uuid, &str)> = base.iter().map(|b| (b.0, b.2.as_str())).collect();
     for file in files {
         // A new version of a proposal (a rejected one reopens), or a pending version of an
         // accepted document, which shows as a revision of that document.
@@ -1031,7 +1061,11 @@ async fn record_revisions(
                 .and_then(|l| okf::target_id(&l.target))
         });
         let subject = revises.unwrap_or(file.id);
-        let Some(old) = base.iter().find(|b| b.0 == subject && b.2 != file.content) else {
+        let Some(previous) = revision_lines::replaced(&before, file.id, &file.content, subject)
+        else {
+            continue;
+        };
+        let Some(old) = base.iter().find(|b| b.0 == subject) else {
             continue;
         };
         let was = status(&old.2);
@@ -1042,6 +1076,7 @@ async fn record_revisions(
         if !follows || status(&file.content) != Some(okf::Status::Proposed) {
             continue;
         }
+        let shown = file.id;
         let file = File {
             id: subject,
             path: old.1.clone(),
@@ -1058,11 +1093,14 @@ async fn record_revisions(
         let title = okf::parse(&file.content)
             .map(|c| c.title)
             .unwrap_or_default();
-        let mut data = conversation::what_changed(&old.2, &file.content);
+        let mut data = conversation::what_changed(previous.1, &file.content);
         data["from"] = json!(earlier + 1);
         data["to"] = json!(earlier + 2);
         data["title"] = json!(title);
         data["revision"] = json!(revision);
+        data["documentId"] = json!(shown);
+        data["previousRevision"] = json!(head);
+        data["previousDocumentId"] = json!(previous.0);
         if revises.is_some() {
             data["pending"] = json!(true);
         }

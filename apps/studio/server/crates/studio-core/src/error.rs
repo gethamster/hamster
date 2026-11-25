@@ -50,6 +50,10 @@ pub enum AppError {
     ReauthenticationRequired,
     #[error("You do not have access to this action.")]
     Forbidden,
+    /// A permission refusal whose sentence names what is missing and who can grant it.
+    /// The same transport status as `Forbidden`.
+    #[error("{0}")]
+    ForbiddenBecause(String),
     /// A thread message permission refusal, for card recovery text.
     /// Its transport status and message remain the same as `Forbidden`.
     #[error("You do not have access to this action.")]
@@ -289,6 +293,7 @@ impl AppError {
             Self::Forbidden | Self::ThreadMessagePermission { .. } => {
                 (StatusCode::FORBIDDEN, self.to_string())
             }
+            Self::ForbiddenBecause(message) => (StatusCode::FORBIDDEN, message.clone()),
             Self::NotFound => (StatusCode::NOT_FOUND, self.to_string()),
             Self::AuthenticatorCode => (StatusCode::BAD_REQUEST, self.to_string()),
             Self::Invalid(message)
@@ -317,6 +322,9 @@ impl AppError {
             Self::NotConfigured(message) => (StatusCode::NOT_IMPLEMENTED, message.clone()),
             Self::TooMany(message) => (StatusCode::TOO_MANY_REQUESTS, message.clone()),
             Self::Database(_) | Self::Internal(_) => {
+                if self.pool_timed_out() {
+                    crate::db_pool::log_timed_out();
+                }
                 tracing::error!(error = %self, "request failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -374,6 +382,20 @@ impl AppError {
             body["code"] = json!("invitation_other_account");
         }
         (status, body)
+    }
+}
+
+impl AppError {
+    /// No pool connection was free in time, directly or under an `anyhow` context.
+    fn pool_timed_out(&self) -> bool {
+        let timed_out = |error: &sqlx::Error| matches!(error, sqlx::Error::PoolTimedOut);
+        match self {
+            Self::Database(error) => timed_out(error),
+            Self::Internal(error) => error
+                .chain()
+                .any(|cause| cause.downcast_ref::<sqlx::Error>().is_some_and(timed_out)),
+            _ => false,
+        }
     }
 }
 

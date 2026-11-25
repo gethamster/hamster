@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { ChangeReviewHeader } from "@/ChangeReviewHeader";
+import { ChangeCollection } from "@/ChangeCollection";
 import type { ReleaseChange } from "@/release-changes";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
@@ -40,12 +41,12 @@ import { AgentConsentForm, type ConsentView } from "./AgentConsent";
 import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
 import { ThreadInbox } from "./ThreadInbox";
+import { ThreadTable, type ThreadTableGroup } from "./ThreadTable";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
-import "./knowledge.css";
 import { ThreadWork } from "./ThreadWork";
 import { TimelineEventLine } from "./TimelineEventLine";
 import { MediaCard } from "./MediaCard";
@@ -93,7 +94,7 @@ const inertThreadActions: TeamWorkActions = { pending: false, stopping: false, s
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
-  "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
+  "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" orgId="tessera" currentUserId="" onShared={nothing} onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} decisionError="" pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
@@ -107,9 +108,15 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "thread-list": data => {
     const { rows } = data as { rows: { id: string; title: string; description: string; status: string }[] };
     return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group="None" onGroup={nothing} onAskChief={nothing}>
-      <section className="thread-list-group">
-        {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
-      </section>
+      {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
+    </ThreadInbox>;
+  },
+  /** Studio's threads page as it lists threads, one table under the page's header and toolbar, grouped by `data.groups`
+   * (a label each, "" for none). Rows hold only text; sorting and opening do nothing. */
+  "thread-table": data => {
+    const { groups } = data as { groups: ThreadTableGroup[] };
+    return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group={groups.some(group => group.label) ? "Status" : "None"} onGroup={nothing} onAskChief={nothing}>
+      <ThreadTable groups={groups} sort={{ key: "updated", direction: "desc" }} onSort={nothing} onOpen={nothing} />
     </ThreadInbox>;
   },
   /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its
@@ -166,6 +173,8 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
   "change-review": data => <section className="release-detail" aria-label="Change review">
     <ChangeReviewHeader change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} onClose={nothing} />
   </section>,
+  /** Releases' list of changes as loaded, in its table: each change by its own title, its thread as context. */
+  "change-list": data => <ChangeCollection changes={(data as { changes: ReleaseChange[] }).changes} loading={false} error={false} projectId="fixture" orgId="fixture" />,
   /** A Releases build's Evidence, added by hand. */
   "build-evidence": data => <EvidenceScreen of="build" {...data as { title: string; listing: Listing; adding?: boolean }} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */

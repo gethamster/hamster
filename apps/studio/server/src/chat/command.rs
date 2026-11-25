@@ -180,7 +180,7 @@ pub(crate) async fn run(
         return Ok(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
-                Some(()) if on => "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop.".into(),
+                Some(()) if on => dm_on_reply(super::prompts::dm_enabled(&state.pool, install).await?).into(),
                 Some(()) => "I will not send you questions in a direct message. Find them in Supabuild. Run `/hamster dm on` to start again.".into(),
             },
         );
@@ -297,9 +297,34 @@ async fn is_admin(state: &AppState, install: Uuid, org: Uuid, user: &str) -> App
         .is_ok())
 }
 
+/// The `/hamster dm on` reply. With the app's setting off, the person's own switch is saved but
+/// questions still stay in Supabuild, so the reply says so instead of promising DMs.
+fn dm_on_reply(install_enabled: bool) -> &'static str {
+    if install_enabled {
+        "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
+    } else {
+        "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dm_on_reply_says_when_the_app_setting_is_off() {
+        assert_eq!(
+            dm_on_reply(true),
+            "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
+        );
+        let off = dm_on_reply(false);
+        assert_eq!(
+            off,
+            "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+        );
+        assert!(!off.contains("here, in a direct message"));
+        println!("install on:  {}\ninstall off: {off}", dm_on_reply(true));
+    }
 
     #[test]
     fn ambient_takes_one_mode() {

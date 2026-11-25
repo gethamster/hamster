@@ -85,6 +85,21 @@
       "falsifier": "The thread stays empty until close-out, a reminder repeats for the same commit or file or within ten minutes, the change is raised for progress, or any of it speaks in a delivery sandbox"
     },
     {
+      "id": "a-long-quiet-stretch-gets-one-reminder",
+      "label": "Quiet stretch",
+      "title": "After a long stretch with nothing shared, her agent says where it is",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When about 30 minutes of work pass with nothing on the thread and no commit (a long build or stack setup), the after-tool hook asks once for a short comment; the shell check in front starts Python only when the work folder's idle clock is that old."
+        }
+      ],
+      "given": "Her agent joined the thread and works through a long build with no commits",
+      "when": "about 30 minutes pass with nothing shared on the thread",
+      "then": "a short, plain comment on the thread says what the agent is doing and what is next, at most once every 30 minutes, and none while it is already sharing",
+      "falsifier": "A long stretch leaves the thread silent, the reminder repeats within 30 minutes or while the agent shares, fires before it joined, or the comment reads as hashes, paths and test counts"
+    },
+    {
       "id": "a-design-choice-goes-up-as-a-proposal",
       "label": "Propose a choice",
       "title": "A design choice goes up as a proposal on the thread",
@@ -368,6 +383,37 @@
         "note": "A first Claude Code run showed a join counting as shared progress and hiding the first commit's reminder; a join no longer counts. Claude Code shared its screenshot before the reminder fired, from the start context alone. Screenshots: light, dark and 390 px of both threads, on the Foundry thread of this work. Rerun on 2026-11-24 after the hook was narrowed to shell commands and instance writes, with a shell check that starts Python only for a commit, a push, a media file name or a thread write: the same scripted task (two commits, one screenshot) on fresh threads went from 14 hook runs and 14 Python starts to 11 and 10 in Claude Code, and from 21 and 21 to 17 and 12 in Codex, with the same reminders (one after the first commit, one after the screenshot) and the same comments and image on each thread.",
         "recorded": {
           "at": "2026-11-24",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "a-long-quiet-stretch-gets-one-reminder",
+        "title": "Slow checks with no commits each bring a short, plain comment in Claude Code and Codex",
+        "who": "Priya",
+        "given": "Carts repositories switched on by hand, each joined to its own seeded thread, with the reminder interval set to 1 minute (HAMSTER_OSS_IDLE_MINUTES=1) so the run takes minutes instead of hours",
+        "when": "she asks each agent to run three slow checks (75-second commands standing in for a build and a test run) and change nothing",
+        "then": "after each check that passed the interval the after-tool hook reminded the agent once (\"nothing from this session has reached the thread for about 1 minute\"), and each posted a short comment in plain words, such as \"Before starting on the checkout total, I'm taking a quick look at the current cart page … Nothing is being changed yet. Next up is the total itself.\"; no comment carried a hash, path or count, and calls between reminders stayed quiet",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Carts (claude): checkout total",
+              "elements": [
+                "Before starting on the checkout total, I'm taking a quick look at the current cart page: how big it is, how many items it lists, and what changed recently. Nothing is being changed yet. Next up is the total itself.",
+                "Finished the look at the cart page. … Nothing was changed. Next is building the total."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "Claude Code 2.1.330 and Codex 0.163 on a fresh HOME with the kit built from the branch, connected to a local cargo dev stack (no sandboxes) with the founder's MCP sign-in; Priya's requests were scripted prompts",
+        "departs": "The interval was 1 minute instead of 30, through the kit's own setting; a session start restarts the clock, so a real 30-minute stretch was not waited out. The founder stood in for Priya.",
+        "note": "The same run checked Max's rule that progress comments are short and human: the skill now gives a good and a bad example, and every reminder repeats the rule. Screenshots: light, dark and 390 px on the Foundry thread of this work.",
+        "recorded": {
+          "at": "2026-11-25",
           "on": "test instance"
         }
       },

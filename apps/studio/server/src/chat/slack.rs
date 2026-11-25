@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 5;
+pub(crate) const MANIFEST_VERSION: i64 = 6;
 /// The first manifest version with interactivity: an app made from an older one gets prompts
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 10] = [
+const BOT_SCOPES: [&str; 13] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -27,6 +27,11 @@ const BOT_SCOPES: [&str; 10] = [
     "users:read",
     "reactions:write",
     "commands",
+    // Since version 6: who is in a channel or group DM, for inline media
+    // (`private_members`). An older app is refused these calls and keeps media as links.
+    "channels:read",
+    "groups:read",
+    "mpim:read",
 ];
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
@@ -206,6 +211,100 @@ pub(crate) fn private_conversation(conversation: &str) -> bool {
     conversation.starts_with('D')
 }
 
+/// The members of a private channel or group DM, app included, or `None` when anyone in the
+/// workspace can read it (a public channel), it is shared with another organization, or it
+/// has more than `max` members. Needs `channels:read`, `groups:read` and `mpim:read`.
+pub(crate) async fn private_members(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
+    let info = api::call(
+        token,
+        "conversations.info",
+        json!({ "channel": conversation }),
+    )
+    .await?;
+    if !closed_audience(&info["channel"]) {
+        return Ok(None);
+    }
+    let mut members = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let mut body = json!({ "channel": conversation, "limit": 200 });
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
+        let page = api::call(token, "conversations.members", body).await?;
+        members.extend(
+            page["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|member| member.as_str().map(str::to_owned)),
+        );
+        if members.len() > max {
+            return Ok(None);
+        }
+        cursor = page["response_metadata"]["next_cursor"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if cursor.is_empty() {
+            return Ok(Some(members));
+        }
+    }
+}
+
+/// Whether only the conversation's members can read it: a private channel or a group DM,
+/// not shared with another organization.
+fn closed_audience(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    (flag("is_private") || flag("is_mpim"))
+        && !flag("is_shared")
+        && !flag("is_ext_shared")
+        && !flag("is_org_shared")
+        && !flag("is_pending_ext_shared")
+}
+
+/// The blocks for a post of `text` with `images` below it: the text as one `markdown` block
+/// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
+/// its caption as alt text and title. `None` when there are no images or the text is longer
+/// than a `markdown` block holds; the post then goes as text alone.
+pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option<Vec<Value>> {
+    if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
+        return None;
+    }
+    let caption = |text: &str| text.chars().take(2000).collect::<String>();
+    let mut blocks = vec![json!({"type": "markdown", "text": text})];
+    blocks.extend(images.iter().map(|image| {
+        json!({
+            "type": "image",
+            "image_url": image.url,
+            "alt_text": caption(&image.caption),
+            "title": {"type": "plain_text", "text": caption(&image.caption)},
+        })
+    }));
+    Some(blocks)
+}
+
+/// Whether Slack refused a post for its blocks: an image it could not fetch or read
+/// (`invalid_blocks`, "downloading image failed") or blocks it does not take. Nothing was
+/// posted, so the same text can go without them.
+pub(crate) fn refused_blocks(error: &AppError) -> bool {
+    let error = error.to_string();
+    error.contains("invalid_blocks")
+}
+
+/// Whether `user` is an app or bot user (`users:read`). Slackbot counts as a bot.
+pub(crate) async fn is_bot(token: &str, user: &str) -> AppResult<bool> {
+    if user == "USLACKBOT" {
+        return Ok(true);
+    }
+    let response = api::call(token, "users.info", json!({ "user": user })).await?;
+    Ok(response["user"]["is_bot"] == json!(true))
+}
+
 /// Link: the person's display name (`users:read`), or `None` when Slack does not say.
 pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
     let response = api::request(token, "users.info", json!({ "user": user })).await?;
@@ -284,9 +383,9 @@ pub(crate) async fn exchange(
     ))
 }
 
-/// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
-/// from a manifest through the API, even when the manifest is saved again (both confirmed live
-/// 2026-11-20); the admin verifies it once, on the app's App Manifest page in the workspace.
+/// Connect: the App Manifest page of an app Studio made. Slack shows its Request URL as not
+/// verified, but still sends it events once the app is allowed (confirmed live 2026-11-25), so
+/// the first event marks the install verified and the admin does nothing here.
 pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
     format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
 }
@@ -376,7 +475,11 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
         return None;
     };
     let action = click.actions.first()?;
-    let value = action.value.as_deref()?;
+    // A button carries its value; a select menu carries the chosen option's.
+    let value = action
+        .value
+        .as_deref()
+        .or(action.selected_option_value.as_deref())?;
     let conversation = click.channel_id.as_deref()?;
     let message_ts = click.message_ts.as_deref()?;
     let clicked_at = click
@@ -404,32 +507,177 @@ pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
     })
 }
 
-/// Prompt: the text, with one button per option below it.
-pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
-    if options.is_empty() {
-        return Vec::new();
+/// A card as Block Kit. An app made before interactivity was on (or by hand) shows link buttons
+/// as plain links: Slack marks a button click it cannot deliver as failed.
+pub(crate) fn card_blocks(
+    card: &adam_channel_slack::card::CardElement,
+    app_version: i64,
+) -> Vec<Value> {
+    use adam_channel_slack::card::{ActionsChild, CardChild};
+    use adam_channel_slack::chat_adapter_slack::blocks::card_to_slack_blocks;
+    if app_version >= MANIFEST_VERSION_ACTIONS {
+        return card_to_slack_blocks(card);
     }
-    let buttons: Vec<Value> = options
+    let mut plain = card.clone();
+    plain.children = card
+        .children
         .iter()
-        .enumerate()
-        .map(|(n, option)| {
-            let label: String = option["label"]
-                .as_str()
-                .unwrap_or_default()
-                .chars()
-                .take(70)
-                .collect();
-            json!({
-                "type": "button",
-                "action_id": format!("prompt_option_{n}"),
-                "text": {"type": "plain_text", "text": format!("{}. {label}", n + 1)},
-                "value": format!("{prompt}:{}", option["id"].as_str().unwrap_or_default()),
-            })
+        .flat_map(|child| match child {
+            CardChild::Actions { children } => children
+                .iter()
+                .filter_map(|action| match action {
+                    ActionsChild::LinkButton(link) => Some(CardChild::Link {
+                        url: link.url.clone(),
+                        label: link.label.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            other => vec![other.clone()],
         })
         .collect();
+    card_to_slack_blocks(&plain)
+}
+
+/// Slack shows at most this many characters of a button's text and of a select option's text.
+const LABEL_MAX: usize = 75;
+/// A select menu holds at most this many options; more go as the numbered list only.
+const SELECT_MAX: usize = 100;
+/// Slack refuses a longer button or option value.
+const VALUE_MAX: usize = 150;
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    text.chars().take(max - 1).collect::<String>() + "…"
+}
+
+/// Prompt: the text, then one button per option, or one select menu when there are more than
+/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
+/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
+/// against the prompt's own message and member.
+pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
+    let values: Vec<String> = options
+        .iter()
+        .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
+        .collect();
+    if options.is_empty()
+        || options.len() > SELECT_MAX
+        || values.iter().any(|v| v.len() > VALUE_MAX)
+    {
+        return Vec::new();
+    }
+    // The text above names no numbers when buttons show, so neither do the buttons.
+    let labelled =
+        |_: usize, option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
+    let elements: Vec<Value> = if options.len() <= super::prompts::MAX_BUTTONS {
+        options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                let mut button = json!({
+                    "type": "button",
+                    "action_id": format!("prompt_option_{n}"),
+                    "text": {"type": "plain_text", "text": labelled(n, option)},
+                    "value": value,
+                });
+                if let Some(style) = option["style"]
+                    .as_str()
+                    .filter(|s| matches!(*s, "primary" | "danger"))
+                {
+                    button["style"] = json!(style);
+                }
+                button
+            })
+            .collect()
+    } else {
+        let choices: Vec<Value> = options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                json!({"text": {"type": "plain_text", "text": labelled(n, option)}, "value": value})
+            })
+            .collect();
+        vec![json!({
+            "type": "static_select",
+            "action_id": "prompt_select",
+            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
+            "options": choices,
+        })]
+    };
     vec![
         json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
-        json!({"type": "actions", "elements": buttons}),
+        json!({"type": "actions", "elements": elements}),
+    ]
+}
+
+/// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
+/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
+    let outcome = &detail["outcome"];
+    let answer = outcome["answer"]
+        .as_str()
+        .map(|a| format!("*{}*", escaped(&cut(a.trim(), 300))));
+    let when = outcome["at"].as_i64().map(|at| {
+        let fallback = chrono::DateTime::from_timestamp(at, 0)
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        format!(" · <!date^{at}^{{date_short_pretty}} at {{time}}|{fallback}>")
+    });
+    let link = detail["link"].as_str().unwrap_or_default();
+    let supabuild = if link.is_empty() {
+        "Supabuild".to_owned()
+    } else {
+        format!("<{link}|Supabuild>")
+    };
+    let when = when.unwrap_or_default();
+    // `by` is the chat user who answered here; `name` is who decided in Supabuild.
+    let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(answer), Some(user), _) => {
+            format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+        }
+        (Some(answer), None, Some(name)) => format!(
+            ":white_check_mark: {answer} by {} in {supabuild}{when}",
+            escaped(name)
+        ),
+        (Some(answer), None, None) => format!(":white_check_mark: {answer} in {supabuild}{when}"),
+        (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
+        (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
+    };
+    let text = format!("{question}\n{}", api::plain(&line));
+    let blocks = vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(question)}}),
+        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
+    ];
+    (text, blocks)
+}
+
+/// A note with one button below it. A link button opens its URL; an action button sends its
+/// value back as a click (`action`).
+pub(crate) fn button_blocks(text: &str, button: &super::Button<'_>) -> Vec<Value> {
+    let element = match button {
+        super::Button::Link { label, url } => json!({
+            "type": "button", "action_id": "open_link", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }),
+        super::Button::Action { label, value } => json!({
+            "type": "button", "action_id": "ask_action", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "value": value,
+        }),
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": [element]}),
     ]
 }
 
@@ -603,6 +851,26 @@ mod tests {
     }
 
     #[test]
+    fn only_a_private_channel_or_group_dm_has_a_closed_audience() {
+        assert!(closed_audience(&json!({"is_private": true})));
+        assert!(closed_audience(
+            &json!({"is_mpim": true, "is_private": true})
+        ));
+        assert!(
+            !closed_audience(&json!({"is_channel": true, "is_private": false})),
+            "public"
+        );
+        assert!(!closed_audience(&json!({})), "unknown");
+        assert!(
+            !closed_audience(&json!({"is_private": true, "is_ext_shared": true})),
+            "Slack Connect"
+        );
+        assert!(!closed_audience(
+            &json!({"is_private": true, "is_shared": true})
+        ));
+    }
+
+    #[test]
     fn only_a_direct_message_is_private() {
         assert!(private_conversation("D0123ABC"));
         for shared in ["C0123ABC", "G0123ABC", ""] {
@@ -696,7 +964,8 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        assert_eq!(BOT_SCOPES.len(), 10);
+        // Version 6 reads who is in a channel, for inline media, and posts nothing new.
+        assert_eq!(BOT_SCOPES.len(), 13);
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(

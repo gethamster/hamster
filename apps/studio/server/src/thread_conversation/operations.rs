@@ -1,7 +1,8 @@
 //! The System MCP operations on a thread's conversation, each under the member's own access:
 //! reading it, following a thread or not, removing a participant, commenting on a proposal or
-//! a change, and asking a teammate to review a change. A comment or a review request grants
-//! nothing: deciding and merging keep their own permissions.
+//! a change, asking a teammate to review a change, and sharing a document with a teammate. A
+//! comment, a review request or a share grants nothing: deciding and merging keep their own
+//! permissions.
 use super::{Entry, Reason, Subject};
 use crate::{
     AppState,
@@ -14,7 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The operations this module serves.
-pub const OPERATIONS: [&str; 10] = [
+pub const OPERATIONS: [&str; 11] = [
     "threads.participants.add",
     "threads.conversation",
     "threads.comment",
@@ -23,6 +24,7 @@ pub const OPERATIONS: [&str; 10] = [
     "threads.unsubscribe",
     "threads.participants.remove",
     "knowledge.comment",
+    "knowledge.shares.add",
     "changes.comment",
     "changes.reviewers.add",
 ];
@@ -42,6 +44,22 @@ pub(crate) async fn execute(
         "threads.participants.remove" => remove_participant(state, grant, parse(args)?).await,
         "threads.participants.add" => add_participant(state, grant, parse(args)?).await,
         "knowledge.comment" => comment_document(state, grant, parse(args)?).await,
+        "knowledge.shares.add" => {
+            let input: ShareDocument = parse(args)?;
+            let read = crate::knowledge_files::execute(
+                state,
+                grant,
+                "knowledge.get",
+                &json!({"id": input.id}),
+            )
+            .await?;
+            let sharer = Sharer {
+                actor: grant.actor_id,
+                org: grant.org_id,
+                project: grant.project_id,
+            };
+            share_document(state, sharer, &read, input).await
+        }
         "changes.comment" => comment_change(state, grant, parse(args)?).await,
         "changes.reviewers.add" => ask_review(state, grant, parse(args)?).await,
         _ => Err(AppError::Invalid(
@@ -481,6 +499,137 @@ async fn comment_document(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ShareDocument {
+    pub id: Uuid,
+    pub operation_id: String,
+    pub member_id: Uuid,
+    pub note: Option<String>,
+}
+
+/// Who shares a document, in which project: the member's own access.
+pub(crate) struct Sharer {
+    pub actor: Uuid,
+    pub org: Uuid,
+    pub project: Uuid,
+}
+
+/// Shares a document the sharer read (`read`, as `knowledge.get` returns it) with a teammate
+/// who can read the project. On a proposal it asks them to review or decide: the entry is a
+/// `review_requested`, they follow its thread as a reviewer, and the proposal waits on them
+/// (`waiting_on`). On anything else it only tells them (`shared`). Studio's Share button and
+/// `create knowledge/<documentId>/shares` both come here. It grants nothing and does not
+/// change the document: deciding still needs approve.
+pub(crate) async fn share_document(
+    state: &AppState,
+    sharer: Sharer,
+    read: &Value,
+    input: ShareDocument,
+) -> AppResult<Value> {
+    if input.member_id == sharer.actor {
+        return Err(AppError::Invalid(
+            "Share it with a teammate, not yourself. Use a memberId from read teammates.".into(),
+        ));
+    }
+    state
+        .authz
+        .check(sharer.actor, sharer.org, sharer.project, "comment")
+        .await?;
+    let document = &read["document"];
+    let proposal = document["standing"] == "proposed";
+    let note = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let mut tx = state.pool.begin().await?;
+    let readers = state
+        .authz
+        .filter_actors_in_tx(
+            &mut tx,
+            sharer.org,
+            sharer.project,
+            vec![input.member_id],
+            "read",
+        )
+        .await?;
+    if readers.is_empty() {
+        return Err(AppError::Invalid(
+            "That teammate cannot read this project. Nothing was shared. Use a memberId from read teammates.".into(),
+        ));
+    }
+    let thread = super::document_thread(&mut tx, input.id).await?;
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: sharer.org,
+            project: Some(sharer.project),
+            thread,
+            actor: Some(sharer.actor),
+            kind: if proposal { "review_requested" } else { "shared" },
+            subject: Some(Subject::Document(input.id)),
+            addressed: vec![input.member_id],
+            body: note,
+            data: json!({"title": document["title"], "revision": read["revision"], "standing": document["standing"]}),
+            operation: format!("share:{}:{}", sharer.actor, input.operation_id),
+        },
+    )
+    .await?;
+    if let Some(thread) = thread {
+        if proposal {
+            super::subscribe(
+                &mut tx,
+                sharer.org,
+                thread,
+                &[input.member_id],
+                Reason::Reviewer,
+            )
+            .await?;
+        }
+        super::subscribe(&mut tx, sharer.org, thread, &[sharer.actor], Reason::Posted).await?;
+    }
+    let shared = shared_with(&mut tx, sharer.org, input.id).await?;
+    tx.commit().await?;
+    let note = if proposal {
+        "Asking for a review grants nothing: accepting still needs approve. They can comment or decide."
+    } else {
+        "Sharing only tells them. It grants nothing."
+    };
+    Ok(
+        json!({"entryId": id, "documentId": input.id, "threadId": thread,
+        "asked": if proposal { "review" } else { "read" }, "sharedWith": shared, "note": note}),
+    )
+}
+
+/// Who a document was shared with, by whom and when, newest share per person, and whether
+/// they were asked to review it (a proposal) or only told.
+pub(crate) async fn shared_with(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    document: Uuid,
+) -> AppResult<Vec<Value>> {
+    let entries = super::subject_entries(conn, org, Subject::Document(document)).await?;
+    let mut out: Vec<Value> = Vec::new();
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|e| e["kind"] == "review_requested" || e["kind"] == "shared")
+    {
+        for person in entry["to"].as_array().into_iter().flatten() {
+            if out.iter().any(|r| r["memberId"] == person["memberId"]) {
+                continue;
+            }
+            out.push(
+                json!({"memberId": person["memberId"], "name": person["name"],
+                "review": entry["kind"] == "review_requested",
+                "sharedBy": entry["by"], "at": entry["at"], "note": entry["body"]}),
+            );
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CommentChange {
     change_id: String,
     operation_id: String,
@@ -493,17 +642,17 @@ async fn readable_change(
     grant: &Grant,
     change: &str,
 ) -> AppResult<(Value, Option<Uuid>, Option<Uuid>)> {
-    let mut read = crate::source::change_as_member(state, grant, change).await?;
+    let read = crate::source::change_as_member(state, grant, change).await?;
     let thread = read["threadId"]
         .as_str()
         .and_then(|id| Uuid::parse_str(id).ok());
-    // A raised change is named by its own subject, as the thread's timeline names it.
-    let submission: Option<(Uuid, Option<String>)> = match change
+    // The read already names a raised change by its own title (`source::change_title`).
+    let raiser: Option<Uuid> = match change
         .strip_prefix("submission:")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        Some(id) => sqlx::query_as(
-            "SELECT requested_by,file_stats->>'subject' FROM source_submissions WHERE id=$1 AND project_id=$2",
+        Some(id) => sqlx::query_scalar(
+            "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
         )
         .bind(id)
         .bind(grant.project_id)
@@ -511,10 +660,6 @@ async fn readable_change(
         .await?,
         None => None,
     };
-    let raiser = submission.as_ref().map(|(by, _)| *by);
-    if let Some(subject) = submission.and_then(|(_, subject)| subject) {
-        read["title"] = json!(subject);
-    }
     Ok((read, thread, raiser))
 }
 

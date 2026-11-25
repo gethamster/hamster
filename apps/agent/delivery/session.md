@@ -10,8 +10,11 @@ itself, and completes the thread. Nobody else reads the code for you.
 
 The task names the scope, the decisions it requires and the methods to follow as
 files under `/sandbox/knowledge`. Read them there before you change anything. They
-are read-only and do not change during this work. Published knowledge that the
-task does not name is context, not scope. Deliver the scope and nothing beside it.
+are read-only and do not change during this work. The task may also list lessons to
+know, with their text: what earlier work learned that matches this scope. They are not
+decisions and add nothing to the scope, but apply each one where it fits. Published
+knowledge that the task does not name is context, not scope. Deliver the scope and
+nothing beside it.
 
 ## The thread's media
 
@@ -114,7 +117,7 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
 {
   "status": "delivered",
   "title": "What changed, in at most 80 characters",
-  "summary": "What changed and why, in two to five sentences a teammate can read.",
+  "summary": "What changed, why, and how you checked it, in two to four short lines a teammate can read.",
   "repositories": [
     {
       "path": "/sandbox/repos/<repository>",
@@ -144,6 +147,9 @@ Before you end a turn, write `/sandbox/.coding/report.json`:
   `["npm", "--prefix", "apps/web", "test"]`.
 - `title` is one line a teammate reads first, such as "Open todo count under the
   page title". Say what changed for the people who use it, not which files.
+- `summary` is also the change's description in review, where its first 1,000
+  characters show under the title: put what changed, why and how you checked it
+  first, and longer detail after.
 - `repositories` lists only the repositories you changed. Leave a repository you
   did not change as it is: no branch, no commit, no push.
 - `pullRequest` only for a GitHub repository.

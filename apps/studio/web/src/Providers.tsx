@@ -9,7 +9,7 @@ import { SearchInput } from './components/SearchInput';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { DividedList } from './components/DividedList';
-import { SettingsRow, SettingsSection, SettingsStatus } from './components/SettingsSection';
+import { SettingsRow, SettingsSection, SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
 import { cancelProviderSignIn, changeProvider, connectProvider, loadProviders, providerSignInStatus, startProviderSignIn, submitProviderSignInCode, type LibraryProvider, type ProviderConnection, type ProviderScope, type ProviderSignIn } from './provider-connections';
@@ -17,6 +17,7 @@ import { singleFlight } from './single-flight.mjs';
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { openAuthorizationWindow } from './authorization-window.mjs';
 import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
@@ -115,10 +116,11 @@ export function Providers() {
     operation.current=crypto.randomUUID();setError('');setOversizedFile(undefined);
   }
   const selectedMethod=provider?.methods.find(item=>item.id===method);
+  const matches=data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()))??[];
   const signingIn=!!signIn;
   async function beginSignIn(){
-    const popup=window.open('about:blank','_blank');
-    if(popup)popup.opener=null;
+    // A blocked popup keeps this page, which takes the code back; "Open sign-in" opens the link.
+    const popup=openAuthorizationWindow();
     signInWindow.current=popup;
     await act(async()=>{try{
       const attempt=await startProviderSignIn(provider!,method,scope,name,operation.current,existing);
@@ -145,11 +147,11 @@ export function Providers() {
     {!data && !refusal && !loadError && <LoadingPulse label="Loading providers…" />}
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>{setLoadError('');void refresh().catch(failure=>readFailed(failure,true));}}>Try again</Button>}
     {adding&&!provider&&<>
-      <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>
+      {!!data?.library.length && <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>}
       {data && !data.library.length && <SettingsStatus label="No providers available" />}
-      {data && data.library.length > 0 && !data.library.some(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())) && <SettingsStatus label="No matching providers" />}
+      {data && data.library.length > 0 && !matches.length && <SettingsStatus label="No matching providers" />}
       <div role="group" className="grid grid-cols-1 gap-2 sm:grid-cols-2" aria-label="Provider library">
-        {data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase())).map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
+        {matches.map(item=><Button key={item.id} variant="outline" className="h-auto justify-start gap-3 rounded-xl px-4 py-3 text-left" onClick={()=>choose(item)}>
           {icon(item.category)}<span className="grid gap-0.5"><span>{item.name}</span><span className="text-xs font-normal text-muted-foreground">{item.category}</span></span>
         </Button>)}
       </div>
@@ -157,10 +159,10 @@ export function Providers() {
     {provider&&selectedMethod&&<form className={formClass} autoComplete="off" onSubmit={event=>{event.preventDefault();if(selectedMethod.flow==='oauth'){void (signIn?submitCode():beginSignIn());return;}void act(async()=>{applied(await connectProvider(provider,method,scope,name,values,operation.current,existing));close();await reload();});}}>
       {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
       <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
-      <SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
+      {(data?.canManageInstance||existing?.scope==='instance')&&<SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
         {value:'personal',label:'Just me',disabled:busy||signingIn||!!existing&&!existing.reconnect},
         {value:'instance',label:'Entire instance',disabled:busy||signingIn||!!existing&&!existing.reconnect||!data?.canManageInstance},
-      ]}/>}/>
+      ]}/>}/>}
       {selectedMethod.instruction&&<p className="text-sm text-muted-foreground">{selectedMethod.instruction}</p>}
       {selectedMethod.flow!=='oauth'&&selectedMethod.fields.map(field=><Field key={field.id} label={field.label}>{field.multiline
         ? <div className="grid gap-2"><textarea aria-label={field.label} value={values[field.id]??''} rows={5} spellCheck={false} autoComplete="off" required={field.required} disabled={busy} className="w-full resize-y rounded-lg border border-input bg-transparent px-3 py-2 font-mono text-xs outline-none" onChange={event=>setValues({...values,[field.id]:event.target.value})}/><label className="justify-self-start text-sm"><span className="cursor-pointer underline underline-offset-4">Choose JSON file</span><input type="file" accept=".json,application/json" className="sr-only" disabled={busy} onChange={event=>{const file=event.target.files?.[0];if(file){if(file.size>65536){setOversizedFile(field.id);return;}void file.text().then(text=>setValues(current=>({...current,[field.id]:text})));}}}/></label>{oversizedFile===field.id&&<p role="alert" className="text-sm text-destructive">Choose a JSON file smaller than 64 KiB.</p>}</div>
@@ -169,12 +171,12 @@ export function Providers() {
         ? <p role="status" className="text-sm">Signed in with {provider.name}. Saving to your workspace…</p>
         : <div className="grid gap-2"><p role="status" className="text-sm">Finish signing in with {provider.name}.</p>{signIn.userCode&&<div className="flex items-center gap-2"><code className="text-sm">{signIn.userCode}</code><Button type="button" size="sm" variant="ghost" onClick={()=>void navigator.clipboard.writeText(signIn.userCode!).then(()=>{setCopied(true);toast.dismiss('providers:copy-code');},()=>{setCopied(false);toast.error('Copy failed. Select the code and copy it.',{id:'providers:copy-code'});})}><Copy size={14}/>{copied?'Copied':'Copy code'}</Button></div>}<a href={signIn.authorizationUrl} target="_blank" rel="noopener noreferrer" className="w-fit text-sm underline underline-offset-4">Open sign-in</a></div>)}
       {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
-      <div className="settings-form-actions">{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button></div>
+      <SettingsActions>{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}<Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button></SettingsActions>
     </form>}
     {!adding&&!provider&&data&&!data.connections.length&&<SettingsStatus label="No providers connected" />}
     {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
       const item=data.library.find(item=>item.id===connection.libraryId);
-      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{item?.name??connection.libraryId} · {connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
+      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{connection.name!==(item?.name??connection.libraryId)&&<>{item?.name??connection.libraryId} · </>}{connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
         {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{applied(await changeProvider(connection,'select'));await reload();},'providers:use')}>Use provider</Button>}
         {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
         <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>

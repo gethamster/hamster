@@ -5,7 +5,8 @@
 //! ends unprompted posts in a channel or thread. Mode and mute are checked when a message is
 //! buffered, when a burst is claimed, before the decision, and again just before the post.
 //!
-//! Ingress buffers a channel's unaddressed messages (`buffer`). After a quiet window the worker takes the burst
+//! Ingress buffers a channel's unaddressed messages (`buffer`). A person's quick top-level
+//! messages in a channel form one burst (see `keep`); a thread is its own burst. After a quiet window the worker takes the burst
 //! (`step`), drops it if it is too short, searches the project's knowledge, active threads and
 //! Signals issues for items every member of the organization may read (`retrieve`), and, when
 //! something clears the retrieval floor, asks
@@ -21,9 +22,14 @@
 //! (30 minutes unless set; `settings::cooldown_minutes`). A burst inside it is recorded with
 //! outcome `cooldown` and never reaches the decision model.
 //!
+//! A message that is not English (`language`) is dropped before it is stored. The first message
+//! kept in a channel posts the one-time channel notice there (`notice`).
+//!
 //! Mentions, DMs and replies in a thread that holds an ask never reach here; ingress acts on
 //! those first, so a message is either answered or buffered, never both.
 pub mod decide;
+mod language;
+mod notice;
 pub(crate) mod provider;
 mod retrieve;
 pub(super) mod settings;
@@ -54,7 +60,8 @@ const STATE_MAX_CHARS: usize = 24_000;
 const REACTION: &str = "eyes";
 
 /// Ingress: keeps an unaddressed message unless its channel is off or it is muted. One
-/// statement, so the provider's acknowledgement does not wait.
+/// statement, so the provider's acknowledgement does not wait; the channel notice is posted in
+/// the background.
 pub(crate) async fn buffer(
     state: &AppState,
     provider: Provider,
@@ -70,7 +77,10 @@ pub(crate) async fn buffer(
         return Ok(());
     }
     let text: String = message.text.chars().take(40_000).collect();
-    keep(&state.pool, install, event_id, &message, &ts, &text).await
+    if keep(&state.pool, install, event_id, &message, &ts, &text).await? {
+        notice::spawn(state, install, &message.conversation);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -81,10 +91,19 @@ pub(super) async fn keep_for_test(
     message: &super::Message,
     ts: &str,
 ) -> AppResult<()> {
-    keep(pool, install, event_id, message, ts, &message.text).await
+    keep(pool, install, event_id, message, ts, &message.text)
+        .await
+        .map(|_| ())
 }
 
-/// Stores the message unless its channel is off, it is muted or its author is quiet.
+/// Stores the message unless it is not English, its channel is off, it is muted or its author
+/// is quiet. A top-level message (not in a Slack thread) joins the same person's still-open
+/// top-level burst in the channel, within the quiet window, and takes its first message's id as
+/// `thread_id`: the burst is read as one and the note threads on that first message (Slack hangs
+/// a thread on its parent). A message inside a thread keeps that thread as its group.
+// ponytail: two events of one person inserted at the same instant may both start a burst; the
+// quiet window makes that rare. Add a per-person advisory lock if it shows up.
+/// Returns whether it was stored now (a provider's retry of the same event is not).
 async fn keep(
     pool: &sqlx::PgPool,
     install: Uuid,
@@ -92,10 +111,18 @@ async fn keep(
     message: &super::Message,
     ts: &str,
     text: &str,
-) -> AppResult<()> {
-    sqlx::query(
+) -> AppResult<bool> {
+    if !language::looks_english(text) {
+        tracing::debug!(%install, "ambient message dropped: not English");
+        return Ok(false);
+    }
+    let stored = sqlx::query(
         "INSERT INTO chat_ambient_messages(install_id,event_id,conversation_id,thread_id,message_id,external_user_id,text) \
-         SELECT $1,$2,$3,$4,$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
+         SELECT $1,$2,$3,COALESCE(CASE WHEN $8 THEN (SELECT r.thread_id FROM chat_ambient_messages r \
+                  WHERE r.install_id=$1 AND r.conversation_id=$3 AND r.external_user_id=$6 AND r.decided_at IS NULL \
+                    AND r.received_at>now()-make_interval(secs=>$9) \
+                    AND EXISTS (SELECT 1 FROM chat_ambient_messages p WHERE p.install_id=$1 AND p.conversation_id=$3 AND p.thread_id=r.thread_id AND p.message_id=p.thread_id AND p.external_user_id=$6) \
+                  ORDER BY r.message_id LIMIT 1) END, $4),$5,$6,$7 WHERE NOT EXISTS (SELECT 1 FROM chat_channels WHERE install_id=$1 AND conversation_id=$3 AND ambient='off') \
            AND NOT EXISTS (SELECT 1 FROM chat_mutes x WHERE x.install_id=$1 AND x.conversation_id=$3 AND (x.thread_id='' OR x.thread_id=$4) AND (x.expires_at IS NULL OR x.expires_at>now())) \
            AND NOT EXISTS (SELECT 1 FROM chat_quiet q WHERE q.install_id=$1 AND q.external_user_id=$6) \
          ON CONFLICT DO NOTHING",
@@ -107,9 +134,11 @@ async fn keep(
     .bind(ts)
     .bind(&message.user)
     .bind(text)
+    .bind(!message.in_thread)
+    .bind(QUIET_SECS)
     .execute(pool)
     .await?;
-    Ok(())
+    Ok(stored.rows_affected() == 1)
 }
 
 /// Worker: decides one due burst. Returns whether there was one.
@@ -373,8 +402,13 @@ async fn in_cooldown(pool: &sqlx::PgPool, burst: &Burst) -> AppResult<Option<i32
     Ok(recent.then_some(minutes))
 }
 
+/// Fewer words than `MIN_WORDS` across the whole burst, not per message.
+fn too_short(burst_text: &str) -> bool {
+    burst_text.split_whitespace().count() < MIN_WORDS
+}
+
 async fn decide_burst(state: &AppState, burst: &Burst) -> Decided {
-    if burst.burst_text.split_whitespace().count() < MIN_WORDS {
+    if too_short(&burst.burst_text) {
         return Decided::vetoed("too_short", json!({}));
     }
     match in_cooldown(&state.pool, burst).await {
@@ -878,6 +912,62 @@ mod tests {
             let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_decisions WHERE install_id=$1 AND outcome='cooldown' AND NOT posted")
                 .bind(install).fetch_one(&pool).await?;
             assert_eq!(rows, 1);
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn the_word_floor_counts_the_whole_burst() {
+        // 7 + 7 words: each line alone is too short, together they clear MIN_WORDS (12).
+        let (a, b) = ("how does the todo app store tasks?", "is there a doc on this somewhere?");
+        assert!(too_short(a) && too_short(b));
+        assert!(!too_short(&format!("{a}\n{b}\n")));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_one_persons_quick_top_level_messages_make_one_burst() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_ambient_person_burst", |pool| async move {
+            let (_, install) = super::super::worker::tests::install(&pool).await?;
+            let msg = |user: &str, ts: &str, thread: Option<&str>| super::super::Message {
+                user: user.into(),
+                conversation: "C1".into(),
+                thread: thread.unwrap_or(ts).into(),
+                in_thread: thread.is_some(),
+                text: "hello".into(),
+                direct: false,
+                mention: false,
+                mentions_other: false,
+            };
+            // U1 posts three top-level messages; U2 posts one between; U1 replies inside a real thread.
+            for (event, user, ts, thread) in [
+                ("E1", "U1", "1.1", None), ("E2", "U2", "1.2", None), ("E3", "U1", "1.3", None),
+                ("E4", "U1", "1.4", None), ("E5", "U1", "1.5", Some("7.7")),
+            ] {
+                keep(&pool, install, event, &msg(user, ts, thread), ts, "hello").await?;
+            }
+            let groups = |event: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    sqlx::query_scalar::<_, String>("SELECT thread_id FROM chat_ambient_messages WHERE install_id=$1 AND event_id=$2")
+                        .bind(install).bind(event).fetch_one(&pool).await
+                }
+            };
+            // U1's three messages share the first one's id; U2 and the real thread keep their own.
+            assert_eq!(groups("E1").await?, "1.1");
+            assert_eq!(groups("E2").await?, "1.2");
+            assert_eq!(groups("E3").await?, "1.1");
+            assert_eq!(groups("E4").await?, "1.1");
+            assert_eq!(groups("E5").await?, "7.7");
+            // Outside the quiet window a new top-level message starts its own burst.
+            sqlx::query("UPDATE chat_ambient_messages SET received_at=now()-interval '2 minutes'").execute(&pool).await?;
+            sqlx::query("UPDATE chat_ambient_messages SET received_at=now()-interval '3 minutes' WHERE thread_id='1.1'").execute(&pool).await?;
+            keep(&pool, install, "E6", &msg("U1", "2.1", None), "2.1", "hello").await?;
+            assert_eq!(groups("E6").await?, "2.1");
+            // The claimed burst is U1's three messages, replied to on the first one.
+            let burst = claim(&pool).await?.expect("a due burst");
+            assert_eq!((burst.thread.as_str(), burst.lines.len(), burst.last_message.as_str()), ("1.1", 3, "1.4"));
             Ok(())
         })
         .await

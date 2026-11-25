@@ -218,7 +218,16 @@ pub(super) async fn complete(
     .bind(summary)
     .execute(&mut **tx)
     .await?;
-    crate::thread_conversation::record_outcome(tx, binding.thread, "completed", None).await?;
+    // The delivery sandbox's open change is described by what the delivery reports, unless it
+    // already has a description.
+    if let Some(description) = change_description(delivered["details"].as_str(), Some(summary)) {
+        sqlx::query("UPDATE source_submissions SET description=$2 WHERE thread_id=$1 AND source_branch IS NULL AND description IS NULL AND state IN ('pending','held','approved')")
+            .bind(binding.thread)
+            .bind(description)
+            .execute(&mut **tx)
+            .await?;
+    }
+    crate::thread_conversation::record_outcome(tx, binding.thread, "completed", None, None).await?;
     Ok(())
 }
 
@@ -340,4 +349,40 @@ fn vocabulary_markdown(terminology: Option<&Value>, new_terms: &[Value]) -> Stri
         }
     }
     out
+}
+
+/// A delivery sandbox's change description from its delivery's report: the session's own
+/// `details`, else its `summary`, cut at a line end to the length a change keeps.
+pub(crate) fn change_description(details: Option<&str>, summary: Option<&str>) -> Option<String> {
+    let max = crate::source::raise::DESCRIPTION_MAX;
+    let text = [details, summary]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|text| !text.is_empty())?
+        .replace('\0', "");
+    if text.chars().count() <= max {
+        return Some(text);
+    }
+    // Room for the ellipsis that says it was cut.
+    let cut: String = text.chars().take(max - 1).collect();
+    let kept = match cut.rfind('\n') {
+        Some(end) if end > max / 2 => &cut[..end],
+        _ => cut.as_str(),
+    };
+    Some(format!("{}…", kept.trim_end()))
+}
+
+/// The description a delivery sandbox's change takes when it is submitted after its delivery
+/// reported: the thread's newest delivery result. None before any result.
+pub(crate) async fn delivered_description(
+    conn: &mut sqlx::PgConnection,
+    thread: Uuid,
+) -> AppResult<Option<String>> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as("SELECT (SELECT d.data->'delivered'->>'details' FROM resources d WHERE d.parent_id=$1 AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1),(SELECT w.progress FROM team_work w WHERE w.thread_id=$1 AND w.state='completed')")
+        .bind(thread)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(row
+        .and_then(|(details, summary)| change_description(details.as_deref(), summary.as_deref())))
 }

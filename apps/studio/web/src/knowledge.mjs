@@ -1,3 +1,4 @@
+import { splitFrontmatter } from "./markdown.mjs";
 // Hash routes for the Knowledge page: #knowledge&project=<id>&doc=<id>[&version=<revision>].
 // A document always opens on its current version. `version` opens its version history at that
 // version; an old link's `revision` is ignored and only noted (`pinned`).
@@ -76,4 +77,26 @@ export function knowledgeTypeLabel(type) {
   if (!type) return "Document";
   if (type.toLowerCase() === "term") return "Vocabulary";
   return type.charAt(0).toUpperCase() + type.slice(1);
+}
+
+const STANDING_WORDS = { accepted: "Accepted", proposed: "Proposed", historical: "Historical", reference: "Reference" };
+/** A document's kind and standing as one small badge reads them, for example "Decision · Proposed". */
+export function kindAndStanding(type, standing) {
+  return `${knowledgeTypeLabel(type)} · ${STANDING_WORDS[standing] || "Reference"}`;
+}
+
+/** What Share says on a document: a proposal asks the person to review or decide it; anything
+ * else only tells them. `name` is the person picked. */
+export function shareWords(standing, name) {
+  return standing === "proposed"
+    ? { hint: "They are asked to review or decide.", done: `Asked ${name} to review.`, mark: "Asked" }
+    : { hint: "They are told about it.", done: `Shared with ${name}.`, mark: "Shared" };
+}
+
+const STATUS_STANDING = { proposed: "proposed", accepted: "accepted", rejected: "historical", superseded: "historical", retired: "historical" };
+/** A document's kind and standing from its own OKF frontmatter (`type`, `supabuild.status`), for a
+ * view that has the file but not the knowledge read: no status reads as reference text. */
+export function documentFacts(content) {
+  const meta = Object.fromEntries(splitFrontmatter(content).meta);
+  return { type: meta.type || null, standing: STATUS_STANDING[meta["supabuild.status"]] || "reference" };
 }

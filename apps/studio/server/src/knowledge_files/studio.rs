@@ -28,6 +28,10 @@ pub fn router() -> Router<AppState> {
             get(document).patch(update),
         )
         .route(
+            "/api/v1/projects/{project}/knowledge/documents/{id}/shares",
+            post(share),
+        )
+        .route(
             "/api/v1/projects/{project}/knowledge/decisions",
             post(decide),
         )
@@ -349,6 +353,18 @@ async fn document(
         }
     }
     let org = authority(&state, &user, project).await?;
+    // Who proposed it, and who it waits on and was shared with, as `read knowledge/<id>` says.
+    let found_with =
+        retrieval::with_provenance(&state, project, found, &Storage::configured()?).await?;
+    let mut found = with_discussion(&state, org, found_with).await?;
+    found["sharedWith"] = json!(
+        crate::thread_conversation::operations::shared_with(
+            &mut *state.pool.acquire().await?,
+            org,
+            id
+        )
+        .await?
+    );
     found["history"] = versions(&state, project, id, &Storage::configured()?).await?;
     // The history holds every version only while the project has no more publications than
     // its window; the page numbers versions only then, so a number never changes meaning.
@@ -396,6 +412,40 @@ async fn document(
     }
     found["contributors"] = json!(contributors);
     Ok(Json(found))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Share {
+    operation_id: String,
+    member_id: Uuid,
+    note: Option<String>,
+}
+
+/// The Share button: shares the document with one teammate, as
+/// `create knowledge/<documentId>/shares` does over MCP.
+async fn share(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Share>,
+) -> AppResult<Json<Value>> {
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    let read = run(&state, &user, project, "knowledge.get", json!({"id": id})).await?;
+    let org = authority(&state, &user, project).await?;
+    use crate::thread_conversation::operations::{ShareDocument, Sharer, share_document};
+    let sharer = Sharer {
+        actor: user.user_id,
+        org,
+        project,
+    };
+    let input = ShareDocument {
+        id,
+        operation_id: input.operation_id,
+        member_id: input.member_id,
+        note: input.note,
+    };
+    Ok(Json(share_document(&state, sharer, &read, input).await?))
 }
 
 /// How many of the project's latest publications `history` reads.

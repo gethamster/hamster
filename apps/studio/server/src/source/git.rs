@@ -288,6 +288,7 @@ pub(crate) fn hardened(directory: &Path, authorization: Option<&str>) -> Command
         "-c",
         "protocol.ext.allow=never",
     ]);
+    command.args(super::our_git::internal_git_config());
     command
 }
 

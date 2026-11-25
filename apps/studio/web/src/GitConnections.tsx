@@ -119,12 +119,10 @@ export function GitConnections() {
       </div>}
     </div>}
     {data && !listed.length && !access && <SettingsStatus label="No Git connections" />}
-    {data && listed.length > 0 && <DividedList card>{listed.map(connection => <DetailRow key={connection.id} icon={<GitBranch size={16} />} title={connection.label} meta={meta(connection)}
+    {data && listed.length > 0 && <DividedList card>{listed.map(connection => <DetailRow key={connection.id} icon={<GitBranch size={16} />} title={connection.label} meta={<>{meta(connection)}<br />{lastUse(connection)}</>}
       actions={<Button variant={revoking === connection.id ? 'default' : 'secondary'} size="sm" disabled={busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button>}
       panel={revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`}
         message={`Revoke ${connection.label}? Git stops accepting its token at the next clone, fetch or push. You cannot undo this.`}
-        confirmLabel="Revoke" busy={busy} onCancel={() => setRevoking(null)} onConfirm={() => revoke(connection)} />}>
-      <p className="text-sm text-muted-foreground">{lastUse(connection)}</p>
-    </DetailRow>)}</DividedList>}
+        confirmLabel="Revoke" busy={busy} onCancel={() => setRevoking(null)} onConfirm={() => revoke(connection)} />} />)}</DividedList>}
   </SettingsSection>;
 }

@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
 // Settings → Integrations → Slack against a mocked Studio: each state of an organization's app,
-// what the token form sends, and that the Verify and Update steps link to the right place.
+// what the token form sends, that an app Studio made needs no Verify step, and where Update goes.
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
@@ -20,7 +20,7 @@ async function run(theme) {
   page.setDefaultTimeout(10000);
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
-  let install = null, pending = null;
+  let install = null, pending = null, failNextRead = false;
   await page.addInitScript(value => localStorage.setItem('studio.appearance', value), theme);
   await page.route('**/auth/session', route => reply(route, session));
   // Studio's consent page is Slack's; the test only records that the browser was sent there.
@@ -28,7 +28,8 @@ async function run(theme) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname, method = route.request().method();
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
-    if (path === settingsPath) return reply(route, { provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: {} }, install, pending });
+    if (path === settingsPath && failNextRead) { failNextRead = false; return reply(route, { error: { code: 'unavailable', message: 'Studio is restarting.' } }, 503); }
+    if (path === settingsPath) return reply(route, { provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Supabuild Fixture' } } }, install, pending });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
     if (path === `${settingsPath}/app/update`) return reply(route, { authorizeUrl: null });
     // The GitHub section on the same page, with nothing connected.
@@ -36,7 +37,7 @@ async function run(theme) {
     if (path.endsWith('/github') || path.startsWith('/api/v1/admin/github')) return reply(route, { configured: false, appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [], projects: [], available: false, app: null, connected: { installations: 0, members: 0 } });
     return reply(route, []);
   });
-  const slack = page.getByRole('region', { name: 'Slack' });
+  const slack = page.getByRole('region', { name: 'Slack', exact: true });
   const open = async () => { await page.goto(`${base}#settings/integrations`); await page.reload(); await slack.waitFor(); };
   try {
     // Not connected: one token, with the page that makes it one click away.
@@ -45,8 +46,11 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Connect' }).click();
     assert.equal(await slack.getByRole('link', { name: /api\.slack\.com\/apps/ }).count() > 0, true, 'the token step links the page that makes the token');
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-1-fixture');
-    await slack.getByRole('button', { name: 'Continue to Slack' }).click();
-    await page.waitForURL(/slack\.com\/oauth\/v2\/authorize/);
+    const [slackPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      slack.getByRole('button', { name: 'Continue to Slack' }).click(),
+    ]);
+    await slackPopup.waitForURL(/slack\.com\/oauth\/v2\/authorize/);
     assert.deepEqual(writes.at(-1), { path: `${settingsPath}/app`, method: 'PUT', body: { providerToken: 'xoxe.xoxp-1-fixture', projectId: 'project-1' } }, 'the token goes to Studio once, under the provider-neutral name');
 
     // Waiting for consent: why the last try failed, and the way back to Slack.
@@ -56,11 +60,30 @@ async function run(theme) {
     assert.equal(await slack.getByText(/was not allowed in Slack/).count(), 1, 'a failed consent says why');
     assert.equal(await slack.getByRole('button', { name: 'Continue in Slack' }).count(), 1);
 
-    // Connected but not verified: the step opens the app's manifest page, where Verify is.
-    pending = null; install = { ...installed, verifiedAt: null };
+    // Allowed, before any event: an app Studio made is connected at once, with the next step and no Verify step.
+    pending = null; install = { ...installed, verifiedAt: null, linkedPeople: 0 };
     await open();
-    await slack.getByText('One more step in Slack').waitFor();
-    assert.equal(await slack.getByRole('link', { name: 'Open in Slack' }).getAttribute('href'), verifyUrl);
+    await slack.getByText(/Connected · 0 people linked/).waitFor();
+    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 1, 'the next step is to message the app');
+    assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
+
+    // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
+    install = { ...installed, verifyUrl: null, verifiedAt: null };
+    await open();
+    await slack.getByText('Needs one step: verify in Slack').waitFor();
+    // The check happens in Slack: the page notices without a reload or a tab switch, even after a failed read.
+    failNextRead = true;
+    await page.waitForTimeout(6000);
+    assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 1, 'a failed background check keeps the step on screen');
+    install = { ...installed, verifyUrl: null };
+    await slack.getByText(/Connected · 2 people linked/).waitFor({ timeout: 8000 });
+
+    // Connected with nobody linked yet: the next thing to do in Slack.
+    install = { ...installed, linkedPeople: 0 };
+    await open();
+    await slack.getByText(/Connected · 0 people linked/).waitFor();
+    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 1, 'a new install says how to try it');
+    assert.equal(await slack.getByText('/invite @Supabuild Fixture').count(), 1);
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true };
@@ -76,7 +99,8 @@ async function run(theme) {
     // Connected and verified.
     await open();
     await slack.getByText(/Connected · 2 people linked/).waitFor();
-    assert.equal(await slack.getByText('One more step in Slack').count(), 0);
+    assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
+    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 0, 'the hint goes once someone is linked');
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
@@ -85,7 +109,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('Slack settings: not connected, token form, waiting consent, verify step, update and connected passed in light and dark.\n');
+  process.stdout.write('Slack settings: not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();

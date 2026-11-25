@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 123] = [
+pub(super) static ROUTES: [Route; 125] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -560,6 +560,11 @@ pub(super) static ROUTES: [Route; 123] = [
         )
     },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
+    // What the thread follows: its binding, or a selection seeded from it, with lessons' text.
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("guidance")],
+        "threads.guidance",
+    ),
     Route {
         project: Some(("questions", Empty::List)),
         ..base(
@@ -620,6 +625,7 @@ pub(super) static ROUTES: [Route; 123] = [
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
+        body: Body::Optional("reason"),
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("cancellation")],
             "team.stop",
@@ -868,6 +874,18 @@ pub(super) static ROUTES: [Route; 123] = [
             "knowledge.comment",
         )
     },
+    // Shares a document with a teammate: on a proposal, a review request; otherwise a notice.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[Query::Text("member", "memberId")],
+        requires: Some("member"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("shares")],
+            "knowledge.shares.add",
+        )
+    },
     // A new version of a document under the same id, from its full new text at the revision
     // read (`knowledge_files/own.rs`): a proposal or a rejected one becomes the new proposal,
     // an accepted one gets a pending version. Before the create route below, like amendments.
@@ -1000,6 +1018,7 @@ pub(super) static ROUTES: [Route; 123] = [
             HEAD,
             Query::Text("title", "title"),
         ],
+        body: Body::Optional("body"),
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],
             CHANGES_RAISE,

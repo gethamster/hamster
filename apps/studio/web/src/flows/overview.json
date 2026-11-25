@@ -113,6 +113,18 @@
           "proof": "hosted"
         },
         {
+          "id": "B13",
+          "label": "An admin adds a repository another project holds",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "22-our-git-access.json",
+            "step": "an-admin-adds-a-repository-another-project-holds"
+          }
+        },
+        {
           "id": "B10",
           "label": "Connect your coding subscription",
           "actor": "you",
@@ -254,6 +266,17 @@
           }
         },
         {
+          "id": "D51",
+          "label": "A long quiet stretch gets one reminder",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "20-agent-kit.json",
+            "step": "a-long-quiet-stretch-gets-one-reminder"
+          }
+        },
+        {
           "id": "D47",
           "label": "Your coding agent proposes a design choice",
           "actor": "bot",
@@ -273,6 +296,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "raise-the-pushed-branch-as-a-change"
+          }
+        },
+        {
+          "id": "D52",
+          "label": "Each change shows its own title and description",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "each-change-has-its-own-title"
           }
         },
         {
@@ -372,6 +406,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "the-side-panel-is-the-threads-work"
+          }
+        },
+        {
+          "id": "D53",
+          "label": "List pages keep their headers in place",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "lists-keep-their-headers"
           }
         },
         {
@@ -627,6 +672,39 @@
             "file": "19-local-dev.json",
             "step": "a-record-thread-waits-for-nobody"
           }
+        },
+        {
+          "id": "D48",
+          "label": "Lessons apply without an accept",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-lesson-applies-without-an-accept"
+          }
+        },
+        {
+          "id": "D49",
+          "label": "The next thread knows the lesson",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "the-next-thread-knows-the-lesson"
+          }
+        },
+        {
+          "id": "D50",
+          "label": "Your local session starts from the thread's guidance",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-local-session-starts-from-the-threads-guidance"
+          }
         }
       ]
     },
@@ -680,6 +758,17 @@
           "link": {
             "file": "3-teammate.json",
             "step": "marcuss-bot-already-knows-the-rules"
+          }
+        },
+        {
+          "id": "C8",
+          "label": "See who can work on a project in Settings",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "3-teammate.json",
+            "step": "see-the-team-in-settings"
           }
         }
       ]
@@ -820,6 +909,72 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "the-timeline-stays-quiet"
+          }
+        },
+        {
+          "id": "E15",
+          "label": "Read a thread that lines up at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "one-rail-at-any-width"
+          }
+        },
+        {
+          "id": "E16",
+          "label": "Share a document with a teammate",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "share-a-document"
+          }
+        },
+        {
+          "id": "E17",
+          "label": "Browse threads and knowledge that line up at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-lists-line-up"
+          }
+        },
+        {
+          "id": "E18",
+          "label": "Hear of a proposal once",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "one-notice-for-the-decider"
+          }
+        },
+        {
+          "id": "E19",
+          "label": "See who stopped a delivery and why",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-thread-says-how-it-ended"
+          }
+        },
+        {
+          "id": "E20",
+          "label": "See each real edit to a proposal, and open its changes",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "only-real-edits-show"
           }
         }
       ]

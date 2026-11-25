@@ -24,6 +24,8 @@ fn project_revision(row: &Value) -> Change {
     Change {
         id: format!("revision:{}", text("id")),
         provider: text("provider"),
+        thread_title: None,
+        description: None,
         title: if text("reference").contains(":import:") {
             "Imported source"
         } else {

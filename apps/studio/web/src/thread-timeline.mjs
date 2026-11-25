@@ -6,7 +6,7 @@
 // words, so they show as message bubbles (`exchangeMessages`), not as lines.
 import { timelineIndex } from './timeline-placement.mjs';
 import { repositoryLabel } from './repository-label.mjs';
-import { changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
+import { changeDescription, changeTitle, changeOrigin, subjectTitle } from './change-title.mjs';
 import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
@@ -98,10 +98,18 @@ function results(work) {
   });
 }
 
-/** A stop or failure ends the work at its last update. */
-function ending(work) {
+/**
+ * A stop or failure ends the work at its last update. Its conversation entry, when recorded,
+ * says who stopped it and why, or what failed.
+ */
+function ending(thread) {
+  const work = thread.teamWork;
   if (!valid(work?.updatedAt) || !['stopped', 'failed'].includes(work?.state)) return [];
-  return [{ key: `end:${work.state}`, kind: 'sandbox', at: work.updatedAt, text: work.state === 'stopped' ? 'Delivery stopped' : 'Delivery failed' }];
+  const recorded = (thread.conversation ?? []).findLast(entry => entry?.kind === 'outcome' && entry.data?.state === work.state && valid(entry.at));
+  return [{
+    key: `end:${work.state}`, kind: 'sandbox', at: recorded?.at ?? work.updatedAt, actor: recorded?.by?.name ?? null,
+    text: recorded?.summary ?? (work.state === 'stopped' ? 'Delivery stopped' : 'Delivery failed'),
+  }];
 }
 
 /**
@@ -122,7 +130,7 @@ function changes(thread) {
     return [{
       key: `change:${change.id}`, id: change.id, kind: 'change', system: true, actor: actor ?? null, state: change.state ?? null, at,
       since: valid(change.raisedAt) && change.raisedAt !== at ? change.raisedAt : null,
-      text, status, change: changeTitle(change, work, thread.title), href: changeHref(thread.projectId, change.id),
+      text, status, change: changeTitle(change, work, thread.title), description: changeDescription(change), href: changeHref(thread.projectId, change.id),
       raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
     }];
   });
@@ -227,7 +235,7 @@ function waitingOn(entry) {
 /**
  * What people did around the thread that no other line shows, attributed: someone added or
  * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
- * and the exchange it answers), a review request, and a proposal rejected or retired. Joins,
+ * and the exchange it answers), a review request, a document shared, and a proposal rejected or retired. Joins,
  * changes, acceptances and outcomes have their own lines above; messages are bubbles.
  */
 function conversation(thread) {
@@ -242,10 +250,13 @@ function conversation(thread) {
       case 'comment':
         return [];
       case 'review_requested':
+      case 'shared':
         return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
-        return [{ ...base, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+        // A line that carries its two versions opens on its changes in the side panel.
+        const artifactId = thread.projectId && revisionVersions(entry) ? revisionRecordId(entry.entryId) : null;
+        return [{ ...base, artifactId, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
       case 'decision':
         return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
@@ -253,6 +264,25 @@ function conversation(thread) {
         return [];
     }
   });
+}
+
+const REVISION = 'revision:';
+
+/** The side panel id that opens a revision line on its changes. */
+export const revisionRecordId = entryId => `${REVISION}${entryId}`;
+
+/** The revision line a side panel id names, or null. */
+export const revisionEntryId = recordId => typeof recordId === 'string' && recordId.startsWith(REVISION) ? recordId.slice(REVISION.length) : null;
+
+/**
+ * The two versions a revision line compares (`revision_lines.rs`): the version it shows and the
+ * one before it, each a document at a published revision. Null for a line without them.
+ */
+export function revisionVersions(entry) {
+  const data = entry?.kind === 'revision' ? entry.data : null;
+  const documentId = data?.documentId ?? entry?.about?.id;
+  if (!data?.revision || !documentId || !('previousRevision' in data)) return null;
+  return { documentId, revision: data.revision, previousDocumentId: data.previousDocumentId ?? null, previousRevision: data.previousRevision ?? null };
 }
 
 const MEDIA_MARK = /\[media:([0-9a-f-]{36})\]/g;
@@ -267,18 +297,20 @@ const firstLine = text => String(text ?? '').replace(MEDIA_MARK, '').trim().spli
 function aboutOf(thread, entry) {
   const about = entry.about;
   if (entry.kind === 'comment' && about?.kind === 'change') {
-    return { kind: 'change', text: subjectTitle(about.title) || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null };
+    return { kind: 'change', text: subjectTitle(about.title) || 'A change', href: changeHref(thread?.projectId, about.id), targetId: null, artifactId: null };
   }
   if (entry.kind === 'comment' && about?.kind === 'document') {
     const href = thread?.projectId ? `#${knowledgeHash({ project: thread.projectId, doc: about.id })}` : null;
-    return { kind: 'document', text: about.title || 'A proposal', href, targetId: null };
+    // A document on this thread opens in its side panel (`artifactId`), else by its Knowledge link.
+    const artifact = (thread?.records?.artifacts ?? []).find(record => [record.id, record.documentId, record.fileId].includes(about.id));
+    return { kind: 'document', text: about.title || 'A proposal', href, targetId: null, artifactId: artifact?.id ?? null };
   }
   const replyTo = entry.data?.replyTo;
   if (entry.kind === 'message' && replyTo) {
     const answered = (thread?.conversation ?? []).find(other => other?.kind === 'message' && other.about?.id === replyTo);
     if (!answered) return null;
     const words = firstLine(answered.body);
-    return { kind: 'message', text: `${answered.by?.name ?? 'A teammate'}${words ? `: ${words}` : ''}`, href: null, targetId: `entry:${answered.entryId}` };
+    return { kind: 'message', text: `${answered.by?.name ?? 'A teammate'}${words ? `: ${words}` : ''}`, href: null, targetId: `entry:${answered.entryId}`, artifactId: null };
   }
   return null;
 }
@@ -357,7 +389,7 @@ export function timelineEvents(thread) {
   if (!thread) return [];
   const work = thread.teamWork;
   const timed = attachResults([
-    ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(work),
+    ...origin(thread), ...sessions(thread), ...starts(work), ...pause(work), ...results(work), ...ending(thread),
     ...changes(thread), ...knowledge(thread), ...conversation(thread), ...questions(thread),
   ]);
   return [

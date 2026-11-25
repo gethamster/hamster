@@ -58,7 +58,7 @@ try{
   await page.getByText('No variables configured').waitFor();
   // Delivery settings sit under one Delivery heading; without previews the size words link to the instance's settings.
   await page.getByRole('heading',{name:'Delivery',exact:true}).waitFor();
-  assert.equal(await page.getByLabel('Send a preview link',{exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole('checkbox',{name:'Send a preview link',exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole('link',{name:'Change it to Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
   if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT,fullPage:true});
   assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
@@ -75,7 +75,7 @@ try{
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
   await page.getByLabel('Environment',{exact:true}).fill('production');
   await page.getByLabel('Value',{exact:true}).fill('https://first.example.test');
-  await page.getByLabel('Build',{exact:true}).check();
+  await page.getByRole('checkbox',{name:'Build',exact:true}).check();
   await page.getByRole('checkbox',{name:'Delivery',exact:true}).check();
   await page.getByText('Delivery values apply when a new delivery environment starts.',{exact:true}).waitFor();
   await page.getByRole('checkbox',{name:'Delivery',exact:true}).uncheck();

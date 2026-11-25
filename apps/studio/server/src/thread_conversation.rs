@@ -4,7 +4,7 @@
 //!
 //! An entry says who did what, about what, and for whom: a member joined, was added or
 //! removed; a teammate message named the thread; a comment on a proposal or a change; a
-//! proposal's revision; a review request; a proposal brought to the thread; a decision; a
+//! proposal's revision; a review request; a document shared with someone; a proposal brought to the thread; a decision; a
 //! change raised, merged or rejected; the delivery's outcome. An entry about a document has no
 //! thread of its own: it is on the thread the document is on (a document is on at most one).
 //!
@@ -222,13 +222,28 @@ pub async fn record_change(
     state: &'static str,
     actor: Option<Uuid>,
 ) -> AppResult<()> {
-    let row: Option<(Uuid, Uuid, Uuid, String, Option<String>)> = sqlx::query_as("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.file_stats->>'subject' FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1")
+    type Row = (
+        Uuid,
+        Uuid,
+        Uuid,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(&format!("SELECT p.org_id,s.project_id,s.thread_id,s.head_sha,s.description,{} FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1", crate::source::change_title::PARTS))
         .bind(submission)
         .fetch_optional(&mut *conn)
         .await?;
-    let Some((org, project, thread, head, title)) = row else {
+    let Some((org, project, thread, head, description, subject, from, delivered)) = row else {
         return Ok(());
     };
+    let title = crate::source::change_title::own_title(
+        subject.as_deref(),
+        from.as_deref(),
+        delivered.as_deref(),
+    );
     let change = format!("submission:{submission}");
     record(
         conn,
@@ -241,7 +256,7 @@ pub async fn record_change(
             subject: Some(Subject::Change(&change)),
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": state, "title": title, "headSha": head}),
+            data: json!({"state": state, "title": title, "description": description, "headSha": head}),
             operation: format!("change:{state}:{submission}:{head}"),
         },
     )
@@ -252,23 +267,45 @@ pub async fn record_change(
     Ok(())
 }
 
+/// A thread's organization, project, the time now and its work's last progress.
+type Ending = (Uuid, Option<Uuid>, DateTime<Utc>, Option<String>);
+
+/// The longest reason a thread's ending records, in characters.
+pub const REASON_MAX: usize = 500;
+
 /// Records how the thread's delivery ended: `completed`, `failed` or `stopped`, by `actor`
-/// when a member stopped it. One entry per ending.
+/// when a member stopped it, with `reason` in plain words. A failure without a reason gives the
+/// work's last progress, which says what failed. One entry per ending.
 pub async fn record_outcome(
     conn: &mut PgConnection,
     thread: Uuid,
     state: &'static str,
     actor: Option<Uuid>,
+    reason: Option<&str>,
 ) -> AppResult<()> {
-    let row: Option<(Uuid, Option<Uuid>, DateTime<Utc>)> = sqlx::query_as(
-        "SELECT r.org_id,r.project_id,now() FROM resources r WHERE r.id=$1 AND r.kind='thread'",
+    let row: Option<Ending> = sqlx::query_as(
+        "SELECT r.org_id,r.project_id,now(),w.progress FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id WHERE r.id=$1 AND r.kind='thread'",
     )
     .bind(thread)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some((org, project, at)) = row else {
+    let Some((org, project, at, progress)) = row else {
         return Ok(());
     };
+    let reason = reason
+        .map(str::to_owned)
+        .or_else(|| {
+            (state == "failed")
+                .then(|| progress.as_deref().map(failure_reason))
+                .flatten()
+                .flatten()
+        })
+        .map(|r| r.trim().chars().take(REASON_MAX).collect::<String>())
+        .filter(|r| !r.is_empty());
+    let mut data = json!({"state": state});
+    if let Some(reason) = reason {
+        data["reason"] = json!(reason);
+    }
     record(
         conn,
         Entry {
@@ -280,12 +317,23 @@ pub async fn record_outcome(
             subject: None,
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": state}),
+            data,
             operation: format!("outcome:{thread}:{state}:{}", at.timestamp_micros()),
         },
     )
     .await?;
     Ok(())
+}
+
+/// What failed, from the progress a failed delivery recorded: its sentence without the
+/// "Delivery execution failed" lead the timeline line already says.
+fn failure_reason(progress: &str) -> Option<String> {
+    let progress = progress.trim();
+    let reason = progress
+        .strip_prefix("Delivery execution failed")
+        .map(|rest| rest.trim_start_matches([':', '.']).trim())
+        .unwrap_or(progress);
+    (!reason.is_empty()).then(|| reason.to_owned())
 }
 
 /// The key a proposal's revision entry is recorded under, so the revising call can add the
@@ -779,6 +827,13 @@ pub fn summary(entry: &Value) -> String {
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
+        "shared" => {
+            let title = entry["about"]["title"]
+                .as_str()
+                .map(|t| format!("“{t}”"))
+                .unwrap_or_else(|| "a document".to_owned());
+            format!("{by} shared {title} with {}", names(&entry["to"]))
+        }
         "proposal" => {
             let waiting = if entry["to"].as_array().is_some_and(|to| !to.is_empty()) {
                 format!(", waiting on {}", names(&entry["to"]))
@@ -815,15 +870,17 @@ pub fn summary(entry: &Value) -> String {
             format!("{by} added {what} to the thread{caption}")
         }
         "outcome" => {
-            let what = match data["state"].as_str() {
-                Some("completed") => "Delivery finished",
-                Some("failed") => "Delivery failed",
-                _ => "Delivery stopped",
+            let line = match (data["state"].as_str(), entry["by"].is_object()) {
+                (Some("completed"), _) => "Delivery finished".to_owned(),
+                (Some("failed"), _) => "Delivery failed".to_owned(),
+                (_, true) => format!("{by} stopped the delivery"),
+                (_, false) => "Delivery stopped".to_owned(),
             };
-            if entry["by"].is_object() {
-                format!("{what} ({by})")
-            } else {
-                what.to_owned()
+            match data["reason"].as_str().map(str::trim) {
+                Some(reason) if !reason.is_empty() => {
+                    format!("{line}: {}", reason.trim_end_matches('.'))
+                }
+                _ => line,
             }
         }
         other => format!("{by}: {other}"),
@@ -856,6 +913,45 @@ mod tests {
         assert!(
             super::inline_media(&stored, none.as_array().unwrap())
                 .contains("[Panel: you don't have access to this image]")
+        );
+    }
+
+    #[test]
+    fn an_ending_says_who_and_why() {
+        let line = |by: serde_json::Value, data: serde_json::Value| {
+            summary(&json!({"kind": "outcome", "by": by, "data": data}))
+        };
+        let max = json!({"memberId": "m", "name": "Max"});
+        assert_eq!(
+            line(
+                max.clone(),
+                json!({"state": "stopped", "reason": "Superseded by the retry thread."})
+            ),
+            "Max stopped the delivery: Superseded by the retry thread"
+        );
+        assert_eq!(
+            line(max, json!({"state": "stopped"})),
+            "Max stopped the delivery"
+        );
+        assert_eq!(
+            line(
+                json!(null),
+                json!({"state": "failed", "reason": "the model budget is used up."})
+            ),
+            "Delivery failed: the model budget is used up"
+        );
+        assert_eq!(
+            line(json!(null), json!({"state": "failed"})),
+            "Delivery failed"
+        );
+        assert_eq!(
+            super::failure_reason("Delivery execution failed: the model budget is used up."),
+            Some("the model budget is used up.".to_owned())
+        );
+        assert_eq!(super::failure_reason("Delivery execution failed."), None);
+        assert_eq!(
+            super::failure_reason("The sandbox was lost."),
+            Some("The sandbox was lost.".to_owned())
         );
     }
 
@@ -906,6 +1002,24 @@ mod tests {
                 json!({})
             ),
             "Edwin asked Ana and Max to review the change “Fix retries”"
+        );
+        assert_eq!(
+            line(
+                "review_requested",
+                json!({"kind": "document", "title": "Retry policy"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin asked Ana to review the proposal “Retry policy”"
+        );
+        assert_eq!(
+            line(
+                "shared",
+                json!({"kind": "document", "title": "Retry notes"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin shared “Retry notes” with Ana"
         );
         assert_eq!(
             line(

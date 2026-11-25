@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, UserMinus, UserPlus } from "lucide-react";
+import { Box, CircleCheck, FilePen, FileText, GitMerge, GitPullRequest, GitPullRequestClosed, MessageCircleQuestion, MessageSquare, MessagesSquare, Share2, UserMinus, UserPlus } from "lucide-react";
 import { MarkdownView } from "./MarkdownView";
 import { TimelineRow } from "./components/TimelineRail";
 import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
@@ -7,6 +7,8 @@ import { useAgentConversation } from "./useAgentConversation";
 import { paragraphs } from "./sandbox-summary.mjs";
 import { eventTime, timeSpan, type TimelineEvent } from "./thread-timeline.mjs";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
+import { ClampedText } from "./components/MessageAbout";
+import { plainLines } from "./change-title.mjs";
 import { cn } from "cn";
 import { Button } from "@/components/ui/button";
 
@@ -15,7 +17,7 @@ const ICONS = {
 };
 /** A conversation entry's own icon, by what happened. */
 const ENTRY_ICONS: Record<string, typeof Box> = {
-  participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, decision: FileText,
+  participant_removed: UserMinus, revision: FilePen, review_requested: GitPullRequest, shared: Share2, decision: FileText,
 };
 
 /**
@@ -38,10 +40,15 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
           {event.kind === "change" && <> · {link(event.change, null, event.href)}</>}
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}
+          {event.kind === "conversation" && event.artifactId && <> · {link("View changes", event.artifactId)}</>}
           {event.at && <EventTime at={event.at} since={event.kind === "change" ? event.since : null} />}
         </p>
         {/* A join merged into this, their first action on the thread. */}
         {"joined" in event && event.joined && !("join" in event && event.join) && <p className={DETAIL}>{event.joined}</p>}
+        {/* The change's own description, one line until opened. */}
+        {event.kind === "change" && event.description && <div className={cn("change-description whitespace-pre-line", DETAIL)}>
+          <ClampedText lines={1}>{plainLines(event.description)}</ClampedText>
+        </div>}
         {event.kind === "change" && event.results.length > 0 && <ChangeResults results={event.results} onOpenArtifact={onOpenArtifact} />}
         {(event.kind === "sandbox" || event.kind === "person") && event.detail && <p className={DETAIL} title={event.title}>{event.detail}</p>}
         {(event.kind === "knowledge" || event.kind === "conversation") && event.detail && <p className={DETAIL}>{event.detail}</p>}

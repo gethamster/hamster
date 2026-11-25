@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Shield, Users, UserRound } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
@@ -75,7 +76,7 @@ export function RolesPage({ data, base, busy, mutate }: PageProps) {
         <fieldset disabled={busy} className="grid gap-4">
           {role && <h4 className="text-sm font-medium">Edit {role.name}</h4>}
           <NameField value={role?.name} />
-          <SettingsRow label="Permissions" control={<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="sr-only">Permissions</legend>{customActions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><input type="checkbox" name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>} />
+          <SettingsRow label="Permissions" control={<fieldset className="grid gap-3 sm:grid-cols-2"><legend className="sr-only">Permissions</legend>{customActions.map(action => <label key={action} className="flex items-center gap-2 text-sm"><Checkbox name="actions" value={action} defaultChecked={role?.actions.includes(action)} />{actionLabels[action] || action}</label>)}</fieldset>} />
           {role && <p className="text-sm text-muted-foreground">Permission changes apply to everyone with this role. To add permissions to an assigned role, create a new role.</p>}
           {validation && <p role="alert" className="text-sm text-destructive">{validation}</p>}
           <FormActions busy={busy} label={role ? 'Save' : 'Create'} />

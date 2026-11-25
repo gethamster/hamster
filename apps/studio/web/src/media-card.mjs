@@ -28,7 +28,7 @@ export function mediaTile(item) {
     image: {
       key: item.id,
       kind: item.kind,
-      name: side ? `${side} · ${caption}` : caption,
+      name: side && !caption.toLowerCase().startsWith(side.toLowerCase()) ? `${side} · ${caption}` : caption,
       src: mediaUrl(item.id, false),
       ...(item.kind === 'video' && item.posterId ? { poster: mediaUrl(item.id, true) } : {}),
     },

@@ -319,6 +319,7 @@ fn effect(operation: &str) -> Effect {
         | "collaboration.feature"
         | "threads.list"
         | "team.get"
+        | "threads.guidance"
         | "chief.get"
         | "chief.waiting"
         | "knowledge.list"
@@ -374,6 +375,7 @@ fn effect(operation: &str) -> Effect {
         | "threads.participants.remove"
         | "threads.participants.add"
         | "knowledge.comment"
+        | "knowledge.shares.add"
         | "changes.comment"
         | "changes.reviewers.add" => Effect::Records,
         // Starts the thread Discovery suggested from the project's Signals.
@@ -533,6 +535,7 @@ fn search_and_read_split_queries_from_lookups() {
             crate::system_mcp::feedback::PROJECT_OPERATION,
             crate::system_mcp::feedback::ENTRY_OPERATION,
             "knowledge.comment",
+            "knowledge.shares.add",
             "knowledge.revise",
             "knowledge.amend",
             "knowledge.create",
@@ -1306,6 +1309,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
+            format!("knowledge/{D}/shares?key=k1&member={D}"),
+            None,
+            "knowledge.shares.add",
+            json!({"id":D,"operationId":"k1","memberId":D}),
+        ),
+        (
+            Verb::Create,
             format!("changes/submission:{D}/comments?key=k1"),
             Some("Looks good"),
             "changes.comment",
@@ -1358,6 +1368,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             format!("threads/{T}"),
             None,
             "team.get",
+            json!({"threadId":T}),
+        ),
+        (
+            Verb::Read,
+            format!("threads/{T}/guidance"),
+            None,
+            "threads.guidance",
             json!({"threadId":T}),
         ),
         (

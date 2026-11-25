@@ -35,6 +35,10 @@ const EXCERPT: usize = 1200;
 /// Excerpt budget shared by all required records. Excerpts shorten to fit it; the
 /// records themselves are never dropped (ADR 0010).
 const REQUIRED_EXCERPTS: usize = 24_000;
+/// Characters of one lesson to know shown, and the budget all of them share. A lesson is
+/// short advice the work must know, so it comes with its text, like required guidance.
+const LESSON_EXCERPT: usize = 1200;
+const LESSON_EXCERPTS: usize = 6000;
 /// Characters of an open question shown; the thread has the whole question.
 const QUESTION: usize = 400;
 const MAX_SEEDS: usize = 20;
@@ -91,6 +95,27 @@ fn seeds_by_relevance(kind: &str, standing: &str) -> bool {
         && matches!(standing, "accepted" | "reference")
 }
 
+/// Lessons to know with their text, each shortened to share `LESSON_EXCERPTS`.
+pub(crate) fn lessons(graph: &Graph, selected: &[(Uuid, Value)]) -> Vec<Value> {
+    let per_item = (LESSON_EXCERPTS / selected.len().max(1)).clamp(300, LESSON_EXCERPT);
+    selected
+        .iter()
+        .map(|(id, why)| {
+            let mut value = entry(graph, *id, per_item);
+            value["fileId"] = json!(id);
+            value["why"] = json!([why]);
+            if let Some(recorded) = graph.nodes[id]
+                .concept
+                .as_ref()
+                .and_then(|c| c.recorded.as_deref())
+            {
+                value["recorded"] = json!(recorded);
+            }
+            value
+        })
+        .collect()
+}
+
 fn kind(graph: &Graph, id: Uuid) -> String {
     graph.nodes[&id]
         .concept
@@ -136,6 +161,66 @@ fn reasoned(graph: &Graph, items: &[(Uuid, Value)]) -> Vec<Value> {
         .collect()
 }
 
+/// What one selection found for a request: its seeds, the selection, the relevant records
+/// and the request's words.
+pub(crate) struct Guided {
+    pub seeds: Vec<selection::Seed>,
+    pub selected: selection::Selection,
+    pub relevant: Vec<(Uuid, f64)>,
+    pub request_terms: BTreeSet<String>,
+}
+
+/// The guidance a request must follow at `graph`'s revision, from explicit seeds plus the
+/// work documents and terms the request names. Pure: no database, so a thread read can
+/// compute it on every read from the cached graph.
+pub(crate) fn select_guidance(graph: &Graph, explicit: &[Uuid], request: &str) -> Guided {
+    let hits = graph.search(request, None, &[], 50);
+    let top = hits.first().map_or(0.0, |h| h.1);
+    let relevant: Vec<(Uuid, f64)> = hits
+        .iter()
+        .copied()
+        .filter(|(_, score)| *score >= FLOOR && *score >= top * RELATIVE)
+        .collect();
+    let request_terms: BTreeSet<String> = graph::tokens(request).into_iter().collect();
+    // Explicit seeds first; then relevant work documents (features, notes) the request
+    // matches. See `seeds_by_relevance` for what never seeds by relevance alone.
+    let mut seeds: Vec<selection::Seed> = explicit
+        .iter()
+        .filter(|id| graph.nodes.contains_key(id))
+        .map(|id| selection::Seed {
+            id: *id,
+            why: json!({"kind":"explicit"}),
+        })
+        .collect();
+    for (id, score) in &relevant {
+        if seeds_by_relevance(&kind(graph, *id), graph.standing(*id))
+            && !seeds.iter().any(|s| s.id == *id)
+        {
+            seeds.push(selection::Seed {
+                id: *id,
+                why: json!({"kind":"relevant","score":(score * 1000.0).round() / 1000.0}),
+            });
+        }
+    }
+    // Accepted terms the request names start the closure too, so the rules a person
+    // linked to a term apply whichever of its names the request uses.
+    for (term, phrase, via) in selection::named_terms(graph, request) {
+        if !seeds.iter().any(|s| s.id == term) {
+            seeds.push(selection::Seed {
+                id: term,
+                why: json!({"kind":"term","phrase":phrase,"matched":via}),
+            });
+        }
+    }
+    let selected = selection::select_for(graph, &seeds, &request_terms, &relevant, request);
+    Guided {
+        seeds,
+        selected,
+        relevant,
+        request_terms,
+    }
+}
+
 pub(super) async fn prepare(
     state: &AppState,
     authority: &Authority<'_>,
@@ -155,45 +240,12 @@ pub(super) async fn prepare(
     if input.seeds.iter().any(|id| !graph.nodes.contains_key(id)) {
         return Err(AppError::NotFound);
     }
-    let hits = graph.search(&input.request, None, &[], 50);
-    let top = hits.first().map_or(0.0, |h| h.1);
-    let relevant: Vec<(Uuid, f64)> = hits
-        .iter()
-        .copied()
-        .filter(|(_, score)| *score >= FLOOR && *score >= top * RELATIVE)
-        .collect();
-    let request_terms: BTreeSet<String> = graph::tokens(&input.request).into_iter().collect();
-    // Explicit seeds first; then relevant work documents (features, notes) the request
-    // matches. See `seeds_by_relevance` for what never seeds by relevance alone.
-    let mut seeds: Vec<selection::Seed> = input
-        .seeds
-        .iter()
-        .map(|id| selection::Seed {
-            id: *id,
-            why: json!({"kind":"explicit"}),
-        })
-        .collect();
-    for (id, score) in &relevant {
-        if seeds_by_relevance(&kind(&graph, *id), graph.standing(*id))
-            && !seeds.iter().any(|s| s.id == *id)
-        {
-            seeds.push(selection::Seed {
-                id: *id,
-                why: json!({"kind":"relevant","score":(score * 1000.0).round() / 1000.0}),
-            });
-        }
-    }
-    // Accepted terms the request names start the closure too, so the rules a person
-    // linked to a term apply whichever of its names the request uses.
-    for (term, phrase, via) in selection::named_terms(&graph, &input.request) {
-        if !seeds.iter().any(|s| s.id == term) {
-            seeds.push(selection::Seed {
-                id: term,
-                why: json!({"kind":"term","phrase":phrase,"matched":via}),
-            });
-        }
-    }
-    let selected = selection::select_for(&graph, &seeds, &request_terms, &relevant, &input.request);
+    let Guided {
+        seeds,
+        selected,
+        relevant,
+        request_terms,
+    } = select_guidance(&graph, &input.seeds, &input.request);
     let required_count = (selected.required.len() + selected.methods.len()).max(1);
     let per_item = (REQUIRED_EXCERPTS / required_count).clamp(160, EXCERPT);
     let render = |(id, reasons): &(Uuid, Vec<Value>)| {
@@ -219,6 +271,7 @@ pub(super) async fn prepare(
         })
         .collect();
     let method: Vec<Value> = selected.methods.iter().map(render).collect();
+    let lessons = lessons(&graph, &selected.lessons);
     let required: BTreeSet<Uuid> = selected
         .required
         .iter()
@@ -284,7 +337,7 @@ pub(super) async fn prepare(
         "excludedMethods": reasoned(&graph, &selected.excluded_methods),
         "requiredCount": selected.required.len() + selected.methods.len(),
         "excerptChars": per_item,
-        "omitted": {"openProposals": omitted_proposals, "documents": omitted_documents, "historical": omitted_historical, "otherScopes": other_scopes},
+        "omitted": {"openProposals": omitted_proposals, "documents": omitted_documents, "historical": omitted_historical, "otherScopes": other_scopes, "lessons": selected.lessons_truncated},
         "relations": {
             "binding": selection::BINDING,
             "inverseBinding": selection::INVERSE_BINDING,
@@ -353,13 +406,14 @@ pub(super) async fn prepare(
         "request": input.request,
         "applicableDecisions": decisions,
         "method": method,
+        "lessons": lessons,
         "selection": selection_report,
         "openProposals": proposals,
         "documents": documents,
         "historical": historical,
         "openQuestions": open_questions,
         "relatedWork": related,
-        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals, documents and historical records are context, not guidance, and are listed by path without their text. Every record gives its path: read it in full only when its excerpt or title is not enough.",
+        "guidance": "applicableDecisions and method are the complete required guidance at this revision; each says why it applies. When selection.complete is false, resolve selection.unresolved before delegating. Accepted decisions are effective guidance at this revision. If the request conflicts with one, explain it with its path and revision before delegating; a pending replacement changes nothing until a human accepts it. Proposals, documents and historical records are context, not guidance, and are listed by path without their text. Every record gives its path: read it in full only when its excerpt or title is not enough. lessons are what earlier work learned that matches this request: they apply without an accept and do not bind like decisions, but know each one and apply it where it fits.",
     });
     if !input.terms.is_empty() {
         if input.terms.len() > 64 {
@@ -489,6 +543,8 @@ pub(crate) async fn bind(
         "scope": pin(&graph, scope),
         "decisions": pins("applicableDecisions"),
         "method": pins("method"),
+        // Lessons to know carry their text: the coding session gets it in its task.
+        "lessons": package["lessons"],
         "selection": {
             "complete": true,
             "requiredCount": selection["requiredCount"],

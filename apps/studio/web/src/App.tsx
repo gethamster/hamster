@@ -38,7 +38,7 @@ import { SharedDocument } from "./SharedDocument";
 import { SignalsPage } from "./SignalsPage";
 import { ManagedReleases } from "./ManagedReleases";
 import { releasesRoute } from "./managed-releases";
-import { navigateReleases } from "./release-changes";
+import { navigateReleases, releaseLocation } from "./release-changes";
 import { isSignalsHash, signalsHash, signalsRoute } from "./signals.mjs";
 import { KnowledgePage } from "./KnowledgePage";
 import { isKnowledgeHash, knowledgeRoute } from "./knowledge.mjs";
@@ -157,6 +157,12 @@ function WorkspaceApp() {
     ? archiveReleaseProject : projectId;
 
   const pageContext = `${session.user.id}:${orgId}:${projectId}`;
+  const openReleases = () => {
+    // On Releases with an item open, the remembered hash is the current hash and fires no hashchange: return to the list instead.
+    const open = section === "Releases" ? releaseLocation() : null;
+    if (open && (open.change || open.file || open.imported || open.build)) navigateReleases(releaseProject, { change: null, file: null, imported: false, build: null });
+    else window.location.hash = pageRoutes.current.Releases;
+  };
   const summariesActive=threadsActive||(chiefActive&&chiefThreadScope===pageContext);
   const pageRoutes = useRef({ context: pageContext, Knowledge: "#knowledge", Signals: "#signals", Releases: "#releases" });
   if (pageRoutes.current.context !== pageContext) {
@@ -338,6 +344,9 @@ function WorkspaceApp() {
   const navigationGeneration = organizationGeneration.current;
   function openThread(id:string){if(navigationGeneration !== organizationGeneration.current)return;toast.dismiss("threads:open");setNavigationKey(value=>value+1);setSection("Threads");setSelected(id);setRecordTarget(null);window.location.hash=new URLSearchParams({thread:id}).toString();}
   function openRecord(ownerId:string,kind:string,id:string){
+    // A thread's document opens in that thread's side panel, beside its timeline (`selectedRecordId`), not as a
+    // conversation of its own.
+    if(kind==="artifact"&&conversations.some(node=>node.id===ownerId)){openThread(ownerId);setRecordTarget({section:"Artifacts",threadId:ownerId,id,title:""});return;}
     const node=conversationForRecord(conversations,ownerId,kind,id);
     if(!node){toast.error("This object is not available.",{id:"threads:open"});return;}
     openThread(node.id);setRecordTarget({section:kind==="artifact"?"Artifacts":kind==="prototype"?"Prototypes":"Releases",threadId:ownerId,id,title:node.title});
@@ -427,7 +436,7 @@ function WorkspaceApp() {
         onKnowledge={() => { window.location.hash = pageRoutes.current.Knowledge; }}
         onSignals={() => { setSection("Signals"); setSelected(null); window.location.hash=pageRoutes.current.Signals; }}
         signalsActive={section === "Signals"}
-        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? () => { window.location.hash = pageRoutes.current.Releases; } : undefined}
+        onReleases={session.canManageInstance || session.organizations.find(org => org.id === orgId)?.canManageOrganization || session.projects.find(project => project.id === projectId)?.canReadGit ? openReleases : undefined}
         releasesActive={section === "Releases"}
         systemActive={section === "System"}
         threadsActive={section === "Threads" && !availablePins.some(target => selected === target.id)}
@@ -465,15 +474,12 @@ function WorkspaceApp() {
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>
-              {groupLabels.map((label,index) => [label, grouped.get(label) || [], index] as [string, typeof visible, number]).map(([label, rows, index]) => <section key={label} className="thread-list-group">
-              {label && <h2>{label}</h2>}
-              <ThreadTable label={label?`${label} threads`:"Threads"} sort={sort} onSort={sortBy} showHead={index===0} onOpen={openThread}
-                rows={rows.map(t => {
+              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread}
+                groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
                   const activity=owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                   return {id:t.id,title:t.title,status:t.status,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
-                })} />
-              </section>)}
+                }) }))} />}
               {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
@@ -516,7 +522,8 @@ function WorkspaceApp() {
                 inbox={<IntelligenceInbox conversationId={actualConversationId} inputs={workIntelligence.inputs} onReplied={workIntelligence.refresh}/>}
                 needsYou={pendingInbox(workIntelligence).inputs.length>0}
                 selectedRecordId={
-                  recordTarget && conversation!.recordIds.includes(recordTarget.id)
+                  recordTarget && (conversation!.recordIds.includes(recordTarget.id)
+                    || (recordTarget.section === "Artifacts" && recordTarget.threadId === thread.id && conversation!.id === thread.id))
                     ? recordTarget.id
                     : undefined
                 }

@@ -92,6 +92,150 @@ pub(super) fn parse_installation_base(configured: &str) -> Option<url::Url> {
     .then_some(base)
 }
 
+/// Where Studio reaches this installation's Our Git without going out through its public
+/// origin: `STUDIO_OUR_GIT_API_URL`, else the Git service on loopback that `/git/` on the
+/// public origin forwards to (a loopback `STUDIO_GIT_AUTH_URL`), whether Studio runs it as
+/// its child or the installation runs it beside Studio. Repository paths join onto it
+/// without the `/git/` prefix. `None`: Studio uses the public address. Setting
+/// `STUDIO_OUR_GIT_API_URL` to the public Our Git base turns the internal route off.
+pub(crate) fn internal_base() -> Option<String> {
+    let set = |name: &str| studio_core::env::var(name).ok().filter(|v| !v.is_empty());
+    set("STUDIO_OUR_GIT_API_URL").or_else(|| child_base(&set("STUDIO_GIT_AUTH_URL")?))
+}
+
+fn child_base(auth: &str) -> Option<String> {
+    let url = url::Url::parse(auth).ok()?;
+    (url.scheme() == "http" && loopback(&url))
+        .then(|| format!("{}/", url.origin().ascii_serialization()))
+}
+
+fn loopback(url: &url::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    })
+}
+
+/// An internal base Studio may send its Our Git credential to: an origin with a path that
+/// ends in `/`, over HTTPS, or plain HTTP on loopback only.
+pub(crate) fn parse_internal_base(value: &str) -> Option<url::Url> {
+    let url = url::Url::parse(value).ok()?;
+    (matches!(url.scheme(), "https" | "http")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path().ends_with('/')
+        && (url.scheme() == "https" || loopback(&url)))
+    .then_some(url)
+}
+
+/// `git -c` settings that send Studio's own Git traffic for this installation's Our Git to
+/// [`internal_base`]. Stored remotes keep the public address; Git rewrites it per command,
+/// so a lazy blob fetch during `merge-tree` takes the same route. Every caller sends an
+/// installation credential, which the Git service checks itself. A push goes to `/git/` on
+/// Studio's own listener instead ([`own_git_base`]): its receive checks guard the base
+/// branch and move the refs version Releases lists read. Empty without an internal base.
+pub(crate) fn internal_git_config() -> Vec<String> {
+    let Some(internal) = internal_base().and_then(|value| parse_internal_base(&value)) else {
+        return Vec::new();
+    };
+    let Some(public) = configured_base().and_then(|value| parse_installation_base(&value)) else {
+        return Vec::new();
+    };
+    rewrites(&public, &internal, own_git_base().as_ref())
+}
+
+/// The address Studio listens on, recorded when it binds.
+static LISTENING: std::sync::OnceLock<std::net::SocketAddr> = std::sync::OnceLock::new();
+
+/// Record where Studio listens, so its own pushes reach its `/git/` route over loopback.
+pub fn listening_on(address: std::net::SocketAddr) {
+    let _ = LISTENING.set(address);
+    let config = internal_git_config();
+    if !config.is_empty() {
+        let read = internal_base().unwrap_or_default();
+        let push = own_git_base()
+            .map(|url| url.to_string())
+            .unwrap_or_default();
+        tracing::info!(read = %read, push = %push, "Studio reaches Our Git internally");
+    }
+}
+
+/// `/git/` on Studio's own listener over loopback, or `None` before Studio binds or when it
+/// listens on one other address only.
+fn own_git_base() -> Option<url::Url> {
+    own_git_base_at(&LISTENING.get()?.to_string())
+}
+
+fn own_git_base_at(bind: &str) -> Option<url::Url> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let bind: SocketAddr = bind.parse().ok()?;
+    let ip = match bind.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
+        ip if ip.is_loopback() => ip,
+        _ => return None,
+    };
+    url::Url::parse(&format!("http://{}/git/", SocketAddr::new(ip, bind.port()))).ok()
+}
+
+fn rewrites(public: &url::Url, internal: &url::Url, own: Option<&url::Url>) -> Vec<String> {
+    if public == internal {
+        return Vec::new();
+    }
+    let prefixes = prefixes(public);
+    let reads = prefixes
+        .iter()
+        .map(|prefix| format!("url.{internal}.insteadOf={prefix}"));
+    // Without Studio's own address a push keeps the public origin, not the Git service.
+    let push = own.unwrap_or(public);
+    let pushes = prefixes
+        .iter()
+        .map(|prefix| format!("url.{push}.pushInsteadOf={prefix}"));
+    reads
+        .chain(pushes)
+        .flat_map(|setting| ["-c".to_owned(), setting])
+        .collect()
+}
+
+/// The public prefixes of this installation's repositories, longest first. Bindings recorded
+/// before the installation moved Our Git under `/git/` keep the root form.
+fn prefixes(public: &url::Url) -> Vec<String> {
+    let root = format!("{}/", public.origin().ascii_serialization());
+    let mut prefixes = vec![public.to_string()];
+    if root != public.as_str() {
+        prefixes.push(root);
+    }
+    prefixes
+}
+
+/// `url` moved from this installation's public Our Git address to [`internal_base`], as
+/// [`internal_git_config`] does for Git, for Studio's own HTTP calls with an installation
+/// credential. Any other URL, or no internal base, leaves it as it is.
+pub(crate) fn internal_url(url: &url::Url) -> url::Url {
+    let internal = internal_base().and_then(|value| parse_internal_base(&value));
+    let public = configured_base().and_then(|value| parse_installation_base(&value));
+    match (internal, public) {
+        (Some(internal), Some(public)) => moved(url, &public, &internal),
+        _ => url.clone(),
+    }
+}
+
+fn moved(url: &url::Url, public: &url::Url, internal: &url::Url) -> url::Url {
+    prefixes(public)
+        .iter()
+        .find_map(|prefix| url.as_str().strip_prefix(prefix.as_str()))
+        // The rest is a path under the prefix; one that starts a new authority is not.
+        .filter(|rest| !rest.starts_with('/'))
+        .and_then(|rest| url::Url::parse(&format!("{internal}{rest}")).ok())
+        .unwrap_or_else(|| url.clone())
+}
+
 pub(super) fn installation_access_available() -> bool {
     studio_core::env::var("STUDIO_OUR_GIT_ENROLL_TOKEN").is_ok_and(|token| !token.is_empty())
 }
@@ -193,6 +337,11 @@ pub(super) async fn enroll_installation(
 /// repository no project of this organization has connected is unclaimed: the first
 /// project to connect it owns it. A repository another project owns needs Merge Git
 /// there too, so connecting it here does not open that project's code to this one.
+///
+/// The owner is the repository's access project when it has one, and Merge Git there is
+/// read as Git access itself reads it (`require_our_git_access_in`): an archived access
+/// project still grants it. The Foundry project move archived the old projects but kept
+/// them as their repositories' access projects, so an archived owner is ordinary.
 async fn claimable(
     state: &AppState,
     user: CurrentUser,
@@ -200,21 +349,46 @@ async fn claimable(
     project: Uuid,
     full_name: &str,
 ) -> AppResult<()> {
-    let owners: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT DISTINCT COALESCE(r.access_project_id,r.project_id) FROM our_git_repositories r \
-         JOIN projects p ON p.id=r.project_id AND p.org_id=$1 WHERE r.full_name=$2",
+    let refused: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT o.name,o.archived_at IS NOT NULL FROM projects o WHERE o.org_id=$1 AND o.id<>$3 \
+           AND o.id IN (SELECT COALESCE(r.access_project_id,r.project_id) FROM our_git_repositories r \
+                        JOIN projects p ON p.id=r.project_id AND p.org_id=$1 WHERE r.full_name=$2) \
+           AND NOT authz_permission_valid($1,$4,o.id,'git_merge',false,ARRAY[]::uuid[]) \
+         ORDER BY o.name,o.id",
     )
     .bind(org)
     .bind(full_name)
+    .bind(project)
+    .bind(user.user_id)
     .fetch_all(&state.pool)
     .await?;
-    for owner in owners.into_iter().filter(|owner| *owner != project) {
-        state
-            .authz
-            .check(user.user_id, org, owner, "git_merge")
-            .await?;
+    if refused.is_empty() {
+        Ok(())
+    } else {
+        Err(claim_refusal(full_name, &refused))
     }
-    Ok(())
+}
+
+/// The refusal that names each project whose Merge Git is missing, and who can grant it.
+fn claim_refusal(full_name: &str, owners: &[(String, bool)]) -> AppError {
+    let names: Vec<String> = owners
+        .iter()
+        .map(|(name, archived)| {
+            if *archived {
+                format!("the archived project {name}")
+            } else {
+                format!("the project {name}")
+            }
+        })
+        .collect();
+    let owners = match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        _ => names.concat(),
+    };
+    AppError::ForbiddenBecause(format!(
+        "{full_name} is also in {owners}. To add it here, you need Merge Git there too. \
+         An admin of this instance can give it in Settings > Access."
+    ))
 }
 
 /// Whether `full_name` is under the owner Studio gives another organization
@@ -256,7 +430,10 @@ fn configuration(input: &Enrollment) -> AppResult<system_provider_library::Confi
 pub(super) async fn merge_tip(remote: &str, branch: &str) -> AppResult<String> {
     let token = studio_core::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
         .map_err(|_| AppError::Unavailable("Our Git merge access is not configured.".into()))?;
-    branch_tip(remote, branch, &token).await
+    let remote = url::Url::parse(remote)
+        .map(|remote| internal_url(&remote).to_string())
+        .unwrap_or_else(|_| remote.to_owned());
+    branch_tip(&remote, branch, &token).await
 }
 
 /// Read the exact advertised branch, without executing source or following a redirect.
@@ -630,5 +807,166 @@ mod base_tests {
         ] {
             assert!(parse_installation_base(bad).is_none(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod internal_tests {
+    use super::{child_base, parse_installation_base, parse_internal_base, rewrites};
+    use std::io::{Read, Write};
+
+    #[test]
+    fn the_internal_base_is_the_git_service_on_loopback_or_a_safe_named_origin() {
+        assert_eq!(
+            child_base("http://127.0.0.1:17460/_auth/me").as_deref(),
+            Some("http://127.0.0.1:17460/")
+        );
+        assert_eq!(child_base("http://10.0.0.2:17460/_auth/me"), None);
+        assert_eq!(child_base("https://127.0.0.1:17460/_auth/me"), None);
+        for good in [
+            "http://127.0.0.1:17460/",
+            "http://[::1]:1/",
+            "https://git.internal/",
+        ] {
+            assert!(parse_internal_base(good).is_some(), "{good}");
+        }
+        for bad in [
+            "http://10.0.0.2:17460/",
+            "http://127.0.0.1:17460/git",
+            "https://u:p@git.internal/",
+            "https://git.internal/?q",
+        ] {
+            assert!(parse_internal_base(bad).is_none(), "{bad}");
+        }
+    }
+
+    /// The paths Git asks for when `args` run with the rewrite to a loopback listener. Git
+    /// gets a 404 for each, so a command never reaches a second request.
+    fn requested(public: &str, args: &[&str]) -> Vec<String> {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let internal =
+            parse_internal_base(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        // Studio's own listener is the same one here, under `/git/` as in Studio.
+        let own = internal.join("git/").unwrap();
+        let config = rewrites(
+            &parse_installation_base(public).unwrap(),
+            &internal,
+            Some(&own),
+        );
+        let (sent, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = [0; 4096];
+            let read = stream.read(&mut head).unwrap();
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            let head = String::from_utf8_lossy(&head[..read]).into_owned();
+            let line = head.lines().next().unwrap_or_default();
+            let _ = sent.send(vec![line.split(' ').nth(1).unwrap_or_default().to_owned()]);
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let git = || {
+            let mut command = std::process::Command::new("git");
+            command
+                .current_dir(directory.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_TERMINAL_PROMPT", "0");
+            command
+        };
+        assert!(
+            git()
+                .args(["init", "--bare", "--quiet"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let status = git().args(&config).args(args).output().unwrap();
+        assert!(!status.status.success());
+        received
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("Git never reached the loopback listener: the rewrite did not apply")
+    }
+
+    #[test]
+    fn studio_http_calls_move_only_this_installations_addresses() {
+        let public = parse_installation_base("https://studio.example/git/").unwrap();
+        let internal = parse_internal_base("http://127.0.0.1:17460/").unwrap();
+        let moved = |url: &str| super::moved(&url::Url::parse(url).unwrap(), &public, &internal);
+        assert_eq!(
+            moved("https://studio.example/git/team/app.git").as_str(),
+            "http://127.0.0.1:17460/team/app.git"
+        );
+        assert_eq!(
+            moved("https://studio.example/git/").as_str(),
+            "http://127.0.0.1:17460/"
+        );
+        assert_eq!(
+            moved("https://studio.example/team/app.git").as_str(),
+            "http://127.0.0.1:17460/team/app.git"
+        );
+        for unchanged in [
+            "https://github.com/team/app.git",
+            "https://studio.example.other/git/a.git",
+        ] {
+            assert_eq!(moved(unchanged).as_str(), unchanged);
+        }
+    }
+
+    #[test]
+    fn studio_git_reads_reach_the_git_service_and_pushes_studios_own_receive_route() {
+        // `.invalid` never resolves: a request that is not rewritten fails without reaching
+        // the listener, and the listener's accept then never returns.
+        let public = "https://studio.invalid/git/";
+        assert_eq!(
+            requested(
+                public,
+                &["ls-remote", "https://studio.invalid/git/team/app.git"]
+            ),
+            ["/team/app.git/info/refs?service=git-upload-pack"]
+        );
+        // A binding recorded before Our Git moved under `/git/`.
+        assert_eq!(
+            requested(
+                public,
+                &["ls-remote", "https://studio.invalid/team/app.git"]
+            ),
+            ["/team/app.git/info/refs?service=git-upload-pack"]
+        );
+        assert_eq!(
+            requested(
+                public,
+                &[
+                    "push",
+                    "https://studio.invalid/git/team/app.git",
+                    ":refs/heads/x"
+                ]
+            ),
+            ["/git/team/app.git/info/refs?service=git-receive-pack"]
+        );
+    }
+
+    #[test]
+    fn the_public_base_as_internal_base_turns_the_route_off() {
+        let public = parse_installation_base("https://studio.example/git/").unwrap();
+        assert!(rewrites(&public, &public, None).is_empty());
+        let url = url::Url::parse("https://studio.example/git/team/app.git").unwrap();
+        assert_eq!(super::moved(&url, &public, &public), url);
+    }
+
+    #[test]
+    fn a_push_goes_to_studios_own_listener_on_loopback() {
+        let own = |bind: &str| super::own_git_base_at(bind).map(|url| url.to_string());
+        assert_eq!(
+            own("0.0.0.0:8080").as_deref(),
+            Some("http://127.0.0.1:8080/git/")
+        );
+        assert_eq!(
+            own("127.0.0.1:17310").as_deref(),
+            Some("http://127.0.0.1:17310/git/")
+        );
+        assert_eq!(own("[::]:8080").as_deref(), Some("http://[::1]:8080/git/"));
+        assert_eq!(own("10.0.0.2:8080"), None);
     }
 }

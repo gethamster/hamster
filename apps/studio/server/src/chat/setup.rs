@@ -91,6 +91,8 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         "setup": provider.setup(&super::AppAddress::of(state, provider, org)),
         "install": install,
         "pending": super::app::pending(state, org, provider).await?,
+        // The organization's quiet time between unprompted posts (`ambient::settings`).
+        "cooldownMinutes": super::ambient::settings::cooldown_minutes(&state.pool, org).await?,
     }))
 }
 
@@ -234,6 +236,7 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "chat_mutes",
         "chat_ambient_messages",
         "chat_decisions",
+        "chat_intros",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"

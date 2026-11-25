@@ -1,3 +1,4 @@
+import { SettingsActions } from './components/SettingsSection';
 import {repositoryLabel} from './repository-label.mjs';
 import {useEffect,useId,useRef,useState} from 'react';
 import {Upload} from 'lucide-react';
@@ -70,7 +71,7 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
    {exportHost(remote)&&<p className="text-sm">Supabuild sends this token to <strong>{exportHost(remote)}</strong>. Check that this is the host you expect. The repository there must be empty, with no README. The token needs to write repository contents and pull requests.</p>}
    <p className="text-sm text-muted-foreground">Our Git keeps the base branch. Studio pushes it to this repository after each merge and never reads changes back. Protect the branch there so only this token can write.</p>
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-   <div className="settings-form-actions"><Button size="sm" type="submit" disabled={busy}>{current?'Replace export':'Connect'}</Button>{current&&<Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(false);setError('');setToken('')}}>Cancel</Button>}</div>
+   <SettingsActions><Button size="sm" type="submit" disabled={busy}>{current?'Replace export':'Connect'}</Button>{current&&<Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(false);setError('');setToken('')}}>Cancel</Button>}</SettingsActions>
   </form>}
  </DetailRow>;
 }

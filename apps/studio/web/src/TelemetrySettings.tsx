@@ -9,7 +9,7 @@ import { ListToolbar } from './components/ListToolbar';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { SettingsStatus } from './components/SettingsSection';
+import { SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { LoadingPulse } from './components/LoadingPulse';
 import './telemetry.css';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
@@ -94,7 +94,7 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
       }); }}>
         <Field label="Application name"><Input required maxLength={128} value={name} onChange={event => { setName(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
         <Field label="Environment"><Input required maxLength={128} pattern="[A-Za-z0-9][A-Za-z0-9._:-]*" value={environment} onChange={event => { setEnvironment(event.target.value); operation.current = crypto.randomUUID(); }} /></Field>
-        <div className="settings-form-actions"><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></div>
+        <SettingsActions><Button type="submit" disabled={busy}>Create credential</Button><Button variant="ghost" type="button" disabled={busy} onClick={() => setAdding(false)}>Cancel</Button></SettingsActions>
       </form>}
     </>}
     {token && <div className="grid gap-2"><p className="text-sm">Save this configuration now. The token is shown once.</p><pre className="overflow-x-auto rounded-lg border p-3 text-xs">{snippet}</pre><div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => void navigator.clipboard.writeText(snippet).then(() => { setCopied(true); toast.dismiss('telemetry:copy'); }, () => toast.error('Studio can’t copy the configuration. Select it and copy it.', { id: 'telemetry:copy' }))}><Copy size={14} />{copied ? 'Copied' : 'Copy configuration'}</Button><Button size="sm" variant="ghost" onClick={() => setToken('')}>Dismiss token</Button></div></div>}

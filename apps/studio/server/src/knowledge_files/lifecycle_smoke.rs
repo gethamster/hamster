@@ -1023,6 +1023,53 @@ async fn revisions(w: &World) -> anyhow::Result<()> {
         .agent(&w.a, "knowledge.get", json!({"id":pending["documentId"]}))
         .await?;
     assert_eq!(draft["document"]["standing"], "proposed", "{draft}");
+
+    // Only a real edit to the pending version is a revision line: one A makes elsewhere in the
+    // project adds none, and B's next edit is one line, compared with B's own previous text.
+    let lines = || async {
+        sqlx::query_as::<_, (Uuid, Value)>("SELECT actor_id,data FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2 ORDER BY created_at,id")
+            .bind(thread)
+            .bind(id.to_string())
+            .fetch_all(&w.state.pool)
+            .await
+    };
+    let before = lines().await?.len();
+    w.agent(&w.a, "knowledge.create", json!({"operationId":"revise-elsewhere","path":"notes/elsewhere.md","content":okf("note","Elsewhere","","Unrelated.")})).await?;
+    assert_eq!(
+        lines().await?.len(),
+        before,
+        "an unrelated publication adds no line"
+    );
+    let pending_id: Uuid = serde_json::from_value(pending["documentId"].clone())?;
+    let again = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise(
+                "revise-pending-again",
+                pending_id,
+                w.head().await?,
+                "proposed",
+                "Fifth text.",
+            ),
+        )
+        .await?;
+    assert_eq!(again["documentId"], json!(pending_id), "{again}");
+    let draft = w
+        .agent(&w.a, "knowledge.get", json!({"id":pending_id}))
+        .await?;
+    assert!(text(&draft).contains(&format!("revises: {id}")), "{draft}");
+    let lines = lines().await?;
+    assert_eq!(lines.len(), before + 1, "{lines:?}");
+    let (actor, data) = lines.last().unwrap();
+    assert_eq!(*actor, w.b.actor_id);
+    assert_eq!(data["documentId"], json!(pending_id));
+    assert_eq!(data["previousDocumentId"], json!(pending_id));
+    assert_eq!(
+        (data["linesAdded"].as_i64(), data["linesRemoved"].as_i64()),
+        (Some(1), Some(1)),
+        "{data}"
+    );
     Ok(())
 }
 
@@ -1749,10 +1796,8 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
         "{duplicate:?}"
     );
     let unscoped = w.publish(&w.b, "learn-02-unscoped", vec![json!({"id":id(),"path":"lessons/vague.md","content":okf("Lesson","Be careful",&format!("  status: proposed\n  capture_id: other-{}\n  source: [x]\n", id()),"Be careful.")})]).await;
-    assert!(
-        matches!(unscoped, Err(AppError::Invalid(_))),
-        "{unscoped:?}"
-    );
+    // A lesson needs no applies_to: it is still selected by its words.
+    assert!(unscoped.is_ok(), "{unscoped:?}");
     let proposed =
         context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
     assert!(

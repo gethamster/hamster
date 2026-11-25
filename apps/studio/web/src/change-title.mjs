@@ -47,7 +47,8 @@ export function changeOrigin(change) {
  * sandbox's own change) the newest delivered title, the bound scope's title or the thread's.
  */
 export function changeTitle(change, work, threadTitle) {
-  const subject = subjectTitle(change?.subject);
+  // Studio sends the change's own title as its subject, already read as a title.
+  const subject = String(change?.subject ?? '').trim();
   if (subject) return subject;
   const origin = changeOrigin(change ?? {});
   if (origin.branch) return branchTitle(origin.branch) || origin.branch;
@@ -55,6 +56,38 @@ export function changeTitle(change, work, threadTitle) {
   if (delivered) return delivered;
   if (work?.scopeBinding?.scope) return displayTitle(work.scopeBinding.scope, '');
   return threadTitle?.trim() || repositoryLabel(change?.repository) || 'Change';
+}
+
+/** The change's own short description, trimmed, or null when it has none. */
+export function changeDescription(change) {
+  const text = typeof change?.description === 'string' ? change.description.trim() : '';
+  return text || null;
+}
+
+/**
+ * How Releases names a change: its own title (as Studio keeps it, the title it was raised with or
+ * its first own commit's subject) read as a title, and the thread it is on as context, unless the
+ * change is only named by that thread.
+ */
+export function releaseTitle(change) {
+  const title = String(change?.title ?? '').trim() || 'Change';
+  const thread = String(change?.threadTitle ?? '').trim();
+  return { title, thread: thread && thread !== String(change?.title ?? '').trim() ? thread : null };
+}
+
+/** Markdown read as one line of plain text, for a list row: no emphasis marks, code ticks or link targets. */
+export function plainText(markdown) {
+  return String(markdown ?? '')
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~]+/g, '')
+    .replace(/^\s*(#+|[-+>]|\d+\.)\s+/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Markdown as plain text that keeps its lines, for a quiet description under a row or a timeline line. */
+export function plainLines(markdown) {
+  return String(markdown ?? '').split('\n').map(plainText).filter(Boolean).join('\n');
 }
 
 /** The change's secondary line: its repository, then where it came from. */

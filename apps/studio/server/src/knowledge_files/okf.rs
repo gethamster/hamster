@@ -161,12 +161,36 @@ pub struct Concept {
     pub sources: Vec<String>,
     /// Present on a well-formed `type: term` document.
     pub term: Option<TermSpec>,
+    /// `supabuild.recorded: YYYY-MM-DD` on a lesson: when it was learned, so selection lists
+    /// the newest of equally matching lessons first. As written; never trusted as a date.
+    pub recorded: Option<String>,
     pub body: String,
 }
 
 /// Lessons and methods are applied to delivery by scope, not as decisions.
 pub fn is_method_like(kind: &str) -> bool {
-    kind.eq_ignore_ascii_case("method") || kind.eq_ignore_ascii_case("lesson")
+    kind.eq_ignore_ascii_case("method") || is_lesson(kind)
+}
+
+pub const LESSON_KIND: &str = "lesson";
+
+/// A lesson: what cost time once, written so the next work avoids it. It applies without an
+/// accept (reference standing) as a lesson to know; only an accepted one binds like a method.
+pub fn is_lesson(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case(LESSON_KIND)
+}
+
+/// Where the agent kit kept lessons before they had their own type: `type: note` there reads
+/// as a lesson, so every installation's older lessons move forward without a rewrite.
+pub const LEGACY_LESSON_DIR: &str = "notes/lessons/";
+
+/// The type a reader gives a document: its own, except an older kit lesson note.
+pub fn effective_kind(path: &str, kind: &str) -> String {
+    if kind.eq_ignore_ascii_case("note") && path.starts_with(LEGACY_LESSON_DIR) {
+        LESSON_KIND.to_owned()
+    } else {
+        kind.to_owned()
+    }
 }
 
 /// A scope is delivered by threads. Authors write the type in any case (`Scope`).
@@ -295,6 +319,14 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
             .map(str::to_owned),
         sources: strings(field("source")),
         term,
+        recorded: field("recorded")
+            .and_then(|v| match v {
+                Yaml::String(s) => Some(s.trim().to_owned()),
+                other => serde_yaml::to_string(other)
+                    .ok()
+                    .map(|s| s.trim().to_owned()),
+            })
+            .filter(|r| !r.is_empty() && r.len() <= 32),
         body,
     })
 }

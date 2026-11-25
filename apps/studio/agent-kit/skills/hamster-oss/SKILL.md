@@ -87,7 +87,7 @@ started: <YYYY-MM-DD>
 - <mediaId> <caption> (thread, evidence, before)
 
 ## Close-out
-- [ ] Branch pushed and raised as a change on the thread
+- [ ] Branch pushed and raised as a change on the thread, with its own title and description
 - [ ] Evidence attached to the change
 - [ ] Lessons saved
 - [ ] Stale terms or decisions flagged
@@ -169,23 +169,46 @@ is older than local joins: check live claim notes as
 
 ## 2. Discover
 
-1. `search knowledge/context` with the feature request as body. It returns the
-   accepted decisions and method the feature must follow, pending replacements, open
-   proposals, open questions and related work.
-2. `search vocabulary?q=<the request and your plan>` for the team's terms.
-3. If the plan conflicts with an accepted decision, name the decision to the
+1. **Start from the thread's guidance.** On a joined thread, `read threads/<threadId>/guidance`
+   first and work from it: it is what a delivery sandbox on the same thread follows. Its
+   `decisions` and `method` bind the work. Its `lessons` are what earlier work learned that
+   matches the thread, with their text: they need no accept and do not bind like decisions,
+   but know each one and apply it where it fits. `basis` and `revision` say how it was
+   chosen and at which revision. Read it again when you resume a session.
+2. `search knowledge/context` with the feature request as body. It returns the
+   accepted decisions and method the feature must follow, the lessons to know with their
+   text, pending replacements, open proposals, open questions and related work.
+3. `search vocabulary?q=<the request and your plan>` for the team's terms.
+4. If the plan conflicts with an accepted decision, name the decision to the
    developer in plain words and stop before coding. Continue only on their word:
    change the plan, or propose replacing the decision (step 3).
-4. Use each term's preferred name in code, copy and notes, never an avoided one.
+5. Use each term's preferred name in code, copy and notes, never an avoided one.
    If a pending replacement or open question affects the plan, tell the developer.
 
 ## 3. Capture as you go
 
 **Progress comments.** After each commit (or a push), post a short comment on the thread:
-`create threads/<threadId>/comments?key=<key>` with two or three plain sentences, what is
-done and what is next, and `&media=<mediaId>,…` for screenshots already on the thread. One
-comment per step of the work, not one per small commit. The session hooks remind you after a
-commit or a saved screenshot when nothing reached the thread yet, and stop you once before
+`create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
+already on the thread. One comment per step of the work, not one per small commit. People
+read these to follow along, so write them the way a teammate would say it in chat:
+
+- A few sentences, a short paragraph at most.
+- What changed for people, what is next, and anything someone needs to decide.
+- No commit hashes, branch names, file paths, test counts, migration numbers, ids or tool
+  names. Those belong in the result note or the change.
+- Screenshots carry the detail. With images, say in one sentence what to look at.
+
+Good: "Checkout now shows the order total under the cart, so people see what they will pay
+before they pay. Next I'm adding the free-shipping note. One question for design: grey or
+green when the cart is under $50?"
+
+Bad: "Committed 3f2a9c1 on feature/cart-total: added Total row in web/src/Cart.tsx and
+cart.test.ts (12 passing). Ran create threads/…/comments. Next: implement
+FreeShippingNote component per migration 0042."
+
+ The session hooks remind you after a
+commit or a saved screenshot when nothing reached the thread yet, or after about 30 minutes
+of work with nothing on the thread (a long build or setup), and stop you once before
 you end if nothing reached it since the last commit. Do not raise the change for progress:
 raise it once, when the work is done (step 4).
 
@@ -202,9 +225,11 @@ lists documents in `published`, put each on the thread with
 - **Lessons.** Whatever cost time: an environment trap, a misleading error, a
   non-obvious invariant, a flaky check, a workaround. Add it to the work file's
   Lessons as `unsaved` when it happens. Before publishing, `search knowledge?q=` for
-  a duplicate; if one exists, link it instead. Publish one lesson per note
+  a duplicate; if one exists, revise it instead. Publish one lesson per document
   ([notes](references/notes.md#lesson)): the symptom, then the fix, what was verified
-  and what is only suspected, linked to related decisions and code. Then mark it saved.
+  and what is only suspected, linked to related decisions and code. A lesson applies as
+  soon as it is published: later threads it matches, in delivery sandboxes and local
+  sessions, get it with its text. Then mark it saved.
 - **Real design choices** (two reasonable options, and the choice changes how others
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)), published with the thread. When the planned work
@@ -222,7 +247,10 @@ lists documents in `published`, put each on the thread with
   with a caption, then `curl --upload-file` to the link it returns, then record the item
   in the work file's `## Media` ([media](references/media.md#as-you-go)). Joining the
   thread with the developer's yes covers sharing screenshots on it; if they say they do not
-  want that, write `media: no`. One item per meaningful state, not every frame.
+  want that, write `media: no`. One item per meaningful state, not every frame. Take
+  the screenshots yourself; for a screen outside the app (Slack, email), use the
+  developer's browser only with their explicit OK
+  ([media](references/media.md#take-the-screenshots-yourself)).
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its
@@ -253,10 +281,16 @@ lists documents in `published`, put each on the thread with
    says the person cannot push here, tell them they need Write Git on the project.
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
-   with the repository's id from `read source`, the pushed commit as `head`, and a
-   one-line title of what this branch does (up to 200 characters, URL-encoded), so
-   each change on the thread reads as its own work. An instance that refuses `title`
-   as unknown is older: raise without it, under a new key. A
+   with the repository's id from `read source`, the pushed commit as `head`, and always
+   both of these, so each change on the thread reads as its own work, not as the thread:
+   - `title`: one line of what this branch does (up to 200 characters, URL-encoded),
+     never the thread's name.
+   - The body: a short description in 2–4 lines of plain Markdown (up to 1,000
+     characters): what changed, why, and how it was checked.
+
+   Raising again with a new body replaces the description. An instance that refuses
+   `title` as unknown, or the body as unexpected, is older: raise without it, under a
+   new key. A
    refusal's `recovery` names the next step (for example, push the branch first).
    Raising the same branch again with a new head updates the same change.
    A base that moved after raising needs nothing: approving the change merges its

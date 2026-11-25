@@ -20,7 +20,11 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::time::Duration;
+use std::{
+    collections::HashMap,
+    sync::{LazyLock, Mutex},
+    time::{Duration, Instant},
+};
 use uuid::Uuid;
 
 const OPERATOR_SET: &str = "This installation's operator set the incident hand-off for this project, so it cannot be changed here.";
@@ -35,6 +39,12 @@ const LABEL: &str = "Incident hand-off";
 /// A connection lasts 30 days and never renews, so the worker replaces the hand-off's once it
 /// has less than this left.
 const RENEW_WITHIN: &str = "15 days";
+
+/// How long this worker leaves a hand-off whose replacement connection could not be made
+/// before it tries again. Nothing is written when `create_internal` refuses, so the
+/// database's 5-minute wait in `renew` cannot see the attempt; this process remembers it.
+const REFUSED_WAIT: Duration = Duration::from_secs(5 * 60);
+static REFUSED: LazyLock<Mutex<HashMap<Uuid, Instant>>> = LazyLock::new(Default::default);
 
 fn operator_set(project: Uuid) -> AppResult<Option<Uuid>> {
     Ok(worker::configured()
@@ -293,8 +303,8 @@ pub(super) async fn turn_on(
 /// next pass, and the card says it stopped for access.
 /// A hand-off whose member had one made in the last 5 minutes waits, so a replacement whose
 /// move keeps failing tries once per 5 minutes and stays clear of the member's connection
-/// limit. One that cannot be made at all, because the member is at that limit, is tried each
-/// pass until the connection lapses.
+/// limit. One that cannot be made at all, because the member is at that limit, waits
+/// `REFUSED_WAIT` on this worker before its access is checked and the connection is tried again.
 /// The worker calls this before each pass.
 pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     let operator = worker::configured().map_err(AppError::Internal)?;
@@ -311,8 +321,16 @@ pub(super) async fn renew(state: &AppState) -> AppResult<()> {
     .bind(RENEW_WITHIN)
     .fetch_all(&state.pool)
     .await?;
+    let waiting = |project: &Uuid| {
+        let mut refused = REFUSED
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        refused.retain(|_, at| at.elapsed() < REFUSED_WAIT);
+        refused.contains_key(project)
+    };
     for (org, project, grant, member) in due {
-        if operator.contains_key(&project)
+        if waiting(&project)
+            || operator.contains_key(&project)
             || agent_access::active_grant(state, grant, project)
                 .await
                 .is_err()
@@ -325,6 +343,10 @@ pub(super) async fn renew(state: &AppState) -> AppResult<()> {
             Ok(next) => next,
             Err(error) => {
                 tracing::warn!(%project, %error, "Signals Discovery could not replace a hand-off's connection");
+                REFUSED
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(project, Instant::now());
                 continue;
             }
         };

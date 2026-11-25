@@ -1,19 +1,17 @@
 import { OrganizationAdmin, type OrganizationPage } from "./admin/OrganizationAdmin";
 import { UsagePage } from "./admin/UsagePage";
 import { isOrganizationPage } from "./admin/admin-types";
-import { useEffect, useRef, useState } from "react";
-import { Dialog } from "@base-ui/react/dialog";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Dialog, DialogClose, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Bell, Package, Radio, BadgeCheck, Building2, CloudDownload, Cpu, SlidersHorizontal, Fingerprint, Folder, GitBranch, History, LockKeyhole, Monitor, Moon, Plug, Shield, Sun, SunMoon, UserRound, Users, Receipt, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/sonner";
-import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageTabs } from "./components/PageTabs";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
 import { setAppearance } from "./appearance.mjs";
 import { useAppearanceMode } from "./useAppearanceMode";
-import "./settings-panel.css";
 import { Infrastructure } from "./Infrastructure";
 import { Providers } from "./Providers";
 import { Models } from "./Models";
@@ -42,7 +40,7 @@ const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
-  { id: "github", label: "Source", icon: GitBranch },
+  { id: "github", label: "GitHub account", icon: GitBranch },
 ];
 const organizationPages: SettingsNavItem[] = [
   { id: "people", label: "People", icon: UserRound },
@@ -112,6 +110,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const [settingsProjectId, setSettingsProjectId] = useState(initialProjectId ?? projectId);
   useEffect(() => { setSettingsProjectId(initialProjectId ?? projectId); }, [orgId, projectId, initialProjectId]);
   const mode = useAppearanceMode();
+  const content = useRef<HTMLDivElement>(null);
   useEffect(() => { if (open && initialPage) setPage(canonicalSettingsPage(initialPage)); }, [open, initialPage]);
   // Settings always sits on its own history entry, so Back closes it and the page beneath keeps its hash.
   const backOnClose = useRef(false);
@@ -160,53 +159,44 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   // Choosing a project from another page opens that project's first page.
   const chooseProject = (id: string) => { setSettingsProjectId(id); if (!onProjectPage) setPage(projPages[0].id); };
   const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;
-  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" className="nav-row"
-    aria-current={page === id ? "page" : undefined}
-    onClick={() => openPage(id)}><Icon size={16} aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={page === id ? "page" : undefined} onClick={() => openPage(id)}
+    className="w-full min-w-0 justify-start gap-2 px-2 font-normal text-muted-foreground hover:bg-hover-solid hover:text-foreground aria-[current=page]:bg-secondary aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:hover:bg-hover-secondary aria-[current=page]:focus-visible:bg-hover-secondary [&_svg]:opacity-80 aria-[current=page]:[&_svg]:opacity-100">
+    <Icon aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
+  // Each group is a region named by its heading; Instance keeps its longer name, which tests and assistive tech already use.
+  const navGroup = (label: string, items: SettingsNavItem[], picker?: ReactNode) => <section aria-labelledby={label === "Instance" ? undefined : `settings-nav-${label.toLowerCase()}`}
+    aria-label={label === "Instance" ? "Instance settings" : undefined} className="settings-navigation-group grid gap-0.5">
+    <h3 id={`settings-nav-${label.toLowerCase()}`} className="m-0 mb-2 px-2 text-label font-medium tracking-wider text-muted-foreground uppercase">{label}</h3>
+    {picker && <div className="mb-1 [&_button]:ps-2">{picker}</div>}
+    {items.map(item => navItem(item))}
+  </section>;
 
   // Esc that a control inside already handled (an inline edit, an open row panel) does not close Settings.
-  return <Dialog.Root open={open} onOpenChange={(next, details) => {
+  return <Dialog open={open} onOpenChange={(next, details) => {
     if (!next && details.reason === "escape-key" && details.event.defaultPrevented) { details.cancel(); return; }
     // Closing in the UI drops the entry pushed on open, so Forward cannot reopen a stale panel.
     if (!next && backOnClose.current) history.back();
     onOpenChange(next);
   }}>
-    <Dialog.Portal>
-      <Dialog.Backdrop className="settings-backdrop" />
-      <Dialog.Popup className="settings-panel" aria-describedby={undefined}>
-        <aside className="settings-navigation">
-          <Dialog.Title>Settings</Dialog.Title>
-          <nav aria-label="Settings pages" className="settings-page-links">
-            <section aria-labelledby="personal-settings-label" className="settings-navigation-group">
-              <h3 id="personal-settings-label">Personal</h3>
-              {personalPages.map(item => navItem(item))}
-            </section>
-            {instPages.length > 0 && <section aria-label="Instance settings" className="settings-navigation-group">
-              <h3>Instance</h3>
-              {instPages.map(item => navItem(item))}
-            </section>}
-            {projPages.length > 0 && <section aria-labelledby="project-settings-label" className="settings-navigation-group">
-              <h3 id="project-settings-label">Project</h3>
-              {projectPicker()}
-              {projPages.map(item => navItem(item))}
-            </section>}
-            {orgPages.length > 0 && <section aria-labelledby="organization-settings-label" className="settings-navigation-group">
-              <h3 id="organization-settings-label">Organization</h3>
-              {orgPages.map(item => navItem(item))}
-            </section>}
-          </nav>
-          <div className="settings-mobile-pages">
-            <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value => openPage(value as SettingsPage)} options={[
-              ...[...personalPages, ...instPages].map(item => ({ value: item.id, label: item.label })),
-              // Without section headings, "Project" tells the project Source from the personal one.
-              ...projPages.map(item => ({ value: item.id, label: `Project · ${item.label}` })),
-              ...orgPages.map(item => ({ value: item.id, label: item.label })),
-            ]} />
-            {onProjectPage && projectPicker("field")}
-          </div>
-        </aside>
-        <div className="settings-content" key={`${orgId}:${page}`}>
-          <PageContent spacing="responsive" align="start">
+    {/* Focus starts on the page itself, not on the first nav row, so no row looks selected but the current one. */}
+    <DialogContent showCloseButton={false} aria-describedby={undefined} initialFocus={content}
+      className="settings-panel inset-3 top-3 left-3 grid w-auto max-w-none translate-x-0 translate-y-0 grid-cols-1 grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden rounded-panel border bg-surface-control p-0 text-foreground ring-0 sm:inset-12 sm:max-w-none sm:grid-cols-[13rem_minmax(0,1fr)] sm:grid-rows-1">
+      <aside className="min-h-0 overflow-y-auto bg-surface-page p-4 sm:px-4 sm:py-6">
+        <DialogTitle className="mb-4 flex min-h-(--height-control) items-center px-2 pe-12 sm:items-start font-heading sm:pe-2 text-heading font-semibold sm:mb-6">Settings</DialogTitle>
+        <nav aria-label="Settings pages" className="hidden gap-6 sm:grid">
+          {navGroup("Personal", personalPages)}
+          {instPages.length > 0 && navGroup("Instance", instPages)}
+          {projPages.length > 0 && navGroup("Project", projPages, projectPicker())}
+          {orgPages.length > 0 && navGroup("Organization", orgPages)}
+        </nav>
+        <div className="grid gap-2 sm:hidden">
+          <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value => openPage(value as SettingsPage)} options={[
+            ...[...personalPages, ...instPages, ...projPages, ...orgPages].map(item => ({ value: item.id, label: item.label })),
+          ]} />
+          {onProjectPage && projectPicker("field")}
+        </div>
+      </aside>
+      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere" key={`${orgId}:${page}`}>
+        <div className="w-full max-w-4xl p-4 sm:ps-8 sm:pe-16 sm:pt-6 sm:pb-8">
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
@@ -240,12 +230,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
                 </DividedList>
               </SettingsSection>
             </>}
-          </PageContent>
-        </div>
-        <Dialog.Close render={<Button variant="ghost" size="icon" className="settings-close" aria-label="Close settings" />}>
-          <X size={18} />
-        </Dialog.Close>
-      </Dialog.Popup>
-    </Dialog.Portal>
-  </Dialog.Root>;
+          </div>
+      </div>
+      <DialogClose render={<Button variant="ghost" size="icon" className="absolute top-4 right-4 z-10 bg-surface-control hover:bg-hover-solid focus-visible:bg-hover-solid sm:top-6 sm:right-6" aria-label="Close settings" />}>
+        <X aria-hidden="true" />
+      </DialogClose>
+    </DialogContent>
+  </Dialog>;
 }

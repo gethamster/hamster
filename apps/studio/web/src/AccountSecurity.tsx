@@ -4,7 +4,7 @@ import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { useAuth } from './auth/AuthBoundary';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
-import { SettingsStatus } from './components/SettingsSection';
+import { SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
@@ -17,6 +17,7 @@ import { creationOptions, credentialJson, expiry, passwordRequirements, pendingP
 import { failedReadOutcome, isAccessRefusal, userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
 import { runAction } from './run-action';
+import { authorizeInPopup } from './authorization-window.mjs';
 
 type Enrollment = { flowId: string; secret: string; expiresAt: number };
 type Passkey = { id: string; name: string };
@@ -123,10 +124,13 @@ export function AccountSecurity() {
     } finally { operating.current = false; if (alive.current) setBusy(false); }
   }
   async function connectProvider(provider: {id: string; name: string}) {
+    const flow = authorizeInPopup(
+      request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' }).then(result => result.redirectUrl),
+      () => { void request<{providers: {id: string; name: string; connected: boolean}[]}>('/api/v1/identity/me/providers').then(value => { if (alive.current) setProviders(value.providers); }); },
+    );
     await act(async () => {
       try {
-        const result = await request<{redirectUrl: string}>(`/api/v1/identity/me/providers/${encodeURIComponent(provider.id)}`, { method: 'POST', body: '{}' });
-        window.location.assign(result.redirectUrl);
+        await flow;
       } catch (e) {
         if (e instanceof ApiError && e.code === 'reauthentication_required') {
           sessionStorage.setItem(pendingProviderConnectionKey, provider.id);
@@ -231,7 +235,7 @@ export function AccountSecurity() {
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Setup secret"><Input readOnly value={totp.secret} autoComplete="off" /></Field>
           <Field label="Verification code"><Input inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} value={code} onChange={e => setCode(e.target.value)} required /></Field>
-          <div className="settings-form-actions"><Button type="submit">Verify</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel</Button></div>
+          <SettingsActions><Button type="submit">Verify</Button><Button type="button" variant="ghost" onClick={clearEnrollment}>Cancel</Button></SettingsActions>
         </fieldset>
       </form>}
     </section>}

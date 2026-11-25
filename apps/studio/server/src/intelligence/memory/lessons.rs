@@ -1,7 +1,7 @@
 //! Lessons dreamed from private evidence stay private offers until their owner
-//! explicitly shares one into a project. Sharing publishes a *proposed* OKF lesson
-//! through the existing knowledge publication path; acceptance, binding and any
-//! mandatory authority remain with the team knowledge workflow.
+//! explicitly shares one into a project. Sharing publishes an OKF lesson through the
+//! existing knowledge publication path. Like every lesson it needs no accept: it is a
+//! lesson to know for matching work, and only an accepted one binds like a method.
 use super::{Caller, Channel, admit, document, dreaming::Lesson, store::Scope};
 use crate::{
     AppState,
@@ -68,13 +68,13 @@ fn render(offer: Uuid, title: &str, body: &str, applies_to: &[String]) -> AppRes
     }
     #[derive(serde::Serialize)]
     struct Extension<'a> {
-        status: &'static str,
         applies_to: &'a [String],
         // The ADR 0010 lesson contract: one capture yields one lesson. The offer is the
         // capture; its private evidence is never published, only this opaque reference.
         capture_id: &'a str,
         source: [&'a str; 1],
         provenance: Provenance,
+        recorded: String,
     }
     #[derive(serde::Serialize)]
     struct Front<'a> {
@@ -88,8 +88,8 @@ fn render(offer: Uuid, title: &str, body: &str, applies_to: &[String]) -> AppRes
         kind: "lesson",
         title,
         supabuild: Extension {
-            status: "proposed",
             applies_to,
+            recorded: chrono::Utc::now().format("%Y-%m-%d").to_string(),
             capture_id: &capture,
             source: [&capture],
             provenance: Provenance {
@@ -184,14 +184,14 @@ pub(super) async fn share(
                         storage,
                     )
                     .await?;
-                    (id, Some(revision), "proposed")
+                    (id, Some(revision), "published")
                 }
             };
             sqlx::query("UPDATE memory_lesson_offers SET state='shared',body='',project_id=$2,document_id=$3,revision=$4,decided_at=now() WHERE id=$1")
                 .bind(input.offer_id).bind(project).bind(document_id).bind(revision).execute(&mut *tx).await?;
             json!({"offerId":input.offer_id,"outcome":outcome,"projectId":project,"documentId":document_id,
-                "revision":revision,"standing":"proposed","committed":true,
-                "note":"A proposed lesson carries no authority until the team accepts its exact revision."})
+                "revision":revision,"standing":"reference","committed":true,
+                "note":"The lesson applies now: later work it matches gets it as a lesson to know. It does not bind like a decision."})
         }
         _ => {
             return Err(AppError::Invalid(
