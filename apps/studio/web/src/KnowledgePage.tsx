@@ -8,7 +8,7 @@ import { Button } from "./components/ui/button";
 import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
 import { projectOrganization } from "./project-selection.mjs";
-import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, LIST_STANDINGS, type KnowledgeFilters } from "./knowledge.mjs";
+import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, LIST_STANDINGS, type KnowledgeFilters } from "./knowledge.mjs";
 import { Grid2X2, Table2, X } from "lucide-react";
 import { PageAddAction } from "./components/PageAddAction";
 import { ListDisplay } from "./components/ListDisplay";
@@ -165,12 +165,11 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale });
+      const decided = await post<{ revision: string | null; action?: string }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale });
       setRationale("");
-      // The server's standing for a decision (okf.rs `standing`): rejected and retired documents are historical.
       const revision = decided.revision ?? view.revision;
-      // The action is the decision the server just confirmed, so this standing is the one it accepted.
-      if (!file) client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
+      // The action is the decision the server just confirmed, so this status is the one it recorded.
+      if (!file) client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, ...decidedFacts(decided.action ?? action) } });
       // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
       show(view.document.id);
       await refresh();

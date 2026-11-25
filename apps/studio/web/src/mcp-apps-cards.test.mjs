@@ -101,7 +101,7 @@ test("show_decision drops frontmatter and turns links into chips with Studio URL
   assert.deepEqual(cardModel("decision", ok({ document: { ...summary(DOC, "A", "accepted"), appliesTo: ["reports", " ", "exports"] } })).document.appliesTo, ["reports", "exports"]);
   assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Supersedes", "Keep org checks"], ["Superseded by", "Newer rule"], ["References", "Notes"]]);
   assert.equal(card.links[0].studioUrl, docUrl(OTHER));
-  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted"], ["proposed", "Proposal"], ["reference", "Reference"]]);
+  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted"], ["proposed", "Proposed"], ["reference", "Reference"]]);
 });
 
 test("decision cards carry canDecide and the reviewed revision", () => {
@@ -138,7 +138,7 @@ test("the person chip names who stands behind the document: the proposer, else t
   assert.deepEqual(personChip(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: AT } }), "en-US", NOW), { verb: "Proposed", actor: "Jordan Kim", date: "Nov 5", channel: "" });
   assert.deepEqual(personChip(decided("accepted", receipt("accept", "mcp-app", "")), "en-US", NOW), { verb: "Accepted", actor: "Sarah Chen", date: "Nov 5", channel: "from a card in chat" });
   assert.equal(personChip(decided("historical", receipt("reject", "studio", "")), "en-US", NOW).verb, "Rejected");
-  assert.equal(personChip(decided("historical", receipt("retire", "system", "")), "en-US", NOW).verb, "Retired");
+  assert.equal(personChip(decided("historical", receipt("retire", "system", "")), "en-US", NOW).verb, "Archived");
   assert.equal(personChip(decided("proposed")), null, "no proposer known");
   const superseded = decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] } });
   assert.equal(personChip(superseded), null);
@@ -786,10 +786,10 @@ test("a decided card's pill says what happened when the document records it, els
   const card = (standing, status) => cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", standing), content: status ? `---\ntype: scope\nsupabuild:\n  status: ${status}\n---\n# Retry once\n` : "" }, revision: "r2", canDecide: false })).document;
   assert.equal(decisionLabel(card("historical", "rejected")), "Rejected");
   assert.equal(decisionLabel(card("historical", "superseded")), "Superseded");
-  assert.equal(decisionLabel(card("historical", "retired")), "Retired");
-  assert.equal(decisionLabel(card("historical", "")), "Historical");
+  assert.equal(decisionLabel(card("historical", "retired")), "Archived");
+  assert.equal(decisionLabel(card("historical", "")), "No longer in force");
   assert.equal(decisionLabel(card("accepted", "accepted")), "Accepted");
-  assert.equal(decisionLabel(card("proposed", "proposed")), "Proposal");
+  assert.equal(decisionLabel(card("proposed", "proposed")), "Proposed");
 });
 
 test("a host that rejects the call is no verdict: the re-read decides what the card shows", () => {

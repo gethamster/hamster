@@ -3,7 +3,9 @@ export type KnowledgeRoute = { project: string | null; doc: string | null; versi
 export function isKnowledgeHash(hash: string): boolean;
 export function knowledgeRoute(hash: string): KnowledgeRoute;
 export function knowledgeHash(route?: { project?: string | null; doc?: string | null; version?: string | null; filters?: KnowledgeFilters }): string;
-export function standingLabel(standing: Standing | string): string;
+export function standingLabel(standing: Standing | string, status?: string | null): string;
+export function decidedFacts(action: string): { status: string; standing: Standing };
+export function statusLabel(status: string | null | undefined): string;
 export const STANDING_GROUPS: [Standing, string][];
 export const LIST_STANDINGS: [Standing, string][];
 export const FROM_A_CARD: string;

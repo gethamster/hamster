@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { request } from '@/api';
+import { isTransientError, request } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -30,7 +30,7 @@ const GROUPS = [
   { value: 'projects', label: 'Projects' },
   { value: 'members', label: 'Members' },
 ];
-const num = 'text-right tabular-nums';
+const num = 'text-right whitespace-nowrap tabular-nums';
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 const monthName = (month: string) =>
   new Date(`${month}-01T00:00:00Z`).toLocaleString(undefined, { month: 'long', year: 'numeric', timeZone: 'UTC' });
@@ -61,7 +61,7 @@ function Stat({ label, value, detail }: { label: string; value: ReactNode; detai
 }
 
 function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; group: Group }) {
-  if (group === 'threads') return <Table surface="plain" aria-label="Cost by thread">
+  if (group === 'threads') return <Table surface="plain" className="min-w-192" aria-label="Cost by thread">
     <TableHeader><TableRow><TableHead>Thread</TableHead><TableHead>Project</TableHead><TableHead>Started by</TableHead><AmountHeads /></TableRow></TableHeader>
     <TableBody>{usage.threads.map(thread => <TableRow key={thread.id}>
       <TableCell className="max-w-72">
@@ -76,7 +76,7 @@ function Breakdown({ usage, group }: { usage: Extract<Usage, { billed: true }>; 
     </TableRow>)}</TableBody>
   </Table>;
   const rows = group === 'projects' ? usage.projects : usage.members;
-  return <Table surface="plain" aria-label={group === 'projects' ? 'Cost by project' : 'Cost by member'}>
+  return <Table surface="plain" className="min-w-128" aria-label={group === 'projects' ? 'Cost by project' : 'Cost by member'}>
     <TableHeader><TableRow><TableHead>{group === 'projects' ? 'Project' : 'Member'}</TableHead><AmountHeads /></TableRow></TableHeader>
     <TableBody>{rows.map(row => <TableRow key={row.id}><TableCell>{row.name}</TableCell><AmountCells amounts={row} /></TableRow>)}</TableBody>
     {rows.length > 1 && <TableFooter><TableRow><TableCell>Total</TableCell><AmountCells amounts={usage.total} strong /></TableRow></TableFooter>}
@@ -89,7 +89,7 @@ function DecisionsSection({ decisions }: { decisions?: Decisions }) {
   const cost = (row: DecisionAmounts) => row.calls === row.unpricedCalls ? '—' : usd(row.costUsd);
   return <SettingsSection label="Decisions"
     description={<>Calls the chat bot made to a decision model to choose whether to answer. Cost is what the provider reported for each call.</>}>
-    <Table surface="plain" aria-label="Decisions by project">
+    <Table surface="plain" className="min-w-128" aria-label="Decisions by project">
       <TableHeader><TableRow><TableHead>Project</TableHead><TableHead className={num}>Calls</TableHead><TableHead className={num}>Input tokens</TableHead><TableHead className={num}>Cost</TableHead></TableRow></TableHeader>
       <TableBody>{decisions.projects.map(row => <TableRow key={row.id}>
         <TableCell>{row.name}</TableCell><TableCell className={num}>{row.calls}</TableCell>
@@ -110,6 +110,8 @@ export function UsagePage({ orgId }: { orgId: string }) {
   const [before, setBefore] = useState<number | null>(null);
   const [group, setGroup] = useState<Group>('threads');
   const [error, setError] = useState('');
+  const [retryable, setRetryable] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setUsage(null);
@@ -117,23 +119,23 @@ export function UsagePage({ orgId }: { orgId: string }) {
     setError('');
     request<Usage>(usageUrl(orgId, month), { signal: controller.signal })
       .then(setUsage)
-      .catch(cause => { if (!controller.signal.aborted) setError(userMessage(cause)); });
+      .catch(cause => { if (!controller.signal.aborted) { setError(userMessage(cause)); setRetryable(isTransientError(cause)); } });
     // The month before, for comparison; the page works without it.
     request<Usage>(usageUrl(orgId, previousMonth(month)), { signal: controller.signal })
       .then(earlier => setBefore(earlier.billed ? earlier.total.billedUsd : null))
       .catch(() => undefined);
     return () => controller.abort();
-  }, [orgId, month]);
+  }, [orgId, month, attempt]);
   const picker = <Input id="usage-month" type="month" aria-label="Month" value={month} max={thisMonth()}
     onChange={event => event.target.value && setMonth(event.target.value)} className="w-44" />;
-  return <>
+  return <section className="grid min-w-0 gap-5">
     <PanelContentHeader title="Usage" actions={picker} />
-    {error && <SettingsStatus label={error} />}
+    {error && <div role="alert"><SettingsStatus label={error} action={retryable && <Button size="sm" variant="secondary" onClick={() => setAttempt(value => value + 1)}>Try again</Button>} /></div>}
     {!usage && !error && <LoadingPulse label="Loading usage…" />}
     {usage && !usage.billed && <SettingsStatus label="This instance is not billed by Hamster, so it shows no costs." />}
     {usage?.billed && <Billed usage={usage} before={before} group={group} setGroup={setGroup} />}
     {usage && <DecisionsSection decisions={usage.decisions} />}
-  </>;
+  </section>;
 }
 
 function Billed({ usage, before, group, setGroup }: {
@@ -144,7 +146,7 @@ function Billed({ usage, before, group, setGroup }: {
   const running = usage.threads.filter(thread => thread.running).length;
   const capped = (usage.threadCount ?? 0) > usage.threads.length;
   return <>
-    <SettingsSection description={<>Estimated from hosted model calls and environment time. Billing on the account site has the exact amounts and your balance.</>}>
+    <SettingsSection>
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-3">
         <Stat label={monthName(usage.month)} value={usd(total)}
           detail={`models ${usd(usage.total.modelUsd)} · environments ${usd(usage.total.sandboxUsd)}`} />
@@ -152,6 +154,7 @@ function Billed({ usage, before, group, setGroup }: {
         {before !== null && <Stat label={monthName(previousMonth(usage.month))} value={usd(before)} />}
         {running > 0 && <Stat label="Environments running now" value={running} detail="Their cost grows until they pause." />}
       </dl>
+      <p className="m-0 text-xs text-muted-foreground">Estimated model and environment costs. Billing has the exact amounts and balance.</p>
       {usage.accountSite && <Button variant="outline" size="sm" className="mt-3 w-fit" render={<a href={usage.accountSite} target="_blank" rel="noreferrer" />} nativeButton={false}>Open billing</Button>}
     </SettingsSection>
     {total > 0

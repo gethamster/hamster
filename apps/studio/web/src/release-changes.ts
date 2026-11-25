@@ -11,7 +11,7 @@ export type ReleaseChange = {
   state: ChangeState;
   latestChangeId?: string;
   mergeSha?: string; blockers: string[]; canReview: boolean; canApprove: boolean; canReject?: boolean;
-  checks: { name: string; state: 'pending' | 'passed' | 'failed' }[];
+  checks: { name: string; state: 'pending' | 'passed' | 'failed'; reportOnly?: boolean; output?: string }[];
   files?: { path: string; status: string; additions: number; deletions: number; patch?: string }[];
   diff?: string;
   /** Whether the head merges with the base branch as it is now: read with the review. */

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Checkbox } from './components/ui/checkbox';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
@@ -26,6 +26,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const [authorization, setAuthorization] = useState('');
   const [events, setEvents] = useState<WebhookEvent[]>(initial?.events ?? kinds.map(kind => kind.value));
   const [busy, setBusy] = useState(false);
+  const errorId = useId();
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState(false);
 
@@ -38,7 +39,7 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
   const delivery = current ? deliveryStatus(current) : null;
   const status = delivery?.ok ? delivery.text : '';
 
-  return <form role="group" aria-label="Event webhook" className={formClass} onSubmit={event => {
+  return <form role="group" aria-label="Event webhook" aria-describedby={error ? errorId : undefined} className={formClass} onSubmit={event => {
     event.preventDefault();
     void act(async () => { setCurrent((await saveAgentWebhook(connectionId, url.trim(), authorization.trim(), events)).webhook); setUrl(''); setAuthorization(''); });
   }}>
@@ -52,11 +53,11 @@ export function AgentWebhook({ connectionId, initial, onClose }: { connectionId:
       {kinds.map(kind => <label key={kind.value} className="flex items-center gap-2"><Checkbox checked={events.includes(kind.value)} disabled={busy} onCheckedChange={() => toggle(kind.value)} />{kind.label}</label>)}
       <p className="text-muted-foreground">Messages from teammates always go to this webhook.</p>
     </fieldset>} />
-    {error && <p role="alert" className="text-destructive">{error}</p>}
+    {error && <p id={errorId} role="alert" className="text-destructive">{error}</p>}
     <SettingsActions>
-      <Button size="sm" type="submit" disabled={busy || !url.trim()}>{busy ? 'Testing…' : 'Test and save'}</Button>
-      {current && <Button size="sm" type="button" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Remove webhook</Button>}
       <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={onClose}>Close</Button>
+      {current && <Button size="sm" type="button" variant="destructive" disabled={busy} aria-expanded={removing} onClick={() => setRemoving(!removing)}>Remove webhook</Button>}
+      <Button size="sm" type="submit" disabled={busy || !url.trim()}>{busy ? 'Testing…' : 'Test and save'}</Button>
     </SettingsActions>
     {current && removing && <ConfirmInline label="Remove webhook" message={`Remove the webhook to ${current.host}? Studio stops sending events there. You cannot undo this.`} confirmLabel="Remove webhook" busy={busy}
       onConfirm={() => void act(async () => { await removeAgentWebhook(connectionId); setCurrent(null); setRemoving(false); }, 'agent-webhook:remove')} onCancel={() => setRemoving(false)} />}

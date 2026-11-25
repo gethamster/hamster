@@ -6,6 +6,7 @@ import { KnowledgeDocument } from "./KnowledgeDocument";
 import type { DocumentView } from "./knowledge-types";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { withinTextLimit } from "./text-limit.mjs";
+import { decidedFacts } from "./knowledge.mjs";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { Button } from "./components/ui/button";
 import { toast } from "./components/ui/sonner";
@@ -52,12 +53,12 @@ export function ThreadKnowledgeDocument({ projectId, orgId, documentId, currentU
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null }>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/decisions`, {
+      const decided = await post<{ revision: string | null; action?: string }>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/decisions`, {
         operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale,
       });
       setRationale("");
       const revision = decided.revision ?? view.revision;
-      if (!file) setView({ ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" : "historical" } });
+      if (!file) setView({ ...view, revision, head: revision, document: { ...view.document, revision, ...decidedFacts(decided.action ?? action) } });
       setReload(value => value + 1);
     } catch (failure) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
     finally { setPending(false); }

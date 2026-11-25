@@ -83,7 +83,7 @@ try {
     await page.getByRole('button', { name: 'Create repository', exact: true }).click();
   });
   await open('roles');
-  await check('roles', 'Name', () => page.getByRole('button', { name: 'Add role', exact: true }).click());
+  await check('roles', 'Name', () => page.getByRole('button', { name: 'Add custom role', exact: true }).click());
   await open('access');
   await check('access', 'Expires (optional)', () => page.getByRole('button', { name: 'Add access', exact: true }).click());
   assert.deepEqual(errors, []);

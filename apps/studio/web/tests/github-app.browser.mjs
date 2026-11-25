@@ -163,12 +163,14 @@ async function run(theme) {
   };
   const actionsInOrder = async (container, primary) => {
     const buttons = container.getByRole('button');
-    assert.deepEqual(await buttons.allTextContents(), [primary, 'Cancel']);
-    const first = await buttons.nth(0).boundingBox(), cancel = await buttons.nth(1).boundingBox();
+    const form = await container.evaluate(element => element.tagName === 'FORM');
+    assert.deepEqual(await buttons.allTextContents(), form ? ['Cancel', primary] : [primary, 'Cancel']);
+    const first = await buttons.nth(0).boundingBox(), second = await buttons.nth(1).boundingBox();
     const bounds = await container.boundingBox();
-    assert.ok(first && cancel && bounds);
-    assert.ok(first.x < cancel.x && Math.abs(first.y - cancel.y) <= 1, 'Primary precedes Cancel on one row');
-    assert.ok(first.x - bounds.x < 32, 'Actions align to the left edge, not the right');
+    assert.ok(first && second && bounds);
+    assert.ok(first.x < second.x && Math.abs(first.y - second.y) <= 1, 'Actions stay on one row');
+    if (form) assert.ok(bounds.x + bounds.width - second.x - second.width < 32, 'Form actions align to the end edge');
+    else assert.ok(first.x - bounds.x < 32, 'Confirmation actions keep their shared placement');
   };
   const disconnectedFact = async text => {
     const reason = `App changes are unavailable. ${text}`;
@@ -188,7 +190,7 @@ async function run(theme) {
     const assertApprovals = async container => {
       for (const authorization of githubWaitingAuthorizations) {
         await container.getByText(authorization.githubNextStepAdvice, { exact: true }).waitFor();
-        assert.equal(await container.getByText(authorization.organizationId, { exact: true }).count(), 1);
+        assert.equal(await container.getByText(authorization.organizationId, { exact: true }).count(), 0, 'Raw organization IDs do not form decorative labels.');
         assert.equal(await container.getByText(authorization.githubNextStepAdvice, { exact: true }).count(), 1);
       }
       assert.equal(await container.getByRole('status').locator('a, code').count(), 0, 'Waiting progress does not redisplay approval codes or verification links');
@@ -275,7 +277,7 @@ async function run(theme) {
       personalAccount = previousAccount;
       const beforeAccountReturn = accountLoads;
       await page.evaluate(type => (type === 'focus' ? window : document).dispatchEvent(new Event(type)), event);
-      await personal.getByText('Connected as ' + previousAccount.login, { exact: false }).waitFor();
+      await personal.getByText(previousAccount.login, { exact: true }).waitFor();
       assert.ok(accountLoads > beforeAccountReturn, event + ' reloads personal state');
       assert.equal(await personal.getByText(pendingAdvice, { exact: true }).count(), 0);
       await page.goto(`${base}#settings/projects/project-1/source`);

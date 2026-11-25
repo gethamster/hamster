@@ -150,6 +150,49 @@ try {
  assert.equal(await page.getByRole('region',{name:'Completed',exact:true}).count(),0,'empty board columns are omitted');
  assert.equal(await page.getByRole('combobox',{name:'Filter change source',exact:true}).count(),0,'single-source queues omit the redundant provider filter');
  await page.screenshot({path:'/tmp/release-workspace-kanban.png',fullPage:true,animations:'disabled'});
+ const board=page.getByLabel('Changes by status',{exact:true});
+ const kanbanGeometry=async label=>{
+  const size=await board.evaluate(element=>({
+   width:element.clientWidth,scrollWidth:element.scrollWidth,
+   columns:[...element.querySelectorAll(':scope > section')].map(column=>column.getBoundingClientRect().width),
+   titles:[...element.querySelectorAll('.list-row-title')].map(title=>title.getBoundingClientRect().width),
+   cards:[...element.querySelectorAll('button.list-row')].map(card=>{const title=card.querySelector('.list-row-title').getBoundingClientRect();const badge=card.querySelector('[data-slot="badge"]').getBoundingClientRect();return {titleBottom:title.bottom,statusTop:badge.top};}),
+  }));
+  assert.ok(size.columns.every(width=>width>=288),`${label}: columns keep their readable minimum: ${JSON.stringify(size)}`);
+  assert.ok(size.titles.every(width=>width>=180),`${label}: status never squeezes a title into word fragments: ${JSON.stringify(size)}`);
+  assert.ok(size.cards.every(card=>card.statusTop>=card.titleBottom),`${label}: card status has its own line`);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${label}: horizontal overflow stays in the board`);
+  return size;
+ };
+ await kanbanGeometry('full-width board');
+ await evidenceThemes(page,'releases-kanban-full',{fullPage:false});
+ await board.getByRole('button',{name:/Bring release review/}).click();
+ await page.getByRole('region',{name:'Change review',exact:true}).waitFor();
+ const split=await kanbanGeometry('split board');
+ assert.ok(split.scrollWidth>split.width,'Opening review scrolls the board rather than squeezing columns');
+ await board.evaluate(element=>{element.scrollLeft=element.scrollWidth;});
+ assert.ok(await board.evaluate(element=>element.scrollLeft)>0,'Later columns stay reachable in the board');
+ await board.getByRole('button',{name:/Publish signed release artifacts/}).click();
+ await page.getByText('The required signing check failed.',{exact:true}).waitFor();
+ await kanbanGeometry('another card selected');
+ await evidenceThemes(page,'releases-kanban-split',{fullPage:false});
+ await page.getByRole('button',{name:'Close review',exact:true}).click();
+ await page.setViewportSize({width:390,height:844});
+ await page.waitForFunction(()=>document.querySelector('[aria-label="Changes by status"]')?.clientWidth>=300);
+ await kanbanGeometry('phone board');
+ await evidenceThemes(page,'releases-kanban-phone',{fullPage:false});
+ await board.getByRole('button',{name:/Bring release review/}).click();
+ const kanbanDrawer=page.getByRole('dialog',{name:'Change review',exact:true});
+ await kanbanDrawer.waitFor();
+ await page.waitForFunction(()=>{const r=document.querySelector('.work-drawer')?.getBoundingClientRect();return r&&Math.abs(r.x-8)<1&&Math.abs(r.y-48)<1;});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'A phone review does not widen the page');
+ await evidenceThemes(page,'releases-kanban-phone-review',{fullPage:false});
+ await kanbanDrawer.getByRole('button',{name:'Close review',exact:true}).click();
+ await kanbanDrawer.waitFor({state:'hidden'});
+ await page.waitForFunction(id=>document.activeElement?.getAttribute('data-change-id')===id,ready.id);
+ await kanbanGeometry('phone board after close');
+ await page.setViewportSize({width:1440,height:1100});
+
  await page.reload();
  await page.getByRole('region',{name:'Awaiting approval',exact:true}).waitFor();
  await page.getByRole('button',{name:'Display',exact:true}).click();

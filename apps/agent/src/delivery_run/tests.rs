@@ -1787,7 +1787,7 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
     let result = run(&fake, &named(Harness::Native), LONG).await.unwrap();
     assert_eq!(
         result["what"],
-        "The built-in coding session is not available in this thread. The member has Codex connected."
+        "The built-in coding session is not available in this thread. Codex can start: call delivery_run again without harness."
     );
     assert_eq!(fake.count("start:"), 0);
 
@@ -3139,5 +3139,111 @@ async fn a_steer_tells_the_session_about_new_media() {
     assert!(
         steer.contains(r#"video "The bug, recorded": /sandbox/media/items/"#),
         "{steer}"
+    );
+}
+
+/// Foundry, 25 November 2026: oss-system was checked out, the round named oss-verdict too,
+/// and nothing checked it out. A named repository is now checked out beside the others, and
+/// the thread's running session is told where it is.
+#[tokio::test]
+async fn a_round_that_names_another_repository_checks_it_out_beside_the_existing_ones() {
+    let checked_out = Repository {
+        directory: Some("oss-system".into()),
+        ..on_github("oss-system", None)
+    };
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        offered: vec![checked_out, on_github("oss-verdict", None)],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        attempt_id: Some("att-1".into()),
+        harness: Some(Harness::Codex),
+        ..Progress::default()
+    };
+    let round = Input {
+        repositories: vec!["oss-verdict".into()],
+        ..input("round-2", Some("Use oss-verdict too."))
+    };
+    let result = run(&fake, &round, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("checkout:oss-verdict"), 1, "{:?}", fake.calls());
+    assert_eq!(fake.count("checkout:oss-system"), 0, "{:?}", fake.calls());
+    assert!(
+        fake.calls().iter().any(|call| call.starts_with("steer:")
+            && call.contains(
+                "Repositories now checked out for this thread:\n- /sandbox/repos/oss-verdict"
+            )),
+        "{:?}",
+        fake.calls()
+    );
+
+    // A repository the thread cannot access is refused, and nothing is checked out.
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        offered: one_repository(),
+        ..Fake::default()
+    };
+    let round = Input {
+        repositories: vec!["elsewhere".into()],
+        ..input("round-1", Some("Use it."))
+    };
+    let error = run(&fake, &round, LONG).await.unwrap_err();
+    assert!(format!("{error:#}").contains("cannot access"), "{error:#}");
+    assert_eq!(fake.count("checkout:"), 0, "{:?}", fake.calls());
+}
+
+/// Cursor is off ([`CURSOR_ON`]): a connected Cursor is never chosen, so the built-in
+/// session stays the fallback, and a round that names Cursor is told to use another.
+#[tokio::test(start_paused = true)]
+async fn cursor_is_never_chosen_while_it_is_off() {
+    // `Fake::connected` stands in for the sandbox, so filter as the sandbox does.
+    let subscriptions: Vec<Harness> = [Harness::Cursor, Harness::Native]
+        .into_iter()
+        .filter(|harness| CURSOR_ON || *harness != Harness::Cursor)
+        .collect();
+    assert_eq!(subscriptions, [Harness::Native]);
+    let named = |harness| Input {
+        harness: Some(harness),
+        ..input("round-1", Some("Fix the tabs."))
+    };
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Native]),
+        ..Fake::default()
+    };
+    let result = run(&fake, &named(Harness::Cursor), LONG).await.unwrap();
+    assert_eq!(
+        result["what"],
+        "Cursor coding sessions are turned off for now. The built-in coding session can start: call delivery_run again without harness."
+    );
+    assert_eq!(fake.count("start:"), 0);
+
+    // A thread whose session ran on Cursor starts its next round on another harness.
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        subscriptions: Some(vec![Harness::Codex, Harness::Native]),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        attempt_id: Some("att-0".into()),
+        harness: Some(Harness::Cursor),
+        ..Progress::default()
+    };
+    run(&fake, &input("round-2", Some("Try again.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(fake.count("cancel:att-0"), 1, "{:?}", fake.calls());
+    assert_eq!(
+        fake.count("start:round-2:start:1:Codex:"),
+        1,
+        "{:?}",
+        fake.calls()
     );
 }

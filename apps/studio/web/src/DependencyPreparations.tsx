@@ -5,7 +5,11 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { runAction } from "./run-action";
-import "./uncertain-line.css";
+import { DividedList } from "./components/DividedList";
+import { DetailRow } from "./components/DetailRow";
+import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { SettingsStatus } from "./components/SettingsSection";
+import { Package } from "lucide-react";
 
 type Preparation = {
   repositoryId: string;
@@ -59,24 +63,20 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
     } finally { setRetrying(false); }
   }
   return <section className="grid gap-5" aria-label="Dependencies">
-    <PanelContentHeader title="Dependencies" />
-    <p className="text-sm text-muted-foreground">Dependencies are prepared automatically for new threads. Threads can install normally while preparation runs.</p>
-    {error && <p role="alert">{error}</p>}
+    <PanelContentHeader title="Dependencies" actions={listing?.permissions.retry && listing.preparations.length > 0 && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting…" : "Retry preparation"}</Button>} />
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!listing && !error && <LoadingPulse label="Loading dependencies…" />}
-    {listing && !listing.available && <p>Preparation is unavailable. Threads install dependencies normally.</p>}
-    {listing?.available && listing.preparations.length === 0 && <p>Waiting for a linked repository with supported dependency files.</p>}
-    {listing?.preparations.map(item => {
+    {listing && !listing.available && <SettingsStatus label="Preparation unavailable" description="Threads install dependencies normally." />}
+    {listing?.available && listing.preparations.length === 0 && <SettingsStatus label="No dependencies to prepare" description="Link a repository with supported dependency files." />}
+    {!!listing?.preparations.length && <DividedList card>{listing.preparations.map(item => {
       const outcome = item.status.result?.outcome;
       const label = outcome?.status === "succeeded" ? "Ready for new threads" : outcome?.status === "failed" ? "Preparation failed — installing normally" : outcome?.status === "unsupported" ? "Installing normally" : "Preparing…";
-      return <div key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} className="grid gap-1 border-b pb-3">
-        <p>{item.workspace === "." ? "Repository root" : item.workspace} · {item.ecosystem} · {item.platform}</p>
-        <p className="text-sm text-muted-foreground">{label}</p>
+      return <DetailRow key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} icon={<Package size={16} />} title={item.workspace === "." ? "Repository root" : item.workspace} meta={`${item.ecosystem} · ${item.platform} · ${label}`}>
         {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
         {outcome?.code && <p className="text-sm">Build stopped: {outcome.code.replaceAll("_", " ")}. Check the dependency inputs and retry preparation.</p>}
-        {item.status.logTail && <details><summary className="cursor-pointer text-sm">Build details</summary><pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre></details>}
-      </div>;
-    })}
-    {listing?.permissions.retry && listing.preparations.length > 0 && <Button disabled={retrying} onClick={retry}>{retrying ? "Requesting…" : "Retry preparation"}</Button>}
-    {uncertain && <p className="uncertain-line" role="alert">{uncertain.message}</p>}
+        {item.status.logTail && <EvidenceDisclosure label="Build details"><pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre></EvidenceDisclosure>}
+      </DetailRow>;
+    })}</DividedList>}
+    {uncertain && <p className="uncertain-line text-sm text-destructive" role="alert">{uncertain.message}</p>}
   </section>;
 }

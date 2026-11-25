@@ -57,17 +57,17 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
   const close = () => navigateReleases(project?.id ?? null, { change: null, file: null, imported: false });
   return <><ReorderablePanels hidden={!active} scope={`releases:${props.orgId}:${project?.id ?? 'none'}`} className="h-full min-h-0">
     <Panel id="releases" label="Releases" surface="page" fill contentWidth="wide" minWidth={320}>
-    <ListPanel title="Releases" className="[&>.list-panel-items]:flex [&>.list-panel-items]:flex-col">
-    <PageTabs fill key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null })}
-      items={[{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])]}
-      panels={{
+    <ListPanel title="Releases" key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} views={{
+      ariaLabel: "Release views", value: location.view, onChange: view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null }),
+      items: [{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])],
+      panels: {
         changes: project && (allowed || project.canReadGit)
           ? <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} canManageReleases={!!allowed} active={active && location.view === 'changes'} reviewHost={reviewHost} />
           : <EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view changes.'} />,
         builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} repository={location.repository} active={active && location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
         tracks: session.canManageInstance ? <SystemReleaseTracks selected={location.track} active={active && location.view === 'tracks'} onSelect={track => navigateReleases(project?.id ?? null, { track })} /> : null,
-      }} />
-    </ListPanel>
+      },
+    }} />
     </Panel>
     <Panel id="change" label="Change review" hidden={stacked || !reviewing} minWidth={480}>
       {!stacked && <div ref={setReviewHost} className="flex h-full min-h-0 flex-1 flex-col" />}
@@ -257,12 +257,16 @@ function ProjectChanges({ orgId, projectId, selected, file, imported, canManageR
         {(detail.checks.length > 0 || detail.url || detail.mergeSha) && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
           {detail.checks.length > 0 && <section aria-label="Checks" className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">{detail.checks.map((check, i) => <span key={`${check.name}:${i}`} className="inline-flex items-center gap-1.5">
             {check.state === 'passed' ? <Check size={14} className="text-success" aria-hidden="true" /> : check.state === 'failed' ? <X size={14} className="text-destructive" aria-hidden="true" /> : <Circle size={14} className="text-muted-foreground" aria-hidden="true" />}
-            <span>{check.name}: {check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending'}</span></span>)}</section>}
+            <span>{check.name}: {check.reportOnly ? (check.state === 'passed' ? 'Accept' : check.state === 'failed' ? 'Reject' : 'No verdict recorded') : (check.state === 'passed' ? 'Passed' : check.state === 'failed' ? 'Failed' : 'Pending')}{check.reportOnly && ' (report only)'}</span></span>)}</section>}
           <div className={`flex flex-wrap items-center gap-2 ${detail.checks.length ? 'sm:ml-auto' : ''}`}>
             {detail.url && <Button variant="outline" size="sm" render={<a href={detail.url} target="_blank" rel="noreferrer" />} nativeButton={false}>Open pull request</Button>}
             {detail.mergeSha && canManageReleases && <Button variant="outline" size="sm" onClick={() => navigateReleases(projectId, { view: 'builds', build: null, repository: detail.repositoryId })}>View builds</Button>}
           </div>
         </div>}
+        {detail.checks.filter(check => check.reportOnly).map((check, i) => <div key={i} className="grid gap-2 text-sm">
+          <p className="text-muted-foreground">{check.output ? 'Only the recorded output tail is shown; earlier output may be missing.' : 'No verdict output was recorded.'}</p>
+          {check.output && <pre className="overflow-auto whitespace-pre-wrap rounded-md bg-muted p-3">{check.output}</pre>}
+        </div>)}
         </div>
         <div hidden={section !== 'evidence'} className="[&[hidden]]:hidden">
         {changeTarget(detail.id) && <EvidenceSection key={detail.id} orgId={orgId} projectId={projectId} target={changeTarget(detail.id)!} headSha={detail.headSha} />}

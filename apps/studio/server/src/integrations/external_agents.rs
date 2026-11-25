@@ -63,10 +63,12 @@ pub(crate) async fn perform(
     result
 }
 
-/// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the
-/// turn completes, fails or asks for input, up to `wait` (`chief::ASK_WAIT`, or
-/// `chief::ASK_WAIT_WITH_PROGRESS` when the client receives progress), so clients usually get
-/// the answer without polling.
+/// Run one MCP tool operation. A Discovery ask (`chief.start`), and a read of a working ask the
+/// caller started (`chief.get`), then hold the call until the turn completes, fails or asks for
+/// input, up to `wait` (`chief::ASK_WAIT` over MCP, whether or not the client receives
+/// progress). Every common MCP client gives up on a call within minutes however much progress
+/// arrives, so a longer hold can lose the ask: an ask still working returns with `follow`, and
+/// each read of it waits again.
 ///
 /// The wait reads the ask's session as it runs (`transcripts::Live`): events are stored as they
 /// arrive and the ask is re-read only when one can change its status. Each re-read is its own
@@ -148,7 +150,11 @@ where
         guard.commit().await?;
     }
     let first = first?;
-    if operation != "chief.start" || first["status"] != "working" {
+    if wait.is_zero()
+        || !holds(operation, arguments)
+        || first["status"] != "working"
+        || first["teammateAsk"] == true
+    {
         return Ok(first);
     }
     let Some(id) = first["invocationId"]
@@ -164,10 +170,10 @@ where
     };
     let live = match tokio::time::timeout_at(deadline, open).await {
         Ok(Ok(Some(live))) => tokio::sync::Mutex::new(live),
-        Ok(Ok(None)) | Err(_) => return Ok(first),
+        Ok(Ok(None)) | Err(_) => return Ok(follow(state, grant, first).await),
         Ok(Err(error)) => {
             tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
-            return Ok(first);
+            return Ok(follow(state, grant, first).await);
         }
     };
     let invocation = json!({ "invocationId": first["invocationId"] });
@@ -184,10 +190,45 @@ where
             Read::Lost => chief::Signal::Lost,
         })
     };
-    Ok(chief::settle(first, deadline, next, reread, |activity| {
+    let settled = chief::settle(first, deadline, next, &reread, |activity| {
         report(started.elapsed(), activity)
     })
-    .await)
+    .await;
+    // The last re-read can be up to `ASK_REVALIDATE` old: progress for the person is read now.
+    let settled = if settled["status"] == "working" {
+        match tokio::time::timeout(FRESH_READ, reread()).await {
+            Ok(Ok(now)) => now,
+            _ => settled,
+        }
+    } else {
+        settled
+    };
+    Ok(follow(state, grant, settled).await)
+}
+
+/// Longest the last progress read before a held call returns may take.
+const FRESH_READ: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `chief::with_follow` for this connection: its receivers are read only for an ask still
+/// working.
+async fn follow(state: &AppState, grant: &Grant, value: Value) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    let receiving = chief::receives_updates(state, grant).await;
+    chief::with_follow(value, receiving)
+}
+
+/// Whether `operation` holds for the ask to settle: a new ask or follow-up, or a plain read of
+/// an ask (not of one question, nor of question outcomes).
+fn holds(operation: &str, arguments: &Value) -> bool {
+    match operation {
+        "chief.start" => true,
+        "chief.get" => {
+            arguments.get("requestId").is_none() && arguments["questionOutcomes"] != true
+        }
+        _ => false,
+    }
 }
 
 /// The application state an operation runs under: authorization scoped to the grant's project.
@@ -583,7 +624,7 @@ mod chief;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
-    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
+    ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
     studio_ask,
 };

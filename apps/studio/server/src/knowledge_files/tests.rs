@@ -214,11 +214,12 @@ fn lexical_search_ranks_and_filters_by_standing() {
     assert!(graph.search("zebra", None, &[], 5).is_empty());
 }
 
-/// A body that opens with an H1 repeating its title (as Tessera's decisions do) gives the
-/// next line as its snippet, listed or searched: a closed H1 is the same heading; an H2 of
-/// the title, another H1, `#Title` without a space and a title H1 further down all stay.
+/// A snippet is the body's first line of prose, listed or searched: a heading line, whether it
+/// repeats the title, rewords it or names a section, is never one, and a query that matches only
+/// a heading gives the prose under it. `#Title` without a space is prose, and a leading list
+/// marker is dropped.
 #[test]
-fn snippets_skip_an_h1_that_repeats_the_title() {
+fn snippets_are_prose_never_a_heading() {
     let title = "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off";
     let doc = |body: &str| {
         (
@@ -239,18 +240,33 @@ fn snippets_skip_an_h1_that_repeats_the_title() {
         doc(&format!("#   {title} ##\nClosed heading.\n")),
         doc(&format!("#{title}\nNo space.\n")),
         doc("# Context\n\nOwner: Jordan Kim.\n"),
+        doc(
+            "# A reworded title\n\n## Decision\n\n1. When a proposal is brought to a thread, its decider hears of it once.\n",
+        ),
+        doc(
+            "## Symptom\n\n- `cargo test -p studio` finds no package.\n\n## Fix\n\nRun it from apps/studio/server.\n",
+        ),
     ];
     let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
     let graph = graph::Graph::build(Uuid::new_v4(), files);
     let snippet = |index: usize| graph.snippet(ids[index], "");
     assert_eq!(snippet(0), "Owner: Marcus Rodriguez, Platform + Ingest.");
     assert_eq!(graph.snippet(ids[0], "freeze ddl"), "No DDL on events.");
-    assert_eq!(snippet(1), format!("## {title}"));
+    assert_eq!(snippet(1), "Owner: Jordan Kim.");
     assert_eq!(snippet(2), "Intro line.");
     assert_eq!(snippet(3), "");
     assert_eq!(snippet(4), "Closed heading.");
     assert_eq!(snippet(5), format!("#{title}"));
-    assert_eq!(snippet(6), "# Context");
+    assert_eq!(snippet(6), "Owner: Jordan Kim.");
+    assert_eq!(
+        snippet(7),
+        "When a proposal is brought to a thread, its decider hears of it once."
+    );
+    assert_eq!(snippet(8), "`cargo test -p studio` finds no package.");
+    assert_eq!(
+        graph.snippet(ids[8], "fix"),
+        "Run it from apps/studio/server."
+    );
 }
 
 /// `proposed` lists every proposal whatever its type, beside the typed documents: a

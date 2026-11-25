@@ -1344,6 +1344,20 @@ async fn finished_thread_resolves_its_conflict(
         returned.blockers
     );
     assert!(returned.can_approve && returned.blockers.is_empty());
+    sqlx::query("INSERT INTO team_validation_runs(thread_id,operation_id,generation,member_id,command,exit_code,revisions,environment,output_tail,started_at,finished_at) VALUES($1,'verdict-reject',2,$2,$3,1,$4,$5,$6,now(),now())")
+        .bind(thread).bind(actor).bind(json!(["oss-verdict","run","--all"]))
+        .bind(json!({"/sandbox/repos/repo":{"commit":resolved,"dirty":false}}))
+        .bind(json!({"workingDirectory":"/sandbox/repos/repo"}))
+        .bind("failed check\n  exact output\n").execute(pool).await?;
+    let with_verdict = detail(accepted.id.clone()).await?.0;
+    assert!(with_verdict.can_approve && with_verdict.blockers.is_empty());
+    let verdict = with_verdict
+        .checks
+        .iter()
+        .find(|check| check["name"] == "oss-verdict")
+        .unwrap();
+    assert_eq!(verdict["state"], "failed");
+    assert_eq!(verdict["output"], "failed check\n  exact output\n");
     assert_eq!(asked().await?.len(), 1);
     assert_eq!(
         work().await?,

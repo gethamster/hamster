@@ -8,7 +8,7 @@ export function DocumentReviewActions({ status, canDecide = true, disabled, pend
   disabled: boolean; pending: boolean; reason: ReactNode; error: string;
   status: ReactNode;
   canDecide?: boolean;
-  /** An accepted version can be rejected; proposed versions keep both decisions. */
+  /** An accepted version can be archived, after a confirm in the reason area; proposed versions keep both decisions. */
   accepted?: boolean;
   onDecide: (action: "accept" | "reject") => void;
   /** Other reviews keep the same fixed footer while retaining their own action semantics. */
@@ -16,18 +16,26 @@ export function DocumentReviewActions({ status, canDecide = true, disabled, pend
   label?: string;
 }) {
   const [reasonOpen, setReasonOpen] = useState(false);
+  const [archiving, setArchiving] = useState(false);
   useEffect(() => { if (error) setReasonOpen(true); }, [error]);
+  const archive = () => { setArchiving(true); setReasonOpen(true); };
+  const cancel = () => { setArchiving(false); setReasonOpen(false); };
+  const decisions = accepted
+    ? archiving
+      ? <><Button variant="outline" disabled={pending} onClick={cancel}>Cancel</Button><Button disabled={disabled} onClick={() => onDecide("reject")}>Archive</Button></>
+      : <Button variant="outline" disabled={disabled} onClick={archive}>Archive</Button>
+    : (["reject", "accept"] as const).map(action => <Button key={action} variant={action === "accept" ? "default" : "outline"} disabled={disabled} onClick={() => onDecide(action)}>{action === "accept" ? "Accept" : "Reject"}</Button>);
   return <footer className="mt-3 shrink-0 border-t pt-3" role="region" aria-label={label ?? (canDecide ? "Document review" : "Document status")}>
     <Collapsible open={reasonOpen} onOpenChange={setReasonOpen}>
-      {canDecide && <CollapsibleContent className="pb-3">{reason}</CollapsibleContent>}
+      {canDecide && <CollapsibleContent className="pb-3">
+        {archiving && <p className="mb-3 text-sm text-muted-foreground">It leaves the list and search. Its history is kept.</p>}
+        {reason}
+      </CollapsibleContent>}
       <div className="flex min-h-8 flex-wrap items-center justify-end gap-2">
-        {canDecide && <CollapsibleTrigger render={<Button variant="ghost" size="sm" disabled={pending} className="mr-auto" />}>{reasonOpen ? "Hide reason" : "Add reason"}</CollapsibleTrigger>}
+        {canDecide && !archiving && <CollapsibleTrigger render={<Button variant="ghost" size="sm" disabled={pending} className="mr-auto" />}>{reasonOpen ? "Hide reason" : "Add reason"}</CollapsibleTrigger>}
         <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
           <StatusRegion inline>{status}</StatusRegion>
-          {actions ?? (canDecide && (accepted ? ["reject"] as const : ["reject", "accept"] as const).map(action => {
-            const label = action === "accept" ? "Accept" : "Reject";
-            return <Button key={action} variant={action === "accept" ? "default" : "outline"} disabled={disabled} onClick={() => onDecide(action)}>{label}</Button>;
-          }))}
+          {actions ?? (canDecide && decisions)}
         </div>
       </div>
     </Collapsible>
