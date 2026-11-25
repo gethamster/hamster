@@ -187,7 +187,8 @@ export function AccountSecurity() {
   }
   const policyText = policy ? passwordRequirements(policy) : policyError || 'Loading password requirements…';
   return <section className="grid w-full min-w-0 gap-6">
-    <PanelContentHeader title="Security" />
+    <PageTabs renderHeader={tabs => <PanelContentHeader title="Security" tabs={tabs} />}
+      toolbar={(error || reauthenticate || accountId !== null || accountIdError) ? <>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {reauthenticate && <Reauthenticate message={reauthenticateMessage} />}
     {accountId === null ? accountIdError && <p role="alert" className="text-sm">{accountIdError}</p>
@@ -197,7 +198,7 @@ export function AccountSecurity() {
           () => toast.success('Account ID copied.', { id: 'security:copy-account-id' }),
           () => toast.error('Copy failed. Select the Account ID and copy it.', { id: 'security:copy-account-id' }))}><Copy size={14} aria-hidden="true" />Copy</Button>
       </div>} /></DividedList>}
-    <PageTabs variant="tabs" ariaLabel="Security sections" value={tab} onChange={setTab} items={[
+      </> : undefined} variant="tabs" ariaLabel="Security sections" value={tab} onChange={setTab} items={[
       { value: 'password', label: 'Password' }, { value: 'passkeys', label: 'Passkeys' },
       { value: 'authenticator', label: 'Authenticator' }, { value: 'accounts', label: 'Connected accounts' },
     ]}>

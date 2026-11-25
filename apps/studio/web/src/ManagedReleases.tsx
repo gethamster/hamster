@@ -57,17 +57,17 @@ export function ManagedReleases(props: ProjectSettingsProps & { active?: boolean
   const close = () => navigateReleases(project?.id ?? null, { change: null, file: null, imported: false });
   return <><ReorderablePanels hidden={!active} scope={`releases:${props.orgId}:${project?.id ?? 'none'}`} className="h-full min-h-0">
     <Panel id="releases" label="Releases" surface="page" fill contentWidth="wide" minWidth={320}>
-    <ListPanel title="Releases" className="[&>.list-panel-items]:flex [&>.list-panel-items]:flex-col">
-    <PageTabs fill key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} variant="tabs" ariaLabel="Release views" value={location.view} onChange={view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null })}
-      items={[{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])]}
-      panels={{
+    <ListPanel title="Releases" key={`${session.user.id}:${props.orgId}:${project?.id ?? 'none'}`} views={{
+      ariaLabel: "Release views", value: location.view, onChange: view => navigateReleases(project?.id ?? null, { view, change: null, file: null, imported: false, build: null, repository: null }),
+      items: [{ value: 'changes', label: 'Changes' }, ...(allowed ? [{ value: 'builds' as const, label: 'Builds' }] : []), ...(session.canManageInstance ? [{ value: 'tracks' as const, label: 'Tracks' }] : [])],
+      panels: {
         changes: project && (allowed || project.canReadGit)
           ? <ProjectChanges key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.change} file={location.file} imported={location.imported} canManageReleases={!!allowed} active={active && location.view === 'changes'} reviewHost={reviewHost} />
           : <EmptyList message={project ? 'You don’t have access to this project’s releases.' : 'Select a project to view changes.'} />,
         builds: project && allowed ? <ReleaseBuilds key={`${props.orgId}:${project.id}`} orgId={props.orgId} projectId={project.id} selected={location.build} repository={location.repository} active={active && location.view === 'builds'} /> : <EmptyList message="Select a project to view builds." />,
         tracks: session.canManageInstance ? <SystemReleaseTracks selected={location.track} active={active && location.view === 'tracks'} onSelect={track => navigateReleases(project?.id ?? null, { track })} /> : null,
-      }} />
-    </ListPanel>
+      },
+    }} />
     </Panel>
     <Panel id="change" label="Change review" hidden={stacked || !reviewing} minWidth={480}>
       {!stacked && <div ref={setReviewHost} className="flex h-full min-h-0 flex-1 flex-col" />}
