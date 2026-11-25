@@ -213,3 +213,35 @@ fn idle_conversation_directories_are_removed() {
     assert!(!old.exists());
     assert!(current.exists() && recent.exists());
 }
+
+/// `read_file` (and the other file tools) go through Adam's jail, not a command.
+#[tokio::test]
+async fn file_tools_cannot_reach_another_conversation() {
+    let app_root = tempfile::tempdir().unwrap();
+    let backend =
+        conversation_sandbox::ConfinedProcessBackend::with_helper("/nonexistent".into()).unwrap();
+    let (_a, _wide) = open(&backend, app_root.path(), "wide").await;
+    let (_b, narrow) = open(&backend, app_root.path(), "narrow").await;
+    let sessions = app_root.path().join(".adam/sandbox/sessions");
+    let secret = sessions.join("wide/research.md");
+    std::fs::write(&secret, "wide-secret").unwrap();
+    // As if `bash` had planted a link to the other conversation's file.
+    std::os::unix::fs::symlink(&secret, sessions.join("narrow/link.md")).unwrap();
+    for path in [
+        "../wide/research.md".to_owned(),
+        "/workspace/../wide/research.md".to_owned(),
+        secret.to_string_lossy().into_owned(),
+        "link.md".to_owned(),
+    ] {
+        let read = narrow
+            .read_text_file(adam::SandboxReadTextFileOptions {
+                path: path.clone(),
+                ..Default::default()
+            })
+            .await;
+        assert!(
+            !matches!(&read, Ok(Some(text)) if text.contains("secret")),
+            "{path}: {read:?}"
+        );
+    }
+}
