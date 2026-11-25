@@ -16,12 +16,12 @@
    "who": "Lena",
    "screens": [
     {
-     "missing": "Chief opens as a new chat: one centred composer with three starting points, Search ⌘K, New chat and a labelled menu, and one quiet line when a question waits."
+     "missing": "Chief opens as a new chat: one centred composer with three starting points, Search ⌘K and New chat, and one quiet line when a question waits."
     }
    ],
    "given": "Lena has asked Chief before, from Studio and from her own bot",
    "when": "she opens Chief in Studio",
-   "then": "Chief opens a new, empty chat: one centred composer with a few starting points, Search, New chat and a labelled menu, and one quiet line only when a question from Chief waits for her",
+   "then": "Chief opens a new, empty chat: one centred composer with a few starting points, Search and New chat, and one quiet line only when a question from Chief waits for her",
    "falsifier": "Chief reopens her last conversation, shows a list or dashboard, or keeps an unlabelled icon"
   },
   {
@@ -74,11 +74,11 @@
   "browser": [
    {
     "step": "chief-opens-as-a-clean-chat",
-    "title": "Chief opened as a new chat, centred, with Search, New chat and the menu",
+    "title": "Chief opened as a new chat, centred, with Search and New chat",
     "who": "Lena",
     "given": "Earlier conversations from Studio and from the Claude Code connection, one question waiting",
     "when": "the founder opened Chief in Studio at 1440 and 390 px, light and dark",
-    "then": "a new empty chat with the composer centred both ways, three suggestions, \"1 question from Chief needs your answer\", and Search ⌘K, New chat and More about Chief; no title and no list",
+    "then": "a new empty chat with the composer centred both ways, three suggestions, \"1 question from Chief needs your answer\"; the header has only Search ⌘K and New chat; no title, no list and no menu",
     "screens": [
      {
       "wireframe": {
@@ -92,8 +92,7 @@
        ],
        "actions": [
         "Search ⌘K",
-        "New chat",
-        "More: Chief's model, Connect your agent"
+        "New chat"
        ]
       }
      }

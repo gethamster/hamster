@@ -4,7 +4,6 @@ import { ApiError,apiSession,consumeNdjson,isTransientError,post,request } from 
 import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
-import { ChiefMenu } from "./chief/ChiefMenu";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
 import { Kbd } from "./components/ui/kbd";
 import { starterLabel } from "./chief-search.mjs";
@@ -33,7 +32,7 @@ import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
 type Conversation={id:string;orgId?:string;projectId?:string|null;scope?:ConversationScope;agentSessionId?:string|null;title?:string;createdAt?:string;events?:any[];streamCursor?:AgentStreamCursor;pendingMessages?:Admission[]};
-export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onConnectAgent,onOpenModels,onOpenSearch,openRequest}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onConnectAgent:()=>void;onOpenModels:()=>void;onOpenSearch:()=>void;openRequest?:{id:string;nonce:number}|null}) {
+export function SystemConversation({active,orgId,projectId,threads,getThreadActivity,onThreadReferencesChange,onOpenThread,onOpenSearch,openRequest}:{active:boolean;orgId:string;projectId:string;threads:ThreadSummary[];getThreadActivity:(id:string)=>ThreadActivityStatus;onThreadReferencesChange:(hasReferences:boolean)=>void;onOpenThread:(id:string)=>void;onOpenSearch:()=>void;openRequest?:{id:string;nonce:number}|null}) {
   // Chief sessions belong to a project: each runs in that project's workspace with its files.
   // Chief opens as a new, empty chat; a link or search opens a given conversation (openRequest).
   const [conversationId,setConversationId]=useState<string|null>(null);
@@ -406,7 +405,6 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const actions=<div className="flex items-center gap-1">
     <Button type="button" variant="ghost" size="sm" onClick={onOpenSearch}><Search/>Search<Kbd className="max-sm:hidden">⌘K</Kbd></Button>
     <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={()=>startNew()}><Plus/><span className="max-sm:sr-only">New chat</span></Button>
-    <ChiefMenu onOpenModels={onOpenModels} onConnectAgent={onConnectAgent}/>
   </div>;
   const current=chief.items.find(item=>item.id===conversationId);
   const waitingCount=chief.items.reduce((total,item)=>total+item.waiting,0);
