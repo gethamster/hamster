@@ -20,8 +20,8 @@ type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
 const MAX_COOLDOWN_MINUTES = 1440;
-/** How often the page checks Slack setup while it waits for Allow or Verify. */
-const VERIFY_POLL_MS = 5000;
+/** How often the page checks Slack setup while it waits for Allow, or for Slack to check a by-hand app's Request URL. */
+const SETUP_POLL_MS = 5000;
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
 async function copy(text: string, what: string) {
@@ -64,11 +64,12 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     return () => { mounted.current = false; controller.abort(); document.removeEventListener('visibilitychange', refresh); };
   }, [load, reload]);
 
-  // Allow and Verify happen on Slack's pages, maybe in another window: each step clears here without a reload.
-  const waitingOnSlack = !!settings?.pending || (!!settings?.install && !settings.install.verifiedAt);
+  // Allow, and the Request URL of an app made by hand, happen on Slack's pages, maybe in another window: each clears here without a reload.
+  // An app Studio made needs no Request URL step: its first event proves it (confirmed live 2026-11-25).
+  const waitingOnSlack = !!settings?.pending || (!!settings?.install && !settings.install.verifiedAt && !settings.install.verifyUrl);
   useEffect(() => {
     if (!waitingOnSlack) return;
-    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, VERIFY_POLL_MS);
+    const timer = window.setInterval(() => { if (document.visibilityState === 'visible') void reload(); }, SETUP_POLL_MS);
     return () => window.clearInterval(timer);
   }, [waitingOnSlack, reload]);
 
@@ -222,19 +223,19 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       </div>}
   </div>;
 
+  // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.
+  const reachable = !!install.verifiedAt || !!install.verifyUrl;
   return section(<div className="grid gap-3">
     <DividedList card>
       <DetailRow icon={<MessageSquare size={16} />} title={install.workspaceName || `Slack workspace ${install.workspaceId ?? ''}`.trim()}
-        meta={install.verifiedAt ? `Connected · ${linked}` : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
+        meta={reachable ? `Connected · ${linked}` : <StatusPill tone="attention">Needs one step: verify in Slack</StatusPill>}
         actions={<Button size="sm" variant="ghost" aria-expanded={mode !== null} onClick={() => open(mode ? null : 'manage')}>{mode ? 'Close' : 'Manage'}</Button>}
         panel={mode && manage}>
         {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>A newer version of the Slack app is ready.</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
-        {!install.verifiedAt && !mode && <div role="status" className="grid gap-2 text-sm">
-          {install.verifyUrl
-            ? <><span>Slack allowed the app. Slack must check its Request URL once before messages arrive: choose <b>Verify</b> next to it. This page updates when it passes.</span><div>{external(install.verifyUrl, 'Verify in Slack', 'default')}</div></>
-            : <><span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it once, then messages arrive. This page updates when it passes.</span>{requestUrl}</>}
+        {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
+          <span>In your Slack app, open <b>Event Subscriptions</b> and save this Request URL. Slack checks it once, then messages arrive. This page updates when it passes.</span>{requestUrl}
         </div>}
-        {install.verifiedAt && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
+        {reachable && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="text-sm">
           <b>Next:</b> in Slack, send {appName} a direct message, or invite it to a channel with <code className="text-xs">/invite @{appName}</code> and mention it. The first time, each person links their Studio account from the reply.
         </div>}
       </DetailRow>

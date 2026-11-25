@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
 // Settings → Integrations → Slack against a mocked Studio: each state of an organization's app,
-// what the token form sends, and that the Verify and Update steps link to the right place.
+// what the token form sends, that an app Studio made needs no Verify step, and where Update goes.
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
@@ -60,16 +60,22 @@ async function run(theme) {
     assert.equal(await slack.getByText(/was not allowed in Slack/).count(), 1, 'a failed consent says why');
     assert.equal(await slack.getByRole('button', { name: 'Continue in Slack' }).count(), 1);
 
-    // Connected but not verified: the step opens the app's manifest page, where Verify is.
-    pending = null; install = { ...installed, verifiedAt: null };
+    // Allowed, before any event: an app Studio made is connected at once, with the next step and no Verify step.
+    pending = null; install = { ...installed, verifiedAt: null, linkedPeople: 0 };
+    await open();
+    await slack.getByText(/Connected · 0 people linked/).waitFor();
+    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 1, 'the next step is to message the app');
+    assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
+
+    // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
+    install = { ...installed, verifyUrl: null, verifiedAt: null };
     await open();
     await slack.getByText('Needs one step: verify in Slack').waitFor();
-    assert.equal(await slack.getByRole('link', { name: 'Verify in Slack' }).getAttribute('href'), verifyUrl);
-    // Verify happens in Slack: the page notices without a reload or a tab switch, even after a failed check.
+    // The check happens in Slack: the page notices without a reload or a tab switch, even after a failed read.
     failNextRead = true;
     await page.waitForTimeout(6000);
-    assert.equal(await slack.getByRole('link', { name: 'Verify in Slack' }).count(), 1, 'a failed background check keeps the step on screen');
-    install = installed;
+    assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 1, 'a failed background check keeps the step on screen');
+    install = { ...installed, verifyUrl: null };
     await slack.getByText(/Connected · 2 people linked/).waitFor({ timeout: 8000 });
 
     // Connected with nobody linked yet: the next thing to do in Slack.
@@ -103,7 +109,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('Slack settings: not connected, token form, waiting consent, verify step and its refresh, next step, update and connected passed in light and dark.\n');
+  process.stdout.write('Slack settings: not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();
