@@ -59,11 +59,11 @@ export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch, r
     </TableHeader>
     <TableBody>{ordered.map(item => <TableRow key={item.id}>
       <TableCell>
-        <TableTitle data-document-id={item.id} className="knowledge-table-title" title={displayTitle(item)}
+        <TableTitle data-document-id={item.id} className="knowledge-table-title max-sm:h-auto max-sm:items-start" title={displayTitle(item)}
           onClick={() => onOpen(item.id)} {...prefetch(item.id)} aria-current={item.id === selectedId ? "true" : undefined}>
           <KnowledgeIcon item={item} />
           <span className="knowledge-title-content grid min-w-0 flex-1">
-            <span className="truncate font-medium">{displayTitle(item)}</span>
+            <span className="truncate font-medium max-sm:line-clamp-2 max-sm:whitespace-normal">{displayTitle(item)}</span>
           </span>
         </TableTitle>
       </TableCell>
