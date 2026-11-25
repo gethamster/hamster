@@ -114,5 +114,181 @@
       "then": "one row says where her updates go and when the last one arrived, and Send test reports each destination",
       "falsifier": "The row shows a receiver's full URL or a secret, or Send test says sent when nothing took it"
     }
-  ]
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "ask-where-updates-go",
+        "title": "A new Claude connection and a new Codex connection are each asked once, with what they can do",
+        "who": "Priya",
+        "given": "The stack's founder (as a Claude client) and teammate (as a Codex client) with nowhere for updates, on an instance with no Slack app",
+        "when": "each reads the instance root",
+        "then": "the founder's root asked where updates should reach her with one choice, a Claude routine; the teammate's offered one choice, an Orca automation, whose steps make it with orca automations create and ask only for Copy URL; both said a no is never asked again and that setup ends with a test",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP result",
+              "by": "Claude",
+              "title": "The root's question",
+              "elements": [
+                "Where should updates reach you? Supabuild can tell you when teammates message you, when Chief or a thread needs your answer, and when work progresses, finishes or fails. I can make a Claude routine named \"Supabuild updates\" for you; each update opens as its own run of that routine, not in this chat, and you copy one token for it. If you would rather not, say so, and I will not ask again."
+              ],
+              "actions": [
+                "Claude routine",
+                "No"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "MCP result",
+              "by": "Codex",
+              "title": "The root's question for Codex",
+              "elements": [
+                "Where should updates reach you? Supabuild can tell you when teammates message you, when Chief or a thread needs your answer, and when work progresses, finishes or fails. Codex cannot receive updates by itself. If I run inside Orca, I can make an Orca automation for them, and you copy its URL. If you would rather not, say so, and I will not ask again."
+              ],
+              "actions": [
+                "Orca automation",
+                "No"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 3, --no-sandboxes) at oss-system maxtuzz/task-88678b8f1a7c-work, registered as \"Claude Code\", \"Codex\" and \"Cursor\" clients; Settings captured with agent-browser",
+        "departs": "Clients were the harness registered under those names, not real Claude or Codex sessions; the Orca automation command was checked against the real orca command separately (created with a webhook trigger, then removed).",
+        "note": "Assertions in the scenario scripts all passed.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 65d70bff"
+        }
+      },
+      {
+        "step": "test-round-trip",
+        "title": "A webhook is saved, then Send test reaches it as a visible test",
+        "who": "Priya",
+        "given": "The founder's root offered the step",
+        "when": "her agent saves a local receiver as the webhook and runs the test round trip",
+        "then": "the signed check was accepted, the test call reported delivered for 127.0.0.1, the receiver logged one webhook.test with show true and the Authorization value, and the next read of the root carried no question",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP result",
+              "by": "Claude",
+              "title": "Send test",
+              "elements": [
+                "tests: webhook at 127.0.0.1, delivered",
+                "Supabuild sent the test. Ask the person to confirm it arrived where each result says."
+              ],
+              "actions": [
+                "Send test"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 3, --no-sandboxes) at oss-system maxtuzz/task-88678b8f1a7c-work, registered as \"Claude Code\", \"Codex\" and \"Cursor\" clients; Settings captured with agent-browser",
+        "departs": "The receiver was a local script, not a Claude routine or Orca automation.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 65d70bff"
+        }
+      },
+      {
+        "step": "decline-is-remembered",
+        "title": "A no holds in another client",
+        "who": "Priya",
+        "given": "The teammate on Codex",
+        "when": "she declines, then connects again as a Cursor client",
+        "then": "the decline was recorded (twice is harmless), and neither the root nor help asked again, in Codex or in Cursor; Slack was refused as not configured and Send test said there was nothing to test",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP result",
+              "by": "Cursor",
+              "title": "No question",
+              "elements": [
+                "read /: no suggestion",
+                "read updates: declined true"
+              ],
+              "actions": [
+                "Ask what to build"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 3, --no-sandboxes) at oss-system maxtuzz/task-88678b8f1a7c-work, registered as \"Claude Code\", \"Codex\" and \"Cursor\" clients; Settings captured with agent-browser",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 65d70bff"
+        },
+        "departs": null
+      },
+      {
+        "step": "slack-direct-messages",
+        "title": "Choosing Slack replaces the no and waits for the link",
+        "who": "Priya",
+        "given": "The teammate who declined, with a stand-in Slack app record in the stack's database (no real Slack workspace)",
+        "when": "she chooses Slack direct messages",
+        "then": "the choice replaced the decline, the result said she is not linked yet and to send /hamster updates to the app, read updates showed Slack waiting for the link, and the root asked nothing",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Agents",
+              "by": "Studio",
+              "title": "Slack waiting for the link",
+              "elements": [
+                "Updates go to Slack direct messages, once you link your Slack account",
+                "In Slack, send /hamster updates to the Supabuild app to link your account."
+              ],
+              "actions": [
+                "Link in Slack"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 3, --no-sandboxes) at oss-system maxtuzz/task-88678b8f1a7c-work, registered as \"Claude Code\", \"Codex\" and \"Cursor\" clients; Settings captured with agent-browser",
+        "departs": "No real Slack direct message was sent: no test workspace was available. Delivery of direct messages to a member who chose Slack, with the app-wide switch off, is covered by a database test.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 65d70bff"
+        }
+      },
+      {
+        "step": "settings-shows-where-updates-go",
+        "title": "Settings shows the webhook by host, and Send test reports it",
+        "who": "Priya",
+        "given": "The founder with the local webhook",
+        "when": "she opens Settings > Agents and presses Send test",
+        "then": "one row read \"Updates go to a webhook at 127.0.0.1\" with when the last one was delivered, and Send test said it sent a test there; light, dark and 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Agents",
+              "by": "Studio",
+              "title": "Updates row",
+              "elements": [
+                "Updates go to a webhook at 127.0.0.1",
+                "Last delivered 11/26/2026, 10:06:06 AM.",
+                "Sent a test to the webhook at 127.0.0.1. Check that it arrived."
+              ],
+              "actions": [
+                "Send test"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 3, --no-sandboxes) at oss-system maxtuzz/task-88678b8f1a7c-work, registered as \"Claude Code\", \"Codex\" and \"Cursor\" clients; Settings captured with agent-browser",
+        "note": "Screenshots are on the thread.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 65d70bff"
+        },
+        "departs": null
+      }
+    ]
+  }
 }
