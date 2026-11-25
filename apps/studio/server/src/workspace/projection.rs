@@ -722,9 +722,24 @@ pub(crate) fn thread_attention(
     let mut attention = attention.unwrap_or_else(|| json!({"waitingFor": null}));
     let (stage, state) = lifecycle(phase, execution, &attention, source_access, asked);
     let (stage, state) = (stage.to_owned(), state.to_owned());
+    // Every reader maps this key to its own words; none matches on the stage text.
+    attention["key"] = json!(state_key(stage.as_str(), state.as_str()));
     attention["stage"] = json!(stage);
     attention["state"] = json!(state);
     attention
+}
+
+/// A machine key for a thread's state: `done`, `done_no_change` (completed with no change merged),
+/// `stopped`, `in_progress`, `open` or `needs_you`. Stages are display words and may change.
+pub(crate) fn state_key(stage: &str, state: &str) -> &'static str {
+    match (state, stage) {
+        ("Done", "Execution complete") => "done_no_change",
+        ("Done", "Execution stopped") => "stopped",
+        ("Done", _) => "done",
+        ("Working", _) => "in_progress",
+        ("Open", _) => "open",
+        _ => "needs_you",
+    }
 }
 
 /// The state of a thread that waits for nobody and has no work under way.

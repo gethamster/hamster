@@ -320,7 +320,7 @@ try {
   children.discussions = [{ id: 'discussion-1', ownerId: threadId, parentId: null, title: 'Discussion child', handoff: '', pinned: false, lastMessage: null }];
   await refresh(children);
   await expectActivity(true, activeLabel);
-  for (const [name, label] of [['Artifact child', 'No action needed'], ['Prototype', 'In progress'], ['Discussion child', 'In progress']]) {
+  for (const [name, label] of [['Artifact child', 'Done'], ['Prototype', 'In progress'], ['Discussion child', 'In progress']]) {
     await row(name).waitFor();
     assert.equal(await row(name).locator('.list-row-trailing').innerText(), label, `${name}: unchanged native child output`);
     assert.equal(await row(name).locator('[data-thread-activity-mark]').count(), 0, `${name}: inherited owner activity cannot pulse`);

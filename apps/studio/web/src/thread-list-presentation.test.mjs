@@ -5,7 +5,7 @@ const idle = { attention: { stage: 'Shape the idea', state: 'Needs you', waiting
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery', teamWork: idle };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
 test('root description uses grounded brief and discovery requests input', () => {
-  assert.deepEqual(threadListPresentation(row, {}, owner), { description: owner.brief, status: 'Needs your input' });
+  assert.deepEqual(threadListPresentation(row, {}, owner), { description: owner.brief, status: 'Reply' });
 });
 test('child descriptions skip duplicate headings and use document content', () => {
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
@@ -19,8 +19,22 @@ test('statuses distinguish approval, incoming message, progress and no action', 
   assert.equal(threadListPresentation({...row,object:{kind:'artifact'}}, {}, owner).status,'Review needed');
   assert.equal(threadListPresentation({...row,stage:'New message'}, {}, owner).status,'New message');
   assert.equal(threadListPresentation({...row,state:'Working'}, {}, {...owner,phase:'building'}).status,'In progress');
-  assert.equal(threadListPresentation({...row,state:'Done'}, {}, owner).status,'No action needed');
+  assert.equal(threadListPresentation({...row,state:'Done'}, {}, owner).status,'Done');
   assert.equal(threadListPresentation({...row,parentId:'root',state:'Working',object:{kind:'artifact'}}, {}, owner).status,'In progress');
+});
+test('Done needs completed work with no open change; stopped and no-change ends read as such', () => {
+  const done = (key) => threadListPresentation({ ...row, state: 'Done' }, {}, { ...owner, teamWork: { attention: { key } } }).status;
+  assert.equal(done('done'), 'Done');
+  assert.equal(done('done_no_change'), 'Done, no change');
+  assert.equal(done('stopped'), 'Stopped');
+  assert.equal(done(undefined), 'Done');
+  // Completed work with an open change is not Done: the server gives the change's own attention.
+  const review = { ...owner, teamWork: { attention: { waitingFor: { kind: 'change_review', actionRequired: true } } } };
+  assert.equal(threadListPresentation({ ...row, stage: 'Review the change' }, {}, review).status, 'Review the change');
+  assert.equal(threadListPresentation({ ...row, state: 'Working', stage: 'Review the change' }, {}, owner).status, 'In progress');
+  // No fallback reads "Needs your input" or "No action needed".
+  assert.equal(threadListPresentation({ ...row, stage: 'Execution paused' }, {}, { ...owner, phase: 'building' }).status, 'Needs you');
+  assert.equal(threadListPresentation({ ...row, stage: 'Waiting for your message' }, {}, { ...owner, phase: 'building' }).status, 'Reply');
 });
 test('a record thread waits for nobody: in progress while worked on, open while quiet', () => {
   // Foundry, 2026-11-24: "A quieter thread timeline" (phase discovery, stage "Shape the idea", waitingFor null)
@@ -38,7 +52,7 @@ test('team work that needs a person names the action', () => {
 test("a summary's open execution question for the viewer is shown as it is worded", () => {
   assert.equal(threadListPresentation({ ...row, stage: 'Question for you' }, {}, { ...owner, phase: 'building' }).status, 'Question for you');
   // Release statuses are read live with the detail and shown by its panels, not by rows.
-  assert.equal(threadListPresentation({ ...row, state: 'Done', stage: 'Verified' }, {}, owner).status, 'No action needed');
+  assert.equal(threadListPresentation({ ...row, state: 'Done', stage: 'Verified' }, {}, owner).status, 'Done');
 });
 test('description skips section headings in favor of document prose', () => {
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
@@ -47,14 +61,14 @@ test('description skips section headings in favor of document prose', () => {
 test('status groups follow the attention states every emitted stage maps to', () => {
   const row = (stage, state) => ({ stage, state });
   const grouped = new Map([
-    ['No action needed', [row('Released', 'Done')]],
+    ['Done', [row('Released', 'Done')]],
     ['In progress', [row('Execution in progress', 'Working')]],
-    ['Needs your input', [row('Shape the idea', 'Needs you')]],
+    ['Reply', [row('Shape the idea', 'Needs you')]],
     ['Unknown', [row('?', undefined)]],
     ['Open', [row('Shape the idea', 'Open')]],
     ['Question for you', [row('Question for you', 'Needs you')]],
   ]);
-  assert.deepEqual(statusGroupOrder(grouped), ['Needs your input', 'Question for you', 'In progress', 'Open', 'No action needed', 'Unknown']);
+  assert.deepEqual(statusGroupOrder(grouped), ['Reply', 'Question for you', 'In progress', 'Open', 'Done', 'Unknown']);
 });
 test('the threads page lists only threads: a thread\'s documents, prototypes and discussions are not rows', () => {
   // Foundry, 2026-11-24: each thread's knowledge documents ("Result: …" notes, lessons, decisions) listed as rows.

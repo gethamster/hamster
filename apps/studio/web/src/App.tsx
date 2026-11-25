@@ -478,7 +478,8 @@ function WorkspaceApp() {
               <ThreadTable label={label?`${label} threads`:"Threads"} sort={sort} onSort={sortBy} showHead={index===0} onOpen={openThread}
                 rows={rows.map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
-                  const activity=owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
+                  // A successful end reads as the list status (Done, Stopped…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
+                  const activity=owner?.teamWork?.activity&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                   return {id:t.id,title:t.title,status:t.status,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
                 })} />
               </ThreadListGroup>)}
