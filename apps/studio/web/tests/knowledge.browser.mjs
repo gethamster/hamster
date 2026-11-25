@@ -361,8 +361,14 @@ try{
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
   await page.getByRole('button',{name:'Display',exact:true}).click();
   assert.equal(await page.getByRole('button',{name:'Cards',exact:true}).count(),0,'the display menu has no card view');
-  for(const name of ['Updated','Title','Excerpts','Group by type'])assert.ok(await page.getByText(name,{exact:true}).first().isVisible(),`display menu offers ${name}`);
+  for(const name of ['Group by','Sort by','Excerpts'])assert.ok(await page.getByText(name,{exact:true}).first().isVisible(),`display menu offers ${name}`);
+  assert.equal(await page.getByRole('button',{name:'None',exact:true}).getAttribute('aria-pressed'),'true','grouping starts at None');
+  await page.getByRole('button',{name:'Type',exact:true}).click();
+  await page.locator('.knowledge-group').first().waitFor();
+  await page.getByRole('button',{name:'None',exact:true}).click();
+  assert.equal(await page.locator('.knowledge-group').count(),0);
   await page.keyboard.press('Escape');
+  await page.getByRole('group',{name:'Group knowledge'}).waitFor({state:'detached'});
   await page.locator('.knowledge-table-title').nth(3).waitFor();
   assert.equal(await page.locator('.knowledge-card').count(),0,'no card view');
   for(const row of await page.locator('.knowledge-table-title').all()) {

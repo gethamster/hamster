@@ -72,9 +72,9 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
       return <TableBody key={label} aria-label={label ? `${label} threads` : undefined}
         className="thread-list-group [&>.list-row]:[content-visibility:auto] [&>.list-row]:[contain-intrinsic-size:auto_3.5rem]">
         {label && <tr><th colSpan={6} scope="colgroup" className="px-2 pt-4 pb-2 text-left font-sans text-label font-medium tracking-wider text-muted-foreground uppercase">
-          <button type="button" className="inline-flex items-center gap-1.5 uppercase" aria-expanded={!isFolded} onClick={() => setFolded(toggle(folded, label))}>
+          <Button type="button" variant="ghost" size="xs" className="uppercase" aria-expanded={!isFolded} onClick={() => setFolded(toggle(folded, label))}>
             {isFolded ? <ChevronRight size={14} aria-hidden="true" /> : <ChevronDown size={14} aria-hidden="true" />}{label}<span className="font-normal">{rows.length}</span>
-          </button>
+          </Button>
         </th></tr>}
         {!isFolded && shown.map(row => {
           const updated = formatUpdated(row.updatedAt);
@@ -102,7 +102,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
             </TableCell>
           </TableRow>;
         })}
-        {!isFolded && shown.length < rows.length && <tr><td colSpan={6} className="px-2 py-2"><button type="button" className="text-sm text-muted-foreground underline" onClick={() => setExpanded(toggle(expanded, label))}>Show all {rows.length}</button></td></tr>}
+        {!isFolded && shown.length < rows.length && <tr><td colSpan={6} className="px-2 py-2"><Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setExpanded(toggle(expanded, label))}>Show all {rows.length}</Button></td></tr>}
       </TableBody>;
     })}
   </Table>;

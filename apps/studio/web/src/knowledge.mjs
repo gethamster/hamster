@@ -127,12 +127,15 @@ export function plainExcerpt(text) {
 }
 
 /** The display choices the menu offers; anything else falls back to the default. */
-export const DISPLAY_DEFAULTS = { sort: "updated", groupByType: false, excerpts: true };
+/** How rows can group, as the Threads page offers its own: None or Type. */
+export const KNOWLEDGE_GROUPS = ["None", "Type"];
+export const DISPLAY_DEFAULTS = { sort: "updated", group: "None", excerpts: true };
 export function normalizeDisplay(raw) {
   const value = raw && typeof raw === "object" ? raw : {};
   return {
     sort: value.sort === "title" ? "title" : DISPLAY_DEFAULTS.sort,
-    groupByType: typeof value.groupByType === "boolean" ? value.groupByType : DISPLAY_DEFAULTS.groupByType,
+    // `groupByType` is the earlier on/off form of the same choice.
+    group: KNOWLEDGE_GROUPS.includes(value.group) ? value.group : value.groupByType === true ? "Type" : DISPLAY_DEFAULTS.group,
     excerpts: typeof value.excerpts === "boolean" ? value.excerpts : DISPLAY_DEFAULTS.excerpts,
   };
 }

@@ -18,7 +18,8 @@ export function kindAndStanding(type: string | null | undefined, standing: Stand
 export function shareWords(standing: Standing | string, name: string): { hint: string; done: string; mark: string };
 export function documentFacts(content: string): { type: string | null; standing: Standing };
 export function plainExcerpt(text: string | null | undefined): string;
-export type KnowledgeDisplay = { sort: "updated" | "title"; groupByType: boolean; excerpts: boolean };
+export type KnowledgeDisplay = { sort: "updated" | "title"; group: "None" | "Type"; excerpts: boolean };
+export const KNOWLEDGE_GROUPS: string[];
 export const DISPLAY_DEFAULTS: KnowledgeDisplay;
 export function normalizeDisplay(raw: unknown): KnowledgeDisplay;
 export function neighborDocument(ids: string[], current: string | null | undefined, step: 1 | -1): string | null;
