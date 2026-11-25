@@ -154,10 +154,7 @@ impl Observed for DecisionKey {
         Self::recent_changes(previous, now, status, since)
             .into_iter()
             .map(|change| {
-                let change = match decision_change(change, status) {
-                    "accepted" => "accepted",
-                    _ => change,
-                };
+                let change = decision_change(change, status);
                 (change, String::new(), Self::payload(change, status))
             })
             .collect()
