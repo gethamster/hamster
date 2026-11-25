@@ -583,7 +583,8 @@ pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
     ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
-    invocation as discovery_invocation, keep_alive, studio_ask,
+    creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
+    studio_ask,
 };
 #[cfg(test)]
 mod held_ask_smoke;
