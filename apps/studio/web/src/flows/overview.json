@@ -1134,6 +1134,17 @@
         },
         {
           "id": "E32",
+          "label": "Read whole thread titles at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "titles-keep-the-room"
+          }
+        },
+        {
+          "id": "E33",
           "label": "A failed ask says what failed",
           "actor": "system",
           "built": true,

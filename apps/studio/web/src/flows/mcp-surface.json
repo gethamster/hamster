@@ -11786,7 +11786,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "E32": {
+      "E33": {
         "moves": [
           {
             "kind": "system",
@@ -11799,6 +11799,26 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E32": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio's Threads list gives the title the width the other columns leave: Owner narrows to its avatar, Detail narrows then hides, and on a phone each row stacks the title above its status, detail and time.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "titles-keep-the-room"
               }
             ]
           }
