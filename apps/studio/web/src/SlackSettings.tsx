@@ -23,6 +23,8 @@ const SLACK_APPS = 'https://api.slack.com/apps';
 const MAX_COOLDOWN_MINUTES = 1440;
 /** How often the page checks Slack setup while it waits for Allow, or for Slack to check a by-hand app's Request URL. */
 const SETUP_POLL_MS = 5000;
+/** Numbered setup steps: the same look for the guided, by-hand and update paths. */
+const stepsClass = 'm-0 grid list-decimal gap-2 pl-5 text-sm marker:text-muted-foreground';
 
 /** Copies `text` and says so; when the browser refuses, the text stays visible to select. */
 async function copy(text: string, what: string) {
@@ -176,18 +178,23 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
 
   const requestUrl = <CopyCode text={settings.requestUrl} what="Request URL" />;
 
-  const manual = <ol className="grid gap-4">
-    <li className="grid gap-2"><b>1. Create the app</b><span className="text-sm text-muted-foreground">In Slack: Create New App, From a manifest, paste the manifest.</span>{manifestControls}</li>
-    <li className="grid gap-1"><b>2. Install it</b><span className="text-sm text-muted-foreground">Copy the Bot User OAuth Token and the Signing Secret.</span></li>
-    <li className="grid gap-2"><b>3. Paste them here</b>{credentials}</li>
+  const manual = <ol className={stepsClass}>
+    <li><span className="grid gap-2"><span>In Slack, choose <b>Create New App</b>, then <b>From a manifest</b>. Paste the manifest.</span>{manifestControls}</span></li>
+    <li>Install the app. Copy its <b>Bot User OAuth Token</b> and <b>Signing Secret</b>.</li>
+    <li><span className="grid gap-2"><span>Paste them here.</span>{credentials}</span></li>
   </ol>;
 
-  const tokenSteps = <>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, open <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b> and copy the <b>Access Token</b>. Studio uses it once and keeps nothing.</>;
+  // The two steps that get an app config token; the guided form adds the Slack step after them.
+  const tokenSteps = <>
+    <li>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, find <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>.</li>
+    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. Studio uses it once and keeps nothing.</li>
+  </>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
   const guided = <div className="grid gap-4">
     {unavailable}
-    <p className="m-0 text-sm text-muted-foreground">{tokenSteps}</p>
+    <p className="m-0 text-sm">Studio makes the Slack app for you. You need an app config token.</p>
+    <ol className={stepsClass}>{tokenSteps}<li>Choose <b>Continue to Slack</b>, then <b>Allow</b>.</li></ol>
     <form className="grid gap-3" aria-label="Make the Slack app" onSubmit={start}>
       {tokenField}
       {projects.length > 1 && <Field label="Project"><ProjectPicker variant="field" projects={projects} value={projectId} onChange={setProjectId} /></Field>}
@@ -195,30 +202,32 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
       <SettingsActions className="justify-start">
         <Button size="sm" type="submit" disabled={busy || !settings.available}>{busy ? 'Making the app…' : 'Continue to Slack'}</Button>
         <Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open(null)}>Cancel</Button>
-        <span className="text-xs text-muted-foreground">Slack opens next. Choose Allow.</span>
       </SettingsActions>
     </form>
     <Button size="sm" type="button" variant="link" className="justify-self-start p-0" onClick={() => open('manual')}>Set up by hand instead</Button>
   </div>;
 
   const pendingRow = pending && <DetailRow icon={<MessageSquare size={16} />} title="Waiting for you in Slack"
-    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack.'}
+    meta={pending.failure ? <span role="alert" className="text-destructive">{pending.failure}</span> : 'Choose Allow in Slack. This page updates by itself. Closed the Slack window? Choose Continue in Slack.'}
     actions={<>
       <Button size="sm" disabled={busy} onClick={resume}>Continue in Slack</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => { const saved = await cancelChatApp<{ manifest: unknown }>(orgId, 'slack'); if (mounted.current) setSettings(saved); }, 'slack:cancel')}>Cancel</Button>
     </>} />;
 
   if (!install) return section(<DividedList card>
-    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="Connect your own Slack app."
+    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="People ask Studio from Slack and answer its questions there."
       actions={!mode && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
       panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{unavailable}{manual}</div> : null} />}
   </DividedList>);
 
   const linked = install.linkedPeople === 0 ? 'No one linked yet' : install.linkedPeople === 1 ? '1 person linked' : `${install.linkedPeople} people linked`;
-  const manage = <div className="grid gap-4">
+  const appSetup = <>
     <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-xs text-muted-foreground">Under Event Subscriptions in your Slack app.</span>{requestUrl}</div>
     <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestControls}</div>
-    {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><span className="text-sm text-muted-foreground">{tokenSteps} Slack may ask you to allow the app again.</span>
+  </>;
+  const manage = <div className="grid gap-4">
+    {!install.verifyUrl && appSetup}
+    {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
       <form className="grid gap-3" aria-label="Update the Slack app" onSubmit={update}>{tokenField}{formError}
         <SettingsActions><Button size="sm" type="submit" disabled={busy}>{busy ? 'Updating…' : 'Update'}</Button><Button size="sm" type="button" variant="ghost" disabled={busy} onClick={() => open('manage')}>Cancel</Button></SettingsActions>
       </form></div>
@@ -229,6 +238,8 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         <Button size="sm" variant="outline" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
         <Button size="sm" variant="destructive" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
       </div>}
+    {/* An app Studio made needs neither the Request URL nor the manifest: they wait under Advanced. */}
+    {install.verifyUrl && <details><summary className="cursor-pointer text-sm text-muted-foreground">Advanced: Request URL and manifest</summary><div className="mt-3 grid gap-4">{appSetup}</div></details>}
   </div>;
 
   // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.
@@ -246,7 +257,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
           <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
         </div>}
         {reachable && install.projectId && install.linkedPeople === 0 && !mode && <div role="status" className="grid gap-2 text-sm">
-          <span><b>Next:</b> in Slack, message {appName}, or add it to a channel:</span>
+          <span><b>Next:</b> message {appName} in Slack, or add it to a channel:</span>
           <CopyCode text={`/invite @${appName}`} what="Command" />
         </div>}
       </DetailRow>
