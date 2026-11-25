@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Tabs } from "@base-ui/react/tabs";
 import { Button } from "@/components/ui/button";
 import { cn } from "cn";
+import { useSettingsLayout } from "./SettingsLayout";
 
 export type PageTabsProps<T extends string> = {
   items: { value: T; label: ReactNode; disabled?: boolean }[];
@@ -37,6 +38,7 @@ export function PageTabs<T extends string>({
   renderHeader,
   panelClassName,
 }: PageTabsProps<T>) {
+  const settings = useSettingsLayout();
   const strip = useRef<HTMLDivElement>(null);
   const scrolling = scrollable || !!renderHeader;
   useEffect(() => {
@@ -63,7 +65,7 @@ export function PageTabs<T extends string>({
       </Tabs.List>
       {actions && <div className="flex shrink-0 items-center gap-1">{actions}</div>}
     </div>;
-    const panelClasses = cn(fill ? `-mx-2 flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-2 [&[hidden]]:hidden${renderHeader ? "" : " mt-4"}` : `grid gap-5${renderHeader ? "" : " pt-5"}`, panelClassName);
+    const panelClasses = cn(fill ? `-mx-2 flex min-h-0 flex-1 flex-col gap-5 overflow-auto px-2 [&[hidden]]:hidden${renderHeader ? "" : " mt-4"}` : `grid gap-5${renderHeader && !settings ? "" : " pt-5"}`, panelClassName);
     return (
       <Tabs.Root className={fill ? "flex min-h-0 min-w-0 flex-1 flex-col" : "min-w-0"} value={value} onValueChange={(next) => {
         const item = items.find((item) => item.value === next);

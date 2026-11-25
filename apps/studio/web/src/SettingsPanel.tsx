@@ -10,6 +10,7 @@ import { PanelContentHeader } from "./components/PanelContentHeader";
 import { PageTabs } from "./components/PageTabs";
 import { DividedList } from "./components/DividedList";
 import { SettingsRow, SettingsSection } from "./components/SettingsSection";
+import { SettingsLayout } from "./components/SettingsLayout";
 import { setAppearance } from "./appearance.mjs";
 import { useAppearanceMode } from "./useAppearanceMode";
 import { Infrastructure } from "./Infrastructure";
@@ -197,6 +198,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
       </aside>
       <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere" key={`${orgId}:${page}`}>
         <div className="w-full max-w-4xl p-4 sm:ps-8 sm:pe-16 sm:pt-6 sm:pb-8">
+          <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
             {open && page === "alerts" && <Alerts onOpenAgents={() => setPage("agents")} />}
@@ -230,6 +232,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
                 </DividedList>
               </SettingsSection>
             </>}
+          </SettingsLayout>
           </div>
       </div>
       <DialogClose render={<Button variant="ghost" size="icon" className="absolute top-4 right-4 z-10 bg-surface-control hover:bg-hover-solid focus-visible:bg-hover-solid sm:top-6 sm:right-6" aria-label="Close settings" />}>
