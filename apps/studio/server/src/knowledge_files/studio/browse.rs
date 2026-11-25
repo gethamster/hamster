@@ -235,6 +235,11 @@ fn page(graph: &Graph, query: &Browse, stamps: &HashMap<Uuid, String>) -> Value 
 mod tests {
     use super::*;
 
+    /// Lists with no change times known.
+    fn page(graph: &Graph, query: &Browse) -> Value {
+        super::page(graph, query, &HashMap::new())
+    }
+
     #[test]
     fn browsing_filters_before_paging_and_keeps_search_matches_beyond_the_old_limit() {
         let files = (0..120)
@@ -250,7 +255,7 @@ mod tests {
             })
             .collect();
         let graph = Graph::build(Uuid::new_v4(), files);
-        let first = page(&graph, &Browse::default(), &HashMap::new());
+        let first = page(&graph, &Browse::default());
         assert_eq!(first["total"], 60);
         assert_eq!(first["documents"].as_array().unwrap().len(), PAGE_SIZE);
         assert_eq!(first["nextOffset"], 50);
@@ -320,7 +325,7 @@ mod tests {
                 .collect()
         };
         let live: Vec<String> = (1..=3).map(|i| Uuid::from_u128(i).to_string()).collect();
-        let list = page(&graph, &Browse::default(), &HashMap::new());
+        let list = page(&graph, &Browse::default());
         assert_eq!(list["total"], 3, "{list}");
         assert_eq!(ids(&list, "documents"), live);
         let search = page(
@@ -375,7 +380,7 @@ mod tests {
         ]
         .into();
         let titles = |sort: &str| -> Vec<String> {
-            let found = page(
+            let found = super::page(
                 &graph,
                 &Browse {
                     sort: sort.into(),
@@ -392,7 +397,7 @@ mod tests {
         };
         assert_eq!(titles("updated"), ["Gamma", "Beta", "Alpha"]);
         assert_eq!(titles(""), ["Alpha", "Beta", "Gamma"]);
-        let found = page(&graph, &Browse::default(), &stamps);
+        let found = super::page(&graph, &Browse::default(), &stamps);
         assert_eq!(found["documents"][1]["updatedAt"], "2026-11-02T00:00:00Z");
     }
 }
