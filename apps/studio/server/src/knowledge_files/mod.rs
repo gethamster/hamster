@@ -17,7 +17,7 @@ pub(crate) mod okf;
 mod own;
 pub(crate) mod request_scope;
 mod retrieval;
-pub(crate) mod revision_lines;
+pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
 mod studio;

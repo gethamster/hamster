@@ -38,7 +38,7 @@ const RETRY: std::time::Duration = std::time::Duration::from_secs(600);
 /// whose publication did not change that proposal is removed; a real one gets its versions and
 /// what changed against its previous version. Stops when none is left, or when a pass checks
 /// none (storage is unavailable): the next start tries again.
-pub(crate) async fn repair(state: AppState) {
+pub async fn repair(state: AppState) {
     loop {
         match repair_pass(&state).await {
             Ok(Pass {

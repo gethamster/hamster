@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
@@ -23,19 +22,13 @@ export function RevisionArtifact({ projectId, entry, onOpenCurrent }: {
 }) {
   const versions = revisionVersions(entry);
   const [mode, setMode] = useState<"changes" | "text">("changes");
-  const read = (documentId?: string | null, revision?: string | null) => ({
-    queryKey: ["knowledge-version", projectId, documentId, revision],
-    queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(
-      `/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/documents/${encodeURIComponent(documentId!)}?revision=${encodeURIComponent(revision!)}`, { signal }),
-    enabled: !!documentId && !!revision, staleTime: Infinity,
-  });
-  const at = useQuery(read(versions?.documentId, versions?.revision));
-  const before = useQuery(read(versions?.previousDocumentId, versions?.previousRevision));
-  const body = (found?: DocumentView) => found ? splitFrontmatter(found.document.content).body : "";
+  const at = useVersion(projectId, versions?.documentId, versions?.revision);
+  const before = useVersion(projectId, versions?.previousDocumentId, versions?.previousRevision);
+  const body = (found?: string) => found ? splitFrontmatter(found).body : "";
   const title = entry.about?.title || "Proposal";
   const when = new Date(entry.at).toLocaleString();
   return <PageContent className="artifact-document" spacing="responsive">
-    <div className="artifact-document-scroll grid gap-3">
+    <div className="artifact-document-scroll grid content-start gap-3">
       <PanelContentHeader title={title} />
       <p className={meta}>{entry.summary} · <time dateTime={entry.at}>{when}</time>{entry.data?.changed ? ` · ${entry.data.changed}` : ""}</p>
       <div className="flex flex-wrap items-center gap-1">
@@ -53,4 +46,21 @@ export function RevisionArtifact({ projectId, entry, onOpenCurrent }: {
         : <VersionDiff before={body(before.data)} after={body(at.data)} />}
     </div>
   </PageContent>;
+}
+
+type Read = { data?: string; error?: unknown };
+
+/** One document's content at an exact published revision; nothing while either is unknown. */
+function useVersion(projectId: string, documentId?: string | null, revision?: string | null): Read {
+  const [read, setRead] = useState<Read>({});
+  useEffect(() => {
+    setRead({});
+    if (!documentId || !revision) return;
+    const controller = new AbortController();
+    void request<DocumentView>(`/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/documents/${encodeURIComponent(documentId)}?revision=${encodeURIComponent(revision)}`, { signal: controller.signal })
+      .then(({ document }) => { if (!controller.signal.aborted) setRead({ data: document.content }); })
+      .catch(error => { if (!controller.signal.aborted) setRead({ error }); });
+    return () => controller.abort();
+  }, [projectId, documentId, revision]);
+  return read;
 }

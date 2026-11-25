@@ -136,7 +136,7 @@ pub(super) async fn revise(
         Some(okf::Status::Proposed | okf::Status::Rejected) => File {
             id: *id,
             path: path.clone(),
-            content: as_proposal(&new_content)?,
+            content: keep_revises(content, &as_proposal(&new_content)?)?,
         },
         // An accepted document keeps its text until a person accepts the new version.
         Some(okf::Status::Accepted) => {
@@ -223,6 +223,32 @@ pub(super) async fn revise(
     Ok(receipt)
 }
 
+/// A pending version stays the pending version of the document it revises when its new text
+/// leaves that out: the link is Supabuild's, not something a writer copies, and without it the
+/// edit would become a separate proposal and stop showing on the document's thread.
+fn keep_revises(old: &str, new: &str) -> AppResult<String> {
+    let revises = |text: &str| {
+        okf::parse(text).ok().and_then(|c| {
+            c.links
+                .iter()
+                .find(|l| l.rel == okf::REVISES)
+                .and_then(|l| okf::target_id(&l.target))
+        })
+    };
+    let (Some(target), None) = (revises(old), revises(new)) else {
+        return Ok(new.to_owned());
+    };
+    let (mut meta, body) = okf::split(new).map_err(invalid)?;
+    let mut ext = meta
+        .get(okf::EXTENSION)
+        .and_then(serde_yaml::Value::as_mapping)
+        .cloned()
+        .unwrap_or_default();
+    ext.insert(okf::REVISES.into(), target.to_string().into());
+    meta.insert(okf::EXTENSION.into(), serde_yaml::Value::Mapping(ext));
+    okf::compose(&meta, &body).map_err(invalid)
+}
+
 /// `content` as a proposal: what only a decision writes (status, who decided and when) is
 /// dropped and the status is `proposed`, so a revision never carries an earlier decision.
 fn as_proposal(content: &str) -> AppResult<String> {
@@ -254,5 +280,19 @@ mod tests {
             "{out}"
         );
         assert_eq!(concept.body, "# Retry\n");
+    }
+
+    #[test]
+    fn an_edited_pending_version_keeps_the_document_it_revises() {
+        let target = Uuid::new_v4();
+        let pending = format!("---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: proposed\n  revises: {target}\n---\n# Retry\n\nThree times.\n");
+        let edited = as_proposal("---\ntype: decision\ntitle: Retry\n---\n# Retry\n\nFour times.\n").unwrap();
+        let kept = okf::parse(&keep_revises(&pending, &edited).unwrap()).unwrap();
+        assert!(kept.links.iter().any(|l| l.rel == okf::REVISES && okf::target_id(&l.target) == Some(target)));
+        assert_eq!(kept.status, Some(okf::Status::Proposed));
+        assert!(kept.body.contains("Four times."));
+        // A plain proposal stays as written.
+        let plain = "---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: proposed\n---\n# Retry\n";
+        assert_eq!(keep_revises(plain, &edited).unwrap(), edited);
     }
 }

@@ -237,6 +237,9 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: lessons and other reference documents brought to a thread as proposals
     // become its artifacts.
     tokio::spawn(studio::knowledge_files::thread::place_reference_proposals(state.clone()));
+    // As `studio serve`: proposal revision lines for publications that did not change the
+    // proposal are removed once, and real ones get the two versions a reader compares.
+    tokio::spawn(studio::knowledge_files::revision_lines::repair(state.clone()));
     // As `studio serve`: organizations created before migration 0156 get the access tier roles.
     tokio::spawn(studio::authz::converge_tier_roles(state.pool.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
