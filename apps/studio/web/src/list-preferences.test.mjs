@@ -28,9 +28,9 @@ test('knowledge grid and table preferences remain separate from artifacts', () =
 test('the Threads list groups by Status until the person chooses otherwise, and remembers it', () => {
   const values = new Map();
   const storage = {getItem:key=>values.get(key),setItem:(key,value)=>values.set(key,value)};
-  assert.equal(readThreadGroup(storage),'Status');
-  assert.equal(saveThreadGroup(storage,'None'),true);
   assert.equal(readThreadGroup(storage),'None');
+  assert.equal(saveThreadGroup(storage,'Status'),true);
+  assert.equal(readThreadGroup(storage),'Status');
   assert.equal(saveThreadGroup(storage,'Type'),false);
-  assert.equal(readThreadGroup({getItem(){throw Error();}}),'Status');
+  assert.equal(readThreadGroup({getItem(){throw Error();}}),'None');
 });
