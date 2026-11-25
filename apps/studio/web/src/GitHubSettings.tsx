@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderGit2, GitBranch } from 'lucide-react';
 import { ApiError } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
@@ -9,7 +9,8 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { SettingsStatus } from './components/SettingsSection';
-import { LoadingPulse } from './components/LoadingPulse';
+import { SettingsSkeleton } from './components/SettingsSkeleton';
+import { cachedSettings, rememberSettings, settingsKey } from './settings-cache';
 import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
 import { Field, FormSection, formValue, reloadWarning } from './admin/AdminControls';
 import { useMountEffect } from './hooks/useMountEffect';
@@ -124,7 +125,7 @@ export function GitHubAccount() {
     <GitHubCodeExpiry key={expiresAt ?? 'none'} expiresAt={expiresAt} onExpire={() => setData(current => current && { ...current })} />
     <PanelContentHeader title="GitHub account" />
     {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
-    {!data && !loadError && <LoadingPulse label="Loading…" />}
+    {!data && !loadError && <SettingsSkeleton label="Loading GitHub account" />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
       <p className="text-sm text-muted-foreground">Branches and pull requests from threads you start use your GitHub account.</p>
@@ -285,8 +286,11 @@ function GitHubAppSection({ data, appUrl, created, returnError, onSwitched }: { 
 }
 
 function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConnect = true }: { orgId: string; projectId?: string; manageApp?: boolean; onSaved?: (github: Promise<boolean>) => Promise<unknown>; canConnect?: boolean }) {
-  const [data, setData] = useState<GitHubOrganizationData | null>(null);
-  const [appData, setAppData] = useState<GitHubAppData | null>(null);
+  // The last answer shows at once and the read below refreshes it (settings-cache.ts).
+  const dataKey = settingsKey('github', orgId, projectId ?? '');
+  const appKey = settingsKey('github-app');
+  const [data, setData] = useState<GitHubOrganizationData | null>(() => cachedSettings<GitHubOrganizationData>(dataKey));
+  const [appData, setAppData] = useState<GitHubAppData | null>(() => !projectId && manageApp ? cachedSettings<GitHubAppData>(appKey) : null);
   const [editing, setEditing] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<number | null>(null);
   const [appCreated, setAppCreated] = useState(false);
@@ -295,8 +299,10 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
   const [appError, setAppError] = useState<ReadError>(null);
   const { busy, notice, setNotice, formError, setFormError, act, mounted, pending } = useAction();
   const loading = useRef<AbortController | null>(null);
-  const loaded = useRef(false);
-  const appLoaded = useRef(false);
+  const loaded = useRef(data !== null);
+  const appLoaded = useRef(appData !== null);
+  useEffect(() => { rememberSettings(dataKey, data); }, [dataKey, data]);
+  useEffect(() => { if (!projectId && manageApp) rememberSettings(appKey, appData); }, [appKey, appData, projectId, manageApp]);
   /** Reads the organization and, for an installation administrator, the App; each failure applies to its own data. Resolves whether every read loaded. */
   const refresh = async (report?: (failure: unknown) => void) => {
     loading.current?.abort();
@@ -369,7 +375,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
     {loadError && <p role="alert" className="text-sm text-destructive">{loadError.message}</p>}
     {formError && <p role="alert" className="text-sm text-destructive">{formError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!data && !loadError && <LoadingPulse label="Loading…" />}
+    {!data && !loadError && <SettingsSkeleton label="Loading GitHub" rows={projectId ? 1 : 2} />}
     {data && !data.configured && <SettingsStatus label="GitHub" description={data.unusable ?? "Not configured"} />}
     {data?.configured && <>
       <GitHubWaitingApprovals authorizations={data.githubWaitingAuthorizations} now={now} />
