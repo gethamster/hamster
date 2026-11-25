@@ -227,6 +227,7 @@ pub fn router(state: AppState) -> Router {
         .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::preview::router())
+        .merge(team_work::actions::router())
         .merge(team_work::screenshot::router())
         .merge(team_work::usage::router())
         .merge(team_work::oauth_vault::router())

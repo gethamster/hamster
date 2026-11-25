@@ -126,6 +126,16 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .unwrap();
     assert_eq!(original["title"], "Fix login");
     assert_eq!(original["state"], "available");
+    // Its commits were never raised as a change. Once asked, Git's answer is kept and read with
+    // no Git call (`our_git_heads.rs`): the Threads list shows that thread as Done with a warning.
+    let binding: crate::source::RepositoryBinding = serde_json::from_value(
+        json!({"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}),
+    )?;
+    let threads = [thread];
+    let unraised = || changes::unraised(&pool, &threads);
+    assert!(unraised().await.is_empty(), "nothing is kept before Git is asked");
+    changes::keep_branch_head(&state, &binding, &[thread]).await?;
+    assert!(unraised().await.contains_key(&thread));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_submissions")
             .fetch_one(&pool)
@@ -181,6 +191,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?,
         1
     );
+    // A submission at the branch's head, whatever its state, means someone decided.
+    assert!(unraised().await.is_empty());
     // The submission keeps its counts as it is recorded, so its first status read downloads
     // nothing.
     assert_eq!(

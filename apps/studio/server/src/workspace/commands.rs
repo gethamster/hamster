@@ -637,7 +637,7 @@ async fn mutate(
             }
         }
         "join" => super::join::join_in_tx(tx, org, actor, id, &c.operation_id, p).await?,
-        "finish" => super::join::finish_in_tx(tx, org, actor, id, &c.operation_id).await?,
+        "finish" => super::join::finish_in_tx(tx, org, actor, id, &c.operation_id, p["reason"].as_str()).await?,
         // A person's comment on the thread: words and media for the people on it. It starts
         // and steers no agent work; followers hear of it through `thread.activity`.
         "comment" => comment(state, tx, actor, org, id, &c.operation_id, p).await?,
