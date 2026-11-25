@@ -38,10 +38,14 @@ function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
   chips[(index + step + chips.length) % chips.length]?.focus();
 }
 
-export function ListDisplay({ group, onGroup, groups, view, onView, views = [], viewLabel = "Thread view", label = "", ariaLabel = "Group threads" }: {
+/** One more labelled row of choices, such as a sort order or an on/off switch. */
+export type ListDisplaySection = { label: string; ariaLabel: string; value: string; onChange: (value: string) => void; options: Option[] };
+
+export function ListDisplay({ group, onGroup, groups, view, onView, views = [], viewLabel = "Thread view", label = "", ariaLabel = "Group threads", sections = [] }: {
   view?: string; onView?: (value: string) => void; views?: Option[]; viewLabel?: string;
   label?: string; ariaLabel?: string;
   group?: string; onGroup?: (value: string) => void; groups?: Option[];
+  sections?: ListDisplaySection[];
 }) {
   // Below the toolbar's 42rem the trigger shows only its icon, as a square control.
   return <Popover>
@@ -52,6 +56,7 @@ export function ListDisplay({ group, onGroup, groups, view, onView, views = [], 
       className="w-max min-w-64 gap-4 p-3" onKeyDown={moveFocus}>
       {view && onView && views.length > 0 && <ChipGroup label="View" ariaLabel={viewLabel} value={view} onChange={onView} options={views} size="view" />}
       {groups && onGroup && <ChipGroup label={label || (view ? "Group by" : "")} ariaLabel={ariaLabel} value={group ?? ""} onChange={onGroup} options={groups} size="option" />}
+      {sections.map(section => <ChipGroup key={section.ariaLabel} {...section} size="option" />)}
     </PopoverContent>
   </Popover>;
 }

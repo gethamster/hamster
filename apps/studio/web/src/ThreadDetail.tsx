@@ -34,6 +34,8 @@ import {
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
+import { useFollowLatest } from "./components/useFollowLatest";
+import { JumpToLatest } from "./components/JumpToLatest";
 import {
   Link,
   UserPlus,
@@ -226,6 +228,13 @@ export function Detail({
     () => threadMessages.snapshot(outboxScope),
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
+  // The conversation reads like a chat: it opens at the latest and follows new activity only while the
+  // reader is at the bottom; anything arriving while they read further up waits behind the jump button.
+  const latestMessage = displayedConversation.messages.at(-1);
+  const follow = useFollowLatest(scrollRef, {
+    resetKey: conversation.id,
+    activity: [displayedConversation.messages.length, latestMessage?.id ?? latestMessage?.at ?? "", events.length, previews.length, media.length].join(":"),
+  });
   // A refused message's text and files go back to the field, also when it was refused while
   // elsewhere; its reason stays in the outbox (`outbox.refusal`) for every visit until the next Send.
   useMountEffect(() => {
@@ -458,8 +467,7 @@ export function Detail({
     command("comment", { text, mediaIds: uploaded.map(file => file.id) })
       .then(() => {
         flushSync(() => { setDraft(""); files.clear(); setComposerError(null); });
-        const scroller = scrollRef.current;
-        if (scroller) scroller.scrollTop = scroller.scrollHeight;
+        follow.jumpToLatest("instant");
       })
       .catch(error => {
         failed(error, text);
@@ -483,8 +491,7 @@ export function Detail({
       files.clear();
       setComposerError(null);
     });
-    const scroller = scrollRef.current;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    follow.jumpToLatest("instant");
     sent.catch(error => failed(error, text.trim()));
   }
   function resend() {
@@ -710,6 +717,7 @@ export function Detail({
           {!pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">
+            <div className="relative flex min-h-0 flex-1 flex-col">
             <div ref={scrollRef} className="messages">
               <PageContent width="conversation">
               {inbox}
@@ -827,6 +835,8 @@ export function Detail({
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
+            </div>
+            <JumpToLatest visible={follow.away} unseen={follow.unseen} onJump={() => follow.jumpToLatest()} />
             </div>
             <PageContent width="conversation" className="conversation-composer shrink-0">
             {/* Ended work's status is the timeline's last delivery line, so the bar shows only live or waiting work. */}

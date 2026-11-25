@@ -482,11 +482,11 @@ async fn comment_document(
     )
     .await?;
     if let Some(thread) = thread {
-        super::subscribe(
+        super::take_part(
             &mut tx,
             grant.org_id,
             thread,
-            &[grant.actor_id],
+            grant.actor_id,
             Reason::Commented,
         )
         .await?;
@@ -651,15 +651,13 @@ async fn readable_change(
         .strip_prefix("submission:")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        Some(id) => {
-            sqlx::query_scalar(
-                "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
-            )
-            .bind(id)
-            .bind(grant.project_id)
-            .fetch_optional(&state.pool)
-            .await?
-        }
+        Some(id) => sqlx::query_scalar(
+            "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
+        )
+        .bind(id)
+        .bind(grant.project_id)
+        .fetch_optional(&state.pool)
+        .await?,
         None => None,
     };
     Ok((read, thread, raiser))
@@ -695,11 +693,11 @@ async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -
         },
     )
     .await?;
-    super::subscribe(
+    super::take_part(
         &mut tx,
         grant.org_id,
         thread,
-        &[grant.actor_id],
+        grant.actor_id,
         Reason::Commented,
     )
     .await?;

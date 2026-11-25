@@ -553,7 +553,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.finish",
             object(
-                json!({"threadId":uuid(),"operationId":key()}),
+                json!({"threadId":uuid(),"operationId":key(),"reason":{"type":"string","minLength":1,"maxLength":500}}),
                 &["threadId", "operationId"],
             ),
         ),

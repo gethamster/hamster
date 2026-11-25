@@ -196,13 +196,8 @@ fn idea_title(idea: &str) -> String {
         return idea.to_owned();
     }
     let cut: String = idea.chars().take(TITLE_CHARS).collect();
-    let words = cut
-        .rsplit_once(char::is_whitespace)
-        .map_or(cut.as_str(), |(head, _)| head);
-    format!(
-        "{}…",
-        words.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c))
-    )
+    let words = cut.rsplit_once(char::is_whitespace).map_or(cut.as_str(), |(head, _)| head);
+    format!("{}…", words.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c)))
 }
 
 #[cfg(test)]
@@ -214,10 +209,7 @@ mod idea_title_tests {
         assert_eq!(idea_title("  Fix login  "), "Fix login");
         let long = "Redesign the version-history picker, and make the release record show who approved it and when";
         let title = idea_title(long);
-        assert!(
-            title.ends_with("and make the release record show who approved…"),
-            "{title}"
-        );
+        assert!(title.ends_with("and make the release record show who approved…"), "{title}");
         assert!(title.chars().count() <= 86);
         assert_eq!(idea_title(&"x".repeat(200)).chars().count(), 86);
     }
@@ -301,7 +293,10 @@ pub(crate) async fn create_thread_in_tx(
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',false,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
         .bind(id)
-        .bind(title.map_or_else(|| idea_title(&input.idea), str::to_owned))
+        .bind(title.map_or_else(
+            || idea_title(&input.idea),
+            str::to_owned,
+        ))
         .bind(input.idea.trim())
         .execute(&mut **tx)
         .await?;

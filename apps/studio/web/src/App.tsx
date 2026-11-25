@@ -4,12 +4,13 @@ import { toast } from "./components/ui/sonner";
 import { SettingsPanel, leavesSettingsToPageBeneath, settingsPageFromHash, settingsProjectFromHash, type SettingsPage } from "./SettingsPanel";
 import { pendingProviderConnectionKey } from "./auth/identity-client";
 import { conversationContent, conversationMessages, conversationResource, conversationRows, reconcileConversations, conversationForRecord } from "./conversations.mjs";
-import { statusGroupOrder, threadListPresentation, threadRows } from "./thread-list-presentation.mjs";
+import { readThreadGroup, saveThreadGroup } from "./list-preferences.mjs";
+import { statusGroup, statusGroupOrder, threadListPresentation, threadRows } from "./thread-list-presentation.mjs";
 import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } from "./thread-list-merge.mjs";
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { THREAD_SLOT } from "./thread-shapes";
-import { ThreadTable, type ThreadSort } from "./ThreadTable";
+import { ThreadTable, type ThreadSort, type ThreadTableRow } from "./ThreadTable";
 import { EmptyList } from "./components/EmptyList";
 import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
@@ -135,7 +136,10 @@ function WorkspaceApp() {
   const [navigationKey,setNavigationKey] = useState(0);
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState<string[]>([]);
-  const [group,setGroup] = useState("None");
+  const [group,setGroupState] = useState(()=>readThreadGroup(window.localStorage));
+  const setGroup=(value:string)=>{setGroupState(value);saveThreadGroup(window.localStorage,value);};
+  // The outcome of a list row's Nudge or Send for review, said above the list.
+  const [rowNotice,setRowNotice] = useState<{message:string;failed:boolean}|null>(null);
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
@@ -406,8 +410,32 @@ function WorkspaceApp() {
   // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
   const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
   function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="updated"?"desc":"asc"});}
-  const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
+  const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?statusGroup(item.statusKey):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
+  /** Nudge the person a thread waits on, or send a finished thread's commits for review (`team_work/status.rs`). */
+  async function rowAction(row:ThreadTableRow){
+    const action=row.action;const project=items.find(item=>item.id===row.id)?.projectId;
+    if(!action||!project)return;
+    try{
+      if(action.kind==="send_for_review"){
+        await request(`/api/v1/admin/organizations/${orgId}/projects/${project}/releases/changes/${encodeURIComponent(`thread:${row.id}:${action.repositoryId}`)}/review`,{method:"POST",body:JSON.stringify({operationId:crypto.randomUUID(),headSha:action.head})});
+        setRowNotice({message:`Sent "${row.title}" for review.`,failed:false});
+      }else{
+        const done=await request<{alreadySent?:boolean;slack?:boolean}>(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId})});
+        // The nudge is always noted on the thread; Slack also messages the person when linked.
+        setRowNotice({message:done.alreadySent?`You already nudged ${action.recipientName||"them"} today.`:done.slack?`Nudge sent to ${action.recipientName||"them"} on Slack and noted on "${row.title}".`:`Nudge for ${action.recipientName||"them"} noted on "${row.title}".`,failed:false});
+      }
+      setListAttempt(attempt=>attempt+1);
+    }catch(error){setRowNotice({message:error instanceof Error?error.message:"The action did not go through.",failed:true});}
+  }
+  /** A member's own status for a thread; `null` hands it back to the thread. */
+  async function rowStatus(row:ThreadTableRow,status:string|null){
+    try{
+      await request(`/api/v1/threads/${encodeURIComponent(row.id)}/status`,{method:"PUT",body:JSON.stringify({status})});
+      setRowNotice({message:status?`"${row.title}" set by hand.`:`"${row.title}" reads from the thread again.`,failed:false});
+      setListAttempt(attempt=>attempt+1);
+    }catch(error){setRowNotice({message:error instanceof Error?error.message:"The status was not changed.",failed:true});}
+  }
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
   // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
   const [searchOpen,setSearchOpen]=useState(false);
@@ -484,19 +512,20 @@ function WorkspaceApp() {
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>
-              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread}
+              {rowNotice && <p role={rowNotice.failed?"alert":"status"} className={rowNotice.failed?"px-2 pb-2 text-sm text-destructive":"px-2 pb-2 text-sm text-muted-foreground"}>{rowNotice.message}</p>}
+              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} onSetStatus={rowStatus}
                 groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
                   // A successful end reads as the list status (Done, Stopped…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
-                  const activity=owner?.teamWork?.activity&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
-                  return {id:t.id,title:t.title,status:t.status,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
+                  const activity=owner?.teamWork?.activity&&(!t.statusKey||t.statusKey==="in_progress")&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
+                  return {id:t.id,title:t.title,status:t.status,statusKey:t.statusKey,detail:t.detail,action:t.action,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
                 }) }))} />}
               {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}
               {loading && !items.length && <LoadingPulse label="Loading threads…" />}
               {nextCursor && <LoadMore busy={loadingMore} onLoad={started => void loadMore(started)} />}
               {/* Empty states describe a list that loaded; a failed list shows its reason above, and the poll keeps retrying. */}
               {loaded && !listFailure && !visible.length && (listItems.length
-                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setOwners([]); setGroup("None"); } }} />
+                ? <EmptyList message="No matching threads." action={{ label: "Reset filters", onClick: () => { setQuery(""); setFilter([]); setOwners([]); } }} />
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
           </ThreadInbox>
         )}

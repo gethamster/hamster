@@ -220,11 +220,7 @@ fn the_timeline_keeps_the_first_and_latest_stages() {
     {
         state.record(change, &format!("{change}::"), &data, n as i64);
     }
-    let names: Vec<&str> = state
-        .timeline
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
+    let names: Vec<&str> = state.timeline.iter().map(|(name, _)| name.as_str()).collect();
     assert!(names.len() <= TIMELINE, "{names:?}");
     assert_eq!(names.first(), Some(&"Working"));
     assert_eq!(names.last(), Some(&"Merged"));

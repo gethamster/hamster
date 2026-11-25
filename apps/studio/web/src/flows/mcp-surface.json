@@ -11665,6 +11665,126 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E26": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A decision on a document someone else already decided records nothing: Studio shows who decided it and when in place of the buttons, and an agent is told the same, with no decision needed.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-late-decision-says-who-decided"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E27": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "An open proposal is read again on focus and every ten seconds: an edit by someone else shows with who made it and keeps the typed reason, and an unrelated publication no longer blocks a decision.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-changed-proposal-shows-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E28": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A member who decides a proposal on a thread, or comments there, is listed among its people and follows it, so later activity reaches them.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "deciding-puts-you-on-the-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E29": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio opens a thread's conversation at its newest message, just above the comment box, every time and at any width, and keeps it there while images and lines load.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-thread-opens-at-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E30": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Once the reader scrolls up from the newest message, Studio shows a Jump to latest button over the conversation; pressing it scrolls back to the newest message and the button goes away.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "jump-back-to-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E31": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Activity that arrives while the reader is further up leaves the view where it is and turns the button into New activity; activity that arrives while they are at the bottom shows and keeps them there; their own comment takes them to the latest.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "new-activity-never-pulls-you-down"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

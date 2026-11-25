@@ -155,6 +155,14 @@ impl Authorization {
             callback_reads: self.callback_reads,
         }
     }
+    /// The same policy and scopes, read over `pool`: a path with a pool of its own checks its
+    /// authorization there too, so a full shared pool cannot stall it.
+    pub fn on_pool(&self, pool: PgPool) -> Self {
+        Self {
+            pool,
+            ..self.clone()
+        }
+    }
     /// The same policy without a project scope, for a connection that covers several
     /// projects: the caller then names each project and checks it on its own.
     pub fn across_projects(&self) -> Self {

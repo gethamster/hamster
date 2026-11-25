@@ -4,6 +4,7 @@
 mod member;
 mod public;
 mod receive;
+pub use receive::bump_refs;
 use super::{identity::ZitadelClient, tenant_roles};
 use crate::{AppState, agent_access::GitMember, error::AppError};
 use axum::{
@@ -13,7 +14,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
-pub use receive::bump_refs;
 use serde::Deserialize;
 use sqlx::Row;
 use std::{collections::HashSet, time::Duration};

@@ -935,10 +935,7 @@ mod tests {
     #[test]
     fn the_word_floor_counts_the_whole_burst() {
         // 7 + 7 words: each line alone is too short, together they clear MIN_WORDS (12).
-        let (a, b) = (
-            "how does the todo app store tasks?",
-            "is there a doc on this somewhere?",
-        );
+        let (a, b) = ("how does the todo app store tasks?", "is there a doc on this somewhere?");
         assert!(too_short(a) && too_short(b));
         assert!(!too_short(&format!("{a}\n{b}\n")));
     }
@@ -1078,10 +1075,7 @@ mod tests {
             ("retired", format!("the archived decision {t}. u")),
             ("superseded", format!("the superseded decision {t}. u")),
             ("rejected", format!("the rejected decision {t}. u")),
-            (
-                "",
-                format!("the decision {t}, which is no longer in force. u"),
-            ),
+            ("", format!("the decision {t}, which is no longer in force. u")),
         ] {
             let ended = Candidate {
                 kind: "decision".into(),
@@ -1089,11 +1083,7 @@ mod tests {
                 status: status.into(),
                 ..bare.clone()
             };
-            assert_eq!(
-                note(&ended, "u"),
-                format!("This looks related to {said}"),
-                "{status}"
-            );
+            assert_eq!(note(&ended, "u"), format!("This looks related to {said}"), "{status}");
         }
     }
 

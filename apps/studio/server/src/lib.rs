@@ -8,6 +8,7 @@ pub mod agent_kit;
 pub mod alerts;
 pub mod chat;
 pub mod cli;
+pub mod db_lock;
 pub mod db_watch;
 pub mod dependency_preparations;
 pub mod evidence_support;
@@ -227,6 +228,7 @@ pub fn router(state: AppState) -> Router {
         .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::preview::router())
+        .merge(team_work::actions::router())
         .merge(team_work::screenshot::router())
         .merge(team_work::usage::router())
         .merge(team_work::oauth_vault::router())
