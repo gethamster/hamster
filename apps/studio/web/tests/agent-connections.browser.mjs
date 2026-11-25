@@ -32,7 +32,14 @@ let webhookRead = { status: 403, body: { error: 'Fixture webhook read refused' }
 let webhookSave = { status: 400, body: { error: 'The receiver refused the test event.' } };
 
 await page.route('**/api/**', route => reply(route, []));
-await page.route('**/api/v1/git-connections', route => reply(route, { connections: [] }));
+let gitConnections = [];
+await page.route('**/api/v1/git-connections', route => {
+  if (route.request().method() !== 'POST') return reply(route, { connections: gitConnections, gitUrl: 'https://studio.example.test/git' });
+  const input = route.request().postDataJSON();
+  const connection = { id: 'git-1', label: input.label, ceiling: input.ceiling, createdAt: '2026-11-25T12:00:00Z', expiresAt: '2026-12-25T12:00:00Z', lastUsedAt: null, lastUsedAddress: null, status: 'connected', issuedBy: 'settings' };
+  gitConnections = [connection];
+  return reply(route, { connection, token: 'fixture-git-token' });
+});
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
   organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
@@ -191,6 +198,20 @@ try {
   await agents.getByRole('button', { name: 'Cancel', exact: true }).click();
   await token.waitFor({ state: 'detached' });
   assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).isDisabled(), true, 'Connect agent stays disabled while the list is refused.');
+
+  // Git connections use the same add/cancel control; the name field submits by keyboard.
+  const git = page.getByRole('region', { name: 'Git connections', exact: true });
+  await git.getByRole('button', { name: 'Add Git connection', exact: true }).click();
+  const gitForm = git.getByRole('form', { name: 'Create Git connection', exact: true });
+  assert.equal(await gitForm.getByRole('button', { name: 'Create token', exact: true }).isDisabled(), true);
+  await gitForm.getByLabel('Name', { exact: true }).fill('Build script');
+  await gitForm.getByLabel('Name', { exact: true }).press('Enter');
+  const gitToken = git.getByRole('group', { name: 'New Git token', exact: true });
+  await gitToken.getByRole('button', { name: 'Copy token', exact: true }).click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'fixture-git-token');
+  await gitToken.getByRole('button', { name: 'Done', exact: true }).click();
+  await git.getByText('Build script', { exact: true }).waitFor();
+  assert.equal(await gitToken.count(), 0, 'Done dismisses the shown-once token.');
 
   // Connection requests: a failed revoke toasts; a failed reload keeps the list; a refused reload replaces it.
   await page.goto(`${server.resolvedUrls.local[0]}tests/connection-requests.html`);
