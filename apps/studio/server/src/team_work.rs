@@ -19,6 +19,7 @@ mod code_checkpoint;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
+pub(crate) mod not_raised;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
@@ -350,6 +351,8 @@ pub(crate) async fn status_with(
         view.source_access,
         view.asked,
     );
+    let mut attention = attention;
+    not_raised::mark_one(state, actor, org, thread, title, &mut attention).await;
     let activity = attention::project_activity(
         activities.remove(&thread),
         view.execution,

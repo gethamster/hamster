@@ -126,6 +126,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .unwrap();
     assert_eq!(original["title"], "Fix login");
     assert_eq!(original["state"], "available");
+    // Its commits were never raised as a change: the Threads list reads that as Not raised.
+    let unraised = || {
+        changes::unraised(
+            &state,
+            actor,
+            org,
+            project,
+            vec![(thread, "Fix login".into())],
+        )
+    };
+    assert!(unraised().await.contains(&thread));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_submissions")
             .fetch_one(&pool)
@@ -181,6 +192,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?,
         1
     );
+    // A submission at the branch's head, whatever its state, means someone decided.
+    assert!(unraised().await.is_empty());
     // The submission keeps its counts as it is recorded, so its first status read downloads
     // nothing.
     assert_eq!(

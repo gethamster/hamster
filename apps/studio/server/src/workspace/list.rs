@@ -60,8 +60,11 @@ pub async fn list_thread_page(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let result = list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit).await?;
+    let mut result =
+        list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit).await?;
     tx.commit().await?;
+    // Git is asked after the read snapshot ends, and only about completed work with no change.
+    crate::team_work::not_raised::mark_summaries(state, actor, &mut result.0).await;
     Ok(result)
 }
 

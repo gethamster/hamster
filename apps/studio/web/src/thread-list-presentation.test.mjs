@@ -36,6 +36,10 @@ test('Done needs completed work with no open change; stopped and no-change ends 
   assert.equal(threadListPresentation({ ...row, stage: 'Execution paused' }, {}, { ...owner, phase: 'building' }).status, 'Needs you');
   assert.equal(threadListPresentation({ ...row, stage: 'Waiting for your message' }, {}, { ...owner, phase: 'building' }).status, 'Reply');
 });
+test('completed work whose branch was never raised reads Not raised, whatever phase the thread is in', () => {
+  const attention = { key: 'not_raised', stage: 'Not raised', state: 'Needs you', waitingFor: { kind: 'not_raised', actionRequired: true } };
+  assert.equal(threadListPresentation({ ...row, stage: 'Not raised' }, {}, { ...owner, teamWork: { attention } }).status, 'Not raised');
+});
 test('a record thread waits for nobody: in progress while worked on, open while quiet', () => {
   // Foundry, 2026-11-24: "A quieter thread timeline" (phase discovery, stage "Shape the idea", waitingFor null)
   // read "Needs your input" while a local session built it.

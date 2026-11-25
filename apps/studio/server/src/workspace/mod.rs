@@ -32,7 +32,7 @@ use axum::{
     routing::{get, post},
 };
 pub use list::list_threads;
-pub(crate) use projection::{OPEN, open_questions, thread_attention};
+pub(crate) use projection::{OPEN, open_questions, state_key, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
 use serde_json::{Value, json};

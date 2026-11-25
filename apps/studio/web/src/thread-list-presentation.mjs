@@ -56,6 +56,8 @@ export function threadListPresentation(row, node, owner) {
 function statusLabel(row, owner, kind, teamWorkAction) {
   if (row.stage === 'Question for you' || teamWorkAction) return row.stage;
   if (row.stage === 'New message') return 'New message';
+  // Completed work whose branch was never raised as a change: the key, not the stage text, says so.
+  if (owner.teamWork?.attention?.key === 'not_raised') return 'Not raised';
   if (row.state === 'Needs you') {
     if (kind || ['prototype', 'review'].includes(owner.phase)) return 'Review needed';
     return row.stage === 'Waiting for your message' || owner.phase === 'discovery' ? 'Reply' : 'Needs you';

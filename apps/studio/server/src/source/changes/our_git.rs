@@ -71,6 +71,48 @@ pub(super) async fn list(
     Ok((changes, errors))
 }
 
+/// The threads among `threads` (id and title) whose branch has commits ahead of the base that no
+/// change was ever raised for: not merged, and no submission recorded at the branch's head (a
+/// rejected one counts: someone decided). `list` shows the same branches as live changes. A branch
+/// Git cannot be asked about is left out, so a failure reads as no finding, never as one.
+pub(crate) async fn unraised(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    threads: Vec<(Uuid, String)>,
+) -> std::collections::HashSet<Uuid> {
+    let ids: Vec<Uuid> = threads.iter().map(|(id, _)| *id).collect();
+    let live: Vec<Change> = list_threads(state, actor, org, project, threads)
+        .await
+        .into_iter()
+        .filter_map(|result| {
+            result
+                .inspect_err(|error| tracing::warn!(%error, "A thread branch could not be read for Not raised"))
+                .ok()
+        })
+        .filter(|c| c.state != "merged" && c.head_sha != c.base_sha.clone().unwrap_or_default())
+        .collect();
+    if live.is_empty() {
+        return Default::default();
+    }
+    let raised: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT thread_id,head_sha FROM source_submissions WHERE thread_id=ANY($1)")
+            .bind(&ids)
+            .fetch_all(&state.pool)
+            .await
+            .unwrap_or_default();
+    live.into_iter()
+        .filter_map(|c| {
+            let thread = c.thread_id?;
+            (!raised
+                .iter()
+                .any(|(t, head)| *t == thread && *head == c.head_sha))
+            .then_some(thread)
+        })
+        .collect()
+}
+
 fn add_to_group(
     groups: &mut Vec<(RepositoryBinding, Vec<(Uuid, String)>)>,
     binding: RepositoryBinding,

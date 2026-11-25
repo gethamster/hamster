@@ -40,7 +40,7 @@ export interface ThreadMessage {
 export interface TeamWorkAttention {
   stage: string;
   state: AttentionState;
-  /** How the work stands, for labels: done, done_no_change, stopped, in_progress, open or needs_you. Absent from an older server. */
+  /** How the work stands, for labels: done, done_no_change, stopped, in_progress, open, not_raised or needs_you. Absent from an older server. */
   key?: string;
   /** Every waiting reason carries its message and whether a person must act (`attention.rs`). */
   waitingFor: { kind: string; message: string; actionRequired: boolean; actorId?: string | null; exhausted?: boolean; [field: string]: unknown } | null;
