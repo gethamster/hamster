@@ -11442,6 +11442,66 @@
         ],
         "findings": [],
         "otherPaths": []
+      },
+      "E25": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A decision on a document someone else already decided records nothing: Studio shows who decided it and when in place of the buttons, and an agent is told the same, with no decision needed.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-late-decision-says-who-decided"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E26": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "An open proposal is read again on focus and every ten seconds: an edit by someone else shows with who made it and keeps the typed reason, and an unrelated publication no longer blocks a decision.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-changed-proposal-shows-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E27": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A member who decides a proposal on a thread, or comments there, is listed among its people and follows it, so later activity reaches them.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "deciding-puts-you-on-the-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
       }
     },
     "places": [

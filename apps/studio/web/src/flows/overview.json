@@ -1031,6 +1031,39 @@
             "file": "25-chief.json",
             "step": "an-ended-question-closes"
           }
+        },
+        {
+          "id": "E25",
+          "label": "Hear who already decided, never an error",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-late-decision-says-who-decided"
+          }
+        },
+        {
+          "id": "E26",
+          "label": "See the latest version without reloading",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-changed-proposal-shows-the-latest"
+          }
+        },
+        {
+          "id": "E27",
+          "label": "Deciding puts you on the thread",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "deciding-puts-you-on-the-thread"
+          }
         }
       ]
     }
