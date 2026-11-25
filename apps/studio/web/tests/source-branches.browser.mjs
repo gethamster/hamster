@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -48,6 +49,21 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/reposit
   selections=body.repositories.map(r=>({...repository,projectId:'project-1',baseBranch:r.baseBranch}));
   return reply(route,{projectId:'project-1',repositories:selections.map(r=>r.fullName)});
 });
+const captureDirectory=process.env.PROJECT_SETTINGS_SCREENSHOTS;
+async function capture(name){
+  if(!captureDirectory)return;
+  await mkdir(captureDirectory,{recursive:true});
+  const original=page.viewportSize();
+  for(const [theme,width] of [['light',1280],['dark',1280],['light',390]]){
+    await page.setViewportSize({width,height:1000});
+    await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
+  }
+  await page.setViewportSize(original);
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'));
+}
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html`);
   await page.getByRole('button',{name:'Choose',exact:true}).click();
@@ -112,6 +128,7 @@ try{
   assert.deepEqual([...ourGitSelection].sort(),['our-1','our-2']);
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   assert.equal(await page.getByRole('alert').filter({hasText:'Could not load the project source.'}).count(),0,'a failed reload after a save says nothing inline');
+  await capture('source-selected');
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});
