@@ -158,6 +158,29 @@
             "file": "2-sign-up.json",
             "step": "save-tesseras-first-rule"
           }
+        },
+        {
+          "id": "B14",
+          "label": "Ask Chief to fill in your project’s knowledge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+          }
+        },
+        {
+          "id": "B15",
+          "label": "Hear a long ask finish through your updates",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "hear-a-long-ask-finish-through-updates"
+          }
         }
       ]
     },
@@ -1034,6 +1057,17 @@
         },
         {
           "id": "E25",
+          "label": "The thread's side panel stays where you left it",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-panel-stays-where-you-left-it"
+          }
+        },
+        {
+          "id": "E26",
           "label": "Hear who already decided, never an error",
           "actor": "you",
           "built": true,
@@ -1044,7 +1078,7 @@
           }
         },
         {
-          "id": "E26",
+          "id": "E27",
           "label": "See the latest version without reloading",
           "actor": "you",
           "built": true,
@@ -1055,7 +1089,7 @@
           }
         },
         {
-          "id": "E27",
+          "id": "E28",
           "label": "Deciding puts you on the thread",
           "actor": "you",
           "built": true,

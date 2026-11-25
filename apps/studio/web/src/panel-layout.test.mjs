@@ -252,3 +252,41 @@ test("interrupted resize retains and saves its boundary; Escape restores the sta
   }
   assert.deepEqual(finishResize({ initial, current: { ...initial, ratio: 0.5 }, moved: false }), initial);
 });
+
+test("a kept panel's pixel size is remembered per orientation and fitted to the space", async () => {
+  const { layoutForSize, rememberSize, dockPanel, savePanelLayout, loadPanelLayout } =
+    await import("./panel-layout.mjs");
+  const all = { min: 0, max: 1 };
+  const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-9, `${actual} ≈ ${expected}`);
+  const base = { order: ["chat", "page"], orientation: "horizontal", ratio: 0.6 };
+  // The side panel is second: at ratio 0.6 of 1000px it is 400px wide.
+  const sized = rememberSize(base, "page", 1000);
+  assert.deepEqual(sized.sizes, { horizontal: 400 });
+  // The same 400px on a wider and a narrower window.
+  near(layoutForSize(sized, "page", 2000, all).ratio, 0.8);
+  near(layoutForSize(sized, "page", 500, all).ratio, 0.2);
+  // Clamped: a size from a big screen leaves the chat its minimum on a small one.
+  near(layoutForSize(sized, "page", 300, { min: 0.5, max: 0.7 }).ratio, 0.5);
+  // Docked at the bottom with no height yet: the ratio carries over; then height is kept apart.
+  const bottom = dockPanel(sized, "page", "bottom");
+  assert.equal(bottom.orientation, "vertical");
+  assert.deepEqual(bottom.sizes, { horizontal: 400 });
+  near(layoutForSize(bottom, "page", 800, all).ratio, 0.6);
+  const tall = rememberSize({ ...bottom, ratio: 0.75 }, "page", 800);
+  assert.deepEqual(tall.sizes, { horizontal: 400, vertical: 200 });
+  // Docked left: first in order, and its kept width comes back.
+  const left = dockPanel(tall, "page", "left");
+  assert.equal(left.order[0], "page");
+  near(layoutForSize(left, "page", 1000, all).ratio, 0.4);
+  // Saved and read back; bad sizes fall back to the default.
+  const values = new Map();
+  const storage = { getItem: (k) => values.get(k) ?? null, setItem: (k, v) => values.set(k, v) };
+  assert.equal(savePanelLayout(storage, "viewer", left), true);
+  assert.deepEqual(loadPanelLayout(storage, "viewer", ["chat", "page"]), left);
+  values.set("studio:panels:v2:viewer", JSON.stringify({ ...left, sizes: { horizontal: -1 } }));
+  assert.deepEqual(loadPanelLayout(storage, "viewer", ["chat", "page"]).sizes, undefined);
+  // Without a size or a usable span, nothing changes.
+  near(layoutForSize(base, "page", 1000, all).ratio, 0.6);
+  assert.equal(rememberSize(base, "page", 0), base);
+  assert.equal(rememberSize(base, "missing", 1000), base);
+});

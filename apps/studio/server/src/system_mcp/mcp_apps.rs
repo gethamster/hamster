@@ -799,6 +799,7 @@ impl Kind {
                     "inputRequests": {"type":"object","description":"Open questions, keyed by requestId"},
                     "progress": {},
                     "pollAfterMs": {"type":"integer"},
+                    "follow": {"type":"object","description":"For an ask still working: the read that follows it, which waits for the answer"},
                     "studioUrl": page(),
                     "untrusted": strings(),
                 }),

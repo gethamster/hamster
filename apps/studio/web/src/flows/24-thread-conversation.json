@@ -1800,6 +1800,346 @@
       "falsifier": "Two timeline lines differ in type size or indent, a system line reads as dark as a proposal, a link or time drops onto its own indented line, the rail breaks between two lines of one run, an opened fold indents its lines, a row's status or action squeezes its title into a narrow column, or the conversation scrolls sideways at 390 px"
     },
     {
+      "id": "the-panel-stays-where-you-left-it",
+      "label": "Panel stays put",
+      "title": "Max docks the thread's side panel and sizes it once, and every thread opens it that way",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-docked",
+          "data": {
+            "side": "right",
+            "size": 420,
+            "span": 1200,
+            "thread": {
+              "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+              "projectId": "tessera",
+              "title": "Slack ambient engagement",
+              "viewerId": "max",
+              "members": [
+                {
+                  "id": "edwin",
+                  "name": "Edwin",
+                  "role": "owner"
+                },
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Edwin",
+                  "authorId": "edwin",
+                  "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                  "at": "2026-11-23T05:50:00Z"
+                }
+              ],
+              "teamWork": {
+                "sourceChanges": [
+                  {
+                    "id": "submission:7d1a1116",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-shadow",
+                    "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                    "raisedAt": "2026-11-23T05:58:45Z",
+                    "state": "rejected",
+                    "requestedBy": "Edwin",
+                    "headSha": "7d1a11160000",
+                    "rejectedBy": "Edwin",
+                    "rejectedAt": "2026-11-23T18:37:04Z"
+                  },
+                  {
+                    "id": "submission:23c857c8",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/model-broker-typesafe",
+                    "subject": "feat(model-broker): decision calls go through the broker",
+                    "raisedAt": "2026-11-23T06:56:41Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "23c857c80000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T06:56:50Z"
+                  },
+                  {
+                    "id": "submission:8f33a543",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-post",
+                    "subject": "feat(studio): every channel takes part in ambient engagement",
+                    "raisedAt": "2026-11-23T18:09:16Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "8f33a5430000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:12:26Z"
+                  },
+                  {
+                    "id": "submission:ea6eb895",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-bot-engagement",
+                    "subject": "feat(studio): Jev decisions through the model broker",
+                    "raisedAt": "2026-11-23T18:09:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "ea6eb8950000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:13:19Z"
+                  },
+                  {
+                    "id": "submission:9c0ecab2",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/slack-ambient-modes",
+                    "subject": "feat(chat): per-channel ambient off, shadow and on",
+                    "raisedAt": "2026-11-23T20:27:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "9c0ecab20000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T20:31:52Z"
+                  },
+                  {
+                    "id": "submission:48fd2750",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/rabbitfish",
+                    "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                    "raisedAt": "2026-11-23T21:43:08Z",
+                    "state": "held",
+                    "requestedBy": "Edwin",
+                    "headSha": "48fd27500000",
+                    "updatedAt": "2026-11-24T00:05:10Z"
+                  },
+                  {
+                    "id": "submission:7ee7aeeb",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/cooldown-ambient",
+                    "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                    "raisedAt": "2026-11-24T00:01:46Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "7ee7aeeb0000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-24T01:12:56Z"
+                  }
+                ]
+              },
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "f",
+                    "fileId": "f",
+                    "title": "Slack and Teams bots",
+                    "path": "features/slack.md",
+                    "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                    "publishedAt": "2026-11-23T20:21:44Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r1",
+                    "fileId": "r1",
+                    "title": "Jev decision calls through OpenRouter",
+                    "path": "results/jev-openrouter.md",
+                    "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                    "publishedAt": "2026-11-23T21:43:23Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r2",
+                    "fileId": "r2",
+                    "title": "Credit-gated and billed at cost",
+                    "path": "results/jev-gate.md",
+                    "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                    "publishedAt": "2026-11-23T23:06:56Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "d",
+                    "fileId": "d",
+                    "title": "Jev through the install's own broker",
+                    "path": "decisions/own-broker.md",
+                    "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                    "publishedAt": "2026-11-24T01:06:08Z",
+                    "publishedBy": "Edwin",
+                    "acceptedAt": "2026-11-24T01:12:56Z",
+                    "acceptedBy": "Edwin"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "web": "thread-docked",
+          "data": {
+            "side": "bottom",
+            "size": 260,
+            "span": 720,
+            "thread": {
+              "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+              "projectId": "tessera",
+              "title": "Slack ambient engagement",
+              "viewerId": "max",
+              "members": [
+                {
+                  "id": "edwin",
+                  "name": "Edwin",
+                  "role": "owner"
+                },
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Edwin",
+                  "authorId": "edwin",
+                  "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                  "at": "2026-11-23T05:50:00Z"
+                }
+              ],
+              "teamWork": {
+                "sourceChanges": [
+                  {
+                    "id": "submission:7d1a1116",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-shadow",
+                    "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                    "raisedAt": "2026-11-23T05:58:45Z",
+                    "state": "rejected",
+                    "requestedBy": "Edwin",
+                    "headSha": "7d1a11160000",
+                    "rejectedBy": "Edwin",
+                    "rejectedAt": "2026-11-23T18:37:04Z"
+                  },
+                  {
+                    "id": "submission:23c857c8",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/model-broker-typesafe",
+                    "subject": "feat(model-broker): decision calls go through the broker",
+                    "raisedAt": "2026-11-23T06:56:41Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "23c857c80000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T06:56:50Z"
+                  },
+                  {
+                    "id": "submission:8f33a543",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-post",
+                    "subject": "feat(studio): every channel takes part in ambient engagement",
+                    "raisedAt": "2026-11-23T18:09:16Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "8f33a5430000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:12:26Z"
+                  },
+                  {
+                    "id": "submission:ea6eb895",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-bot-engagement",
+                    "subject": "feat(studio): Jev decisions through the model broker",
+                    "raisedAt": "2026-11-23T18:09:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "ea6eb8950000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:13:19Z"
+                  },
+                  {
+                    "id": "submission:9c0ecab2",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/slack-ambient-modes",
+                    "subject": "feat(chat): per-channel ambient off, shadow and on",
+                    "raisedAt": "2026-11-23T20:27:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "9c0ecab20000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T20:31:52Z"
+                  },
+                  {
+                    "id": "submission:48fd2750",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/rabbitfish",
+                    "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                    "raisedAt": "2026-11-23T21:43:08Z",
+                    "state": "held",
+                    "requestedBy": "Edwin",
+                    "headSha": "48fd27500000",
+                    "updatedAt": "2026-11-24T00:05:10Z"
+                  },
+                  {
+                    "id": "submission:7ee7aeeb",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/cooldown-ambient",
+                    "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                    "raisedAt": "2026-11-24T00:01:46Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "7ee7aeeb0000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-24T01:12:56Z"
+                  }
+                ]
+              },
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "f",
+                    "fileId": "f",
+                    "title": "Slack and Teams bots",
+                    "path": "features/slack.md",
+                    "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                    "publishedAt": "2026-11-23T20:21:44Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r1",
+                    "fileId": "r1",
+                    "title": "Jev decision calls through OpenRouter",
+                    "path": "results/jev-openrouter.md",
+                    "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                    "publishedAt": "2026-11-23T21:43:23Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r2",
+                    "fileId": "r2",
+                    "title": "Credit-gated and billed at cost",
+                    "path": "results/jev-gate.md",
+                    "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                    "publishedAt": "2026-11-23T23:06:56Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "d",
+                    "fileId": "d",
+                    "title": "Jev through the install's own broker",
+                    "path": "decisions/own-broker.md",
+                    "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                    "publishedAt": "2026-11-24T01:06:08Z",
+                    "publishedBy": "Edwin",
+                    "acceptedAt": "2026-11-24T01:12:56Z",
+                    "acceptedBy": "Edwin"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "given": "Two threads open in Studio on a desktop, with the side panel showing beside the chat",
+      "when": "Max drags the side panel to the bottom or the left and drags its edge to a new size, then opens the other thread, reloads the page, and opens it again in a smaller window",
+      "then": "every thread opens the side panel where Max docked it and at the size he left it: the same width beside the chat, or the same height at the bottom, kept apart so each comes back when he docks there again; in a smaller window the panel shrinks to fit and the chat keeps its minimum width; a teammate on the same browser keeps their own layout; where the browser refuses storage the panel still docks and resizes for the visit and says the layout could not be saved; at phone width the panel stays a full-width drawer",
+      "falsifier": "Opening another thread or reloading puts the panel back on the right at its default size, the size saved in a large window pushes the chat under its minimum in a small one, docking at the bottom takes the side panel's width as its height, one viewer's layout shows for another, or refused storage breaks docking"
+    },
+    {
       "id": "the-lists-line-up",
       "label": "Lists line up",
       "title": "Max browses the Threads list and Knowledge built from the same components as the thread page, at any width",
@@ -3004,6 +3344,353 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system 306538c2"
+        }
+      },
+      {
+        "step": "the-panel-stays-where-you-left-it",
+        "title": "Side panel dock and size kept per viewer across threads and reloads on a local stack, light, dark and 390 px",
+        "who": "Max",
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client (the live-eval harness) and agent-browser in headless Chrome on a local cargo dev stack (no sandboxes)",
+        "given": "A local cargo dev stack (no sandboxes) at oss-system b68ca02f plus this change, two threads seeded with the operator command and commented on over the live-eval MCP harness, the founder signed in to Studio in headless Chrome at 1440 by 900",
+        "when": "The founder dragged the side panel's edge to 577 px, opened the other thread and reloaded; docked the panel at the bottom from its move handle with the keyboard, dragged its edge to 273 px, switched threads and reloaded; docked it right again; shrank the window to 1000 by 700; resized with browser storage refusing writes; opened the thread at 390 px",
+        "then": "both threads and every reload showed the panel at 577 px wide on the right, then 273 px high at the bottom; docking right again brought back 577 px; at 1000 by 700 the panel showed 402 px and the chat kept its 320 px minimum, and 577 px came back at full size; with storage refused the panel still resized for the visit and the reload showed the last saved size; at 390 px the panel opened as the full-width drawer with no sideways scroll",
+        "departs": "Docking was done with the move handle's keyboard controls: dragging the handle with the automated pointer did not dock it, while dragging the edge to resize did.",
+        "setup": "The threads were seeded with `studio threads create`, because Chief needs sandboxes, and a teammate's own layout in the same browser was not tried.",
+        "note": "Screenshots in light, dark, a smaller window and 390 px are on the idea's thread on Foundry (\"The thread side panel remembers where it is docked and its size\").",
+        "screens": [
+          {
+            "web": "thread-docked",
+            "data": {
+              "side": "right",
+              "size": 420,
+              "span": 1200,
+              "thread": {
+                "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+                "projectId": "tessera",
+                "title": "Slack ambient engagement",
+                "viewerId": "max",
+                "members": [
+                  {
+                    "id": "edwin",
+                    "name": "Edwin",
+                    "role": "owner"
+                  },
+                  {
+                    "id": "max",
+                    "name": "Max",
+                    "role": "member"
+                  }
+                ],
+                "messages": [
+                  {
+                    "id": "m0",
+                    "author": "Edwin",
+                    "authorId": "edwin",
+                    "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                    "at": "2026-11-23T05:50:00Z"
+                  }
+                ],
+                "teamWork": {
+                  "sourceChanges": [
+                    {
+                      "id": "submission:7d1a1116",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-shadow",
+                      "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                      "raisedAt": "2026-11-23T05:58:45Z",
+                      "state": "rejected",
+                      "requestedBy": "Edwin",
+                      "headSha": "7d1a11160000",
+                      "rejectedBy": "Edwin",
+                      "rejectedAt": "2026-11-23T18:37:04Z"
+                    },
+                    {
+                      "id": "submission:23c857c8",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/model-broker-typesafe",
+                      "subject": "feat(model-broker): decision calls go through the broker",
+                      "raisedAt": "2026-11-23T06:56:41Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "23c857c80000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T06:56:50Z"
+                    },
+                    {
+                      "id": "submission:8f33a543",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-post",
+                      "subject": "feat(studio): every channel takes part in ambient engagement",
+                      "raisedAt": "2026-11-23T18:09:16Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "8f33a5430000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:12:26Z"
+                    },
+                    {
+                      "id": "submission:ea6eb895",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-bot-engagement",
+                      "subject": "feat(studio): Jev decisions through the model broker",
+                      "raisedAt": "2026-11-23T18:09:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "ea6eb8950000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:13:19Z"
+                    },
+                    {
+                      "id": "submission:9c0ecab2",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/slack-ambient-modes",
+                      "subject": "feat(chat): per-channel ambient off, shadow and on",
+                      "raisedAt": "2026-11-23T20:27:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "9c0ecab20000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T20:31:52Z"
+                    },
+                    {
+                      "id": "submission:48fd2750",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/rabbitfish",
+                      "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                      "raisedAt": "2026-11-23T21:43:08Z",
+                      "state": "held",
+                      "requestedBy": "Edwin",
+                      "headSha": "48fd27500000",
+                      "updatedAt": "2026-11-24T00:05:10Z"
+                    },
+                    {
+                      "id": "submission:7ee7aeeb",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/cooldown-ambient",
+                      "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                      "raisedAt": "2026-11-24T00:01:46Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "7ee7aeeb0000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-24T01:12:56Z"
+                    }
+                  ]
+                },
+                "records": {
+                  "artifacts": [
+                    {
+                      "id": "f",
+                      "fileId": "f",
+                      "title": "Slack and Teams bots",
+                      "path": "features/slack.md",
+                      "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                      "publishedAt": "2026-11-23T20:21:44Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r1",
+                      "fileId": "r1",
+                      "title": "Jev decision calls through OpenRouter",
+                      "path": "results/jev-openrouter.md",
+                      "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                      "publishedAt": "2026-11-23T21:43:23Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r2",
+                      "fileId": "r2",
+                      "title": "Credit-gated and billed at cost",
+                      "path": "results/jev-gate.md",
+                      "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                      "publishedAt": "2026-11-23T23:06:56Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "d",
+                      "fileId": "d",
+                      "title": "Jev through the install's own broker",
+                      "path": "decisions/own-broker.md",
+                      "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                      "publishedAt": "2026-11-24T01:06:08Z",
+                      "publishedBy": "Edwin",
+                      "acceptedAt": "2026-11-24T01:12:56Z",
+                      "acceptedBy": "Edwin"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "web": "thread-docked",
+            "data": {
+              "side": "bottom",
+              "size": 260,
+              "span": 720,
+              "thread": {
+                "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+                "projectId": "tessera",
+                "title": "Slack ambient engagement",
+                "viewerId": "max",
+                "members": [
+                  {
+                    "id": "edwin",
+                    "name": "Edwin",
+                    "role": "owner"
+                  },
+                  {
+                    "id": "max",
+                    "name": "Max",
+                    "role": "member"
+                  }
+                ],
+                "messages": [
+                  {
+                    "id": "m0",
+                    "author": "Edwin",
+                    "authorId": "edwin",
+                    "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                    "at": "2026-11-23T05:50:00Z"
+                  }
+                ],
+                "teamWork": {
+                  "sourceChanges": [
+                    {
+                      "id": "submission:7d1a1116",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-shadow",
+                      "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                      "raisedAt": "2026-11-23T05:58:45Z",
+                      "state": "rejected",
+                      "requestedBy": "Edwin",
+                      "headSha": "7d1a11160000",
+                      "rejectedBy": "Edwin",
+                      "rejectedAt": "2026-11-23T18:37:04Z"
+                    },
+                    {
+                      "id": "submission:23c857c8",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/model-broker-typesafe",
+                      "subject": "feat(model-broker): decision calls go through the broker",
+                      "raisedAt": "2026-11-23T06:56:41Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "23c857c80000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T06:56:50Z"
+                    },
+                    {
+                      "id": "submission:8f33a543",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-post",
+                      "subject": "feat(studio): every channel takes part in ambient engagement",
+                      "raisedAt": "2026-11-23T18:09:16Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "8f33a5430000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:12:26Z"
+                    },
+                    {
+                      "id": "submission:ea6eb895",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-bot-engagement",
+                      "subject": "feat(studio): Jev decisions through the model broker",
+                      "raisedAt": "2026-11-23T18:09:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "ea6eb8950000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:13:19Z"
+                    },
+                    {
+                      "id": "submission:9c0ecab2",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/slack-ambient-modes",
+                      "subject": "feat(chat): per-channel ambient off, shadow and on",
+                      "raisedAt": "2026-11-23T20:27:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "9c0ecab20000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T20:31:52Z"
+                    },
+                    {
+                      "id": "submission:48fd2750",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/rabbitfish",
+                      "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                      "raisedAt": "2026-11-23T21:43:08Z",
+                      "state": "held",
+                      "requestedBy": "Edwin",
+                      "headSha": "48fd27500000",
+                      "updatedAt": "2026-11-24T00:05:10Z"
+                    },
+                    {
+                      "id": "submission:7ee7aeeb",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/cooldown-ambient",
+                      "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                      "raisedAt": "2026-11-24T00:01:46Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "7ee7aeeb0000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-24T01:12:56Z"
+                    }
+                  ]
+                },
+                "records": {
+                  "artifacts": [
+                    {
+                      "id": "f",
+                      "fileId": "f",
+                      "title": "Slack and Teams bots",
+                      "path": "features/slack.md",
+                      "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                      "publishedAt": "2026-11-23T20:21:44Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r1",
+                      "fileId": "r1",
+                      "title": "Jev decision calls through OpenRouter",
+                      "path": "results/jev-openrouter.md",
+                      "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                      "publishedAt": "2026-11-23T21:43:23Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r2",
+                      "fileId": "r2",
+                      "title": "Credit-gated and billed at cost",
+                      "path": "results/jev-gate.md",
+                      "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                      "publishedAt": "2026-11-23T23:06:56Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "d",
+                      "fileId": "d",
+                      "title": "Jev through the install's own broker",
+                      "path": "decisions/own-broker.md",
+                      "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                      "publishedAt": "2026-11-24T01:06:08Z",
+                      "publishedBy": "Edwin",
+                      "acceptedAt": "2026-11-24T01:12:56Z",
+                      "acceptedBy": "Edwin"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system b68ca02f"
         }
       },
       {
