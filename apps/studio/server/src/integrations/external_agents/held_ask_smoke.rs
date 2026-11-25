@@ -329,7 +329,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(followed["follow"].is_object(), "{followed}");
     // Once this connection receives discovery.updated, the nudge gives way to "it arrives there".
     sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'discovery.updated','{}','https://example.com/hook','whsec_fixture','studio')")
-        .bind(Uuid::new_v4().to_string())
+        .bind(format!("sub_{}", Uuid::new_v4().simple()))
         .bind(grant.id)
         .execute(&pool)
         .await?;
