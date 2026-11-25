@@ -2227,6 +2227,87 @@
       "falsifier": "Marcus hears of the same proposal twice, or Priya hears nothing"
     },
     {
+      "id": "a-late-decision-says-who-decided",
+      "label": "Already decided",
+      "title": "Marcus decides on a proposal Lena already accepted, and is told she did instead of getting an error",
+      "who": "Marcus",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "updates-onboarding",
+              "type": "decision",
+              "title": "Offer updates during onboarding",
+              "standing": "accepted",
+              "status": "accepted",
+              "revision": "fixture-current",
+              "path": "decisions/updates-onboarding.md",
+              "content": "---\ntype: decision\ntitle: Offer updates during onboarding\nsupabuild:\n  status: accepted\n---\nRight after a person connects their bot, offer Supabuild updates in the same chat, once."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "r1",
+                "action": "accept",
+                "reviewedRevision": "fixture-proposed",
+                "revision": "fixture-current",
+                "rationale": "",
+                "actor": "Lena Fischer",
+                "actorId": "lena",
+                "at": "2026-11-25T20:24:00Z",
+                "superseded": [],
+                "channel": "studio"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus opened Lena's proposal from a notification and typed a reason, and Lena accepted it a minute later",
+      "when": "Marcus presses Reject (or his bot sends the same decision at the revision he read)",
+      "then": "nothing is recorded; Studio shows the current version with \"Lena Fischer accepted this on <date>\" in place of the buttons, and his bot is told Lena already accepted it and that no decision is needed",
+      "falsifier": "a raw server message or red error shows, the accepted decision is retired by his stale Reject, or his page keeps offering Accept and Reject"
+    },
+    {
+      "id": "a-changed-proposal-shows-the-latest",
+      "label": "Shows latest",
+      "title": "Lena revises the proposal while Marcus has it open, and his page catches up by itself",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "While a proposal waits for a decision, the open page reads it again on focus and every ten seconds; a change by someone else shows the new text with \"Lena Fischer updated this. Showing the latest.\" and keeps the reason Marcus typed."
+        }
+      ],
+      "given": "Marcus has Lena's proposal open with a reason typed, and nothing else in the project matters to his decision",
+      "when": "Lena revises the proposal, or anyone publishes an unrelated document",
+      "then": "within ten seconds his page shows the new text, says Lena updated it and keeps his reason; an unrelated publication changes nothing, and his decision on the unchanged text goes through",
+      "falsifier": "his page keeps the old text, his reason is lost, the inline editor saves the old text over hers, or an unrelated publication makes his decision fail"
+    },
+    {
+      "id": "deciding-puts-you-on-the-thread",
+      "label": "Decider joins",
+      "title": "Lena, who accepted a proposal on the thread, shows under its People and hears what follows",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "After Lena accepts a proposal on the thread, the thread's People lists her as a Participant and she follows it; a later comment by Marcus reaches her as thread.activity."
+        }
+      ],
+      "given": "Lena is not on the thread's People and does not follow it",
+      "when": "she accepts, rejects or archives a proposal on the thread, or comments on the thread or on one of its proposals or changes",
+      "then": "she is listed among the thread's People as a member and follows it, so Marcus's next comment reaches her; someone removed from the thread stays removed, and people who decided or commented before this are listed once",
+      "falsifier": "she is missing from People, hears nothing of later activity, or deciding puts back someone who was removed"
+    },
+    {
       "id": "the-thread-says-how-it-ended",
       "label": "How it ended",
       "title": "The thread says who stopped the delivery and why, or what failed",
@@ -3610,6 +3691,140 @@
           "at": "2026-11-26",
           "on": "test instance",
           "build": "oss-system b68ca02f"
+        }
+      },
+      {
+        "step": "a-late-decision-says-who-decided",
+        "title": "A Reject pressed after the founder's accept shows who accepted it, at desktop and 390 px; over MCP the stale reject is refused naming the founder",
+        "who": "Marcus",
+        "given": "The teammate's proposal on the thread, open in the teammate's Studio with a reason typed; the founder read the same revision over MCP",
+        "when": "The founder accepts over MCP, and the teammate presses Reject before the page reads it again",
+        "then": "Studio's decision call answered 409 and the page showed \"Local founder accepted this on Nov 26th, 10:05AM.\" with no buttons and no error; the list row turned Accepted; over MCP the teammate's reject at the same revision was refused with \"Local founder already accepted this document on 25 Nov 2026 at 21:04 UTC. Nothing more is needed.\" and a recovery saying no decision is needed, and the document stayed accepted",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "fixture-current",
+              "head": "fixture-current",
+              "canDecide": false,
+              "canEdit": false,
+              "document": {
+                "id": "updates-onboarding",
+                "type": "decision",
+                "title": "Offer updates during onboarding",
+                "standing": "accepted",
+                "status": "accepted",
+                "revision": "fixture-current",
+                "path": "decisions/updates-onboarding.md",
+                "content": "---\ntype: decision\ntitle: Offer updates during onboarding\nsupabuild:\n  status: accepted\n---\nRight after a person connects their bot, offer Supabuild updates in the same chat, once."
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": [
+                {
+                  "id": "r1",
+                  "action": "accept",
+                  "reviewedRevision": "fixture-proposed",
+                  "revision": "fixture-current",
+                  "rationale": "",
+                  "actor": "Local founder",
+                  "actorId": "founder",
+                  "at": "2026-11-25T21:05:00Z",
+                  "superseded": [],
+                  "channel": "studio"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, the founder through a scripted MCP client (the repository's live-eval harness) and the teammate in Studio in headless Chrome, on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the rows the studio operator command writes, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 7232c886"
+        }
+      },
+      {
+        "step": "a-changed-proposal-shows-the-latest",
+        "title": "An edit by the founder reaches the teammate's open page with who made it, keeping the typed reason",
+        "who": "Marcus",
+        "given": "A proposal open in the teammate's Studio with \"I'd rather use the project's own name.\" typed as the reason",
+        "when": "The founder revises the proposal over MCP",
+        "then": "within ten seconds the page showed the new text and \"Local founder updated this. Showing the latest.\" with the reason kept; the founder then accepted and the page replaced its buttons with \"Local founder accepted this on Nov 26th, 10:07AM.\" in light and dark; the first run showed the inline editor's raw \"Published knowledge changed\" error, fixed before this recording; earlier, the founder's accept at a revision older than an unrelated note went through",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "fixture-current",
+              "head": "fixture-current",
+              "canDecide": true,
+              "canEdit": false,
+              "document": {
+                "id": "updates-onboarding",
+                "type": "decision",
+                "title": "Name the updates routine after the project",
+                "standing": "proposed",
+                "status": "proposed",
+                "revision": "fixture-current",
+                "path": "decisions/updates-onboarding.md",
+                "content": "---\ntype: decision\ntitle: Name the updates routine after the project\nsupabuild:\n  status: proposed\n---\nCall the updates routine after the project, for example Supabuild updates: Tessera."
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, the founder through a scripted MCP client (the repository's live-eval harness) and the teammate in Studio in headless Chrome, on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the rows the studio operator command writes, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 7232c886"
+        }
+      },
+      {
+        "step": "deciding-puts-you-on-the-thread",
+        "title": "The founder's accept lists them under the thread's People and their webhook hears the teammate's next comment",
+        "who": "Lena",
+        "given": "A thread owned by the teammate, the founder not on its People, and a local webhook receiver connected for the founder",
+        "when": "The founder accepts the teammate's proposal on the thread over MCP",
+        "then": "read threads/<threadId> listed Local founder with role member and the thread's People tab showed them as Participant; the founder's conversation read said subscribed with reason decided; the teammate's next comment reached the founder's receiver as thread.activity: \"Demo teammate commented on the thread (on a thread you follow).\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "update knowledge/<documentId>/decision, then read threads/<threadId>",
+              "elements": [
+                "involved.members: Demo teammate (owner), Local founder (member)",
+                "you: subscribed, reason decided",
+                "thread.activity: Demo teammate commented on the thread (on a thread you follow)"
+              ],
+              "actions": [
+                "update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, the founder through a scripted MCP client (the repository's live-eval harness) and the teammate in Studio in headless Chrome, on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the rows the studio operator command writes, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 7232c886"
         }
       }
     ]

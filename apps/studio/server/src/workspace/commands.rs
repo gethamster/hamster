@@ -900,7 +900,7 @@ async fn comment(
         },
     )
     .await?;
-    conversation::subscribe(tx, org, thread, &[actor], Reason::Commented).await
+    conversation::take_part(tx, org, thread, actor, Reason::Commented).await
 }
 
 /// Records that `actor` added or removed `target` on the thread, addressed to `target`.

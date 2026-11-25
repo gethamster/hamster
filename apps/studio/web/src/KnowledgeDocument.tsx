@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FileCheck2, History, X } from "lucide-react";
 import { KnowledgeVersions, VersionDiff } from "./KnowledgeVersions";
 import { KnowledgeStanding } from "./KnowledgeList";
@@ -25,6 +25,7 @@ import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
 import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
+import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshness.mjs";
 
 type View = "document" | "activity" | "people" | "links" | "versions";
 /** Small muted text under the document: notes, rationales, the empty Links line. */
@@ -46,6 +47,18 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
   // The page always shows the current version; old versions are read only in the history.
   const decidable = view.canDecide && view.document.standing === "proposed";
   const accepted = view.canDecide && view.document.standing === "accepted";
+  // The page reads the document again while it waits for a decision. A change by someone else is said in plain words,
+  // and a decision someone else made replaces the controls with who made it.
+  const opened = useRef(view);
+  const seen = useRef(view);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const said = changeNotice(seen.current, view, currentUserId);
+    seen.current = view;
+    if (said) setNotice(said);
+  }, [view, currentUserId]);
+  const settled = settledLine(view, currentUserId);
+  const settledHere = decidedElsewhere(opened.current, view, currentUserId);
   const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   const activity = [
@@ -116,10 +129,12 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
         </Item>)}
       </ItemGroup></>}
     </div>
+    {section === "document" && notice && !settled && <p role="status" className="mt-3 text-sm text-muted-foreground">{notice}</p>}
     {section === "document" && <DocumentReviewActions
-      key={pending?.id ?? view.document.standing} accepted={accepted && !pending}
-      canDecide={decidable || accepted || (!!pending && view.canDecide)}
-      status={<KnowledgeStanding item={{ ...view.document, standing: pending ? "proposed" : view.document.standing }} showReference label={pending ? "Proposed changes" : undefined} />}
+      key={pending?.id ?? view.document.standing} accepted={accepted && !pending && !settledHere}
+      canDecide={!settledHere && (decidable || accepted || (!!pending && view.canDecide))}
+      status={settled ? <span className="text-sm text-muted-foreground">{settled}</span>
+        : <KnowledgeStanding item={{ ...view.document, standing: pending ? "proposed" : view.document.standing }} showReference label={pending ? "Proposed changes" : undefined} />}
       disabled={busy || unsaved} pending={busy} reason={reasonField} error={decisionError}
       onDecide={action => void decide(action, pending?.id)} />}
   </section>;

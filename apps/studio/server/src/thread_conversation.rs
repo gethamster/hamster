@@ -113,6 +113,7 @@ pub enum Reason {
     Posted,
     Commented,
     Raised,
+    Decided,
     Decider,
     Reviewer,
     Addressed,
@@ -128,6 +129,7 @@ impl Reason {
             Self::Posted => "posted",
             Self::Commented => "commented",
             Self::Raised => "raised",
+            Self::Decided => "decided",
             Self::Decider => "decider",
             Self::Reviewer => "reviewer",
             Self::Addressed => "addressed",
@@ -161,6 +163,25 @@ pub async fn subscribe(
         .bind(thread).bind(org).bind(reason.as_str()).bind(members)
         .execute(&mut *conn).await?;
     Ok(())
+}
+
+/// `member` took part in `thread`: commented on it or on its proposal or change, or decided
+/// one of its proposals. They are listed among its people with role `member` (a role they
+/// hold keeps) and follow it. A member removed from the thread stays removed, and a thread with
+/// no thread record has no people list, so it is only followed.
+pub async fn take_part(
+    conn: &mut PgConnection,
+    org: Uuid,
+    thread: Uuid,
+    member: Uuid,
+    reason: Reason,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) SELECT $1,$2,'member' WHERE EXISTS(SELECT 1 FROM workspace_threads WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=$1 AND s.member_id=$2 AND NOT s.subscribed AND s.reason='removed') ON CONFLICT(thread_id,user_id) DO NOTHING")
+        .bind(thread)
+        .bind(member)
+        .execute(&mut *conn)
+        .await?;
+    subscribe(conn, org, thread, &[member], reason).await
 }
 
 /// Stops `member` following `thread`, and keeps that against automatic subscription.
