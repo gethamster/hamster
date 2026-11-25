@@ -41,7 +41,7 @@ export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch, r
   }), [items, sort]);
   const prefetch = (id: string) => ({ onFocus: () => onPrefetch(id), onPointerEnter: () => onPrefetch(id) });
   if (layout === "grid") return <ul className="knowledge-cards m-0 grid min-h-0 list-none grid-cols-[repeat(auto-fill,minmax(min(12rem,100%),1fr))] content-start gap-4 overflow-y-auto overscroll-contain p-1" aria-label="Knowledge items">
-    {ordered.map(item => <li key={item.id} className="mx-auto w-full min-w-0 max-w-60">
+    {ordered.map(item => <li key={item.id} className="mx-auto w-full min-w-0 max-w-60 max-sm:max-w-none">
       <Card size="sm" className="knowledge-card relative aspect-4/5 gap-2 p-2 transition-colors hover:bg-hover-solid">
         <div className="flex min-w-0 items-center gap-2"><KnowledgeIcon item={item} /><span className="knowledge-card-title min-w-0 truncate text-sm font-medium">{displayTitle(item)}</span></div>
         <div className="knowledge-card-preview min-h-0 flex-1 overflow-hidden rounded-md bg-background">{renderPreview?.(item) ?? <div className="flex h-full items-center justify-center"><KnowledgeIcon item={item} large /></div>}</div>
