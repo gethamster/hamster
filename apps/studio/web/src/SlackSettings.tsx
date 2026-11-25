@@ -169,7 +169,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const manifestControls = <div className="grid gap-2">
     <div className="flex flex-wrap gap-2">
       <Button size="sm" type="button" variant="outline" onClick={() => void copy(manifest, 'Manifest')}><Copy size={14} />Copy manifest</Button>
-      {external(`${SLACK_APPS}?new_app=1`, 'Open Slack', 'ghost')}
+      {external(install?.verifyUrl ?? `${SLACK_APPS}?new_app=1`, 'Open Slack', 'ghost')}
     </div>
     <details><summary className="cursor-pointer text-sm text-muted-foreground">Show the manifest</summary>
       <textarea aria-label="App manifest" readOnly rows={10} value={manifest} className="mt-2 w-full rounded-lg border p-2 font-mono text-xs" onFocus={event => event.currentTarget.select()} />
