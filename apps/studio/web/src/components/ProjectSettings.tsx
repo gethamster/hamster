@@ -8,15 +8,17 @@ export type ProjectSettingsProps = {
   projectId: string;
 };
 
-export function ProjectSettings({ orgId, projectId, title, empty, children }: ProjectSettingsProps & {
+export function ProjectSettings({ orgId, projectId, title, empty, children, showHeader = true }: ProjectSettingsProps & {
   title: string;
   empty: string;
+  /** A scoped child with creation state can own the same shared header and its actions. */
+  showHeader?: boolean;
   children: (projectId: string) => ReactNode;
 }) {
   const { session } = useAuth();
   const current = session.projects.find(project => project.orgId === orgId && project.id === projectId);
   return <section className="grid gap-5" aria-label={title}>
-    <PanelContentHeader title={title} />
+    {(showHeader || !current) && <PanelContentHeader title={title} />}
     {current ? <div key={`${orgId}:${current.id}`}>{children(current.id)}</div>
       : <SettingsStatus label={empty} />}
   </section>;

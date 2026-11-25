@@ -18,7 +18,7 @@ export function SettingsSection({ label, description, actions, className, childr
     className={cn("grid min-w-0 gap-2", className)}>
     {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset) max-sm:px-1">
       {label && <h3 id={id} className="m-0 min-w-0 text-sm font-medium text-muted-foreground">{label}</h3>}
-      {actions && <div className="flex shrink-0 items-center gap-2">{actions}</div>}
+      {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{actions}</div>}
     </div>}
     {description && <p className="m-0 mb-1 px-(--card-inset) text-xs text-muted-foreground max-sm:px-1">{description}</p>}
     {children}
