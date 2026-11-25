@@ -1500,7 +1500,10 @@ pub(in crate::chat) mod tests {
     fn a_failed_ask_says_it_once_with_the_next_step() {
         let plain = "I could not finish this ask. Reply in this thread to continue it.";
         assert_eq!(super::failed_text(None), plain);
-        assert_eq!(super::failed_text(Some("Chief couldn't finish this request.")), plain);
+        assert_eq!(
+            super::failed_text(Some("Chief couldn't finish this request.")),
+            plain
+        );
         assert_eq!(super::failed_text(Some("It stopped.")), plain);
         assert_eq!(
             super::failed_text(Some("The model is not set up for this project.")),

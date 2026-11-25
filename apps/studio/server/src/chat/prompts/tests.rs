@@ -1117,11 +1117,22 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
 
 #[test]
 fn only_the_fixed_pending_phrases_get_the_summary() {
-    for asked in ["what's pending", "What’s pending?", "pending", "Inbox", "what is waiting for me?"] {
+    for asked in [
+        "what's pending",
+        "What’s pending?",
+        "pending",
+        "Inbox",
+        "what is waiting for me?",
+    ] {
         assert!(asks_pending(asked), "{asked}");
     }
     // Anything longer, or about something else, still goes to the agent.
-    for other in ["what's pending on the login thread?", "is the release pending", "send him an update", ""] {
+    for other in [
+        "what's pending on the login thread?",
+        "is the release pending",
+        "send him an update",
+        "",
+    ] {
         assert!(!asks_pending(other), "{other}");
     }
     use super::super::command::{Command, parse};
@@ -1146,10 +1157,12 @@ fn chat_subscription(grant: &Grant) -> Subscription {
 }
 
 async fn summary_rows(pool: &sqlx::PgPool, user: &str) -> anyhow::Result<Vec<Value>> {
-    Ok(sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE external_user_id=$1 AND kind='overflow'")
-        .bind(user)
-        .fetch_all(pool)
-        .await?)
+    Ok(sqlx::query_scalar(
+        "SELECT detail FROM chat_prompts WHERE external_user_id=$1 AND kind='overflow'",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Messages that waited before a link arrive as one event. It records the member's one summary
