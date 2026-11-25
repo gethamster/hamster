@@ -76,8 +76,9 @@ export function knowledgeFilters(hash) {
   };
 }
 
-export function knowledgeListPath(project, filters, page = { offset: 0 }) {
+export function knowledgeListPath(project, filters, page = { offset: 0 }, sort = "title") {
   const params = new URLSearchParams();
+  if (sort === "updated") params.set("sort", "updated");
   const query = filters.query.trim();
   if (query) params.set("q", query);
   if (filters.standings.length) params.set("standing", [...new Set(filters.standings)].sort().join(","));
@@ -113,4 +114,45 @@ const STATUS_STANDING = { proposed: "proposed", accepted: "accepted", rejected: 
 export function documentFacts(content) {
   const meta = Object.fromEntries(splitFrontmatter(content).meta);
   return { type: meta.type || null, standing: STATUS_STANDING[meta["supabuild.status"]] || "reference" };
+}
+
+/** A snippet as one plain line: links, emphasis, code ticks and heading or quote marks drop out. */
+export function plainExcerpt(text) {
+  return String(text || "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/[`*_~]+/g, "")
+    .replace(/^\s*(?:#{1,6}|>)+\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** The display choices the menu offers; anything else falls back to the default. */
+export const DISPLAY_DEFAULTS = { sort: "updated", groupByType: false, excerpts: true };
+export function normalizeDisplay(raw) {
+  const value = raw && typeof raw === "object" ? raw : {};
+  return {
+    sort: value.sort === "title" ? "title" : DISPLAY_DEFAULTS.sort,
+    groupByType: typeof value.groupByType === "boolean" ? value.groupByType : DISPLAY_DEFAULTS.groupByType,
+    excerpts: typeof value.excerpts === "boolean" ? value.excerpts : DISPLAY_DEFAULTS.excerpts,
+  };
+}
+
+/** The document `step` rows from `current` in the order shown (1 next, -1 previous), clamped at the ends;
+ * with none open, the first for next and the last for previous. */
+export function neighborDocument(ids, current, step) {
+  if (!ids.length) return null;
+  const at = ids.indexOf(current);
+  if (at < 0) return step > 0 ? ids[0] : ids[ids.length - 1];
+  return ids[Math.min(ids.length - 1, Math.max(0, at + step))];
+}
+
+/** Rows in the order shown: with `groupByType`, grouped by type label (A to Z), keeping each group's order. */
+export function listedDocuments(items, groupByType) {
+  if (!groupByType) return [{ label: null, items }];
+  const groups = new Map();
+  for (const item of items) {
+    const label = knowledgeTypeLabel(item.type);
+    groups.set(label, [...(groups.get(label) ?? []), item]);
+  }
+  return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([label, grouped]) => ({ label, items: grouped }));
 }
