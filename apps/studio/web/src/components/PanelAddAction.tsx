@@ -1,7 +1,7 @@
 import "./compact-controls.css";
 import { Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import "./panel-add-action.css";
+import { useSettingsLayout } from "./SettingsLayout";
 
 /** Shared position and add/cancel treatment for panel creation forms. */
 export function PanelAddAction({
@@ -20,9 +20,10 @@ export function PanelAddAction({
   onToggle: () => void;
 }) {
   const Icon = open ? X : Plus;
+  const settings = useSettingsLayout();
   return (
     <div
-      className={`panel-add-action${compact ? " panel-add-action-compact" : " compact-controls"}`}
+      className={`panel-add-action flex justify-end${compact ? " panel-add-action-compact" : " compact-controls"}${!compact && !settings ? " mb-4" : ""}`}
     >
       <Button
         type="button"

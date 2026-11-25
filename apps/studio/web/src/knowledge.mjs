@@ -35,17 +35,34 @@ export const FROM_A_CARD = "from a card in chat";
 
 /** What a person's decision on a document did, in Studio's Activity words, which the decision card's Activity shares. */
 export function receiptSentence(receipt) {
-  const did = receipt.action === "accept" ? "Accepted this version" : "Rejected this version";
+  const did = receipt.action === "accept" ? "Accepted this version" : receipt.action === "retire" ? "Archived this version" : "Rejected this version";
   return receipt.channel === "mcp-app" ? `${did} ${FROM_A_CARD}` : did;
 }
 
-const LABELS = { accepted: "Accepted", proposed: "Proposal", historical: "Historical", reference: "Reference" };
+/** The status and standing a confirmed decision leaves a document in, from the action the server recorded: Reject on
+ * accepted guidance is recorded as `retire` (acceptance.rs `Outcome::of`). */
+export function decidedFacts(action) {
+  if (action === "accept") return { status: "accepted", standing: "accepted" };
+  return { status: action === "retire" ? "retired" : "rejected", standing: "historical" };
+}
+
+/** The one set of status words every Knowledge surface shows: a document's recorded status, and its standing. A
+ * historical standing alone, without the status that ended it, reads "No longer in force". */
+const STATUS_WORDS = { proposed: "Proposed", accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", retired: "Archived" };
+const STANDING_WORDS = { accepted: "Accepted", proposed: "Proposed", historical: "No longer in force", reference: "Reference" };
+const ENDED = ["rejected", "superseded", "retired"];
 /** The standings as Studio's Knowledge list filters and groups them, each with its label there. */
-export const STANDING_GROUPS = [["accepted", "Accepted"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
+export const STANDING_GROUPS = Object.entries(STANDING_WORDS);
 /** Historical versions are reached through each current document, not the library status filter. */
 export const LIST_STANDINGS = STANDING_GROUPS.filter(([standing]) => standing !== "historical");
-export function standingLabel(standing) {
-  return LABELS[standing] || "Reference";
+/** A document's status word: what ended a historical document when its `status` says so, else its standing's. */
+export function standingLabel(standing, status) {
+  if (standing === "historical" && ENDED.includes(status)) return STATUS_WORDS[status];
+  return STANDING_WORDS[standing] || "Reference";
+}
+/** A recorded lifecycle status (a version's, or a thread artifact's) in the same words. */
+export function statusLabel(status) {
+  return STATUS_WORDS[status] || "Reference";
 }
 
 /** Browsing preferences are independent of the document/revision route. */
@@ -77,10 +94,9 @@ export function knowledgeTypeLabel(type) {
   return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
-const STANDING_WORDS = { accepted: "Accepted", proposed: "Proposed", historical: "Historical", reference: "Reference" };
 /** A document's kind and standing as one small badge reads them, for example "Decision · Proposed". */
 export function kindAndStanding(type, standing) {
-  return `${knowledgeTypeLabel(type)} · ${STANDING_WORDS[standing] || "Reference"}`;
+  return `${knowledgeTypeLabel(type)} · ${standingLabel(standing)}`;
 }
 
 /** What Share says on a document: a proposal asks the person to review or decide it; anything

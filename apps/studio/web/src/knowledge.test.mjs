@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, knowledgeListPath, knowledgeFilters, receiptSentence, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";
@@ -24,8 +24,13 @@ test("a pinned revision opens the current version; only a version link names one
 
 test("standing labels distinguish guidance from proposals and history", () => {
   assert.equal(standingLabel("accepted"), "Accepted");
-  assert.equal(standingLabel("proposed"), "Proposal");
-  assert.equal(standingLabel("historical"), "Historical");
+  assert.equal(standingLabel("proposed"), "Proposed");
+  assert.equal(standingLabel("historical"), "No longer in force");
+  assert.equal(standingLabel("historical", "retired"), "Archived");
+  assert.equal(standingLabel("historical", "superseded"), "Superseded");
+  assert.equal(standingLabel("historical", "accepted"), "No longer in force");
+  assert.equal(statusLabel("retired"), "Archived");
+  assert.equal(statusLabel("proposed"), "Proposed");
   assert.equal(standingLabel("other"), "Reference");
 });
 test("filters round-trip in document links and page requests pin their revision", () => {
@@ -43,12 +48,12 @@ test("filters round-trip in document links and page requests pin their revision"
 
 test("a receipt reads in Studio's Activity words, with the card channel named", () => {
   assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Accepted this version");
-  assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Rejected this version");
+  assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Archived this version");
   assert.equal(receiptSentence({ action: "reject", channel: "mcp-app" }), "Rejected this version from a card in chat");
 });
 
 test("the standings' group labels are the Knowledge list's", () => {
-  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
+  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted"], ["proposed", "Proposed"], ["historical", "No longer in force"], ["reference", "Reference"]]);
 });
 
 test("the Knowledge list offers no historical status, and an old link cannot ask for one", () => {

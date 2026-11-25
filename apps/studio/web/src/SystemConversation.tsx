@@ -5,7 +5,6 @@ import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
-import { Kbd } from "./components/ui/kbd";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -403,8 +402,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
   const actions=<div className="flex items-center gap-1">
-    <Button type="button" variant="ghost" size="sm" onClick={onOpenSearch}><Search/>Search<Kbd className="max-sm:hidden">⌘K</Kbd></Button>
-    <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={()=>startNew()}><Plus/><span className="max-sm:sr-only">New chat</span></Button>
+    <Button type="button" variant="ghost" size="icon" aria-label="Search" title="Search (⌘K)" onClick={onOpenSearch}><Search/></Button>
+    <Button type="button" variant="ghost" size="icon" aria-label="New chat" title="New chat" disabled={pending} onClick={()=>startNew()}><Plus/></Button>
   </div>;
   const current=chief.items.find(item=>item.id===conversationId);
   const waitingCount=chief.items.reduce((total,item)=>total+item.waiting,0);

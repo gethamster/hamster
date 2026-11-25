@@ -1,9 +1,13 @@
 import { Field, formClass } from './admin/AdminControls';
 import { Checkbox } from './components/ui/checkbox';
-import { useEffect, useRef, useState } from 'react';
-import { Braces, KeyRound, Plus } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
+import { Braces, KeyRound } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
+import { Textarea } from './components/ui/textarea';
+import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { PanelAddAction } from './components/PanelAddAction';
+import { PanelContentHeader } from './components/PanelContentHeader';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
 import { SettingsRow, SettingsSection, SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
@@ -21,7 +25,7 @@ const consumers: { value: VariableConsumer; label: string }[] = [
 ];
 
 export function ProjectVariables(props: ProjectSettingsProps) {
-  return <ProjectSettings {...props} title="Variables and secrets" empty="No project available">
+  return <ProjectSettings {...props} title="Variables and secrets" empty="No project available" showHeader={false}>
     {projectId => <Variables orgId={props.orgId} projectId={projectId} />}
   </ProjectSettings>;
 }
@@ -38,19 +42,24 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
+  const [errorTarget, setErrorTarget] = useState('variables');
   const mounted = useRef(true);
+  const errorId = useId();
+  async function load(signal?: AbortSignal) {
+    const data = await loadVariables(orgId, projectId, signal);
+    if (mounted.current && !signal?.aborted) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setPreviewLinks(data.previewLinks ?? null); setEnvironmentName(data.deliveryEnvironment.name); }
+  }
   useEffect(() => {
     mounted.current = true;
     const controller = new AbortController();
-    loadVariables(orgId, projectId, controller.signal).then(data => { if (mounted.current) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setDeliveryEnvironment(data.deliveryEnvironment); setPreviewLinks(data.previewLinks ?? null); setEnvironmentName(data.deliveryEnvironment.name); } })
-      .catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
+    load(controller.signal).catch(failure => { if (!controller.signal.aborted) setError(userMessage(failure)); });
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId, projectId]);
 
-  async function act(operation: () => Promise<void>, message = '', toastId?: string) {
+  async function act(operation: () => Promise<void>, message = '', toastId?: string, target = 'variables') {
     if (busy) return;
-    setBusy(true); setError(''); setNotice('');
-    try { if (await runAction(operation, { toastId, onFormError: said => { if (mounted.current) setError(said); } }) === 'ok' && mounted.current) setNotice(message); }
+    setBusy(true); setError(''); setNotice(''); setErrorTarget(target);
+    try { if (await runAction(operation, { toastId, onFormError: said => { if (mounted.current) setError(said); }, onUncertain: said => { if (mounted.current) setError(said); } }) === 'ok' && mounted.current) setNotice(message); }
     finally { if (mounted.current) setBusy(false); }
   }
   function begin(record?: ProjectVariable, isSecret = false) {
@@ -69,45 +78,21 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     if (mounted.current) setRecords(current => current?.filter(item => item.id !== record.id) ?? []);
   }
   return <div className="grid gap-6" aria-busy={busy}>
-    {(deliveryEnvironment || previewLinks) && <SettingsSection label="Delivery" className="grid gap-3">
-    {deliveryEnvironment && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(async () => {
-      const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
-      if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
-    }, 'Delivery environment saved.'); }}>
-      <Field label="Delivery environment"><Input value={environmentName} placeholder="Project default"
-        maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} list={`delivery-environments-${projectId}`}
-        onChange={event => setEnvironmentName(event.target.value)} /></Field>
-      <datalist id={`delivery-environments-${projectId}`}>{[...new Set(records?.map(record => record.environment).filter(Boolean) ?? [])].sort().map(name => <option key={name} value={name} />)}</datalist>
-      <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
-      <SettingsActions><Button type="submit" size="sm" disabled={busy || environmentName === deliveryEnvironment.name}>Save environment</Button></SettingsActions>
-    </form>}
-    {previewLinks && <div className={formClass}><div className="grid gap-1">
-      <label className="flex items-center gap-2 text-sm font-medium">
-        <Checkbox checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}`}
-          onCheckedChange={enabled => { void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.'); }} />
-        Send a preview link
-      </label>
-      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && (previewLinks.sizePage
-        ? <> Not available on this instance size. <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
-        : ' Not available: this installation runs no preview service.')}</p>
-    </div></div>}
-    </SettingsSection>}
-    <SettingsSection label="Variables" className="gap-3" actions={<>
-      {secretsAvailable && !form && <Button variant="outline" size="sm" onClick={() => begin(undefined, true)} disabled={busy}><KeyRound aria-hidden="true" />Add secret</Button>}
-      <Button variant="secondary" size="sm" aria-label={form ? 'Cancel' : 'Add variable'} aria-expanded={form !== null} disabled={busy || !records} onClick={() => form ? setForm(null) : begin()}>
-        {form ? 'Cancel' : <><Plus aria-hidden="true" />Add variable</>}
-      </Button>
-    </>}>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <PanelContentHeader title="Variables and secrets" actions={<>
+      {(!form || secret) && secretsAvailable && <PanelAddAction label="Add secret" open={!!form && secret} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin(undefined, true)} />}
+      {(!form || !secret) && <PanelAddAction label="Add variable" open={!!form && !secret} disabled={busy || !records} onToggle={() => form ? setForm(null) : begin()} />}
+    </>} />
+    <SettingsSection className="gap-3">
+    {error && errorTarget === 'variables' && !form && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!records && <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => { setError(''); void load().catch(failure => setError(userMessage(failure))); }}>Try again</Button>}</div>}
     <StatusRegion className={notice ? 'text-sm' : 'sr-only'}>{notice}</StatusRegion>
-    {form && <form className={formClass} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : undefined); }}>
+    {form && <form className={formClass} aria-describedby={error && errorTarget === 'variables' ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(save, secret ? 'Secret saved. Save Releases settings to bind this version.' : undefined); }}>
       <Field label="Name"><Input required autoFocus maxLength={128} pattern="[A-Z_][A-Z0-9_]*" value={form.name}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, name: event.target.value })} /></Field>
       <Field label="Environment"><Input maxLength={128} placeholder="Project default" value={form.environment}
         disabled={busy || form.expectedRevision !== undefined} onChange={event => setForm({ ...form, environment: event.target.value })} /></Field>
       {secret ? <Field label={form.expectedRevision ? 'Replacement secret' : 'Secret value'}><Input type="password" autoComplete="new-password" required maxLength={65536}
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>
-        : <Field label="Value"><textarea aria-label="Value" rows={3} maxLength={65536} className="rounded-lg border border-input bg-surface-control p-2 text-sm"
+        : <Field label="Value"><Textarea aria-label="Value" rows={3} maxLength={65536}
         value={form.value} disabled={busy} onChange={event => setForm({ ...form, value: event.target.value })} /></Field>}
       <SettingsRow label="Available to" control={<div className="flex flex-wrap gap-4" role="group" aria-label="Available to">{consumers.filter(consumer => !secret || consumer.value !== 'delivery').map(consumer => <label key={consumer.value} className="flex items-center gap-2 text-sm">
           <Checkbox checked={form.consumers.includes(consumer.value)} disabled={busy} onCheckedChange={checked => setForm({ ...form,
@@ -115,7 +100,8 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         </label>)}</div>} />
       {form.consumers.some(value => ['build', 'publication', 'deployment'].includes(value)) && <p className="text-sm text-muted-foreground">Release values apply when Releases settings are saved.</p>}
       {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
-      <SettingsActions><Button type="submit" size="sm" disabled={busy}>{secret ? 'Save secret' : 'Save variable'}</Button></SettingsActions>
+      {error && errorTarget === 'variables' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+      <SettingsActions busy={busy} submitLabel={secret ? 'Save secret' : 'Save variable'} onCancel={() => { setForm(null); setError(''); }} />
     </form>}
     {!records && !error && <LoadingPulse label="Loading…" />}
     {records?.length === 0 && !form && <SettingsStatus label="No variables configured" />}
@@ -129,5 +115,30 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
     </SettingsSection>
+    {(deliveryEnvironment || previewLinks) && <EvidenceDisclosure label="Delivery"><div className="grid gap-3">
+    {deliveryEnvironment && <form className={formClass} aria-describedby={error && errorTarget === 'delivery' ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(async () => {
+      const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
+      if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
+    }, 'Delivery environment saved.', undefined, 'delivery'); }}>
+      <Field label="Delivery environment"><Input value={environmentName} placeholder="Project default"
+        maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} list={`delivery-environments-${projectId}`}
+        onChange={event => setEnvironmentName(event.target.value)} /></Field>
+      <datalist id={`delivery-environments-${projectId}`}>{[...new Set(records?.map(record => record.environment).filter(Boolean) ?? [])].sort().map(name => <option key={name} value={name} />)}</datalist>
+      <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
+      {error && errorTarget === 'delivery' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+      <SettingsActions busy={busy} disabled={environmentName === deliveryEnvironment.name} submitLabel="Save environment" />
+    </form>}
+    {previewLinks && <div className={formClass}><div className="grid gap-1">
+      <label className="flex items-center gap-2 text-sm font-medium">
+        <Checkbox checked={previewLinks.enabled} disabled={busy || !previewLinks.offered} aria-describedby={`preview-links-${projectId}${error && errorTarget === 'preview' ? ` ${errorId}` : ''}`}
+          onCheckedChange={enabled => { void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.', 'variables:preview', 'preview'); }} />
+        Send a preview link
+      </label>
+      <p id={`preview-links-${projectId}`} className="text-sm text-muted-foreground">When a delivery changes a web app, the agent starts it and adds a Preview link to the thread. Uses more of the thread's time.{!previewLinks.offered && (previewLinks.sizePage
+        ? <> Not available on this instance size. <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
+        : ' Not available: this installation runs no preview service.')}</p>
+      {error && errorTarget === 'preview' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+    </div></div>}
+    </div></EvidenceDisclosure>}
   </div>;
 }

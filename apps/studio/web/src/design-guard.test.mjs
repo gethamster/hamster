@@ -37,7 +37,6 @@ const CSS_FILES = new Set([
   'components/overlay.css',
   'components/page-content.css',
   'components/page-shell.css',
-  'components/panel-add-action.css',
   'components/panel-content-header.css',
   'components/people-panel.css',
   'components/pill-picker.css',
@@ -62,7 +61,6 @@ const CSS_FILES = new Set([
   'release-lifecycle.css',
   'signals.css',
   'styles/shadcn-tailwind.css',
-  'telemetry.css',
   'uncertain-line.css',
   'workflow.css',
 ]);

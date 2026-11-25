@@ -1,8 +1,1 @@
-.panel-content-header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: var(--height-control); margin-bottom: var(--space-6); }
-.panel-content-header h2 { margin: 0; }
 .panel-title-typography { font: var(--font-section-heading); }
-.panel-content-actions { display: flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
-.panel-content-header .panel-add-action { margin: 0; }
-
-.panel-content-heading { display: flex; align-self: flex-start; align-items: flex-start; gap: var(--space-3); min-width: 0; }
-.panel-content-heading > button { flex-shrink: 0; }

@@ -1,45 +1,52 @@
-import type { FormEvent } from 'react';
+import { useId, useState, type FormEvent } from 'react';
 import { request } from '@/api';
 import { Reauthenticate } from '@/auth/Reauthenticate';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
-import { SettingsRow, SettingsStatus } from '@/components/SettingsSection';
+import { PanelAddAction } from '@/components/PanelAddAction';
+import { EvidenceDisclosure } from '@/components/EvidenceDisclosure';
+import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { Field, FormSection } from './AdminControls';
+import { Field, formClass } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 
 export function SignInSettings({ orgId }: { orgId: string }) {
   const { base, data, error, refused, busy, reauthenticate, act, retry, alive } = useIdentitySettings(orgId);
+  const [adding, setAdding] = useState(false);
+  const [formError, setFormError] = useState('');
+  const formErrorId = useId();
   function addProvider(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
+    setFormError('');
     void act(async () => {
       await request(`${base}/providers`, { method: 'POST', body: JSON.stringify(Object.fromEntries(['name', 'issuer', 'clientId', 'clientSecret'].map(key => [key, values.get(key)]))) });
-      if (alive.current) form.reset();
-    });
+      if (alive.current) { form.reset(); setAdding(false); }
+    }, { onFormError: setFormError });
   }
-  return <section className="grid w-full min-w-0 gap-6">
-    <PanelContentHeader title="Sign-in" />
+  return <section className="grid w-full min-w-0 gap-5">
+    <PanelContentHeader title="Sign-in" actions={data?.capabilities?.manageIdentity && <PanelAddAction label="Add provider" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); }} />} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {reauthenticate && <Reauthenticate />}
     {!data && !error && <LoadingPulse label="Loading sign-in settings…" />}
     {!data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={retry}>Try again</Button>}
     {data && <>
-      <p className="break-all text-sm text-muted-foreground">Identity provider: {data.issuer}</p>
-      <section className="grid gap-3" aria-labelledby="identity-providers-heading"><h3 id="identity-providers-heading" className="text-sm font-medium">Single sign-on providers</h3>
-        {!data.providers.length && <SettingsStatus label="No single sign-on providers configured" />}
-        <DividedList as="div" card>{data.providers.map(provider => <SettingsRow key={provider.id} label={provider.name} />)}</DividedList>
-      </section>
-      {data.capabilities?.manageIdentity && <FormSection label="Add single sign-on provider" onSubmit={addProvider} aria-label="Add single sign-on provider">
+      {adding && data.capabilities?.manageIdentity && <form className={formClass} onSubmit={addProvider} aria-label="Add single sign-on provider" aria-describedby={formError ? formErrorId : undefined}>
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <Field label="Name"><Input name="name" maxLength={200} required /></Field>
           <Field label="OIDC issuer"><Input name="issuer" type="url" placeholder="https://identity.example.com" required /></Field>
           <Field label="OIDC client ID"><Input name="clientId" autoComplete="off" required /></Field>
           <Field label="OIDC client secret"><Input name="clientSecret" type="password" autoComplete="off" required /></Field>
-          <Button type="submit" className="justify-self-start">Add provider</Button>
+          {formError && <p id={formErrorId} role="alert" className="text-sm text-destructive">{formError}</p>}
+          <SettingsActions busy={busy} submitLabel="Add provider" />
         </fieldset>
-      </FormSection>}
+      </form>}
+      {(data.providers.length > 0 || !adding) && <SettingsSection label="Single sign-on providers">
+        {!adding && !data.providers.length && <SettingsStatus label="No single sign-on providers configured" />}
+        <DividedList as="div" card>{data.providers.map(provider => <SettingsRow key={provider.id} label={provider.name} />)}</DividedList>
+      </SettingsSection>}
+      <EvidenceDisclosure label="Identity provider"><p className="break-all">{data.issuer}</p></EvidenceDisclosure>
     </>}
   </section>;
 }

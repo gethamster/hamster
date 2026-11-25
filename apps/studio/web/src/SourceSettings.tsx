@@ -1,7 +1,7 @@
 import {repositoryLabel} from './repository-label.mjs';
 import {Checkbox} from './components/ui/checkbox';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
-import {useEffect,useRef,useState} from 'react';
+import {useEffect,useId,useRef,useState} from 'react';
 import {request} from './api';
 import {useAuth} from './auth/AuthBoundary';
 import {GitHubProject} from './GitHubSettings';
@@ -13,6 +13,7 @@ import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
 import {SettingsActions,SettingsRow,SettingsSection,SettingsStatus} from './components/SettingsSection';
 import {CopyValue} from './components/CopyValue';
+import {PanelAddAction} from './components/PanelAddAction';
 import {LoadingPulse} from './components/LoadingPulse';
 import {FolderGit2,GitBranch} from 'lucide-react';
 import {RepositoryPicker,type PickedRepository} from './components/RepositoryPicker';
@@ -42,12 +43,11 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const {session}=useAuth();
  const canAdminister=!!session.organizations.find(org=>org.id===orgId)?.canManageOrganization;
  const [source,setSource]=useState<Source|null>(null);const [error,setError]=useState('');
- const [view,setView]=useState<Provider|null>(null);
+ const [view,setView]=useState<Provider|null>(null);const [refused,setRefused]=useState(false);
  /** Reloads the source on screen. A refusal replaces it; any other failure calls `report`, if given. Resolves false when it failed. */
- const refresh=async(report?:(failure:unknown)=>void)=>{try{setSource(await request<Source>(path(orgId,projectId)));return true}catch(e){if(isAccessRefusal(e))setError(userMessage(e));else report?.(e);return false}};
- useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(firstView(next))}).catch(e=>{if(!control.signal.aborted)setError(userMessage(e))});return()=>control.abort()},[orgId,projectId]);
- // GitHub settings load independently, so a failed source status still leaves them usable.
- if(error)return <div className="grid gap-5"><p role="alert" className="text-sm text-destructive">{error}</p><GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister}/></div>;
+ const refresh=async(report?:(failure:unknown)=>void)=>{try{const next=await request<Source>(path(orgId,projectId));setSource(next);setView(current=>current??firstView(next));setError('');setRefused(false);return true}catch(e){if(isAccessRefusal(e)){setSource(null);setError(userMessage(e));setRefused(true)}else report?.(e);return false}};
+ useEffect(()=>{const control=new AbortController();request<Source>(path(orgId,projectId),{signal:control.signal}).then(next=>{setSource(next);setView(firstView(next))}).catch(e=>{if(!control.signal.aborted){setError(userMessage(e));setRefused(isAccessRefusal(e))}});return()=>control.abort()},[orgId,projectId]);
+ if(error)return <div className="grid gap-3"><p role="alert" className="text-sm text-destructive">{error}</p>{!refused&&<Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setError('');void refresh(failure=>setError(userMessage(failure)))}}>Try again</Button>}</div>;
  if(!source||!view)return <LoadingPulse label="Loading source…" />;
  const active=source.provider;
  return <div className="grid gap-5">
@@ -64,7 +64,7 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
  const [name,setName]=useState('');const [branch,setBranch]=useState('main');const [token,setToken]=useState('');const [operation,setOperation]=useState(()=>crypto.randomUUID());
  const [hostKind,setHostKind]=useState<ExportKind>('github');const [remote,setRemote]=useState('');const [keepUpdated,setKeepUpdated]=useState(true);
  const [available,setAvailable]=useState<string[]|null>(null);const [listError,setListError]=useState('');
- const [editing,setEditing]=useState(false);
+ const [editing,setEditing]=useState(false);const errorId=useId();
  // A retried enrollment of the same repository and branch keeps its operation identity.
  const operations=useRef(new Map<string,string>());
  const enrollment=!!data.ourGitAvailable&&!!data.ourGitEnrollmentAvailable;
@@ -122,8 +122,8 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
  const names=[...new Set([...data.ourGitRepositories.map(repo=>repo.fullName),...(available??[])])].sort();
  const choices=names.map(fullName=>({key:fullName,fullName,defaultBranch:current.find(repo=>repo.fullName===fullName)?.defaultBranch??data.ourGitRepositories.find(repo=>repo.fullName===fullName)?.baseBranch??'main'}));
  const loading=enrollment&&available===null&&!listError;
- return <div className="grid gap-4" aria-busy={busy}>{error&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
-  {listError&&<p role="alert" className="text-sm text-destructive">{listError}</p>}
+ return <div className="grid gap-4" aria-busy={busy}>{error&&!form&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
+  {listError&&<div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{listError}</p><Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setListError('');void request<Available>(path(org,project)+'/our-git/available').then(result=>setAvailable(result.repositories.map(item=>item.fullName))).catch(failure=>setListError(userMessage(failure)))}}>Try again</Button></div>}
   <DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title="Repositories"
    meta={current.length?current.map(repo=>`${repositoryLabel(repo.fullName)}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
    actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setForm(null);setEditing(true)}}>Choose</Button>}>
@@ -134,13 +134,14 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
   {!editing&&<CloneAddresses repositories={current}/>}
   {!!data.ourGitCreations?.length&&<SettingsSection label="Finish creating a repository"><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></SettingsSection>}
   {canAdminister&&data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
-  <div className="flex flex-wrap gap-2">{data.ourGitCreationAvailable&&<Button size="sm" disabled={busy} onClick={()=>openForm('create')}>Create repository</Button>}{data.ourGitCreationAvailable&&<Button variant="outline" size="sm" disabled={busy} onClick={()=>openForm('import')}>Import repository</Button>}</div>
-  {form==='create'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
+  {data.ourGitCreationAvailable&&<div className="flex flex-wrap gap-2">{(!form||form==='create')&&<PanelAddAction label="Create repository" open={form==='create'} disabled={busy} onToggle={()=>form?setForm(null):openForm('create')}/>}{(!form||form==='import')&&<PanelAddAction label="Import repository" open={form==='import'} disabled={busy} onToggle={()=>{if(form){setForm(null);setToken('')}else openForm('import')}}/>}</div>}
+  {form==='create'&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
-   <SettingsActions><Button size="sm" type="submit" disabled={busy}>Create and use repository</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>setForm(null)}>Cancel</Button></SettingsActions>
+   {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+   <SettingsActions busy={busy} submitLabel="Create and use repository" busyLabel="Creating…" onCancel={()=>{setForm(null);setError('')}} />
   </form>}
-  {form==='import'&&<form className={formClass} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
+  {form==='import'&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={hostKind} onChange={value=>{setHostKind(value as ExportKind);setOperation(crypto.randomUUID())}} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>{setRemote(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
@@ -148,7 +149,8 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
    <p className="text-sm text-muted-foreground">Studio copies this branch into a new Our Git repository. The token needs read access. Studio does not keep it unless you keep the other host updated.</p>
    {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep that repository updated after each merge</label><p id="import-keep-hint" className="text-sm text-muted-foreground">The token must also be able to write to it.</p></div>}
-   <SettingsActions><Button size="sm" type="submit" disabled={busy}>{busy?'Importing…':'Import'}</Button><Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(null);setToken('')}}>Cancel</Button></SettingsActions>
+   {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+   <SettingsActions busy={busy} submitLabel="Import" busyLabel="Importing…" onCancel={()=>{setForm(null);setToken('');setError('')}} />
   </form>}
  </div>;
 }

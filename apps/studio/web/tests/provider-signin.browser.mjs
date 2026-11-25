@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -12,6 +14,22 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECU
 const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, permissions: ['clipboard-read', 'clipboard-write'] });
 const page = await context.newPage();
 page.setDefaultTimeout(10000);
+const screenshotRoot = process.env.SETTINGS_PERSONAL_SCREENSHOT_DIR;
+async function capture(page, name) {
+  if (!screenshotRoot) return;
+  await mkdir(screenshotRoot, { recursive: true });
+  const originalClass = await page.locator('html').getAttribute('class');
+  const viewport = page.viewportSize();
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.screenshot({ path: join(screenshotRoot, `${name}-${theme}-${width}.png`), fullPage: true, animations: 'disabled' });
+    }
+  }
+  await page.evaluate(value => document.documentElement.className = value ?? '', originalClass);
+  await page.setViewportSize(viewport);
+}
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
@@ -51,6 +69,8 @@ await context.route('**/api/v1/models/settings', route => settingsUnavailable
   ? route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'Model settings unavailable' }) })
   : reply(route, {
     defaults: [], unusable: [], canManageInstance: false, installationDefault: null,
+    reasoning: [], reasoningOptions: { personal: { supported: [], default: null, adjustable: false }, instance: { supported: [], default: null, adjustable: false } },
+    decisions: { platformConnectionId: 'platform', connections: [], models: [] },
     connections: connections.map(connection => ({ ...connection, usable: transportConfigured,
       ...(!transportConfigured ? { unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage } : {}),
     })),
@@ -82,6 +102,7 @@ try {
   const providers = page.getByRole('region', { name: 'Providers', exact: true });
   const choose = async name => {
     await providers.getByRole('button', { name: 'Add provider' }).click();
+    if (name === 'Codex') await capture(page, 'providers-library');
     await providers.getByRole('group', { name: 'Provider library' }).getByRole('button', { name: new RegExp(`^${name}`) }).click();
     await providers.getByRole('button', { name: `Sign in with ${name}`, exact: true }).click();
     await providers.getByRole('status').filter({ hasText: `Finish signing in with ${name}.` }).waitFor();
@@ -99,11 +120,12 @@ try {
   // A device-code sign-in shows its code and takes nothing back.
   await choose('Codex');
   await providers.getByText('ABCD-1234', { exact: true }).waitFor();
+  await capture(page, 'providers-device-signin');
   assert.equal(await providers.getByText('Entire instance', { exact: true }).count(), 0, 'a member who cannot share with the instance is not asked who gets access');
   assert.equal(await providers.getByRole('textbox', { name: /Paste the code/ }).count(), 0);
   assert.equal(await providers.getByRole('button', { name: 'Continue', exact: true }).count(), 0);
   await providers.getByRole('button', { name: 'Copy code', exact: true }).click();
-  await providers.getByRole('button', { name: 'Copied', exact: true }).waitFor();
+  await providers.getByRole('button', { name: 'Code copied', exact: true }).waitFor();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'ABCD-1234');
   // Once sign-in finishes, saving to the workspace shows its own stage and can't be cancelled.
   status = 'saving';
