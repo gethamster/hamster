@@ -78,19 +78,19 @@ function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]
 
 /** The changes by stage, one column each, scrolling sideways when the columns do not fit. */
 function ChangeBoard({ changes, onOpen }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void }) {
-  return <div className="flex gap-3 overflow-x-auto pb-3" aria-label="Changes by status">
+  return <div className="flex min-w-0 gap-3 overflow-x-auto overscroll-x-contain pb-3" aria-label="Changes by status">
     {stages.filter(stage => changes.some(change => stage.states.includes(change.state))).map(stage => <section key={stage.title} aria-label={stage.title}
-      className="flex min-w-60 flex-1 flex-col gap-2 rounded-lg bg-surface-panel p-2 max-md:min-w-[85%]">
+      className="flex min-w-72 flex-1 flex-col gap-2 rounded-lg bg-surface-panel p-2">
       <h2 className="m-0 px-1 py-0.5 text-xs font-medium text-muted-foreground">{stage.title}</h2>
       {changes.filter(change => stage.states.includes(change.state)).map(change => {
         const named = releaseTitle(change);
         return <Item key={change.id} variant="outline" size="sm" className="list-row items-start bg-background p-3 text-left hover:bg-hover-solid"
-          title={named.title} render={<button type="button" onClick={() => onOpen(change)} />}>
+          title={named.title} data-change-id={change.id} render={<button type="button" onClick={() => onOpen(change)} />}>
           <ItemMedia className="h-5 w-5"><ChangeIcon change={change} /></ItemMedia>
           <ItemContent className="min-w-0 gap-1">
             <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
           </ItemContent>
-          <ChangeStatus state={change.state} />
+          <div className="basis-full pl-7.5"><ChangeStatus state={change.state} /></div>
         </Item>;
       })}
     </section>)}
