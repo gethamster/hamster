@@ -429,6 +429,7 @@ pub(super) fn progress(turn: &[Value]) -> Value {
 fn activity(tool: &str) -> String {
     match tool.trim_start_matches("system_") {
         "orient" => "reading your project to get oriented".into(),
+        "load_skill" => "reading its guide for this kind of work".into(),
         "context" | "knowledge_context" | "decisions_list" | "decision_record" => {
             "checking your team's existing decisions".into()
         }
