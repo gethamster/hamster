@@ -87,6 +87,7 @@ async function run(theme) {
     await shot('manage');
     await slack.getByText(/^Advanced/).click();
     await slack.getByText('Request URL', { exact: true }).waitFor();
+    assert.equal(await slack.getByRole('link', { name: 'Open Slack' }).getAttribute('href'), verifyUrl, 'Open Slack lands on the app\'s own manifest page');
 
     // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
     install = { ...installed, verifyUrl: null, verifiedAt: null };
