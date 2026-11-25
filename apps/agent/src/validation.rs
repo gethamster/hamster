@@ -802,6 +802,22 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
     let binding = crate::minion::binding()?
         .filter(|b| b.kind == "thread")
         .context("Validation runs only inside a thread environment")?;
+    if input
+        .command
+        .first()
+        .is_some_and(|program| program == "/sandbox/.system-agent/bin/oss-verdict")
+        && input
+            .command
+            .get(1)
+            .is_some_and(|subcommand| matches!(subcommand.as_str(), "freeze" | "run"))
+    {
+        let status = client.execute("team.get", json!({})).await?;
+        if status["verdictMode"] == "off" {
+            return Ok(
+                json!({"skipped":true,"passed":false,"note":"Verdict is off for this project."}),
+            );
+        }
+    }
     let (root, workspace) = crate::coding::sandbox_dirs();
     let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
     let record = run(&root, &workspace, SANDBOX_PATH, &trace, &input).await?;
