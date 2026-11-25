@@ -43,6 +43,25 @@ fn object_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Trust only the document hash printed by oss-verdict for the bound scope.
+fn verdict_trusted(command: &Value, output: &str, pinned: Option<&str>) -> Option<bool> {
+    let args = command.as_array()?;
+    if args.first()?.as_str()? != "/sandbox/.system-agent/bin/oss-verdict"
+        || args.get(1)?.as_str()? != "run"
+    {
+        return None;
+    }
+    let hashes: Vec<&str> = output
+        .lines()
+        .filter_map(|line| {
+            let line = line.strip_prefix("oss-verdict: contract source: ")?;
+            let (_, hash) = line.rsplit_once(" sha256:")?;
+            Some(hash)
+        })
+        .collect();
+    Some(pinned.is_some_and(|pin| pin.len() == 64 && hashes.as_slice() == [pin]))
+}
+
 /// `{ "<repository path>": { "commit": "<hex>", "tree": "<hex>", "dirty": bool } }`.
 /// Runtimes that predate recorded trees omit `tree`.
 fn revisions(args: &Value) -> AppResult<Value> {
@@ -87,7 +106,7 @@ pub(super) async fn record(
     }
     let command = command(args)?;
     let revisions = revisions(args)?;
-    let environment = args["environment"]
+    let mut environment = args["environment"]
         .as_object()
         .map(|_| args["environment"].clone())
         .ok_or_else(|| AppError::Invalid("Provide the execution environment.".into()))?;
@@ -113,6 +132,20 @@ pub(super) async fn record(
     let output = args["outputTail"].as_str().unwrap_or_default();
     if output.len() > MAX_OUTPUT || output.contains('\0') {
         return Err(AppError::Invalid("Output tail is too large.".into()));
+    }
+    let scope: Option<Value> =
+        sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
+            .bind(binding.thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    if let Some(trusted) = verdict_trusted(
+        &command,
+        output,
+        scope
+            .as_ref()
+            .and_then(|s| s["scope"]["contentSha256"].as_str()),
+    ) {
+        environment["verdictTrusted"] = json!(trusted);
     }
     let (started, finished) = (
         timestamp(args, "startedAt")?,
@@ -212,6 +245,11 @@ pub(super) async fn cited(
             ))
         })?;
         let run = evidence(&row);
+        if run["environment"]["verdictTrusted"] == false {
+            return Err(AppError::Conflict(format!(
+                "Validation run {id} is untrusted: its contract hash is missing or differs from the bound scope."
+            )));
+        }
         if let Some(tool) = run["missingToolchain"].as_str() {
             return Err(AppError::Conflict(format!(
                 "Validation run {id} did not run: `{tool}` is not installed in this thread's environment. Record the missing toolchain and ask; do not complete."
@@ -282,6 +320,20 @@ pub(super) fn markdown(runs: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verdict_requires_the_bound_scope_hash() {
+        let cmd = json!(["/sandbox/.system-agent/bin/oss-verdict", "run"]);
+        let pin = "a".repeat(64);
+        let output = format!("oss-verdict: contract source: /tmp/scope.md sha256:{pin}\n");
+        assert_eq!(verdict_trusted(&cmd, &output, Some(&pin)), Some(true));
+        assert_eq!(verdict_trusted(&cmd, "", Some(&pin)), Some(false));
+        assert_eq!(
+            verdict_trusted(&cmd, &output, Some(&"b".repeat(64))),
+            Some(false)
+        );
+        assert_eq!(verdict_trusted(&cmd, &output, None), Some(false));
+    }
 
     fn checked(revision: Value) -> AppResult<Value> {
         revisions(&json!({"revisions":{"/sandbox/app":revision}}))
