@@ -402,12 +402,70 @@ impl Provider {
         section: &str,
         prompt: Uuid,
         options: &[Value],
+        card: Option<(&Value, &str)>,
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::prompt_blocks(section, prompt, options);
+                // A card (with its link) when there is one and Slack can show it.
+                let blocks = card
+                    .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
+                    .filter(|blocks| !blocks.is_empty())
+                    .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
                 slack::api::post_blocks(&install.token, user, None, text, blocks).await
             }
+        }
+    }
+
+    /// Summary: posts `text` in `channel` (a user id opens the app's DM with them), under `thread`
+    /// when given, with a link `button` (label, URL) when given. Returns the conversation and the message's id there.
+    async fn post_note(
+        self,
+        install: &Install,
+        channel: &str,
+        thread: Option<&str>,
+        text: &str,
+        button: Option<(&str, &str)>,
+    ) -> AppResult<(String, String)> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::note_blocks(text, button);
+                slack::api::post_blocks(&install.token, channel, thread, text, blocks).await
+            }
+        }
+    }
+
+    /// Summary: replaces the note at `ts`. `false` when it can no longer be edited.
+    async fn update_note(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        text: &str,
+        button: Option<(&str, &str)>,
+    ) -> AppResult<bool> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::note_blocks(text, button);
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks).await
+            }
+        }
+    }
+
+    /// Summary: removes the app's own message at `ts`.
+    async fn delete_message(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::call(
+                &install.token,
+                "chat.delete",
+                serde_json::json!({"channel": conversation, "ts": ts}),
+            )
+            .await
+            .map(drop),
         }
     }
 
@@ -450,6 +508,13 @@ impl Provider {
     fn ambient_message(self, envelope: &Value, app_user: &str) -> Option<(Message, String)> {
         match self {
             Provider::Slack => slack::ambient_message(envelope, app_user),
+        }
+    }
+
+    /// Markdown as the provider's own markup, for a reply that is sent as plain text.
+    fn markup(self, text: &str) -> String {
+        match self {
+            Provider::Slack => adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text),
         }
     }
 
@@ -842,8 +907,12 @@ pub(crate) async fn direct_message(state: &AppState, actor: Uuid, text: &str) ->
     .bind(actor)
     .fetch_optional(&state.pool)
     .await?;
-    let Some((id, user)) = linked else { return Ok(false) };
-    let Some(install) = install(state, id).await? else { return Ok(false) };
+    let Some((id, user)) = linked else {
+        return Ok(false);
+    };
+    let Some(install) = install(state, id).await? else {
+        return Ok(false);
+    };
     install.provider.post_direct(&install, &user, text).await?;
     Ok(true)
 }

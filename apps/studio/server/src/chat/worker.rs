@@ -50,6 +50,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat prompt post stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat summary pending"),
+                Err(error) => tracing::error!(%error, "chat summary stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
@@ -155,6 +161,23 @@ pub(super) async fn say(install: &Install, message: &Message, text: &str) -> App
         .provider
         .post(install, &message.conversation, Some(&message.thread), text)
         .await
+}
+
+/// What a failed ask says in its thread: one sentence on what happened, then the one next step.
+/// A reason that only says the agent could not finish is not repeated.
+pub(super) fn failed_text(reason: Option<&str>) -> String {
+    const NEXT: &str = "Reply in this thread to continue it.";
+    let reason = reason.map(str::trim).filter(|reason| {
+        let said = reason.to_lowercase();
+        !reason.is_empty()
+            && !said.contains("couldn't finish")
+            && !said.contains("could not finish")
+            && said != "it stopped."
+    });
+    match reason {
+        Some(reason) => format!("{reason} {NEXT}"),
+        None => format!("I could not finish this ask. {NEXT}"),
+    }
 }
 
 /// Takes one due event and acts on it. Returns whether there was one.
@@ -386,6 +409,26 @@ async fn route(
         super::prompts::reply(state, install, &message, &grant, event_id).await?
     {
         say(install, &message, &sentence).await?;
+        return Ok(true);
+    }
+    // "What's pending", alone in a new direct message, gets the summary of what waits for the
+    // member, built here as them. It starts no ask, so it works when the agent cannot answer.
+    if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
+        let (text, total) =
+            super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        let origin = state.config.origin().trim_end_matches('/');
+        let button = (buttons(install) && !origin.is_empty() && total > 0)
+            .then_some(("Open in Supabuild", origin));
+        install
+            .provider
+            .post_note(
+                install,
+                &message.conversation,
+                Some(&message.thread),
+                &text,
+                button,
+            )
+            .await?;
         return Ok(true);
     }
     // A reply while a delivery question is open answers that question, rather than starting
@@ -989,10 +1032,10 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         }
         Some("failed") => {
             remember_deliveries(state, &ask, link, &result).await?;
-            let reason = result["error"]["message"].as_str().unwrap_or("It stopped.");
             let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
             let text = format!(
-                "The agent could not finish this ask. {reason} Reply in this thread to continue it.{}",
+                "{}{}",
+                failed_text(result["error"]["message"].as_str()),
                 media.text
             );
             ask.post_once_with(state, &install, ask.state, "failed", &text, &media.images)

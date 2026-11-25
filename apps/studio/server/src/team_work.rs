@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
+pub(crate) mod actions;
 pub(crate) mod attention;
 pub(crate) mod base_conflict;
 pub mod capacity;
@@ -19,7 +20,6 @@ mod code_checkpoint;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
-pub(crate) mod actions;
 pub(crate) mod idle;
 
 /// The two background tasks behind the Threads list statuses: the kept branch findings

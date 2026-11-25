@@ -121,7 +121,11 @@ pub async fn execute(
 ) -> AppResult<Value> {
     match operation {
         "workspace.orient" => {
-            let ids:Vec<Uuid>=sqlx::query_scalar(ORIENTATION_THREADS).bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
+            let ids: Vec<Uuid> = sqlx::query_scalar(ORIENTATION_THREADS)
+                .bind(context.organization_id)
+                .bind(context.actor_id)
+                .fetch_all(&state.pool)
+                .await?;
             let mut work = Vec::new();
             for resource in ids {
                 if audience_read(state, context, resource).await.is_err() {
@@ -334,7 +338,11 @@ fn thread_summary(thread: &Value) -> Value {
 }
 
 async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
-    let ids:Vec<Uuid>=sqlx::query_scalar(ORIENTATION_THREADS).bind(context.organization_id).bind(context.actor_id).fetch_all(&state.pool).await?;
+    let ids: Vec<Uuid> = sqlx::query_scalar(ORIENTATION_THREADS)
+        .bind(context.organization_id)
+        .bind(context.actor_id)
+        .fetch_all(&state.pool)
+        .await?;
     let mut visible = Vec::new();
     for thread in ids {
         match projected_thread(state, context, thread).await {
