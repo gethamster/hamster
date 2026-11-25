@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, knowledgeListPath, knowledgeFilters, receiptSentence, STANDING_GROUPS } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, knowledgeListPath, knowledgeFilters, receiptSentence, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";
@@ -49,6 +49,12 @@ test("a receipt reads in Studio's Activity words, with the card channel named", 
 
 test("the standings' group labels are the Knowledge list's", () => {
   assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
+});
+
+test("the Knowledge list offers no historical status, and an old link cannot ask for one", () => {
+  assert.deepEqual(LIST_STANDINGS.map(([standing]) => standing), ["accepted", "proposed", "reference"]);
+  assert.deepEqual(knowledgeFilters("#knowledge&standing=historical").standings, []);
+  assert.deepEqual(knowledgeFilters("#knowledge&standing=historical,accepted").standings, ["accepted"]);
 });
 
 test("a document reads as one kind and standing badge, and Share says what it asks", async () => {
