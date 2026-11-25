@@ -178,7 +178,7 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
   return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels h-full min-h-0">
     <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" fill contentWidth="wide" minWidth={320}>
-      <ListPanel className="knowledge-page flex min-h-0 flex-1 flex-col [&>.list-panel-items]:flex [&>.list-panel-items]:min-h-0 [&>.list-panel-items]:flex-1 [&>.list-panel-items]:flex-col" title="Knowledge"
+      <ListPanel className="knowledge-page [&>.list-panel-items]:flex [&>.list-panel-items]:flex-col" title="Knowledge"
         actions={<>
           <Button variant="ghost" size="icon" aria-label="Vocabulary changed" aria-pressed={feed} disabled={!allowed} onClick={() => setFeed(value => !value)}><History size={18} /></Button>
           <Button variant="outline" size="sm" disabled={!allowed || archived} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project, filters }); }}><Plus size={16} />Add knowledge</Button>

@@ -222,18 +222,18 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
     <Panel id="list" label="Signals" surface="plain" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
       <ListPanel title="Signals" className="signals-list"
         actions={canOpenSuggestions && view !== "alerts" && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
-        <PageTabs variant="tabs" ariaLabel="Signals views" value={view} items={tabs} onChange={nextView => navigate(nextView)}>
-          {configured && view !== "alerts" && <ListToolbar
-            search={<SearchInput label={`Search ${view}`} placeholder={view === "traces" ? "Trace ID or operation" : `Search ${view}`}
-              value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
-            pickers={[
-              ...(view !== "incidents" ? [{ ariaLabel: "Time range", value: range, options: ranges, onChange: (value: string) => {
-                setRange(value); setTimes(signalWindow(Number(value)));
-              } }] : []),
-              ...filters,
-            ]}
-            actions={<Input aria-label="Service" placeholder="Service" className="signal-service-input" value={service} maxLength={128} onChange={event => setService(event.target.value)} />}
-          />}
+        <PageTabs variant="tabs" ariaLabel="Signals views" value={view} items={tabs} onChange={nextView => navigate(nextView)} fill
+          toolbar={configured && view !== "alerts" && <ListToolbar
+              search={<SearchInput label={`Search ${view}`} placeholder={view === "traces" ? "Trace ID or operation" : `Search ${view}`}
+                value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
+              pickers={[
+                ...(view !== "incidents" ? [{ ariaLabel: "Time range", value: range, options: ranges, onChange: (value: string) => {
+                  setRange(value); setTimes(signalWindow(Number(value)));
+                } }] : []),
+                ...filters,
+              ]}
+              actions={<Input aria-label="Service" placeholder="Service" className="signal-service-input" value={service} maxLength={128} onChange={event => setService(event.target.value)} />}
+            />}>
           {view === "alerts" ? accessible && project ? <Alerts projectId={project} initial={alertDraft}
             onCreated={() => setAlertDraft(undefined)} onOpenAgents={() => { window.location.hash = "settings/agents"; }}
             showDestinations={false} showHeading={false} /> : <p className="signal-evidence">{unconfigured}</p> : <SignalResults {...list} empty={empty}>
