@@ -1,4 +1,6 @@
-import { useState, type ReactNode } from "react";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import "@/components/reorderable-panels.css";
+import "@/components/resize-handle.css";
 import { ChangeReviewActions, ChangeReviewHeader } from "@/ChangeReviewHeader";
 import { ChangeCollection } from "@/ChangeCollection";
 import type { ReleaseChange } from "@/release-changes";
@@ -150,6 +152,24 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
       {at(messages.length)}
       <ThreadWork thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />
     </>;
+  },
+  /** The thread page on a desktop with its side panel docked at `data.side` and kept at `data.size` pixels out of
+   * `data.span` (its width beside the chat, its height above or below it), as the viewer last left it on any thread.
+   * The panes are drawn in place: nothing drags or resizes here. */
+  "thread-docked": data => {
+    const { side, size, span, thread } = data as { side: "left" | "right" | "top" | "bottom"; size: number; span: number; thread: ThreadDetail };
+    const first = side === "left" || side === "top";
+    const share = Math.min(0.8, Math.max(0.2, size / span));
+    return <div className="reorderable-panels is-split h-[36rem]" data-orientation={side === "left" || side === "right" ? "horizontal" : "vertical"}
+      style={{ "--pane-ratio": first ? share : 1 - share } as CSSProperties}>
+      <section className="reorderable-panel" data-surface="page" data-position={first ? 1 : 0} aria-label="Chat pane">
+        <div className="pane-content">{WEB_SCREENS["thread-timeline"](thread)}</div>
+      </section>
+      <div className="pane-resizer resize-handle" aria-hidden="true" />
+      <section className="reorderable-panel" data-position={first ? 0 : 1} aria-label="Thread work pane">
+        <div className="pane-content">{WEB_SCREENS["thread-artifacts"](thread)}</div>
+      </section>
+    </div>;
   },
   /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`
    * lists them, in index order, drawn with the MCP card fixtures' shared images (by position), since a fixture has no
