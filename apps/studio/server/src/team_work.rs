@@ -21,6 +21,15 @@ pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
 pub(crate) mod actions;
 pub(crate) mod idle;
+
+/// The two background tasks behind the Threads list statuses: the kept branch findings
+/// (`source::keep_branch_heads`) and the idle notices (`idle`). Runs for as long as Studio does.
+pub async fn keep_status_facts(state: AppState) {
+    tokio::join!(
+        crate::source::keep_branch_heads(state.clone()),
+        idle::keep_idle_notices(state)
+    );
+}
 pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;

@@ -345,10 +345,8 @@ async fn serve() -> anyhow::Result<()> {
     // them (counts and subject, first publication) get it once, so no thread read reads Git or
     // published history for them.
     let change_counts = tokio::spawn(crate::source::keep_change_counts(state.clone()));
-    // Which completed threads hold commits nobody sent for review, kept for the Threads list.
-    let branch_heads = tokio::spawn(crate::source::keep_branch_heads(state.clone()));
-    // Creators are told, once for each quiet stretch, that a thread of theirs went idle.
-    let idle_notices = tokio::spawn(crate::team_work::idle::keep_idle_notices(state.clone()));
+    // Which completed threads hold commits nobody sent for review, and which threads went idle.
+    let status_facts = tokio::spawn(crate::team_work::keep_status_facts(state.clone()));
     let first_publications = tokio::spawn(crate::knowledge_files::thread::keep_first_publications(
         state.clone(),
     ));
@@ -442,8 +440,7 @@ async fn serve() -> anyhow::Result<()> {
     }
     member_emails.abort();
     change_counts.abort();
-    branch_heads.abort();
-    idle_notices.abort();
+    status_facts.abort();
     first_publications.abort();
     reference_proposals.abort();
     if let Some(poller) = update_poller {

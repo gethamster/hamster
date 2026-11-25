@@ -5,7 +5,8 @@
 //! crossed it since their last activity and have not been told about for this stretch, and keeps
 //! one `thread_idle_notices` row for each. New activity makes the row older than the thread's last
 //! activity, so the next quiet stretch is told again. The notice is stored and shown on the thread
-//! (its status line says its creator was told); a Slack DM or an inbox does not exist yet.
+//! (its status line says its creator was told), and goes as a Slack DM when the creator's Slack is
+//! linked (`chat::direct_message`). Studio has no in-app inbox yet.
 use super::*;
 
 const EVERY: std::time::Duration = std::time::Duration::from_secs(600);
@@ -66,6 +67,17 @@ pub(crate) async fn notify(state: &AppState) -> AppResult<usize> {
     .bind(&recipients)
     .execute(&state.pool)
     .await?;
+    // The notice is stored; a Slack DM goes too when the creator's Slack is linked.
+    for (thread, creator) in threads.iter().zip(&recipients) {
+        let text = format!(
+            "Your thread \"{}\" went idle: it has had no activity for 24 hours. {}",
+            super::actions::thread_title(state, *thread).await,
+            super::actions::thread_link(state, *thread)
+        );
+        if let Err(error) = crate::chat::direct_message(state, *creator, &text).await {
+            tracing::warn!(%error, "An idle thread notice could not be sent by Slack");
+        }
+    }
     Ok(threads.len())
 }
 

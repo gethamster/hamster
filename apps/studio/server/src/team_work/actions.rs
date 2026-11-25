@@ -40,6 +40,30 @@ async fn nudge(
     ))
 }
 
+pub(crate) async fn thread_title(state: &AppState, thread: Uuid) -> String {
+    sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "a thread".into())
+}
+
+pub(crate) fn thread_link(state: &AppState, thread: Uuid) -> String {
+    format!("{}/#thread={thread}", state.config.origin().trim_end_matches('/'))
+}
+
+/// The DM a nudge sends: who nudged, about which thread, their note, and the link.
+pub(crate) fn nudge_text(sender: &str, title: &str, note: Option<&str>, link: &str) -> String {
+    let mut text = format!("{sender} nudged you about the thread \"{title}\".");
+    if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
+        text.push_str(&format!(" They wrote: {note}"));
+    }
+    text.push_str(&format!(" {link}"));
+    text
+}
+
 /// Records `sender`'s nudge of `recipient` about `thread`: true when sent, false when the sender
 /// already nudged that person about it in the last 24 hours.
 pub(crate) async fn send(
