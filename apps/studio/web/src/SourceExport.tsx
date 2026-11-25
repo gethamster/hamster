@@ -1,9 +1,10 @@
-import { SettingsActions } from './components/SettingsSection';
+import { SettingsActions, SettingsSection } from './components/SettingsSection';
 import {repositoryLabel} from './repository-label.mjs';
 import {useEffect,useId,useRef,useState} from 'react';
 import {Upload} from 'lucide-react';
 import {request} from './api';
-import {Field, formClass} from './admin/AdminControls';
+import {Field, formClass, reloadWarning} from './admin/AdminControls';
+import {PanelAddAction} from './components/PanelAddAction';
 import {Button} from './components/ui/button';
 import {Input} from './components/ui/input';
 import {PillPicker} from './components/PillPicker';
@@ -31,27 +32,27 @@ export function SourceExports({base,repositories,available,exports,refresh}:{bas
  // A link from an agent fills the form for the first repository; the person still enters the token and saves.
  const [prefill]=useState(()=>linkedExport(base) as {kind:ExportKind;remote:string}|null);
  if(!repositories.length)return null;
- if(!available)return <p className="text-sm text-muted-foreground">Export to another Git host is not available on this installation.</p>;
- return <section className="grid gap-2" aria-label="Export to another Git host"><h3 className="text-sm font-medium">Export to another Git host</h3>
+ if(!available)return null;
+ return <SettingsSection label="Export to another Git host">
   <DividedList card>{repositories.map(repo=><ExportRow key={repo.repositoryId} path={`${base}/our-git/repositories/${repo.repositoryId}/export`} name={repositoryLabel(repo.fullName)} current={exports.find(item=>item.repositoryId===repo.repositoryId)} prefill={repo.repositoryId===repositories[0].repositoryId?prefill:null} refresh={refresh}/>)}</DividedList>
- </section>;
+ </SettingsSection>;
 }
 
 function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;current?:SourceExportState;prefill:{kind:ExportKind;remote:string}|null;refresh:Refresh}) {
  const [form,setForm]=useState(!!prefill);const [removing,setRemoving]=useState(false);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
  const [kind,setKind]=useState<ExportKind>(prefill?.kind??current?.kind??'github');const [remote,setRemote]=useState(prefill?.remote??current?.remote??'');const [token,setToken]=useState('');
  const errorId=useId();
- const showForm=form||!current;
+ const showForm=form;
  async function connect(){
   setBusy(true);setError('');
-  const outcome=await runAction(async()=>{await request(path,{method:'PUT',body:JSON.stringify({kind,remote:remote.trim(),token})})},{onFormError:setError});
-  if(outcome==='ok'){setToken('');setForm(false);await refresh()}
+  const outcome=await runAction(async()=>{await request(path,{method:'PUT',body:JSON.stringify({kind,remote:remote.trim(),token})})},{onFormError:setError,onUncertain:setError});
+  if(outcome==='ok'){setToken('');setForm(false);await refresh(failure=>reloadWarning('source exports','source:export-reload',failure))}
   setBusy(false);
  }
  async function remove(){
-  setBusy(true);
-  const outcome=await runAction(async()=>{await request(path,{method:'DELETE'})},{toastId:'source:export-remove'});
-  if(outcome==='ok'){setRemoving(false);setRemote('');setKind('github');await refresh()}
+  setBusy(true);setError('');
+  const outcome=await runAction(async()=>{await request(path,{method:'DELETE'})},{toastId:'source:export-remove',onUncertain:setError});
+  if(outcome==='ok'){setRemoving(false);setRemote('');setKind('github');await refresh(failure=>reloadWarning('source exports','source:export-reload',failure))}
   setBusy(false);
  }
  const meta=current&&<>
@@ -61,17 +62,18 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
   {(current.state==='failed'||current.state==='diverged')&&current.detail&&<div role="alert" className="text-destructive">{current.detail}</div>}
   {current.pullRequestDetail&&<div role="alert" className="text-destructive">{current.pullRequestDetail}</div>}
  </>;
- const actions=current&&!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)}}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Remove</Button></>;
+ const actions=!current?<PanelAddAction label="Connect export" open={form} disabled={busy} onToggle={()=>{setForm(!form);setToken('');setError('')}}/>:!form&&!removing&&<><Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setKind(current.kind);setRemote(current.remote);setToken('');setForm(true)}}>Replace</Button><Button variant="ghost" size="sm" disabled={busy} onClick={()=>setRemoving(true)}>Remove</Button></>;
  return <DetailRow icon={<Upload size={16}/>} title={name} meta={meta||'Not exported'} actions={actions}
-  panel={removing&&<ConfirmInline label="Remove export" message={`Studio stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Remove export" busy={busy} onCancel={()=>setRemoving(false)} onConfirm={()=>void remove()}/>}>
-  {showForm&&<form className={formClass} onSubmit={e=>{e.preventDefault();void connect()}}>
-   <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
+  panel={removing&&<ConfirmInline label="Remove export" message={`Studio stops pushing ${name} to this host. The repository there stays as it is.`} confirmLabel="Remove export" busy={busy} onCancel={()=>{setRemoving(false);setError('')}} onConfirm={()=>void remove()}/>}>
+  {error&&!showForm&&<p role="alert" className="text-sm text-destructive">{error}</p>}
+  {showForm&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void connect()}}>
+   <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" disabled={busy} value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>setRemote(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
    {exportHost(remote)&&<p className="text-sm">Supabuild sends this token to <strong>{exportHost(remote)}</strong>. Check that this is the host you expect. The repository there must be empty, with no README. The token needs to write repository contents and pull requests.</p>}
    <p className="text-sm text-muted-foreground">Our Git keeps the base branch. Studio pushes it to this repository after each merge and never reads changes back. Protect the branch there so only this token can write.</p>
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-   <SettingsActions><Button size="sm" type="submit" disabled={busy}>{current?'Replace export':'Connect'}</Button>{current&&<Button variant="ghost" size="sm" type="button" disabled={busy} onClick={()=>{setForm(false);setError('');setToken('')}}>Cancel</Button>}</SettingsActions>
+   <SettingsActions busy={busy} submitLabel={current?'Replace export':'Connect'} busyLabel="Connecting…" onCancel={()=>{setForm(false);setError('');setToken('')}} />
   </form>}
  </DetailRow>;
 }

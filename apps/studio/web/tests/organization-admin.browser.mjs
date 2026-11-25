@@ -46,6 +46,21 @@ try {
   await page.getByText('Organization administrator').waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
 
+  // A rejected organization mutation stays inside and names its submitted form.
+  for (const [screen, add] of [['units', 'Add business unit'], ['projects', 'Add project'], ['groups', 'Add group'], ['roles', 'Add custom role']]) {
+    await page.route(`**/api/v1/admin/organizations/org-1/${screen}`, route => reply(route, { error: 'This name is already in use.' }, 409));
+    await open(screen);
+    await page.getByRole('button', { name: add, exact: true }).click();
+    const form = page.locator('form');
+    await form.getByLabel('Name', { exact: true }).fill('Existing name');
+    if (screen === 'roles') await form.getByRole('checkbox', { name: 'View', exact: true }).check();
+    await form.getByRole('button', { name: 'Create', exact: true }).click();
+    const failure = form.getByRole('alert').filter({ hasText: 'This name is already in use.' });
+    await failure.waitFor();
+    assert.equal(await form.getAttribute('aria-describedby'), await failure.getAttribute('id'));
+    assert.equal(await page.getByRole('alert').count(), 1, 'The rejection is shown only at its form');
+  }
+
   await open('access');
   assert.equal(await page.getByRole('combobox', { name: 'Resource' }).count(), 0, 'Access is managed on the current project only');
   await page.getByRole('alert').getByText(forbidden.error).waitFor();

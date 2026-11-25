@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -41,17 +42,35 @@ await page.route('**/api/v1/alert-destinations**', route => {
   data = { ...data, destinations: [destination] };
   return reply(route, destination);
 });
+async function capture(name) {
+  const destination = process.env.SETTINGS_INFRA_SCREENSHOTS;
+  if (!destination) return;
+  await mkdir(destination, { recursive: true });
+  for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'dark']]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.evaluate(async theme => {
+      const { setAppearance } = await import('/src/appearance.mjs');
+      setAppearance(theme, window, document);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, theme);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${name} fits ${width}px`);
+    await page.screenshot({ animations: 'disabled', path: `${destination}/${name}-${width}-${theme}.png` });
+  }
+  await page.setViewportSize({ width: 1280, height: 1000 });
+}
 try {
   const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/alerts.html`);
   await open();
   await page.getByRole('heading', { name: 'Alerts', exact: true }).waitFor();
   await page.getByText('No alerts configured', { exact: true }).waitFor();
+  await capture('alerts-empty');
   await page.getByRole('button', { name: 'Add alert', exact: true }).click();
   const form = page.getByRole('form', { name: 'New alert' });
   await form.getByLabel('Name', { exact: true }).fill('Stuck locks');
   await form.getByLabel('Service', { exact: true }).fill('tenant-manager');
   await form.getByLabel('Exact message', { exact: true }).fill('mutation lock retained');
   await form.getByLabel('Lookback (minutes)', { exact: true }).fill('60');
+  await capture('alert-form');
   rejectSave = true;
   await form.getByRole('button', { name: 'Save', exact: true }).click();
   await form.getByRole('alert').filter({ hasText: 'Choose another alert name.' }).waitFor();
@@ -91,7 +110,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   if (process.env.ALERTS_SCREENSHOT) await page.screenshot({ path: process.env.ALERTS_SCREENSHOT });
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('form', { name: 'New alert' }).getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Add API destination', exact: true }).click();
   const destinationForm = page.getByRole('form', { name: 'New API destination' });
   await destinationForm.getByLabel('Name', { exact: true }).fill('My bot');

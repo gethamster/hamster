@@ -7,7 +7,8 @@ import { SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
-import { PillPicker } from './components/PillPicker';
+import { Checkbox } from './components/ui/checkbox';
+import { ListToolbar } from './components/ListToolbar';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { botAction, decisionQuery, labelsFor, labelText, percent, precisionLine, type DecisionFilter } from './chat-decisions.mjs';
@@ -63,19 +64,20 @@ export function SlackDecisions({ orgId }: { orgId: string }) {
     }, { toastId: `slack:decision:${decision.id}` }).finally(() => { if (mounted.current) setBusy(''); });
   };
 
-  const section = (children: React.ReactNode) => <SettingsSection label="Slack decisions" description="Label what the bot decided on quiet messages. The labels show how often its notes help.">{children}</SettingsSection>;
+  const section = (children: React.ReactNode) => <SettingsSection aria-label="Slack decisions">{children}</SettingsSection>;
   if (loadError && !decisions) return section(<SettingsStatus label="Decisions did not load" description={<span role="alert">{loadError}</span>} action={<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button>} />);
   if (!decisions || !summary) return <SettingsSkeleton label="Loading Slack decisions" rows={2} controls={false} />;
 
-  const filters = <div className="flex flex-wrap items-center gap-2">
-    <PillPicker ariaLabel="Bot action" value={filter.posted} onChange={value => setFilter({ ...filter, posted: value as DecisionFilter['posted'] })}
-      options={[{ value: 'all', label: 'Posted and silent' }, { value: 'posted', label: 'Posted' }, { value: 'silent', label: 'Silent' }]} />
-    <PillPicker ariaLabel="Outcome" value={filter.outcome} onChange={value => setFilter({ ...filter, outcome: value as DecisionFilter['outcome'] })}
-      options={[{ value: 'all', label: 'Any outcome' }, { value: 'decided', label: 'Decided' }, { value: 'vetoed', label: 'Nothing matched' }, { value: 'failed', label: 'Failed' }]} />
-    <PillPicker ariaLabel="Label" value={filter.labelled} onChange={value => setFilter({ ...filter, labelled: value as DecisionFilter['labelled'] })}
-      options={[{ value: 'all', label: 'Any label' }, { value: 'unlabelled', label: 'Not labelled' }, { value: 'labelled', label: 'Labelled' }]} />
-    <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={filter.nearThreshold} onChange={event => setFilter({ ...filter, nearThreshold: event.target.checked })} />Near the threshold</label>
-    <label className="flex items-center gap-2 text-sm">Since<Input type="date" className="w-auto" aria-label="Since" value={filter.since} onChange={event => setFilter({ ...filter, since: event.target.value })} /></label>
+  const filters = <div className="grid gap-2 [&_.list-panel-toolbar]:mb-0">
+    <ListToolbar pickers={[
+      { ariaLabel: 'Bot action', value: filter.posted, onChange: value => setFilter({ ...filter, posted: value as DecisionFilter['posted'] }), options: [{ value: 'all', label: 'Posted and silent' }, { value: 'posted', label: 'Posted' }, { value: 'silent', label: 'Silent' }] },
+      { ariaLabel: 'Outcome', value: filter.outcome, onChange: value => setFilter({ ...filter, outcome: value as DecisionFilter['outcome'] }), options: [{ value: 'all', label: 'Any outcome' }, { value: 'decided', label: 'Decided' }, { value: 'vetoed', label: 'Nothing matched' }, { value: 'failed', label: 'Failed' }] },
+      { ariaLabel: 'Label', value: filter.labelled, onChange: value => setFilter({ ...filter, labelled: value as DecisionFilter['labelled'] }), options: [{ value: 'all', label: 'Any label' }, { value: 'unlabelled', label: 'Not labelled' }, { value: 'labelled', label: 'Labelled' }] },
+    ]} />
+    <div className="flex flex-wrap items-center gap-3">
+      <label className="flex items-center gap-2 text-sm"><Checkbox checked={filter.nearThreshold} onCheckedChange={checked => setFilter({ ...filter, nearThreshold: checked })} />Near the threshold</label>
+      <label className="flex items-center gap-2 text-sm">Since<Input type="date" className="w-auto" aria-label="Since" value={filter.since} onChange={event => setFilter({ ...filter, since: event.target.value })} /></label>
+    </div>
   </div>;
 
   const row = (decision: ChatDecision) => {
@@ -109,12 +111,14 @@ export function SlackDecisions({ orgId }: { orgId: string }) {
       </div>} />;
   };
 
+  const filtered = filter.posted !== 'all' || filter.outcome !== 'all' || filter.labelled !== 'all' || filter.nearThreshold || !!filter.since;
+  const hasHistory = summary.posted + summary.silent > 0;
   return section(<div className="grid gap-3">
-    <p role="status">{precisionLine(summary)}{summary.silentLabelled > 0 && ` Of ${summary.silentLabelled} labelled silent decisions, ${summary.shouldHavePosted} should have posted (${percent(summary.shouldHavePosted / summary.silentLabelled)}).`}</p>
-    {filters}
+    {hasHistory && <p role="status">{precisionLine(summary)}{summary.silentLabelled > 0 && ` Of ${summary.silentLabelled} labelled silent decisions, ${summary.shouldHavePosted} should have posted (${percent(summary.shouldHavePosted / summary.silentLabelled)}).`}</p>}
+    {(hasHistory || filtered) && filters}
     {loadError && <p role="alert" className="text-sm text-destructive">{loadError}</p>}
     {decisions.length === 0
-      ? <SettingsStatus label="No decisions match" description="The bot records a decision each time it judges a quiet burst of messages. Change the filters to see more." />
+      ? <SettingsStatus label={filtered ? 'No decisions match' : 'No Slack decisions yet'} action={filtered && <Button size="sm" variant="secondary" onClick={() => setFilter(NO_FILTER)}>Clear filters</Button>} />
       : <DividedList card>{decisions.map(row)}</DividedList>}
     {next && <div><Button size="sm" variant="outline" onClick={() => void more()}>Show older decisions</Button></div>}
   </div>);

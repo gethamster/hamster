@@ -13,7 +13,7 @@ export type PillPickerProps = {
   defaultValue?: string;
   onChange?: (value: string) => void;
   /** `icon` is a decorative leading glyph shown on the option row and the trigger (non-searchable pickers). */
-  options: { value: string; label: string; disabled?: boolean; icon?: ReactNode }[];
+  options: { value: string; label: string; disabled?: boolean; icon?: ReactNode; group?: string }[];
   ariaLabel: string;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -32,6 +32,11 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
   name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon }: PillPickerProps) {
   const field = variant === "field";
   const glyphs = options.some(option => option.icon);
+  const optionRow = (option: PillPickerProps['options'][number]) => <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option">
+    <span className="overlay-item-check"><Select.ItemIndicator><Check size={16} aria-hidden="true" /></Select.ItemIndicator></span>
+    {option.icon}<Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
+  </Select.Item>;
+  const groups = [...new Set(options.map(option => option.group))];
   if (searchable) return <SearchablePillPicker {...{value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}} />;
   return (
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
@@ -48,13 +53,10 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
         <Select.Positioner alignItemWithTrigger={false} align="start" {...overlayPositioning} className={`pill-picker-positioner${field ? " pill-picker-field-positioner" : ""}`}>
           <Select.Popup className={`overlay-surface pill-picker-popup${field ? " pill-picker-field-popup" : ""}`} aria-label={ariaLabel}>
             <Select.List className="pill-picker-list">
-              {options.map((option) => (
-                <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option">
-                  <span className="overlay-item-check"><Select.ItemIndicator><Check size={16} aria-hidden="true" /></Select.ItemIndicator></span>
-                  {option.icon}
-                  <Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
-                </Select.Item>
-              ))}
+              {groups.map(group => group ? <Select.Group key={group}>
+                <Select.GroupLabel className="px-3 pt-3 pb-1 text-xs font-medium text-muted-foreground">{group}</Select.GroupLabel>
+                {options.filter(option => option.group === group).map(optionRow)}
+              </Select.Group> : options.filter(option => !option.group).map(optionRow))}
             </Select.List>
           </Select.Popup>
         </Select.Positioner>
