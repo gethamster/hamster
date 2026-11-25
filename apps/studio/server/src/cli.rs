@@ -379,7 +379,9 @@ async fn serve() -> anyhow::Result<()> {
     ));
     // Proposal revision lines recorded for publications that did not change the proposal are
     // removed once, and the real ones get the two versions a reader compares.
-    let revision_lines = tokio::spawn(crate::knowledge_files::revision_lines::repair(state.clone()));
+    let revision_lines = tokio::spawn(crate::knowledge_files::revision_lines::repair(
+        state.clone(),
+    ));
     let update_poller = crate::system_updates::start_poller();
     let our_git_child = crate::our_git_child::start()?;
     let shutdown = Shutdown::on_signal()?;

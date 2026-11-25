@@ -954,6 +954,17 @@
             "file": "24-thread-conversation.json",
             "step": "the-thread-says-how-it-ended"
           }
+        },
+        {
+          "id": "E20",
+          "label": "See each real edit to a proposal, and open its changes",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "only-real-edits-show"
+          }
         }
       ]
     }

@@ -285,14 +285,23 @@ mod tests {
     #[test]
     fn an_edited_pending_version_keeps_the_document_it_revises() {
         let target = Uuid::new_v4();
-        let pending = format!("---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: proposed\n  revises: {target}\n---\n# Retry\n\nThree times.\n");
-        let edited = as_proposal("---\ntype: decision\ntitle: Retry\n---\n# Retry\n\nFour times.\n").unwrap();
+        let pending = format!(
+            "---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: proposed\n  revises: {target}\n---\n# Retry\n\nThree times.\n"
+        );
+        let edited =
+            as_proposal("---\ntype: decision\ntitle: Retry\n---\n# Retry\n\nFour times.\n")
+                .unwrap();
         let kept = okf::parse(&keep_revises(&pending, &edited).unwrap()).unwrap();
-        assert!(kept.links.iter().any(|l| l.rel == okf::REVISES && okf::target_id(&l.target) == Some(target)));
+        assert!(
+            kept.links
+                .iter()
+                .any(|l| l.rel == okf::REVISES && okf::target_id(&l.target) == Some(target))
+        );
         assert_eq!(kept.status, Some(okf::Status::Proposed));
         assert!(kept.body.contains("Four times."));
         // A plain proposal stays as written.
-        let plain = "---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: proposed\n---\n# Retry\n";
+        let plain =
+            "---\ntype: decision\ntitle: Retry\nsupabuild:\n  status: proposed\n---\n# Retry\n";
         assert_eq!(keep_revises(plain, &edited).unwrap(), edited);
     }
 }

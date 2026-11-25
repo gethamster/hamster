@@ -91,7 +91,9 @@ async fn repair_pass(state: &AppState) -> AppResult<Pass> {
         let subject = row
             .get::<Option<String>, _>("subject_id")
             .and_then(|s| Uuid::parse_str(&s).ok());
-        let revision = data["revision"].as_str().and_then(|r| Uuid::parse_str(r).ok());
+        let revision = data["revision"]
+            .as_str()
+            .and_then(|r| Uuid::parse_str(r).ok());
         let (Some(project), Some(subject), Some(revision)) = (project, subject, revision) else {
             // Nothing to compare: keep the line as it is, and never check it again.
             keep(state, id, json!({"previousRevision": null})).await?;
@@ -99,7 +101,15 @@ async fn repair_pass(state: &AppState) -> AppResult<Pass> {
             continue;
         };
         let pending = data["pending"] == true;
-        match check(state, &storage, &mut manifests, (project, subject, revision), pending).await {
+        match check(
+            state,
+            &storage,
+            &mut manifests,
+            (project, subject, revision),
+            pending,
+        )
+        .await
+        {
             Ok(Some(versions)) => {
                 keep(state, id, versions).await?;
                 pass.kept += 1;
@@ -140,12 +150,18 @@ async fn files_at<'a>(
     project: Uuid,
     revision: Uuid,
 ) -> AppResult<&'a (Option<Uuid>, Files)> {
-    if !manifests.contains_key(&(project, revision)) {
-        let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
-        let files = manifest.files.into_iter().map(|f| (f.id, f.object)).collect();
-        manifests.insert((project, revision), (manifest.parent_revision, files));
+    match manifests.entry((project, revision)) {
+        std::collections::hash_map::Entry::Occupied(found) => Ok(found.into_mut()),
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
+            let files = manifest
+                .files
+                .into_iter()
+                .map(|f| (f.id, f.object))
+                .collect();
+            Ok(slot.insert((manifest.parent_revision, files)))
+        }
     }
-    Ok(&manifests[&(project, revision)])
 }
 
 /// The line's two versions and what changed between them, or `None` when the publication at
@@ -157,21 +173,31 @@ async fn check(
     (project, subject, revision): (Uuid, Uuid, Uuid),
     pending: bool,
 ) -> AppResult<Option<Value>> {
-    let (parent, after) = files_at(state, storage, manifests, project, revision).await?.clone();
+    let (parent, after) = files_at(state, storage, manifests, project, revision)
+        .await?
+        .clone();
     let before = match parent {
-        Some(parent) => files_at(state, storage, manifests, project, parent).await?.1.clone(),
+        Some(parent) => files_at(state, storage, manifests, project, parent)
+            .await?
+            .1
+            .clone(),
         None => Files::new(),
     };
     // Only files whose object changed can be the revision; read just those.
     let mut changed: Vec<(Uuid, &ObjectRef)> = after
         .iter()
-        .filter(|(id, object)| before.get(id).is_none_or(|was| was.sha256() != object.sha256()))
+        .filter(|(id, object)| {
+            before
+                .get(id)
+                .is_none_or(|was| was.sha256() != object.sha256())
+        })
         .map(|(id, object)| (*id, object))
         .collect();
     // A pending line shows the pending version, so a file that revises `subject` comes first.
     changed.sort_by_key(|(id, _)| ((*id == subject) == pending, *id));
     for (file, object) in changed {
-        let content = String::from_utf8(storage.read(object).await?).map_err(anyhow::Error::from)?;
+        let content =
+            String::from_utf8(storage.read(object).await?).map_err(anyhow::Error::from)?;
         let revises = okf::parse(&content).ok().and_then(|c| {
             c.links
                 .iter()
@@ -181,7 +207,11 @@ async fn check(
         if file != subject && revises != Some(subject) {
             continue;
         }
-        let previous_id = if before.contains_key(&file) { file } else { subject };
+        let previous_id = if before.contains_key(&file) {
+            file
+        } else {
+            subject
+        };
         let previous = match before.get(&previous_id) {
             Some(object) => {
                 String::from_utf8(storage.read(object).await?).map_err(anyhow::Error::from)?
@@ -220,9 +250,6 @@ mod tests {
             Some((accepted, "accepted text"))
         );
         // A proposal revised in place.
-        assert_eq!(
-            replaced(&before, accepted, "accepted text", accepted),
-            None
-        );
+        assert_eq!(replaced(&before, accepted, "accepted text", accepted), None);
     }
 }
