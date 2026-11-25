@@ -383,9 +383,9 @@ pub(crate) async fn exchange(
     ))
 }
 
-/// Connect: where the admin confirms the Request URL. Slack does not check it for an app made
-/// from a manifest through the API, even when the manifest is saved again (both confirmed live
-/// 2026-11-20); the admin verifies it once, on the app's App Manifest page in the workspace.
+/// Connect: the App Manifest page of an app Studio made. Slack shows its Request URL as not
+/// verified, but still sends it events once the app is allowed (confirmed live 2026-11-25), so
+/// the first event marks the install verified and the admin does nothing here.
 pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
     format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
 }
