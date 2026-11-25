@@ -511,7 +511,8 @@ function WorkspaceApp() {
           onOpenConversation={id => { openChief(); setChiefRequest({ id, nonce: Date.now() }); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
-          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>
+          <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}
+            sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
               {rowNotice && <p role={rowNotice.failed?"alert":"status"} className={rowNotice.failed?"px-2 pb-2 text-sm text-destructive":"px-2 pb-2 text-sm text-muted-foreground"}>{rowNotice.message}</p>}
               {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} onSetStatus={rowStatus}
                 groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {

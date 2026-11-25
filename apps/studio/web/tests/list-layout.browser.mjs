@@ -46,6 +46,13 @@ const centered=async message=>{
  assert.ok(offset.every(value=>value<2),`${message} centers in the remaining content area: ${offset}`);
 };
 try {
+ for(const width of [1100,900]){
+  await page.setViewportSize({width,height:900});empty=false;
+  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();
+  const share=await page.locator('.thread-list table').evaluate(table=>table.querySelector('tr.list-row').cells[0].getBoundingClientRect().width/table.getBoundingClientRect().width);
+  assert.ok(share>=0.4,`At ${width}px the title column keeps at least 40% of the table: ${share}`);
+  await shot(`threads-${width}-light`);
+ }
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}])for(const dark of [false,true]){
   await page.setViewportSize(viewport);empty=false;
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();await theme(dark);
@@ -54,9 +61,12 @@ try {
   const threadHeading=await page.locator('.thread-inbox h1').evaluate(el=>{const r=el.getBoundingClientRect();return [r.x,r.y]});
   let a;if(viewport.width>700)a=await geometry();
   if(viewport.width<700){
-   const mobile=await page.locator('.thread-list tbody tr').evaluateAll(rows=>rows.map(row=>({height:row.getBoundingClientRect().height,cells:[...row.cells].filter(cell=>cell.getBoundingClientRect().width).map(cell=>getComputedStyle(cell).padding)})));
-   assert.ok(mobile.every(row=>row.height===44&&row.cells.length===2&&row.cells.every(padding=>padding==='8px')),'Thread mobile rows use the shared Name/Status table geometry');
-   assert.deepEqual(await page.locator('.thread-list th:visible').allInnerTexts(),['Name','Status']);
+   // A phone row stacks: the title on its own full-width line, then status and time on the next.
+   const mobile=await page.locator('.thread-list tbody tr.list-row').evaluateAll(rows=>rows.map(row=>{const r=row.getBoundingClientRect(),[title,status]=[...row.cells].map(cell=>cell.getBoundingClientRect()),time=row.querySelector('time')?.getBoundingClientRect();return {row:r.width,title:title.width,below:status.top>=title.bottom-1,timeBeside:!time||Math.abs(time.top+time.height/2-status.top-status.height/2)<4};}));
+   assert.ok(mobile.length&&mobile.every(row=>row.title>=row.row-17&&row.below&&row.timeBeside),`Thread phone rows stack title, then status and time: ${JSON.stringify(mobile)}`);
+   assert.deepEqual(await page.locator('.thread-list th:visible').allInnerTexts(),[]);
+   await page.getByRole('button',{name:'Display',exact:true}).click();await page.getByRole('group',{name:'Sort threads'}).getByRole('button',{name:'Title',exact:true}).click();
+   assert.equal(await page.locator('.thread-list .list-row-title').first().innerText(),'Alpha thread','Phone rows sort from Display');await page.keyboard.press('Escape');
 
   }
   await shot(`threads-${viewport.width}-${dark?'dark':'light'}`);
