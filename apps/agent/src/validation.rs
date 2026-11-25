@@ -892,10 +892,13 @@ pub async fn execute(client: StudioClient, input: Run) -> anyhow::Result<Value> 
     let trace = crate::coding::validation_trace(binding.thread_id, std::env::vars());
     let mut record = run(&root, &workspace, SANDBOX_PATH, &trace, &input).await?;
     if input.frozen_contract_path.is_some() && verdict_command(&input.command) {
-        record.environment["verdictTrusted"] = json!(verdict_hash_matches(
-            &record.output_tail,
-            verdict_pin.as_deref()
-        ));
+        let trusted = verdict_hash_matches(&record.output_tail, verdict_pin.as_deref());
+        record.environment["verdictTrusted"] = json!(trusted);
+        if !trusted {
+            record.environment["outcome"] = json!("untrusted");
+            record.environment["reason"] =
+                json!("contract hash is missing or differs from the bound scope");
+        }
         store(&root, &record)?;
     }
     let mut report = serde_json::to_value(&record)?;
