@@ -40,6 +40,7 @@ pub mod budgets;
 pub mod external_native;
 
 pub mod code_checkpoint;
+pub mod conversation_sandbox;
 pub mod coding;
 pub mod coding_auth;
 pub mod knowledge_files;
