@@ -1,5 +1,5 @@
 // The real App's thread page is built around what the thread produced: the idea and its
-// conversation, then its Changes, then its Artifacts (knowledge, delivery sandboxes), then who is
+// conversation beside its Changes, Artifacts (knowledge, delivery sandboxes), then who is
 // involved. Four threads: nothing produced, one delivery sandbox with its change, knowledge only,
 // and a change raised from a person's branch with a local session working on it.
 // Screenshots of each, in light and dark, with `--evidence-dir=<dir>`.
@@ -11,6 +11,7 @@ const fixture = await createActivityFixture();
 let browser;
 const errors = [];
 let version = 0;
+let shownSnapshot;
 const members = [{ id: 'owner', name: 'Owner', role: 'owner' }, { id: 'grace', name: 'Grace Hopper', role: 'member' }];
 const idea = [{ id: 'idea', authorId: 'owner', author: 'Owner', text: 'Retry a failed checkout payment once before showing an error.', at: '2026-11-12T12:00:00.000Z' }];
 /** A thread with the idea as its opening message and `fields` over the fixture's own. */
@@ -23,21 +24,27 @@ try {
   const page = await (await browser.newContext({ viewport: { width: 1440, height: 1000 } })).newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
-  const detail = page.locator('.detail-pane');
-  const artifacts = detail.getByRole('region', { name: 'Artifacts' });
-  const changes = detail.getByRole('region', { name: 'Changes' });
-  const involved = detail.getByRole('region', { name: 'People' });
+  await page.addInitScript(() => { if (location.protocol === 'http:') { localStorage.removeItem('studio-thread-panel:owner'); sessionStorage.clear(); } });
+  await page.addInitScript(() => { if (location.protocol === 'http:') { localStorage.removeItem('studio-thread-panel:owner'); sessionStorage.clear(); } });
+  await page.route('**/api/v1/projects/*/knowledge/documents/*', route => {
+    const record = shownSnapshot.records.artifacts[0];
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false, document: { id: record.documentId || record.id, path: record.path, revision: 'rev-1', title: record.title, type: record.kind, standing: 'reference', content: record.content }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) });
+  });
+  const detail = page.locator('.detail-pane, .work-drawer');
+  const artifacts = detail.getByRole('region', { name: 'Artifacts', exact: true });
+  const changes = detail.getByRole('region', { name: 'Changes', exact: true });
+  const involved = detail.getByRole('region', { name: 'People', exact: true });
   /** Opens the thread fresh on `snapshot` and waits for its idea. */
   async function open(snapshot) {
     fixture.setList(null);
+    shownSnapshot = snapshot;
     fixture.set(snapshot);
+    await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
     await detail.getByText(idea[0].text).first().waitFor();
     await detail.getByRole('region', { name: /^(Artifacts|Changes)$/ }).first().waitFor();
   }
-  /** The section headings in page order. */
-  const order = () => detail.locator('section[aria-label]').evaluateAll(sections => sections.map(section => section.getAttribute('aria-label')));
   const capture = state => evidenceThemes(page, `thread-artifacts-${state}`, { fullPage: false });
 
   // Zero artifacts: the idea, the conversation, an empty list with its one action, then who is involved.
@@ -45,22 +52,14 @@ try {
     await open(thread({ delegated: false, stage: 'Idea', state: null }));
     await artifacts.getByText('Nothing produced yet.', { exact: true }).waitFor();
     assert.equal(await artifacts.getByRole('listitem').count(), 0, 'Nothing is listed');
+    await page.getByRole('tab', { name: 'People', exact: true }).click();
     await involved.getByText('Owner', { exact: true }).waitFor();
     await involved.getByText('Thread owner', { exact: true }).waitFor();
     await involved.getByText('Grace Hopper', { exact: true }).waitFor();
-    const sections = await order();
-    assert.ok(sections.indexOf('Conversation') < sections.indexOf('Artifacts') && sections.indexOf('Artifacts') < sections.indexOf('People'),
-      `The conversation, then the artifacts, then who is involved: ${sections}`);
+    await page.getByRole('tab', { name: 'Artifacts', exact: true }).click();
     await capture('zero');
-    // Delivery starts through Chief: the action asks for it in the composer and sends nothing.
-    const sent = fixture.reads.commands;
-    await artifacts.getByRole('button', { name: 'Start delivery' }).click();
-    const composer = page.getByRole('combobox', { name: 'Message the thread' });
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === 'Message the thread');
-    assert.equal(await composer.inputValue(), 'Start delivery for this idea.');
-    assert.equal(fixture.reads.commands, sent, 'Start delivery sends nothing by itself');
-    await composer.fill('');
-    console.log('PASS zero: the empty list offers Start delivery, which fills the composer; who is involved lists the members.');
+    assert.equal(await page.locator('[data-panel-id=chat] .thread-work').count(), 0, 'The conversation has no inline work');
+    console.log('PASS zero: the work panel lists who is involved beside the empty artifacts list.');
   }
 
   // A document's own conversation: the panel shows the document, so the conversation does not repeat
@@ -75,6 +74,7 @@ try {
     await page.getByText('A failed payment is retried once.').first().waitFor();
     await capture('document-panel-open');
     assert.equal(await conversation.getByText('A failed payment is retried once with').count(), 0, 'The panel is the one copy of the body');
+    await page.getByRole('button', { name: 'Close knowledge' }).click();
     await page.getByRole('button', { name: 'Close page' }).click();
     await conversation.getByRole('heading', { name: 'Why' }).waitFor();
     await capture('document-panel-closed');
@@ -126,7 +126,7 @@ try {
     await accepted.getByText('Accepted', { exact: true }).waitFor();
     const proposed = rows.filter({ hasText: 'Payment errors worth a retry' });
     await proposed.getByText('Proposed', { exact: true }).waitFor();
-    assert.equal(await proposed.locator('a', { hasText: 'Open' }).getAttribute('href'), '#knowledge&project=project&doc=file-2&revision=rev-2');
+    assert.equal(await proposed.getByRole('link', { name: /^Payment errors worth a retry/ }).getAttribute('href'), '#knowledge&project=project&doc=file-2');
     // A proposal keeps its decision on its row: Accept and Reject for its revision, and where it applies.
     const decisionGroup = proposed.getByRole('group', { name: 'Decide on payment-errors.md' });
     await decisionGroup.getByRole('button', { name: 'Accept', exact: true }).waitFor();
@@ -135,7 +135,7 @@ try {
     assert.equal(await artifacts.getByText('Delivery sandbox', { exact: true }).count(), 0, 'No delegated work, no sandbox');
     await capture('knowledge-only');
     // Open reads the document in the thread's work panel.
-    await accepted.getByRole('button', { name: 'Open' }).click();
+    await accepted.getByRole('button', { name: /^Retry checkout payments once/ }).click();
     await page.getByText('A failed payment is retried once.').first().waitFor();
     console.log('PASS knowledge only: each document shows its standing; Open reads it in the thread or on the Knowledge page.');
   }
@@ -146,15 +146,19 @@ try {
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:2', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'held', branch: 'grace/retry-payments', requestedBy: 'Grace Hopper' }] },
       localSessions: [{ memberId: 'grace', name: 'Grace Hopper', repository: 'system-0123456789abcdef0123456789abcdef/shop', branch: 'grace/retry-payments' }],
     }));
-    const change = changes.getByRole('listitem').filter({ hasText: 'Retry payments' });
+    const change = changes.getByRole('listitem').filter({ hasText: 'shop' });
     await change.getByText('Needs attention', { exact: true }).waitFor();
     await change.getByText('shop · Raised by Grace Hopper from grace/retry-payments', { exact: true }).waitFor();
     // With only a change, there is no Artifacts section to say nothing was produced.
     assert.equal(await artifacts.count(), 0, 'An outside change needs no sandbox, and no empty Artifacts');
+    await page.getByRole('tab', { name: 'People', exact: true }).click();
     await involved.getByText('Participant · Working from a local session on shop grace/retry-payments', { exact: true }).waitFor();
+    await page.getByRole('tab', { name: 'Artifacts', exact: true }).click();
     await capture('outside-change');
     // At phone width the rows wrap within the page: nothing scrolls sideways.
     await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForFunction(() => Math.abs((document.querySelector('.work-drawer')?.getBoundingClientRect().x ?? Infinity) - 8) < 1);
+    await changes.waitFor();
     await changes.scrollIntoViewIfNeeded();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'No sideways scroll at phone width');
     await capture('outside-change-narrow');
@@ -173,11 +177,13 @@ try {
       acceptedKnowledge: [{ id: 'g-1', fileId: 'guide-1', path: 'decisions/payments.md', revision: 'rev-9', type: 'decision', title: 'Payments retry at most once', status: 'accepted', appliesTo: ['checkout'] }],
     }));
     await changes.getByText('shop · Raised by Grace Hopper from grace/retry-payments · Merged by Owner', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Open work panel' }).click();
     const panel = page.locator('[data-panel-id="page"]');
+    await panel.getByRole('tab', { name: 'People', exact: true }).click();
+    await panel.getByRole('region', { name: 'People', exact: true }).waitFor();
+    await panel.getByRole('tab', { name: 'Artifacts', exact: true }).click();
     await panel.getByRole('region', { name: 'Releases' }).getByText('Version 1', { exact: true }).waitFor();
-    for (const name of ['Changes', 'Artifacts', 'Media', 'Follows', 'People']) await panel.getByRole('region', { name }).waitFor();
-    assert.equal(await detail.getByRole('region', { name: 'Changes' }).count(), 1, 'The open panel is the one copy of the work');
+    for (const name of ['Changes', 'Artifacts', 'Media', 'Follows']) await panel.getByRole('region', { name }).waitFor();
+    assert.equal(await detail.getByRole('region', { name: 'Changes', exact: true }).count(), 1, 'The open panel is the one copy of the work');
     await capture('side-panel');
     await panel.getByRole('button', { name: 'Open Checkout retries once' }).click();
     await page.getByRole('dialog', { name: 'Checkout retries once' }).waitFor();
@@ -187,11 +193,11 @@ try {
     await capture('side-panel-narrow');
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.getByRole('button', { name: 'Close page' }).click();
-    await detail.getByRole('region', { name: 'Changes' }).waitFor();
-    // Under the timeline, which already shows its media where they were shared, the work leaves out Media and Follows.
-    assert.equal(await detail.getByRole('region', { name: 'Media' }).count(), 0, 'The timeline shows its media once');
-    assert.equal(await detail.getByRole('region', { name: 'Follows' }).count(), 0, 'Follows is the side panel\'s');
-    console.log('PASS one presentation: the side panel shows the same work with releases apart, media and guidance; closed, the timeline shows it.');
+    await page.getByRole('button', { name: 'Open work panel' }).waitFor();
+    for (const name of ['Changes', 'Artifacts', 'Media', 'Follows', 'People']) {
+      assert.equal(await page.locator('[data-panel-id=chat]').getByRole('region', { name, exact: true }).count(), 0, `${name} stays out of the conversation`);
+    }
+    console.log('PASS one presentation: all work stays in the desktop panel or mobile drawer.');
   }
 
   assert.deepEqual(errors, []);

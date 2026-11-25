@@ -45,15 +45,16 @@ export function MessageBubble({
       {(showAuthor || actions) && (
         <div
           className={cn(
-            "chat-message-author flex min-h-5 items-center gap-1.5 px-3.5 text-xs font-medium text-muted-foreground",
+            "chat-message-author flex min-h-5 max-w-full items-center gap-1.5 px-3.5 text-xs font-medium text-muted-foreground",
             assistant && "px-0",
             !showAuthor && "chat-message-actions-only absolute top-0 min-h-0 px-1",
             !showAuthor && (outgoing ? "right-full" : "left-full"),
           )}
         >
-          {showAuthor && <span className="break-words">{name}</span>}
+          {outgoing && actions}
+          {showAuthor && <span className={cn("min-w-0 break-words", outgoing && "text-right")}>{name}</span>}
           {showAuthor && metadata && <span className="chat-message-metadata font-normal break-words">· {metadata}</span>}
-          {actions}
+          {!outgoing && actions}
         </div>
       )}
       {about}

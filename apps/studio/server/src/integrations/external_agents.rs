@@ -417,7 +417,8 @@ async fn execute_observed(
             )
             .await
         }
-        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel" => {
+        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel"
+        | "chief.list" | "chief.dismiss" => {
             chief::execute(state, grant, operation, args).await
         }
         "projects.list" => {
@@ -491,6 +492,23 @@ async fn execute_observed(
             )
             .await?;
             workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await
+        }
+        // The session that built a record thread says its work is finished.
+        "threads.finish" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: operation_id(args)?.into(),
+                    expected_version: None,
+                    action: "finish".into(),
+                    payload: json!({}),
+                },
+            )
+            .await?;
+            Ok(json!({"threadId": thread, "finished": true}))
         }
         // Threads start only from Chief (decision ee25dd77, rule 4): an old client is told
         // where the idea goes instead of opening a bare thread record.

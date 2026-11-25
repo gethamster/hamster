@@ -60,3 +60,9 @@ test('updated time reads as a short age with the full time for the tooltip', () 
   assert.equal(formatUpdated('2026-11-21T12:00:00Z', now).short, '3d ago');
   assert.deepEqual(formatUpdated(undefined, now), {short:'',full:''});
 });
+
+test('status and owner sorts use the displayed values and keep equal rows stable', () => {
+ const rows=[{title:'a',status:'Open',creator:'Zoe'},{title:'b',status:'In progress',creator:'Amy'},{title:'c',status:'Open',creator:'Amy'}];
+ assert.deepEqual(sortThreads(rows,{key:'status',direction:'asc'}).map(row=>row.title),['b','a','c']);
+ assert.deepEqual(sortThreads(rows,{key:'creator',direction:'desc'}).map(row=>row.title),['a','b','c']);
+});

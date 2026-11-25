@@ -1,4 +1,5 @@
 import { Popover } from "@base-ui/react/popover";
+import { Plus } from "lucide-react";
 import { useEffect, useId, useState, type ReactNode } from "react";
 import { request } from "../api";
 import { PersonAvatar } from "./PersonAvatar";
@@ -19,8 +20,10 @@ type DirectoryUser = { id: string; name?: string; email?: string | null };
 /** A button that opens a search over the organization's people; picking one is the whole action.
  * People in `marked` are listed but disabled, with their mark ("In thread", "Asked"); people in
  * `exclude` (such as the viewer) are left out. */
-export function PeoplePickerAction({ trigger, popupLabel, searchLabel, orgId, marked, markLabel, exclude = [], onPick, hint, initiallyOpen = false, variant = "secondary" }: {
+export function PeoplePickerAction({ trigger, triggerLabel, compact = false, popupLabel, searchLabel, orgId, marked, markLabel, exclude = [], onPick, hint, initiallyOpen = false, variant = "secondary" }: {
   trigger: ReactNode;
+  triggerLabel?: string;
+  compact?: boolean;
   popupLabel: string;
   searchLabel: string;
   orgId: string;
@@ -63,14 +66,15 @@ export function PeoplePickerAction({ trigger, popupLabel, searchLabel, orgId, ma
           setQuery("");
           setActive(0);
         }}>
-          <Popover.Trigger render={<Button type="button" size="sm" variant={variant} />}>
-            {trigger}
+          <Popover.Trigger render={<Button type="button" data-new-action size={compact ? "icon-sm" : "sm"} variant={compact ? "ghost" : variant}
+            aria-label={triggerLabel} title={compact ? triggerLabel : undefined} className={compact ? "text-foreground disabled:opacity-100" : "disabled:opacity-100"} />}>
+            {compact ? <Plus aria-hidden="true" /> : trigger}
           </Popover.Trigger>
           <Popover.Portal>
             <Popover.Positioner side="bottom" align="end" {...overlayPositioning} className="action-menu-positioner">
               <Popover.Popup className="overlay-surface action-menu people-picker" aria-label={popupLabel}>
                 {error && <p className="action-menu-error" role="alert">{error}</p>}
-                <SearchInput label={searchLabel} placeholder={searchLabel} value={query}
+                <SearchInput autoFocus label={searchLabel} value={query}
                   onChange={value => { setQuery(value); setActive(0); }}
                   inputProps={{
                     role: "combobox",

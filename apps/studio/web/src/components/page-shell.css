@@ -8,11 +8,13 @@ html {
 .page-shell {
   --navigation-top: 0px;
   --page-top: var(--page-header-top);
+  --primary-pane-top: 0px;
   --page-bottom: var(--space-8);
   /* The card's height when it fills the window between its insets. Pages
      that scroll inside themselves (thread and Chief panes) take it as a fixed height. */
   --page-shell-height: calc(100dvh - var(--navigation-top) - 2 * var(--shell-inset));
   --page-shell-border: 1px;
+  --page-content-height: calc(var(--page-shell-height) - var(--page-top) - var(--page-bottom) - 2 * var(--page-shell-border));
   box-sizing: border-box;
   width: auto;
   min-width: 0;
@@ -25,19 +27,29 @@ html {
   background: var(--surface-panel);
 }
 
+/* Pane frames use a compact top inset; primary content keeps the page's title anchor. */
+.page-shell:has(.reorderable-panels:not([hidden])) {
+  --page-top: min(var(--page-header-top), var(--space-3));
+  --primary-pane-top: calc(var(--page-header-top) - var(--page-top));
+  max-width: none;
+  height: var(--page-shell-height);
+  min-height: 0;
+}
+
 @media (max-width: 800px) {
   .has-navigation:has(.workspace-nav) .page-shell { margin-top: 0; }
   .page-shell { --page-shell-height: calc(100dvh - var(--navigation-top) - var(--shell-inset)); }
 }
 
 /* Main panes share the page surface at every width, including stacked layouts. */
-.workspace-panes > .reorderable-panel[data-surface="page"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
+.reorderable-panels > .reorderable-panel[data-surface="page"]:not(.is-dragging):not(:has(> .panel-drag-handle:focus-visible)) {
   background: transparent;
   border-color: transparent;
 }
 
-/* A list page (ListPanel) fills the card and scrolls only its content, so its header and toolbar stay put. */
-.page-shell:has(> .list-panel) {
+/* A list page (ListPanel) fills the card and scrolls only its content, so its header and toolbar stay put. A retained
+   page (App's RetainedPage, the visible one) holds its ListPanel one level down. */
+.page-shell:has(> .list-panel, > div:not([hidden]) > .list-panel) {
   display: flex;
   flex-direction: column;
   height: var(--page-shell-height);

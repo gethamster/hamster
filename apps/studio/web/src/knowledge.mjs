@@ -35,14 +35,15 @@ export const FROM_A_CARD = "from a card in chat";
 
 /** What a person's decision on a document did, in Studio's Activity words, which the decision card's Activity shares. */
 export function receiptSentence(receipt) {
-  const did = receipt.action === "accept" ? "Accepted this version as project guidance"
-    : receipt.action === "retire" ? "Stopped using this version as project guidance" : "Rejected this proposal";
+  const did = receipt.action === "accept" ? "Accepted this version" : "Rejected this version";
   return receipt.channel === "mcp-app" ? `${did} ${FROM_A_CARD}` : did;
 }
 
-const LABELS = { accepted: "Accepted guidance", proposed: "Proposal", historical: "Historical", reference: "Reference" };
+const LABELS = { accepted: "Accepted", proposed: "Proposal", historical: "Historical", reference: "Reference" };
 /** The standings as Studio's Knowledge list filters and groups them, each with its label there. */
-export const STANDING_GROUPS = [["accepted", "Accepted guidance"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
+export const STANDING_GROUPS = [["accepted", "Accepted"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]];
+/** Historical versions are reached through each current document, not the library status filter. */
+export const LIST_STANDINGS = STANDING_GROUPS.filter(([standing]) => standing !== "historical");
 export function standingLabel(standing) {
   return LABELS[standing] || "Reference";
 }
@@ -52,7 +53,7 @@ export function knowledgeFilters(hash) {
   const params = new URLSearchParams(String(hash || "").replace(/^#/, ""));
   return {
     query: params.get("q") || "",
-    standings: (params.get("standing") || "").split(",").filter(value => STANDING_GROUPS.some(([standing]) => standing === value)),
+    standings: (params.get("standing") || "").split(",").filter(value => LIST_STANDINGS.some(([standing]) => standing === value)),
     types: (params.get("type") || "").split(",").filter(Boolean),
     includeSystem: params.get("system") === "true",
   };
@@ -87,7 +88,7 @@ export function kindAndStanding(type, standing) {
 export function shareWords(standing, name) {
   return standing === "proposed"
     ? { hint: "They are asked to review or decide.", done: `Asked ${name} to review.`, mark: "Asked" }
-    : { hint: "They are told about it.", done: `Shared with ${name}.`, mark: "Shared" };
+    : { hint: "", done: `Shared with ${name}.`, mark: "Shared" };
 }
 
 const STATUS_STANDING = { proposed: "proposed", accepted: "accepted", rejected: "historical", superseded: "historical", retired: "historical" };

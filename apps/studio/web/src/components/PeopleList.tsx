@@ -6,7 +6,7 @@ import { PersonAvatar } from "./PersonAvatar";
 /** People as rows: avatar, name, what they do here, and one action. */
 export function PeopleList({ people }: { people: { id: string; name: string; detail?: string; action?: ReactNode }[] }) {
   return <DividedList className="people-directory-list">{people.map(person => <Item key={person.id} size="sm" role="listitem"
-    render={<li />} className="rounded-none px-0 py-3">
+    render={<li />} className="rounded-none p-2">
     <ItemMedia><PersonAvatar name={person.name} /></ItemMedia>
     <ItemContent className="person-details min-w-0">
       <ItemTitle className="line-clamp-none wrap-anywhere">{person.name}</ItemTitle>

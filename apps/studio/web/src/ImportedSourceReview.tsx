@@ -7,6 +7,7 @@ import { Button } from './components/ui/button';
 import { ReleaseDiff } from './ReleaseDiff';
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
+import { CommitId, DetailHeader, DetailTitle, MetaLine, ReleaseDetail } from './release-parts';
 import './uncertain-line.css';
 
 const path = (org: string, project: string) => `/api/v1/admin/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/source/our-git/imports`;
@@ -36,14 +37,13 @@ export function ImportedSourceReview({ org, project, onClose }: { org: string; p
     }
     finally { setBusy(false); }
   }
-  return <section aria-label="Imported source review" className="release-detail">
-    <header className="release-detail-header">
-      <div><h2>Review imported source</h2>{review && <div className="release-metadata"><code title={review.commitSha}>{review.commitSha.slice(0, 12)}</code></div>}</div>
-      <div className="release-detail-actions">
-        {review && <><Button variant="outline" size="sm" disabled={busy} onClick={() => { setReview(null); setUncertain(''); }}>Choose another revision</Button><Button disabled={busy} onClick={() => void approve()}>{busy ? 'Approving…' : 'Approve imported revision'}</Button></>}
-        <Button variant="ghost" size="icon-sm" disabled={busy} aria-label="Close imported source review" onClick={onClose}><X size={16} /></Button>
-      </div>
-    </header>
+  return <ReleaseDetail label="Imported source review">
+    <DetailHeader actions={<>
+      {review && <><Button variant="outline" size="sm" disabled={busy} onClick={() => { setReview(null); setUncertain(''); }}>Choose another revision</Button><Button size="sm" disabled={busy} onClick={() => void approve()}>{busy ? 'Approving…' : 'Approve imported revision'}</Button></>}
+      <Button variant="ghost" size="icon-sm" disabled={busy} aria-label="Close imported source review" onClick={onClose}><X /></Button>
+    </>}>
+      <DetailTitle>Review imported source</DetailTitle>{review && <MetaLine><CommitId sha={review.commitSha} length={12} /></MetaLine>}
+    </DetailHeader>
     <p className="text-sm text-muted-foreground">Approve an existing commit for release builds without merging or moving the source branch.</p>
     {uncertain && <p role="alert" className="uncertain-line">{uncertain}</p>}
     {review ? <ReleaseDiff change={{ diff: review.diff }} file={null} onFile={() => {}} />
@@ -52,5 +52,5 @@ export function ImportedSourceReview({ org, project, onClose }: { org: string; p
         {inspectError && <p id={inspectErrorId} role="alert" className="text-sm text-destructive">{inspectError}</p>}
         <div><Button type="submit" size="sm" variant="outline" disabled={busy}>{busy ? 'Loading…' : 'Review imported revision'}</Button></div>
       </form>}
-  </section>;
+  </ReleaseDetail>;
 }

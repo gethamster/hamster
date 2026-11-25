@@ -424,14 +424,6 @@
   background: var(--surface-canvas);
   color: var(--text-primary);
 }
-.empty-list {
-  text-align: center;
-  color: var(--text-muted);
-  padding: var(--space-12) 0;
-}
-.empty-list p {
-  margin-bottom: var(--space-4);
-}
 .thread-detail {
   margin: auto;
 }

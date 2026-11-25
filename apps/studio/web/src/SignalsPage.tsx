@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { useAuth } from "./auth/AuthBoundary";
 import { ListPanel } from "./components/ListPanel";
+import { EmptyList } from "./components/EmptyList";
+import { PageAddAction } from "./components/PageAddAction";
 import { ListToolbar } from "./components/ListToolbar";
 import { PageTabs } from "./components/PageTabs";
 import { SearchInput } from "./components/SearchInput";
@@ -103,6 +105,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const [suggestions, setSuggestions] = useState(false);
   const [queued, setQueued] = useState<SignalSuggestion>();
   const [alertDraft, setAlertDraft] = useState<AlertInput>();
+  const [alertActionTarget, setAlertActionTarget] = useState<HTMLDivElement | null>(null);
   const [busy, setBusy] = useState(false);
   // An investigation request whose outcome is not known: said in the detail panel until the next request or another signal.
   const [investigationUncertain, setInvestigationUncertain] = useState("");
@@ -219,12 +222,13 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const metricWindow = route.start && route.end ? windowForDetail : selectedWindow;
 
   return <ReorderablePanels hidden={!active} scope={`signals:${orgId}`} className="signals-panels">
-    <Panel id="list" label="Signals" surface="plain" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
+    <Panel id="list" label="Signals" surface="page" fill contentWidth="wide" hidden={stacked && (suggestions || !!route.signal)} minWidth={320}>
       <ListPanel title="Signals" className="signals-list"
-        actions={canOpenSuggestions && view !== "alerts" && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
+        actions={view === "alerts" ? accessible && project ? <div ref={setAlertActionTarget} /> : <PageAddAction label="Add alert" disabled onClick={() => {}} />
+          : canOpenSuggestions && <Button ref={suggestButton} variant="outline" size="sm" aria-expanded={suggestions} onClick={suggestions ? closeSuggestions : openSuggestions}>Suggested Threads</Button>}>
         <PageTabs variant="tabs" ariaLabel="Signals views" value={view} items={tabs} onChange={nextView => navigate(nextView)} fill
           toolbar={configured && view !== "alerts" && <ListToolbar
-              search={<SearchInput label={`Search ${view}`} placeholder={view === "traces" ? "Trace ID or operation" : `Search ${view}`}
+              search={<SearchInput label={`Search ${view}`}
                 value={rawQuery} onChange={value => setQueries(previous => ({ ...previous, [view]: value }))} inputProps={{ maxLength: 256 }} />}
               pickers={[
                 ...(view !== "incidents" ? [{ ariaLabel: "Time range", value: range, options: ranges, onChange: (value: string) => {
@@ -236,7 +240,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
             />}>
           {view === "alerts" ? accessible && project ? <Alerts projectId={project} initial={alertDraft}
             onCreated={() => setAlertDraft(undefined)} onOpenAgents={() => { window.location.hash = "settings/agents"; }}
-            showDestinations={false} showHeading={false} /> : <p className="signal-evidence">{unconfigured}</p> : <SignalResults {...list} empty={empty}>
+            showDestinations={false} showHeading={false} actionTarget={alertActionTarget} /> : <EmptyList message={unconfigured} /> : <SignalResults {...list} empty={empty}>
             {view === "traces" && traceItems.length > 0 && <SignalTraces items={traceItems} selected={route.signal} onOpen={trace =>
               navigate("traces", trace.trace_id, { ...traceWindow(trace.timestamp, times), scope: trace.scope, environment: trace.environment, span: traceSpanKey(trace) })} />}
             {view === "metrics" && metrics.items.length > 0 && <SignalMetrics items={metrics.items} selected={route.signal} onOpen={item => navigate("metrics", metricKey(item))} />}

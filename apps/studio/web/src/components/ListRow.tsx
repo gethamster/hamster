@@ -18,7 +18,7 @@ export function ListRow({ icon, title, subtitle, subtitleLead, subtitleName, tra
 }) {
   return (
     <Item size="sm" className="list-row -mx-2 w-[calc(100%+--spacing(4))] rounded-md px-2 text-left in-[.divided-list-card]:mx-0 in-[.divided-list-card]:w-full hover:bg-hover-solid focus-visible:bg-hover-solid focus-visible:ring-0 max-sm:flex-wrap"
-      render={href ? <a href={href} target="_blank" rel="noreferrer" /> : <button type="button" onClick={onClick} />}>
+      render={href ? <a href={href} target={href.startsWith("#") ? undefined : "_blank"} rel={href.startsWith("#") ? undefined : "noreferrer"} /> : <button type="button" onClick={onClick} />}>
       <ItemMedia className="h-5 w-5 self-start text-muted-foreground">{icon}</ItemMedia>
       <ItemContent className="min-w-0 gap-0.5">
         <ItemTitle className={cn("list-row-title w-full", singleLine ? "block truncate" : "line-clamp-none wrap-anywhere")} title={singleLine ? title : undefined} dir="auto">{title}</ItemTitle>

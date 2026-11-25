@@ -20,7 +20,7 @@ async function run(theme) {
   page.setDefaultTimeout(10000);
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
-  let install = null, pending = null, failNextRead = false;
+  let install = null, pending = null, failNextRead = false, readDelay = 0;
   await page.addInitScript(value => localStorage.setItem('studio.appearance', value), theme);
   await page.route('**/auth/session', route => reply(route, session));
   // Studio's consent page is Slack's; the test only records that the browser was sent there.
@@ -29,7 +29,9 @@ async function run(theme) {
     const path = new URL(route.request().url()).pathname, method = route.request().method();
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
     if (path === settingsPath && failNextRead) { failNextRead = false; return reply(route, { error: { code: 'unavailable', message: 'Studio is restarting.' } }, 503); }
+    if (path === settingsPath && readDelay) await new Promise(done => setTimeout(done, readDelay));
     if (path === settingsPath) return reply(route, { provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Supabuild Fixture' } } }, install, pending });
+    if (path === `${settingsPath}/decisions`) return reply(route, { decisions: [], next: null, summary: { posted: 0, postedLabelled: 0, helpful: 0, precision: null, silent: 0, silentLabelled: 0, shouldHavePosted: 0 } });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
     if (path === `${settingsPath}/app/update`) return reply(route, { authorizeUrl: null });
     // The GitHub section on the same page, with nothing connected.
@@ -63,8 +65,8 @@ async function run(theme) {
     // Allowed, before any event: an app Studio made is connected at once, with the next step and no Verify step.
     pending = null; install = { ...installed, verifiedAt: null, linkedPeople: 0 };
     await open();
-    await slack.getByText(/Connected · 0 people linked/).waitFor();
-    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 1, 'the next step is to message the app');
+    await slack.getByText('No one linked yet').waitFor();
+    assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'the next step is to message the app');
     assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
 
     // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
@@ -76,19 +78,19 @@ async function run(theme) {
     await page.waitForTimeout(6000);
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 1, 'a failed background check keeps the step on screen');
     install = { ...installed, verifyUrl: null };
-    await slack.getByText(/Connected · 2 people linked/).waitFor({ timeout: 8000 });
+    await slack.getByText('2 people linked').waitFor({ timeout: 8000 });
 
     // Connected with nobody linked yet: the next thing to do in Slack.
     install = { ...installed, linkedPeople: 0 };
     await open();
-    await slack.getByText(/Connected · 0 people linked/).waitFor();
-    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 1, 'a new install says how to try it');
+    await slack.getByText('No one linked yet').waitFor();
+    assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'a new install says how to try it');
     assert.equal(await slack.getByText('/invite @Supabuild Fixture').count(), 1);
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true };
     await open();
-    await slack.getByText('A newer version of the Slack app is ready.').waitFor();
+    await slack.getByText('Update available').waitFor();
     await slack.getByRole('button', { name: 'Update', exact: true }).click();
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-2-fixture');
     install = installed;
@@ -98,9 +100,28 @@ async function run(theme) {
 
     // Connected and verified.
     await open();
-    await slack.getByText(/Connected · 2 people linked/).waitFor();
+    await slack.getByText('2 people linked').waitFor();
+    assert.equal(await slack.getByText('Connected', { exact: true }).count(), 1, 'a Connected badge');
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
-    assert.equal(await slack.getByText(/send Supabuild Fixture a direct message/).count(), 0, 'the hint goes once someone is linked');
+    assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 0, 'the hint goes once someone is linked');
+
+    // A slow read: a layout-matched skeleton, no blank gap, no spinner; the card replaces it in place.
+    readDelay = 1500;
+    await page.reload();
+    await page.locator('[data-slot=settings-skeleton]').first().waitFor();
+    assert.equal(await slack.count(), 0, 'the skeleton stands in until Slack settings arrive');
+    await slack.waitFor();
+    assert.equal(await page.locator('[data-slot=settings-skeleton]').count(), 0, 'the skeleton goes when data arrives');
+
+    // Revisit: the last answer shows at once, and the read refreshes it in the background.
+    await page.goto(`${base}#settings/organization`);
+    await page.getByRole('heading', { name: 'Integrations' }).waitFor({ state: 'detached' });
+    install = { ...installed, linkedPeople: 5 };
+    await page.goto(`${base}#settings/integrations`);
+    await slack.getByText('2 people linked').waitFor({ timeout: 800 });
+    assert.equal(await slack.locator('[data-slot=settings-skeleton]').count(), 0, 'a revisit shows cached Slack settings, not a skeleton');
+    await slack.getByText('5 people linked').waitFor({ timeout: 6000 });
+    readDelay = 0;
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
@@ -109,7 +130,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('Slack settings: not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
+  process.stdout.write('Slack settings: skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();

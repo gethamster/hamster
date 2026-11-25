@@ -644,6 +644,21 @@ pub(crate) async fn invocation(
         "invocationId": id,
         "createdAt": liveness::asked_at(ask, created).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     });
+    // Questions from a session that ended: no longer answerable, listed until dismissed.
+    let ended =
+        super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
+    if !ended.is_empty() {
+        value["endedQuestions"] = json!(
+            ended
+                .into_iter()
+                .map(|mut q| {
+                    let request = q["requestId"].as_str().unwrap_or_default().to_owned();
+                    q["dismissWith"] = json!({"tool":"update","arguments":{"path":format!("discovery/{id}/requests/{request}/dismissal")}});
+                    q
+                })
+                .collect::<Vec<_>>()
+        );
+    }
     match status(events, &requests) {
         ("failed", error) => {
             for (field, content) in failure(events, state.config.origin(), error) {
@@ -849,7 +864,7 @@ pub(super) async fn execute(
                     continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
                 }
                 None => {
-                    super::super::conversations::ensure(
+                    let id = super::super::conversations::ensure(
                         state,
                         grant.actor_id,
                         grant.org_id,
@@ -857,7 +872,14 @@ pub(super) async fn execute(
                         Some(grant.project_id),
                         &create,
                     )
-                    .await?
+                    .await?;
+                    super::super::conversations::summary::started_by_agent(
+                        &state.pool,
+                        id,
+                        grant.id,
+                    )
+                    .await?;
+                    id
                 }
             };
             scoped(state, grant, conversation).await?;
@@ -919,6 +941,37 @@ pub(super) async fn execute(
             Err(error) => Err(error),
         },
         "chief.waiting" => waiting(state, grant).await,
+        "chief.list" => {
+            let filter = super::super::conversations::summary::Filter {
+                words: super::super::conversations::summary::Filter::words(args["q"].as_str()),
+                started_by: args["startedBy"].as_str().map(str::to_owned),
+                waiting: args["waiting"] == "true",
+                limit: args["limit"].as_i64().unwrap_or(25),
+            };
+            let conversations = super::super::conversations::summary::list(
+                &state.pool,
+                grant.org_id,
+                grant.project_id,
+                grant.actor_id,
+                &filter,
+                state.config.origin(),
+            )
+            .await?;
+            Ok(json!({ "conversations": conversations }))
+        }
+        "chief.dismiss" => {
+            let id = owned(state, grant, args).await?;
+            let request = args["requestId"]
+                .as_str()
+                .ok_or_else(|| AppError::Invalid("requestId is required.".into()))?;
+            super::super::conversations::questions::dismiss(
+                &state.pool,
+                id,
+                request,
+                grant.actor_id,
+            )
+            .await
+        }
         "chief.update" => {
             let owner_answers = answers(args, None)?;
             match owned(state, grant, args).await {

@@ -1,17 +1,19 @@
 import { Button } from "@/components/ui/button";
 import { StatusRegion } from "./StatusRegion";
+import { Empty, EmptyDescription } from "./ui/empty";
 
 /** The centred message under a list with nothing to show, with an optional
  * outline action (reset the filters, start the first item). A list that failed
  * to load shows its error here as an alert instead of claiming it is empty. */
-export function EmptyList({ message, action, role = "status" }: {
+export function EmptyList({ message, action, role = "status", className = "" }: {
   message: string;
   action?: { label: string; onClick: () => void; disabled?: boolean };
   role?: "status" | "alert";
+  className?: string;
 }) {
-  const content = <>
-    <p>{message}</p>
+  const content = <Empty className={`empty-list ${className}`} role={role === "alert" ? "alert" : undefined}>
+    <EmptyDescription className="text-base">{message}</EmptyDescription>
     {action && <Button variant="outline" disabled={action.disabled} onClick={action.onClick}>{action.label}</Button>}
-  </>;
-  return role === "alert" ? <div className="empty-list" role="alert">{content}</div> : <StatusRegion className="empty-list">{content}</StatusRegion>;
+  </Empty>;
+  return role === "alert" ? content : <StatusRegion className="flex min-h-0 flex-1">{content}</StatusRegion>;
 }

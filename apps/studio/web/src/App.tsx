@@ -14,6 +14,7 @@ import { EmptyList } from "./components/EmptyList";
 import { ThreadInbox } from "./ThreadInbox";
 import { type PinTarget, type Section } from "./PinButton";
 import { SystemConversation } from "./SystemConversation";
+import { GlobalSearchDialog } from "./chief/GlobalSearchDialog";
 import { FirstProject } from "./FirstProject";
 import { Detail } from "./ThreadDetail";
 import { ThreadActivityRead, useThreadActivityStatus } from "./useThreadActivityStatus";
@@ -404,10 +405,17 @@ function WorkspaceApp() {
   const visible:ListItem[]=sortThreads(listItems.filter(row=>matchingIds.has(row.id)),sort);
   // "Mine" is always offered; the other choices are the people and agents who own a listed thread.
   const ownerOptions=[{value:session.user.id,label:"Mine"},...[...new Map(listItems.filter(row=>row.creatorId&&row.creatorId!==session.user.id).map(row=>[row.creatorId!,row.creator||"Unknown"])).entries()].map(([value,label])=>({value,label})).sort((a,b)=>a.label.localeCompare(b.label))];
-  function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="title"?"asc":"desc"});}
+  function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="updated"?"desc":"asc"});}
   const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?item.status:"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
+  // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
+  const [searchOpen,setSearchOpen]=useState(false);
+  const [chiefRequest,setChiefRequest]=useState<{id:string;nonce:number}|null>(null);
+  useEffect(()=>{
+    const onKey=(event:KeyboardEvent)=>{if((event.metaKey||event.ctrlKey)&&!event.altKey&&!event.shiftKey&&event.key.toLowerCase()==="k"){event.preventDefault();setSearchOpen(true);}};
+    window.addEventListener("keydown",onKey);return()=>window.removeEventListener("keydown",onKey);
+  },[]);
   function openChief(){window.location.hash="system";setSection("System");setSelected(null);setRecordTarget(null);}
   return (
     <UncertainLinesContext.Provider value={uncertain}>
@@ -468,16 +476,19 @@ function WorkspaceApp() {
       >
         {!availableProjects.length ? <FirstProject key={orgId} orgId={orgId} onCreated={setCreatedProjectId} /> : <>
         <RetainedPage key={`signals:${session.user.id}:${orgId}:${projectId}`} active={section === "Signals"}><SignalsPage orgId={orgId} active={section === "Signals"} /></RetainedPage>
-        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><PageContent><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></PageContent></RetainedPage>
+        <RetainedPage key={`releases:${session.user.id}:${orgId}:${releaseProject}`} active={section === "Releases"}><ManagedReleases orgId={orgId} projectId={releaseProject} active={section === "Releases"} /></RetainedPage>
 
-        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} />}
+        {projectId && <SystemConversation key={`${orgId}:${projectId}`} active={section === "System"} orgId={orgId} projectId={projectId} threads={items} getThreadActivity={getThreadActivity} onThreadReferencesChange={has=>setChiefThreadScope(has?pageContext:null)} onOpenThread={openThread} onConnectAgent={() => { setSettingsInitialPage("agents"); setSettingsOpen(true); }} onOpenModels={() => { setSettingsInitialPage("models"); setSettingsOpen(true); }} onOpenSearch={() => setSearchOpen(true)} openRequest={chiefRequest} />}
+        {projectId && <GlobalSearchDialog open={searchOpen} onOpenChange={setSearchOpen} orgId={orgId} projectId={projectId} threads={items} onOpenThread={openThread}
+          onOpenConversation={id => { openChief(); setChiefRequest({ id, nonce: Date.now() }); }} />}
         <RetainedPage key={`knowledge:${session.user.id}:${orgId}:${projectId}`} active={section === "Knowledge"}><KnowledgePage orgId={orgId} active={section === "Knowledge"} /></RetainedPage>
         {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}>
               {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread}
                 groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
-                  const activity=owner?.teamWork?.activity?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
+                  // A successful end reads as the list status (Done, Stopped…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
+                  const activity=owner?.teamWork?.activity&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                   return {id:t.id,title:t.title,status:t.status,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
                 }) }))} />}
               {listFailure && (listFailure.refused || !items.length) && <EmptyList role="alert" message={listFailure.message} action={{ label: "Try again", onClick: () => setListAttempt(attempt => attempt + 1) }} />}

@@ -43,10 +43,12 @@ async function run(theme) {
   const measurements = {};
   if (directory) await mkdir(directory, { recursive: true });
   await page.addInitScript(value => localStorage.setItem('studio.appearance', value), theme);
+  await page.addInitScript(() => { window.open = () => null; }); // a blocked popup sends this tab, which the test follows
   await page.route('**/auth/session', route => reply(route, { ...session, canManageInstance: administrator }));
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname, method = route.request().method();
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
+    if (path === '/api/v1/admin/organizations/org-1/chat/slack') return reply(route, { provider: 'slack', available: false, requestUrl: '', setup: { manifest: {} }, install: null, pending: null, cooldownMinutes: 0 });
     if (path === '/api/v1/github/account') {
       accountLoads++;
       if (method === 'GET' && accountFailure) return reply(route, { error: accountFailure.error }, accountFailure.status);

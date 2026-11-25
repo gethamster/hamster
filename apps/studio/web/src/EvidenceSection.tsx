@@ -8,7 +8,7 @@ import { PillPicker } from './components/PillPicker';
 import { ImageLightbox } from './components/ImageLightbox';
 import { toast } from './components/ui/sonner';
 import { EVIDENCE_TYPES, captionFromFile, evidenceRows, mediaLinks, takenAt, type Evidence } from './evidence.mjs';
-import './evidence.css';
+import { SectionTitle } from './release-parts';
 
 export type Listing = { media: Evidence[]; canAdd: boolean };
 type Created = { media: { id: string }; uploadUrl: string };
@@ -75,29 +75,30 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
   const [open, setOpen] = useState<{ src: string; name: string } | null>(null);
   if (!listing.media.length && !listing.canAdd && !error) return null;
   const rows = evidenceRows(listing.media);
-  return <section aria-label="Evidence" className="evidence">
-    <header className="evidence-head">
-      <h3>Evidence</h3>
+  return <section aria-label="Evidence" className="grid min-w-0 gap-3">
+    <header className="flex flex-wrap items-center justify-between gap-3">
+      <SectionTitle>Evidence</SectionTitle>
       {listing.canAdd && !adding && <Button variant="outline" size="sm" onClick={() => setAdding(true)}><ImagePlus />Add evidence</Button>}
     </header>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {adding && <AddEvidence onCancel={() => setAdding(false)} onAdd={async (file, caption, side) => { await onAdd(file, caption, side); setAdding(false); }} />}
-    {!listing.media.length && !adding && !error && <p className="text-sm text-muted-foreground">{of === 'build' ? 'No evidence yet. Add a screenshot or a short recording of this build working.' : 'No evidence yet. Add a screenshot or a short recording of the change working.'}</p>}
-    {rows.map(row => <div key={row[0].attachment.id} className="evidence-row" data-pair={row.length > 1 || undefined}>
+    {!listing.media.length && !adding && !error && <p className="m-0 text-sm text-muted-foreground">{of === 'build' ? 'No evidence yet. Add a screenshot or a short recording of this build working.' : 'No evidence yet. Add a screenshot or a short recording of the change working.'}</p>}
+    {rows.map(row => <div key={row[0].attachment.id} data-pair={row.length > 1 || undefined} className={`grid items-start gap-3 ${row.length > 1 ? 'grid-cols-2 sm:grid-cols-[repeat(2,minmax(0,--spacing(80)))]' : 'grid-cols-[minmax(0,--spacing(163))]'}`}>
       {row.map(({ media, attachment }) => {
         const links = linksFor(media);
         const taken = takenAt(attachment, headSha);
-        return <figure key={attachment.id}>
+        return <figure key={attachment.id} className="m-0 flex min-w-0 flex-col gap-1.5">
           {media.kind === 'video'
-            ? <video controls preload="metadata" src={links.src} poster={links.still ?? undefined} aria-label={media.caption} />
-            : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}>
-              <img src={links.still ?? links.src} alt={media.caption} loading="lazy" />
+            ? <video controls preload="metadata" src={links.src} poster={links.still ?? undefined} aria-label={media.caption} className="block max-h-100 w-full rounded-md border bg-muted" />
+            : <button type="button" aria-label={`Open ${media.caption}`} onClick={() => setOpen({ src: links.src, name: media.caption })}
+              className="block w-full cursor-zoom-in overflow-hidden rounded-md border bg-muted p-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stroke-strong">
+              <img src={links.still ?? links.src} alt={media.caption} loading="lazy" className="block h-auto max-h-100 w-full object-cover object-top" />
             </button>}
-          <figcaption>
-            {attachment.side && <span className="evidence-side">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
+          <figcaption className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-xs text-muted-foreground wrap-anywhere">
+            {attachment.side && <span className="font-medium text-foreground">{attachment.side === 'before' ? 'Before' : 'After'}</span>}
             {media.kind === 'video' && <Play size={12} aria-label="Video" />}
             <span dir="auto">{media.caption}</span>
-            {taken && <span className="evidence-taken">taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
+            {taken && <span>taken at <code title={attachment.headSha ?? undefined}>{taken}</code></span>}
           </figcaption>
         </figure>;
       })}
@@ -105,6 +106,8 @@ export function EvidenceView({ listing, error = '', headSha, of = 'change', onAd
     <ImageLightbox image={open} onClose={() => setOpen(null)} />
   </section>;
 }
+
+const fieldClass = 'grid gap-1.5 text-sm';
 
 function AddEvidence({ onAdd, onCancel }: { onAdd: (file: File, caption: string, side: string) => Promise<void>; onCancel: () => void }) {
   const [file, setFile] = useState<File | null>(null);
@@ -123,20 +126,20 @@ function AddEvidence({ onAdd, onCancel }: { onAdd: (file: File, caption: string,
     catch (error) { if (alive.current) setFailure(userMessage(error)); }
     finally { if (alive.current) setBusy(false); }
   }
-  return <form aria-label="Add evidence" aria-describedby={failure || refusal ? failureId : undefined} className="evidence-form" onSubmit={event => { event.preventDefault(); void submit(); }}>
-    <label className="evidence-field"><span>File</span>
+  return <form aria-label="Add evidence" aria-describedby={failure || refusal ? failureId : undefined} className="grid max-w-160 gap-3 rounded-lg border bg-surface-panel p-3" onSubmit={event => { event.preventDefault(); void submit(); }}>
+    <label className={fieldClass}><span className="text-muted-foreground">File</span>
       <Input type="file" accept={EVIDENCE_TYPES.join(',')} required disabled={busy} onChange={event => {
         const chosen = event.target.files?.[0] ?? null;
         setFile(chosen);
         if (chosen && !caption.trim()) setCaption(captionFromFile(chosen.name));
       }} /></label>
-    <label className="evidence-field"><span>Caption</span>
+    <label className={fieldClass}><span className="text-muted-foreground">Caption</span>
       <Input value={caption} required maxLength={200} disabled={busy} placeholder="What the screenshot shows" onChange={event => setCaption(event.target.value)} /></label>
-    <div className="evidence-field"><span>Side</span>
+    <div className={fieldClass}><span className="text-muted-foreground">Side</span>
       <PillPicker ariaLabel="Before or after" variant="field" disabled={busy} value={side || 'none'} onChange={value => setSide(value === 'none' ? '' : value)}
         options={[{ value: 'none', label: 'Neither' }, { value: 'before', label: 'Before' }, { value: 'after', label: 'After' }]} /></div>
     {(failure || refusal) && <p id={failureId} role="alert" className="text-sm text-destructive">{failure || refusal}</p>}
-    <div className="evidence-actions">
+    <div className="flex gap-2">
       <Button type="submit" size="sm" disabled={busy || !file || !!refusal || !caption.trim()}>{busy ? 'Uploading…' : 'Upload'}</Button>
       <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={onCancel}>Cancel</Button>
     </div>

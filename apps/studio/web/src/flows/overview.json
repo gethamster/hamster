@@ -343,6 +343,17 @@
           }
         },
         {
+          "id": "D54",
+          "label": "Releases reads like the thread",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "releases-reads-like-the-thread-page"
+          }
+        },
+        {
           "id": "D12",
           "label": "Close out: your claim is released",
           "actor": "bot",
@@ -975,6 +986,50 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "only-real-edits-show"
+          }
+        },
+        {
+          "id": "E21",
+          "label": "Chief opens as a clean chat",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "chief-opens-as-a-clean-chat"
+          }
+        },
+        {
+          "id": "E22",
+          "label": "Every conversation has a real title",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "every-conversation-has-a-real-title"
+          }
+        },
+        {
+          "id": "E23",
+          "label": "Find anything with Cmd+K",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "find-anything-with-cmd-k"
+          }
+        },
+        {
+          "id": "E24",
+          "label": "An ended question closes for good",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "an-ended-question-closes"
           }
         }
       ]

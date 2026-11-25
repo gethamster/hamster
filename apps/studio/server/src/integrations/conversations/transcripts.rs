@@ -469,6 +469,7 @@ async fn store(
     if copied > 0 {
         crate::team_work::workspace::touch_conversation(&mut *tx, conversation, generation, route)
             .await?;
+        super::summary::record(&mut tx, conversation, events).await?;
     }
     tx.commit().await?;
     if copied > 0
@@ -815,7 +816,8 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
         .fetch_optional(&state.pool)
         .await?;
     let Some(conversation) = due else {
-        return Ok(false);
+        // Idle: title one conversation copied before titles were stored.
+        return super::summary::backfill_one(&state.pool).await;
     };
     sync_conversation(state, conversation).await?;
     Ok(true)

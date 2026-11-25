@@ -9,7 +9,7 @@ export type StatusTone = "waiting" | "done" | "attention" | "ended";
 const DOTS: Record<StatusTone, string> = { waiting: "bg-info", done: "bg-success", attention: "bg-warning", ended: "bg-muted-foreground" };
 export function StatusPill({ children, tone }: { children: ReactNode; tone?: StatusTone }) {
   return <Badge className="status-pill text-secondary-foreground" data-tone={tone}>
-    {tone && <span className={cn("size-1.5 shrink-0 rounded-full", DOTS[tone])} aria-hidden="true" />}
     {children}
+    {tone && <span className={cn("size-1.5 shrink-0 rounded-full", DOTS[tone])} aria-hidden="true" />}
   </Badge>;
 }

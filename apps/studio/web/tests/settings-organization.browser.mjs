@@ -33,6 +33,7 @@ await page.route('**/auth/session', route => reply(route, session()));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
   const method = route.request().method();
+  if (path === '/api/v1/admin/organizations/org-1/chat/slack') return reply(route, { provider: 'slack', available: false, requestUrl: '', setup: { manifest: {} }, install: null, pending: null, cooldownMinutes: 0 });
   if (path === '/api/v1/identity/me/password-policy') {
     return passwordPolicyUnavailable
       ? reply(route, { error: 'Password requirements are currently unavailable.' }, 503)

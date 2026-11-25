@@ -1,45 +1,31 @@
-import { useVersionSelection } from "./components/useVersionSelection";
+import { ThreadKnowledgeDocument } from "./ThreadKnowledgeDocument";
 import { LifecyclePanel } from "./LifecyclePanel";
 import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
-import { VersionPicker } from "./components/VersionPicker";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
 import { SubmitField } from "./components/SubmitField";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
 import { formatHistoryDate } from "./history-timeline.mjs";
-import { displayTitle } from "./display-title.mjs";
-import { memberName } from "./member-name.mjs";
 import { PageContent } from "./components/PageContent";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { ReleaseLifecycle } from "./ReleaseLifecycle";
-import { request, type ThreadCommand } from "./api";
+import { type ThreadCommand } from "./api";
 import { MarkdownView } from "./MarkdownView";
-import { documentBody, splitFrontmatter } from "./markdown.mjs";
-import { artifactVersions } from "./artifact-edits.mjs";
 import { PanelAddAction } from "./components/PanelAddAction";
-import { useEffect, useState, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ArtifactReviewPill, type ArtifactReview } from "./components/ArtifactReviewPill";
-import { DocumentShareAction } from "./components/DocumentShareAction";
-import { DocumentOverflowMenu } from "./components/DocumentOverflowMenu";
-import { DocumentByline } from "./components/DocumentByline";
-import { useDocumentView } from "./useDocumentView";
-import { documentFacts } from "./knowledge.mjs";
+import { ArtifactReviewPill } from "./components/ArtifactReviewPill";
 import { Button } from "@/components/ui/button";
 import { FileText, Link2 } from "lucide-react";
 import "./WorkPanels.css";
 import {
   jobsFor,
 } from "./jobs.mjs";
-import type { AcceptedKnowledge, ThreadDetail } from "./thread-shapes";
-import type { DocumentView, SharedWith } from "./knowledge-types";
-import { LoadingPulse } from "./components/LoadingPulse";
 import { RevisionArtifact } from "./RevisionArtifact";
 import { revisionEntryId } from "./thread-timeline.mjs";
-import { userMessage } from "./api-errors.mjs";
+import type { ThreadDetail } from "./thread-shapes";
 import { runAction } from "./run-action";
-import { useThreadAction } from "./thread-action";
 type Props = {
   thread: ThreadDetail;
   command: ThreadCommand;
@@ -77,18 +63,19 @@ function PlatformIcon({ url }: { url: string }) {
     );
   return <Link2 size={18} aria-hidden="true" />;
 }
-export function ContextPanel({ thread, command }: Props) {
+export function ContextPanel({ thread, command, showHeading = true }: Props & { showHeading?: boolean }) {
   const [adding, setAdding] = useState(false);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
   const links = jobsFor(thread).context;
   return (
     <section className="work-panel-ui">
-      <PanelContentHeader title="Links" actions={<PanelAddAction
-        label="Add link"
-        open={adding}
-        onToggle={() => setAdding(!adding)}
-      />} />
+      {showHeading ? <PanelContentHeader title="Links" actions={<PanelAddAction
+        label="Add link" open={adding} onToggle={() => setAdding(!adding)}
+      />} /> : <div className="flex justify-end"><PanelAddAction compact
+        label="Add link" open={adding} onToggle={() => setAdding(!adding)}
+      /></div>}
+
       {adding && (
         <SubmitField
           onSubmit={async () => {
@@ -126,139 +113,6 @@ export function ContextPanel({ thread, command }: Props) {
   );
 }
 
-type DocumentRecord = {
-  version?: number;
-  id: string;
-  title: string;
-  body: string;
-  status?: string;
-  approverId?: string;
-  producer?: string;
-  revision?: number;
-  content?: string;
-  path?: string;
-  knowledgeRevision?: string;
-  deleted?: boolean;
-  documentId?: string;
-  permissions?: {edit?:boolean;approve?:boolean;review?:boolean;requestReview?:boolean};
-  reviews?: ArtifactReview[];
-};
-function ArtifactContent({ title, byline, children }: { title: string; byline?: ReactNode; children: ReactNode }) {
-  return <PageContent className="artifact-document" spacing="responsive">
-    <div className="artifact-document-scroll">
-      <PanelContentHeader title={title} />
-      {byline}
-      {children}
-    </div>
-  </PageContent>;
-}
-
-/** The document's people and secondary actions in the page toolbar: Share, then its source,
- * path and revision behind the overflow menu. */
-function DocumentActions({ thread, documentId, standing, currentUserId, title, content, path, revision, sharedWith, onShared }: {
-  thread: ThreadDetail; documentId: string; standing: string; currentUserId: string; title: string; content: string;
-  path?: string | null; revision?: string | null; sharedWith: SharedWith[] | null; onShared: () => void;
-}) {
-  return <>
-    {thread.projectId && sharedWith && <DocumentShareAction projectId={thread.projectId} documentId={documentId} orgId={thread.orgId}
-      standing={standing} currentUserId={currentUserId} sharedWith={sharedWith} onShared={onShared} />}
-    <DocumentOverflowMenu title={title} content={content} path={path} revision={revision} />
-  </>;
-}
-
-function GuidanceArtifact({ thread, guidance, toolbar, currentUserId }: { thread: ThreadDetail; guidance: AcceptedKnowledge; toolbar: HTMLElement | null; currentUserId: string }) {
-  const { fileId, revision } = guidance;
-  const projectId = thread.projectId!;
-  const [result, setResult] = useState<{ content: string; type?: string | null } | { error: string }>();
-  const [reload, setReload] = useState(0);
-  const current = useDocumentView(projectId, fileId, reload);
-  useEffect(() => {
-    const controller = new AbortController();
-    const path = `/api/v1/projects/${encodeURIComponent(projectId)}/knowledge/documents/${encodeURIComponent(fileId)}`;
-    void request<DocumentView>(`${path}?revision=${encodeURIComponent(revision)}`, { signal: controller.signal })
-      .then(({ document }) => {
-        if (!controller.signal.aborted) setResult({ content: document.content, type: document.type });
-      })
-      .catch(error => {
-        if (!controller.signal.aborted) setResult({ error: userMessage(error, "The document is unavailable. Refresh the page.") });
-      });
-    return () => controller.abort();
-  }, [projectId, fileId, revision]);
-
-  const content = result && "content" in result ? result.content : "";
-  const shown = documentBody(splitFrontmatter(content).body);
-  const title = guidance.title?.trim() || shown.heading || displayTitle(guidance, "Document");
-  return <>
-    <ArtifactContent title={title} byline={<DocumentByline type={result && "type" in result ? result.type : null} standing="accepted" />}>
-      {guidance.appliesTo?.length > 0 && <p className="artifact-source">Applies to: {guidance.appliesTo.join(", ")}</p>}
-      {!result ? <LoadingPulse label="Loading document…" /> : "error" in result
-        ? <p role="alert">{result.error}</p>
-        : <MarkdownView content={shown.body} frontmatter={false} />}
-    </ArtifactContent>
-    {toolbar && createPortal(<div className="artifact-approval-toolbar">
-      <DocumentActions thread={thread} documentId={fileId} standing="accepted" currentUserId={currentUserId} title={title}
-        content={content} path={guidance.path} revision={revision} sharedWith={current?.sharedWith ?? null} onShared={() => setReload(n => n + 1)} />
-    </div>, toolbar)}
-  </>;
-}
-
-function ArtifactDocument({
-  thread,
-  record,
-  command,
-  currentUserId,
-  toolbar,
-}: Props & {
-  toolbar: HTMLElement | null;
-  record: DocumentRecord;
-}) {
-  const runThreadAction = useThreadAction();
-  const [selectedVersion, setSelectedVersion] = useVersionSelection(`${thread.id}:artifact:${record.id}`);
-  const [reload, setReload] = useState(0);
-  const documentId = record.documentId || record.id;
-  const current = useDocumentView(thread.projectId, documentId, reload);
-  const versions = artifactVersions(record);
-  const historical = selectedVersion === "latest" ? undefined : versions.find((v: {version: number}) => String(v.version) === selectedVersion);
-  const displayed = historical || record;
-  const canApprove=record.permissions?.approve===true;
-  // Per-version reviews asked before Share replaced them still show until they are completed.
-  const reviews = (record.reviews ?? []).filter((review: { status: string }) => ["pending", "approved", "changes_requested"].includes(review.status));
-  const content = displayed.content || displayed.body || "";
-  const shown = documentBody(splitFrontmatter(content).body);
-  const title = displayed.title?.trim() || shown.heading || displayTitle({ path: record.path }, "Document");
-  const own = documentFacts(content);
-  // The knowledge read knows the current version's standing and people; an earlier version shows its own.
-  const facts = !historical && current ? { type: current.document.type ?? own.type, standing: current.document.standing } : own;
-  const revision = String(historical?.revision || record.knowledgeRevision || "");
-  return (
-    <>
-      <ArtifactContent title={title} byline={<>
-        <DocumentByline type={facts.type} standing={facts.standing}
-          proposedBy={historical ? null : current?.proposedBy} waitingOn={historical ? undefined : current?.waitingOn} />
-        {record.deleted && <p className="artifact-source">Removed from published knowledge.</p>}
-      </>}>
-        <MarkdownView content={shown.body} frontmatter={false} />
-      </ArtifactContent>
-      {toolbar && createPortal(
-        <div className="artifact-approval-toolbar">
-          <VersionPicker value={selectedVersion} onChange={setSelectedVersion} versions={[{value: "latest", label: `v${record.version || 1}`}, ...versions.slice(0, -1).reverse().map((v: {version:number}) => ({value: String(v.version), label: `v${v.version}`}))]} />
-          {reviews.map((review: ArtifactReview) => (
-            <ArtifactReviewPill key={review.reviewerId} review={review}
-              draftIdentity={[thread.id,"artifact",record.id,String(record.version || 1),review.reviewerId,"review"]}
-              name={memberName(thread.members, review.reviewerId, "Reviewer")}
-              own={review.reviewerId === currentUserId} editable={!historical && canApprove}
-              onDecision={(status,comment)=>command(status === "pending"?"withdraw_review":"review",{artifactId:record.id,decision:status,comment,version:historical?.version||record.version||1})}
-              onCancel={() => { void runThreadAction(() => command("withdraw_review",{artifactId:record.id,reviewerId:review.reviewerId}), { toastId: "artifact:cancel-review" }); }}
-            />
-          ))}
-          <DocumentActions thread={thread} documentId={documentId} standing={facts.standing} currentUserId={currentUserId} title={title}
-            content={content} path={record.path} revision={revision}
-            sharedWith={!historical && !record.deleted ? current?.sharedWith ?? null : null} onShared={() => setReload(n => n + 1)} />
-        </div>, toolbar
-      )}
-    </>
-  );
-}
 export function ThreadArtifacts({
   thread,
   command,
@@ -268,6 +122,7 @@ export function ThreadArtifacts({
   browsing = false,
   toolbar,
   list,
+  onCloseDocument,
 }: Props & {
   toolbar: HTMLElement | null;
   /** The thread's work, shown while no document is open. */
@@ -275,45 +130,28 @@ export function ThreadArtifacts({
   browsing?: boolean;
   selectedRecordId?: string;
   onOpenRecord: (id: string) => void;
+  onCloseDocument: () => void;
 }) {
   const jobArtifacts = jobsFor(thread).artifacts;
-  const documents: DocumentRecord[] = [
+  const documents = [
     ...jobArtifacts,
     ...thread.records.artifacts.filter((a: {id:string}) => !jobArtifacts.some((b: {id:string}) => a.id === b.id)),
   ];
-  const guidance = thread.projectId ? (thread.acceptedKnowledge ?? []).map(record => ({
-    id: `guidance:${record.fileId}`,
-    title: displayTitle(record),
-    producer: record.type?.toLowerCase() === "lesson" && record.standing !== "accepted" ? "Lesson to know" : "Accepted guidance",
-    record,
-  })) : [];
   const selected = !browsing && documents.find(document => document.id === selectedRecordId);
-  const selectedGuidance = !browsing && guidance.find(document => document.id === selectedRecordId);
-  // A revision line opened from the timeline: that version's changes.
   const revisionId = browsing ? null : revisionEntryId(selectedRecordId);
   const selectedRevision = revisionId ? (thread.conversation ?? []).find(entry => entry.entryId === revisionId) : undefined;
   const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
-  return (
-    <section className="work-panel-ui artifact-workspace">
-      {selected ? (
-        <ArtifactDocument
-          key={selected.id}
-          toolbar={toolbar}
-          thread={thread}
-          record={selected}
-          command={command}
-          currentUserId={currentUserId}
-        />
-      ) : selectedRevision && thread.projectId ? (
-        <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision}
-          onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />
-      ) : selectedGuidance && thread.projectId ? (
-        <GuidanceArtifact key={`${thread.projectId}:${selectedGuidance.id}:${selectedGuidance.record.revision}`}
-          thread={thread} guidance={selectedGuidance.record} toolbar={toolbar} currentUserId={currentUserId} />
-      ) : list}
-    </section>
-  );
+  if (selectedRevision && thread.projectId) return <section className="work-panel-ui artifact-workspace">
+    <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision} onClose={onCloseDocument}
+      onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />
+  </section>;
+  const documentId = selected ? selected.documentId || selected.id : !browsing && selectedRecordId?.startsWith("guidance:") ? selectedRecordId.slice("guidance:".length) : undefined;
+  return documentId && thread.projectId ? <ThreadKnowledgeDocument key={documentId}
+    projectId={thread.projectId} orgId={thread.orgId} documentId={documentId} currentUserId={currentUserId}
+    onClose={onCloseDocument} onOpen={id => onOpenRecord(documents.find(record => (record.documentId || record.id) === id)?.id ?? `guidance:${id}`)} />
+    : <section className="work-panel-ui artifact-workspace">{list}</section>;
 }
+
 export function ReleaseReview({
   toolbar,
   onOpenArtifact,
@@ -339,7 +177,7 @@ export function ReleaseReview({
   const snapshot = thread.records.prototypes.find(
     (item: { revision: number }) => item.revision === thread.revision,
   );
-  const evidence: DocumentRecord[] = [
+  const evidence = [
     ...thread.records.artifacts.filter((item: { id: string }) =>
       snapshot?.artifactIds.includes(item.id),
     ),

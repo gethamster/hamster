@@ -1,3 +1,4 @@
+import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
@@ -17,8 +18,8 @@ const meta = "text-xs text-muted-foreground";
  * added and removed against the version before it. Read only, like a row of the version history;
  * "Current version" opens the document as it is now.
  */
-export function RevisionArtifact({ projectId, entry, onOpenCurrent }: {
-  projectId: string; entry: ConversationEntry; onOpenCurrent: (() => void) | null;
+export function RevisionArtifact({ projectId, entry, onOpenCurrent, onClose }: {
+  projectId: string; entry: ConversationEntry; onOpenCurrent: (() => void) | null; onClose: () => void;
 }) {
   const versions = revisionVersions(entry);
   const [mode, setMode] = useState<"changes" | "text">("changes");
@@ -29,7 +30,7 @@ export function RevisionArtifact({ projectId, entry, onOpenCurrent }: {
   const when = new Date(entry.at).toLocaleString();
   return <PageContent className="artifact-document" spacing="responsive">
     <div className="artifact-document-scroll grid content-start gap-3">
-      <PanelContentHeader title={title} />
+      <PanelContentHeader title={title} actions={<Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>} />
       <p className={meta}>{entry.summary} · <time dateTime={entry.at}>{when}</time>{entry.data?.changed ? ` · ${entry.data.changed}` : ""}</p>
       <div className="flex flex-wrap items-center gap-1">
         <Button variant={mode === "changes" ? "secondary" : "ghost"} size="sm" aria-pressed={mode === "changes"} onClick={() => setMode("changes")}>Changes</Button>

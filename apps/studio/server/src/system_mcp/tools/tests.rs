@@ -322,6 +322,7 @@ fn effect(operation: &str) -> Effect {
         | "threads.guidance"
         | "chief.get"
         | "chief.waiting"
+        | "chief.list"
         | "knowledge.list"
         | "knowledge.search"
         | "knowledge.get"
@@ -383,8 +384,10 @@ fn effect(operation: &str) -> Effect {
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
         "team.answer" | "chief.update" => Effect::ResumesAgentWork,
         "chief.cancel" | "team.stop" => Effect::Cancels,
+        // Hides a question whose session ended; it starts and changes no agent work.
+        "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
-        "threads.join" => Effect::Records,
+        "threads.join" | "threads.finish" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
         "media.create" | "media.attach" | "media.detach" => Effect::Records,
         // Puts a published document on a thread the member can read; it changes no document.
@@ -564,9 +567,11 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.unsubscribe",
             "threads.participants.remove",
             "team.answer",
+            "threads.finish",
             "team.stop",
             "chief.update",
             "chief.cancel",
+            "chief.dismiss",
             "knowledge.decide",
             "knowledge.revise",
             "changes.submit",
@@ -1295,6 +1300,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            format!("threads/{D}/completion?key=k1"),
+            None,
+            "threads.finish",
+            json!({"threadId":D,"operationId":"k1"}),
+        ),
+        (
+            Verb::Update,
             format!("threads/{D}/participants/{D}/removal?key=k1"),
             None,
             "threads.participants.remove",
@@ -1495,6 +1507,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "chief.cancel",
             json!({"invocationId":I}),
+        ),
+        (
+            Verb::Update,
+            format!("discovery/{I}/requests/scope-choice/dismissal"),
+            None,
+            "chief.dismiss",
+            json!({"invocationId":I,"requestId":"scope-choice"}),
+        ),
+        (
+            Verb::Read,
+            "discovery?q=release%20notes&startedBy=own_agent&waiting=true&limit=5".to_owned(),
+            None,
+            "chief.list",
+            json!({"q":"release notes","startedBy":"own_agent","waiting":"true","limit":5}),
         ),
         (
             Verb::Read,
@@ -2315,8 +2341,8 @@ fn wrong_paths_and_verbs_return_the_ontology_section() {
             .contains(people_decide!())
     );
 
-    let list_asks = refused(Verb::Read, "discovery", None);
-    assert_eq!(list_asks["allow"], json!(["create"]));
+    let list_asks = refused(Verb::Update, "discovery", None);
+    assert_eq!(list_asks["allow"], json!(["create", "read"]));
     assert_eq!(list_asks["ontology"], section("discovery"));
 
     let nowhere = refused(Verb::Read, format!("threads/{T}/nothing").as_str(), None);
@@ -2666,7 +2692,7 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
             Some("gone"),
             &json!("The session that asked this question ended. Send your answer as a message."),
             &json!(
-                "Send it as a new ask: create discovery?key=<new key> with the question and your answer in body."
+                "Do not retry the answer. Send it as a follow-up in the same conversation, which keeps its context: message discovery/<invocationId>?key=<key> with the question and your answer in body. Or dismiss the question: update discovery/<invocationId>/requests/<requestId>/dismissal."
             )
         ),
         "{error}"

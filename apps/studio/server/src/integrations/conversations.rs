@@ -29,6 +29,10 @@ mod admission_tests;
 #[cfg(test)]
 pub(crate) mod fake_harness;
 mod host_context;
+pub(crate) mod questions;
+pub(crate) mod summary;
+#[cfg(test)]
+mod summary_smoke;
 pub mod transcripts;
 #[cfg(test)]
 mod workspace_reads_smoke;
@@ -320,12 +324,47 @@ struct ListQuery {
     /// With `chief`: only the person's Chief sessions in this project.
     #[serde(default)]
     project_id: Option<Uuid>,
+    /// With `chief` and `projectId`: words the title, first ask or outputs must all contain.
+    #[serde(default)]
+    q: Option<String>,
+    /// With `chief` and `projectId`: only conversations a question waits in.
+    #[serde(default)]
+    waiting: Option<bool>,
 }
 async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
     Query(query): Query<ListQuery>,
 ) -> AppResult<Json<Value>> {
+    // Chief's own list: stored titles, who started each conversation and what it produced.
+    if let (Some(true), Some(project)) = (query.chief, query.project_id) {
+        let filter = summary::Filter {
+            words: summary::Filter::words(query.q.as_deref()),
+            started_by: None,
+            waiting: query.waiting == Some(true),
+            limit: 100,
+        };
+        let items = summary::list(
+            &state.pool,
+            query.org_id,
+            project,
+            user.user_id,
+            &filter,
+            state.config.origin(),
+        )
+        .await?;
+        let rows: Vec<Value> = items
+            .into_iter()
+            .map(|mut item| {
+                item["id"] = item["invocationId"].clone();
+                item["orgId"] = json!(query.org_id);
+                item["projectId"] = json!(project);
+                item["scope"] = json!("personal");
+                item
+            })
+            .collect();
+        return Ok(Json(json!(rows)));
+    }
     let ids:Vec<Uuid>=sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE c.org_id=$1 AND ($3::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND c.thread_id IS NULL)) AND ($4::boolean IS DISTINCT FROM true OR (c.creator_id=$2 AND c.thread_id IS NULL AND NOT c.isolated AND c.project_id IS NOT NULL AND ($5::uuid IS NULL OR c.project_id=$5))) AND authz_permission_valid(c.org_id,$2,c.id,'read',false,ARRAY[]::uuid[]) ORDER BY c.created_at DESC,c.id LIMIT 100").bind(query.org_id).bind(user.user_id).bind(query.personal).bind(query.chief).bind(query.project_id).fetch_all(&state.pool).await?;
     let mut visible = Vec::new();
     for id in ids {
@@ -744,6 +783,8 @@ async fn send_scoped(
     if conversation.dream_run == Some("signals") && source_kind != "system" {
         return Err(AppError::Forbidden);
     }
+    // A follow-up carries the conversation on: its ended questions leave the person's list.
+    questions::clear_on_reply(&state.pool, id, actor).await?;
     let mut payload = json!({"text":text,"sourceKind":source_kind});
     if let Some(provenance) = provenance {
         payload["provenance"] = provenance.clone();
