@@ -564,11 +564,12 @@ pub(super) async fn reply(
 
 async fn reply_as(state: &AppState, actor: Uuid, id: Uuid, input: Reply) -> AppResult<Value> {
     operations::validate_operation(&input.operation_id)?;
-    let conversation = conversations::load(state, actor, id, "comment").await?;
     // Its session will never read the answer; a message in the conversation carries it on.
+    conversations::authorized(state, actor, id, "comment").await?;
     if questions::closed(&state.pool, id, &input.input_request_id).await? {
         return Err(AppError::AnswerSessionEnded);
     }
+    let conversation = conversations::load(state, actor, id, "comment").await?;
     let mut context = browser_context(
         state,
         actor,
@@ -916,12 +917,13 @@ pub(crate) async fn channel_reply(
     operation: &str,
     answer: &str,
 ) -> AppResult<Value> {
-    let conversation = conversations::load(state, actor, id, "comment").await?;
-    // An ended question is looked up by question, not by the current session: it says it
-    // ended instead of not being found.
+    // An ended question is looked up by question, not by the current session, and before the
+    // workspace is woken: it says it ended instead of not being found or still starting.
+    conversations::authorized(state, actor, id, "comment").await?;
     if questions::closed(&state.pool, id, request_id).await? {
         return Err(AppError::AnswerSessionEnded);
     }
+    let conversation = conversations::load(state, actor, id, "comment").await?;
     let mut context = browser_context(
         state,
         actor,
