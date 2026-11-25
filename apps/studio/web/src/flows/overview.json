@@ -161,7 +161,7 @@
         },
         {
           "id": "B14",
-          "label": "Ask Chief to fill in your project’s knowledge",
+          "label": "Ask Chief to fill in your project\u2019s knowledge",
           "actor": "you",
           "built": true,
           "proof": "local",

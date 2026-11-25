@@ -3504,46 +3504,31 @@
   ],
   "flowMap": {
     "actions": {
-      "B15": {
-        "moves": [
-          {
-            "id": "ask-with-updates",
-            "kind": "person",
-            "actor": "you",
-            "surface": "bot",
-            "text": "Ask your bot for work that takes Chief more than a minute.",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "2-sign-up.json",
-                "step": "hear-a-long-ask-finish-through-updates"
-              }
-            ],
-            "place": null,
-            "owner": null,
-            "mustBeBrowser": false,
-            "mcpPath": null
-          },
-          {
-            "kind": "call",
-            "actor": "bot",
-            "surface": "bot",
-            "id": "start-the-long-ask",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "2-sign-up.json",
-                "step": "hear-a-long-ask-finish-through-updates"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/integrations/external_agents.rs"
-              }
-            ],
-            "call": {
-              "operation": "instance:create discovery?key=<key>",
+        "B15": {
+          "moves": [
+            {
+              "id": "ask-with-updates",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot for work that takes Chief more than a minute.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-long-ask",
               "references": [
                 {
                   "kind": "journey",
@@ -3557,79 +3542,79 @@
                   "path": "apps/studio/server/src/integrations/external_agents.rs"
                 }
               ],
-              "selection": {
-                "result": "invocation",
-                "optionalInputs": [
-                  "body"
-                ]
-              },
-              "caller": "bot"
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "hear-a-long-ask-finish-through-updates"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
+              }
+            },
+            {
+              "id": "answer-arrives-as-an-update",
+              "kind": "system",
+              "actor": "system",
+              "surface": "bot",
+              "text": "Chief's answer reaches the bot as a Discovery update.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+                }
+              ]
             }
-          },
-          {
-            "id": "answer-arrives-as-an-update",
-            "kind": "system",
-            "actor": "system",
-            "surface": "bot",
-            "text": "Chief's answer reaches the bot as a Discovery update.",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "2-sign-up.json",
-                "step": "hear-a-long-ask-finish-through-updates"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/events/observe.rs"
-              }
-            ]
-          }
-        ],
-        "findings": [],
-        "otherPaths": []
-      },
-      "B14": {
-        "moves": [
-          {
-            "id": "ask-to-fill-in-knowledge",
-            "kind": "person",
-            "actor": "you",
-            "surface": "bot",
-            "text": "Ask your bot to fill in the new project’s knowledge.",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "2-sign-up.json",
-                "step": "fill-in-tesseras-knowledge-with-the-first-ask"
-              }
-            ],
-            "place": null,
-            "owner": null,
-            "mustBeBrowser": false,
-            "mcpPath": null
-          },
-          {
-            "kind": "call",
-            "actor": "bot",
-            "surface": "bot",
-            "id": "start-the-ask",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "2-sign-up.json",
-                "step": "fill-in-tesseras-knowledge-with-the-first-ask"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/integrations/external_agents.rs"
-              }
-            ],
-            "call": {
-              "operation": "instance:create discovery?key=<key>",
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
+        "B14": {
+          "moves": [
+            {
+              "id": "ask-to-fill-in-knowledge",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot to fill in the new project\u2019s knowledge.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-ask",
               "references": [
                 {
                   "kind": "journey",
@@ -3643,35 +3628,35 @@
                   "path": "apps/studio/server/src/integrations/external_agents.rs"
                 }
               ],
-              "selection": {
-                "result": "invocation",
-                "optionalInputs": [
-                  "body"
-                ]
-              },
-              "caller": "bot"
-            }
-          },
-          {
-            "kind": "call",
-            "actor": "bot",
-            "surface": "bot",
-            "id": "follow-the-ask",
-            "references": [
-              {
-                "kind": "journey",
-                "file": "2-sign-up.json",
-                "step": "fill-in-tesseras-knowledge-with-the-first-ask"
-              },
-              {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/ontology.md"
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
               }
-            ],
-            "call": {
-              "operation": "instance:read discovery/<invocationId>",
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "follow-the-ask",
               "references": [
                 {
                   "kind": "journey",
@@ -3685,16 +3670,31 @@
                   "path": "apps/studio/server/src/system_mcp/ontology.md"
                 }
               ],
-              "selection": {
-                "result": "completed"
-              },
-              "caller": "bot"
+              "call": {
+                "operation": "instance:read discovery/<invocationId>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/system_mcp/ontology.md"
+                  }
+                ],
+                "selection": {
+                  "result": "completed"
+                },
+                "caller": "bot"
+              }
             }
-          }
-        ],
-        "findings": [],
-        "otherPaths": []
-      },
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
       "B1": {
         "moves": [
           {
