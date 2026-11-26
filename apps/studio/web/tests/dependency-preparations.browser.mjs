@@ -76,6 +76,14 @@ try {
   const log = viewer.getByRole('region', { name: 'Preparation log content', exact: true });
   await viewer.getByText('Build stopped: dependency install failed.', { exact: true }).waitFor();
   assert.equal(await viewer.locator('pre').isVisible(), true);
+  const backdrops = page.locator('[data-slot="dialog-overlay"]');
+  assert.equal(await backdrops.count(), 2, 'The nested log viewer has its own backdrop over Settings');
+  const backdropStyle = await backdrops.last().evaluate(element => {
+    const style = getComputedStyle(element);
+    return { background: style.backgroundColor, blur: style.backdropFilter };
+  });
+  assert.notEqual(backdropStyle.background, 'rgba(0, 0, 0, 0)', 'The viewer darkens Settings behind it');
+  assert.notEqual(backdropStyle.blur, 'none', 'The viewer blurs Settings behind it');
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     for (const theme of ['light', 'dark']) {
