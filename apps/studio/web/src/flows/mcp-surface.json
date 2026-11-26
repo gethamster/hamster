@@ -11250,6 +11250,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D55": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The side panel is one list: what the thread produced, then only the few followed documents most relevant to it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "artifacts-are-what-the-thread-produced"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D37": {
         "moves": [
           {
