@@ -544,7 +544,7 @@
     {
       "id": "followers-hear-of-it",
       "label": "Followers hear",
-      "title": "Everyone on the thread hears what others did, not their own actions",
+      "title": "Everyone on the thread hears what others did; a change's outcome reaches the person who acted too",
       "who": "Marcus",
       "screens": [
         {
@@ -553,8 +553,53 @@
       ],
       "given": "Marcus follows the thread because Lena's message addressed him, and his connection has a Supabuild webhook",
       "when": "Lena replies and revises the proposal",
-      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own actions",
-      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own action"
+      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own words, only for her own change's outcomes (merged, published, live)",
+      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own comment, message or proposal"
+    },
+    {
+      "id": "your-own-merge-reaches-you",
+      "label": "Own merge heard",
+      "title": "Lena approves and merges Marcus's change, and her own bot hears it merged",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot tells her \"You merged the change “Show Frankfurt on the label”\" with the thread's link, and Marcus's bot tells him \"Lena merged the change …\"."
+        }
+      ],
+      "given": "Marcus raised a change on Lena's thread, and Lena's connection has a Supabuild webhook",
+      "when": "Lena approves the change, so Studio merges it",
+      "then": "Lena's receiver gets thread.activity saying she merged it, and Marcus's says Lena merged it; approving put Lena on the thread's followers if she was not already",
+      "falsifier": "Lena hears nothing of her own merge, hears it twice, or hears an echo of her own comment"
+    },
+    {
+      "id": "the-change-goes-live",
+      "label": "Live heard",
+      "title": "Everyone on the thread, Lena included, hears the change is live in production, and the thread says so",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The bot says \"The change “Show Frankfurt on the label” is live in production\"; the thread's line reads \"Lena merged · Show Frankfurt on the label · Live in production\"."
+        }
+      ],
+      "given": "Lena merged the change and Releases runs the project's builds",
+      "when": "a succeeded deploy build of the merge commit, or of a later merge on the same branch, is recorded in Releases",
+      "then": "within 60 seconds every follower, Lena and Marcus included, gets thread.activity saying the change is live in that environment, once; a publish build says published; the thread's change line shows Live in production; with Releases off nothing is sent",
+      "falsifier": "the notice comes before a build carries the merge, comes twice, misses the person who merged, or the thread's line still ends at merged"
+    },
+    {
+      "id": "a-burst-is-one-call",
+      "label": "Burst batched",
+      "title": "A burst of activity reaches Lena's bot as one call, with every update in order",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot gets one call named events.batch: \"4 updates from Supabuild: 1. … 2. … 3. … 4. …\", and each update whole in events, oldest first."
+        }
+      ],
+      "given": "Lena's connection has a Supabuild webhook, batching on as by default",
+      "when": "Marcus posts four comments on the thread within two seconds",
+      "then": "Lena's receiver gets one call: events.batch, version 2, a numbered summary of all four and each event whole in order, each with its own eventId; a lone event still arrives in the single-event shape; with batch=off each comes as its own call",
+      "falsifier": "the burst arrives as several calls, an update is missing or out of order, or a lone event comes wrapped as a batch"
     },
     {
       "id": "comment-on-the-proposal",
@@ -4408,6 +4453,103 @@
           "at": "2026-11-26",
           "on": "test instance",
           "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "your-own-merge-reaches-you",
+        "title": "update changes/<changeId>/approval as the founder merged the teammate's raised change; the founder's own webhook heard it",
+        "who": "Lena",
+        "given": "The teammate joined the thread from a local session and raised a pushed branch with create threads/<threadId>/changes; both members' connections had a webhook on a local receiver",
+        "when": "the founder called update changes/<changeId>/approval?key=<key>&head=<headSha>",
+        "then": "Studio merged the change; 11 seconds later the founder's receiver got one thread.activity event, \"You merged the change “Show Frankfurt on the label” (on a thread you follow)\", in the single-event shape, and the teammate's got \"Local founder merged the change …\" at the same moment",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Webhook receiver",
+              "by": "local receiver",
+              "title": "thread.activity",
+              "elements": [
+                "You merged the change “Show Frankfurt on the label” (on a thread you follow)"
+              ],
+              "actions": [
+                "update changes/<changeId>/approval?key=<key>&head=<headSha>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "The receiver transcript is on the idea's thread on Foundry (\"Own merges and releases reach webhooks; webhook deliveries are batched\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system maxtuzz/sandperch"
+        }
+      },
+      {
+        "step": "the-change-goes-live",
+        "title": "A succeeded deploy build of the merge commit in Releases became a live entry on the thread; both members heard it",
+        "who": "Lena",
+        "given": "The founder had merged the change; Studio pointed at a local Releases host",
+        "when": "a succeeded deploy build of the merge commit, environment production, was recorded in the Releases host",
+        "then": "within one 30-second pass Studio recorded the change as live; the founder's receiver got \"The change “Show Frankfurt on the label” is live in production (on a thread you follow)\" and the teammate's the same; the thread page's change line read \"Local founder merged · Show Frankfurt on the label · Live in production\" in light, dark and at 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Show Frankfurt instead of Berlin on the label",
+              "elements": [
+                "Local founder merged · Show Frankfurt on the label · Live in production"
+              ],
+              "actions": ["Show Frankfurt on the label"]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": "Releases ran as a local releases-host with one seeded deploy build record instead of a real build; cargo dev passed STUDIO_MANAGED_RELEASES_URL, _TOKEN and _ORGANIZATIONS through to Studio.",
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system maxtuzz/sandperch"
+        }
+      },
+      {
+        "step": "a-burst-is-one-call",
+        "title": "Four teammate comments in two seconds reached the founder's webhook as one events.batch call; batch=off gave one call each",
+        "who": "Lena",
+        "given": "The founder's webhook was saved with batching on, its default",
+        "when": "the teammate posted four comments with create threads/<threadId>/comments within two seconds; later the founder saved the webhook with batch=off and the teammate posted two more",
+        "then": "the founder's receiver got one call, name events.batch, version 2, webhook-id batch_…, data.summary \"4 updates from Supabuild: 1. … 4. …\" and the four thread.activity events whole and in order; the merge and live notices before it, each alone, came in the single-event shape; with batch=off the next two comments came as two separate thread.activity calls",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Webhook receiver",
+              "by": "local receiver",
+              "title": "events.batch",
+              "elements": [
+                "4 updates from Supabuild:",
+                "1. Demo teammate commented on the thread … “Release notes drafted for the Frankfurt label.”",
+                "events: 4 × thread.activity, oldest first"
+              ],
+              "actions": [
+                "create threads/<threadId>/comments?key=<key>",
+                "update webhook?url=<url>&batch=off"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "With a quiet window equal to the sweep interval (5 s) a burst over consecutive sweeps split into two batches; the window is 8 s. Saving the webhook again replays the last 30 seconds of entries under new event ids.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system maxtuzz/sandperch"
         }
       }
     ]

@@ -325,6 +325,8 @@ async fn serve() -> anyhow::Result<()> {
     let media_sweep = tokio::spawn(crate::media::run(state.clone()));
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
+    // Merged changes Releases has published or deployed: told on their threads.
+    let release_watch = tokio::spawn(crate::telemetry::watch_releases(state.clone()));
     // Every legacy coding sign-in becomes a provider connection before readers rely on it.
     if let Err(error) = crate::providers::import_all_legacy(&state.pool).await {
         tracing::warn!(target: LOG_TARGET, %error, "Importing legacy coding subscriptions pending");
@@ -431,6 +433,7 @@ async fn serve() -> anyhow::Result<()> {
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();
+    release_watch.abort();
     media_sweep.abort();
     github_rotation.abort();
     github_devices.abort();

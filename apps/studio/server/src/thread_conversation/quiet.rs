@@ -56,10 +56,14 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
                 return Some(entry);
             };
             let group = &groups[&id];
-            // Only the latest entry of the change stands; the others are inside it.
-            if group.last().map(|last| &last["entryId"]) != Some(&entry["entryId"]) {
+            // Only the latest entry of the change stands; the others are inside it. Its release
+            // rides on it: the line stays where it merged.
+            let shipped = |e: &&Value| matches!(e["data"]["state"].as_str(), Some("published" | "deployed"));
+            let standing = group.iter().rev().find(|e| !shipped(e)).or(group.last());
+            if standing.map(|last| &last["entryId"]) != Some(&entry["entryId"]) {
                 return None;
             }
+            let release = group.iter().rev().find(shipped).cloned();
             let raised = group
                 .iter()
                 .find(|e| e["data"]["state"] == "raised")
@@ -67,6 +71,13 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
             let mut line = entry;
             line["data"]["raisedAt"] = raised.unwrap_or(Value::Null);
             line["entryIds"] = json!(group.iter().map(|e| &e["entryId"]).collect::<Vec<_>>());
+            if let Some(release) = release {
+                line["data"]["release"] = json!({
+                    "state": release["data"]["state"],
+                    "environment": release["data"]["environment"],
+                    "at": release["at"],
+                });
+            }
             line["summary"] = json!(change_summary(&line));
             if let Some(notes) = results.get(&id).filter(|notes| !notes.is_empty()) {
                 line["results"] = json!(notes);
@@ -84,8 +95,17 @@ fn change_summary(entry: &Value) -> String {
         .as_str()
         .map(|t| format!(" “{t}”"))
         .unwrap_or_default();
+    let release = &entry["data"]["release"];
+    let shipped = match (release["state"].as_str(), release["environment"].as_str()) {
+        (Some("deployed"), Some(environment)) if !environment.is_empty() => {
+            format!(" · live in {environment}")
+        }
+        (Some("deployed"), _) => " · live".to_owned(),
+        (Some("published"), _) => " · published".to_owned(),
+        _ => String::new(),
+    };
     match entry["data"]["state"].as_str() {
-        Some("merged") => format!("{who} merged the change{title}"),
+        Some("merged") => format!("{who} merged the change{title}{shipped}"),
         Some("rejected") => format!("{who} dropped the change{title}"),
         _ => format!("{who} raised the change{title}: awaiting review"),
     }
@@ -188,7 +208,10 @@ pub fn fold_summary(entries: &[Value]) -> String {
         ("dropped", count(&|e| change(e) && state(e) == "rejected")),
         (
             "awaiting review",
-            count(&|e| change(e) && !["merged", "rejected"].contains(&state(e).as_str())),
+            count(&|e| {
+                change(e)
+                    && !["merged", "rejected", "published", "deployed"].contains(&state(e).as_str())
+            }),
         ),
     ] {
         if n == 0 {
@@ -364,6 +387,34 @@ mod tests {
         assert_eq!(
             quiet[2]["summary"],
             "Edwin: 2 changes merged, 1 dropped, 1 awaiting review, 1 result · Nov 24 01:11 – 01:13 UTC"
+        );
+    }
+
+    #[test]
+    fn a_release_rides_on_the_line_where_the_change_merged() {
+        let mut live = change("l", "2026-11-26T01:41:43Z", "deployed", "s:f");
+        live["by"] = Value::Null;
+        live["data"]["environment"] = json!("production");
+        let entries = vec![
+            change("r", "2026-11-26T01:35:00Z", "raised", "s:f"),
+            change("m", "2026-11-26T01:36:10Z", "merged", "s:f"),
+            entry(
+                "c",
+                "comment",
+                "2026-11-26T01:40:00Z",
+                json!({}),
+                Value::Null,
+            ),
+            live,
+        ];
+        let quiet = quieter(entries, &HashMap::new());
+        let line = quiet.iter().find(|e| e["kind"] == "change").unwrap();
+        assert_eq!(line["entryId"], "m");
+        assert_eq!(line["entryIds"], json!(["r", "m", "l"]));
+        assert_eq!(line["data"]["release"]["state"], "deployed");
+        assert_eq!(
+            line["summary"],
+            "Edwin merged the change “s:f” · live in production"
         );
     }
 

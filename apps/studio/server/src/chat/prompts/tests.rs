@@ -371,6 +371,7 @@ async fn postgres_a_prompt_is_recorded_once_also_across_a_new_link() -> anyhow::
             observed_through: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
             origin: "chat".into(),
+            batch: false,
         };
         let event = thread_question(Uuid::new_v4(), Uuid::new_v4(), true).to_string();
         record(&state, &subscription, &event).await?;
@@ -463,6 +464,7 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
             observed_through: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
             origin: "chat".into(),
+            batch: false,
         };
         record(
             &state,
@@ -509,6 +511,7 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
             observed_through: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
             origin: "chat".into(),
+            batch: false,
         };
         record(
             &state,
@@ -717,6 +720,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
             observed_through: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
             origin: "chat".into(),
+            batch: false,
         };
         let studio = conversation(&pool, &bob, "chief-").await?;
         let client = conversation(&pool, &bob, "mcp-invocation-").await?;
@@ -1153,6 +1157,7 @@ fn chat_subscription(grant: &Grant) -> Subscription {
         observed_through: chrono::Utc::now(),
         created_at: chrono::Utc::now(),
         origin: "chat".into(),
+        batch: false,
     }
 }
 

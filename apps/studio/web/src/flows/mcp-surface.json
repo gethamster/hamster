@@ -7698,25 +7698,39 @@
           }
         ]
       },
-      "D7": {
+      "D55": {
         "moves": [
           {
-            "kind": "missing",
+            "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Report a deployment",
+            "text": "The member who merged a change hears it merged on their own connection, as thread.activity.",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
-                "file": "6-ship.json",
-                "step": "deployed"
-              },
+                "file": "24-thread-conversation.json",
+                "step": "your-own-merge-reaches-you"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D7": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Once a Releases build carries the merge, every follower of the thread, the merger included, hears the change is published or live, as thread.activity.",
+            "id": "move-1",
+            "references": [
               {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-change-goes-live"
               }
             ]
           }
@@ -11356,13 +11370,33 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Each member who follows the thread, or is addressed on it, gets thread.activity for what others did.",
+            "text": "Each member who follows the thread, or is addressed on it, gets thread.activity for what others did, and for their own change's outcomes.",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "followers-hear-of-it"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E34": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Updates that come within a few seconds reach a webhook as one events.batch call with a combined summary; one alone keeps the single-event shape.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-burst-is-one-call"
               }
             ]
           }

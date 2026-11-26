@@ -119,9 +119,10 @@ function ending(thread) {
  */
 function changes(thread) {
   const work = thread.teamWork;
+  const shipped = id => released(thread, id);
   return (work?.sourceChanges ?? []).flatMap(change => {
     const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? null;
-    const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, null]
+    const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, shipped(change.id)]
       : change.state === 'rejected' ? [change.rejectedBy, 'dropped', change.rejectedAt ?? change.updatedAt, null]
         : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · it conflicts with its base branch']
           : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
@@ -134,6 +135,22 @@ function changes(thread) {
       raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
     }];
   });
+}
+
+/**
+ * Where Releases took a merged change, from its thread entries: "Live in production" once a
+ * deploy build carries it, "Published" once a publish build does, else null. The entries come
+ * one by one, or folded into the change's merged line as `data.release`.
+ */
+export function released(thread, id) {
+  const entries = (thread.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+  const stages = entries.filter(entry => entry?.kind === 'change' && entry.about?.id === id)
+    .map(entry => entry.data?.release ?? (['published', 'deployed'].includes(entry.data?.state) ? { state: entry.data.state, environment: entry.data.environment } : null))
+    .filter(Boolean);
+  const stage = stages.find(s => s.state === 'deployed') ?? stages.find(s => s.state === 'published');
+  if (!stage) return null;
+  if (stage.state === 'published') return 'Published';
+  return stage.environment ? `Live in ${stage.environment}` : 'Live';
 }
 
 const RESULT = /^results?$/i;

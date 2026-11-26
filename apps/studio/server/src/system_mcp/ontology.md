@@ -1044,15 +1044,22 @@ only your own connection's webhook.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `webhook` | none | Where events go (host only), which events, and the latest delivery and its error. |
-| update | `webhook?url=<url>[&events=<event>,<event>]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated` and `setup.updated` (all but `setup.updated` by default). A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
+| read | `webhook` | none | Where events go (host only), which events, whether they come in batches (`batch`), and the latest delivery and its error. |
+| update | `webhook?url=<url>[&events=<event>,<event>][&batch=on\|off]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated`, `thread.activity` and `setup.updated` (all but `setup.updated` by default). `batch=off` sends one event per call; left out, the webhook keeps its setting, on by default. A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
 | update | `webhook/removal` | none | Stops the webhook. |
 
 The body here is the Authorization value, sent with every event as given (for example
 `Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.
 
+Events that come within a few seconds of each other arrive together: Supabuild waits until no
+new event has come for 8 seconds, or at most 20 seconds after the first. One event alone is
+sent as itself. Several are one call named `events.batch` (`version` 2): `data.summary` tells
+them all, numbered, and `events` holds each event whole, oldest first, as it would arrive alone.
+Tell the person `data.summary`, then handle each of `events` as its own event.
+
 An event can arrive more than once, and events can arrive out of order. A retry keeps the
-same `webhook-id`, so a receiver drops an id it has already handled. Read the current state
+same `webhook-id` (a batch's is made from the ids it holds), so a receiver drops an id it has
+already handled, an inner event's `eventId` included. Read the current state
 before acting on an event. Supabuild does not follow redirects: give the final address.
 
 ## Errors
