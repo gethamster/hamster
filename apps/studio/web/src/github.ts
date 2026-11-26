@@ -64,9 +64,10 @@ export function takeGitHubCallbackResult(): { connected: boolean; organization: 
 }
 
 /** The settings page a pending callback returns to. */
-export const gitHubCallbackPage = (): 'github' | 'integrations' => {
+export const gitHubCallbackPage = (): 'personal-source' | 'organization-source' | 'instance-source' => {
   const params = new URLSearchParams(window.location.search);
-  return params.get('githubScope') === 'organization' || params.has('githubApp') || params.has('githubAppError') ? 'integrations' : 'github';
+  if (params.has('githubApp') || params.has('githubAppError')) return 'instance-source';
+  return params.get('githubScope') === 'organization' ? 'organization-source' : 'personal-source';
 };
 
 export const gitHubCallbackPending = () => {

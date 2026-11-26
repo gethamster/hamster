@@ -36,8 +36,7 @@ function meta(connection: GitConnection) {
 }
 
 /**
- * The member's Git connections in Settings > Agents: the personal credentials Git uses for Our Git.
- * The agent kit creates one through the browser; a member can also add one for a script.
+ * Personal access tokens for repositories hosted on this instance.
  */
 export function GitConnections() {
   const [data, setData] = useState<GitConnectionsData | null>(null);
@@ -94,30 +93,30 @@ export function GitConnections() {
   }
 
   const listed = data?.connections.filter(connection => connection.status !== 'revoked') ?? [];
-  const toggle = <PanelAddAction label="Add Git connection" open={adding} disabled={busy || !data} onToggle={() => adding ? close() : (setAdding(true), setRevoking(null))} />;
+  const toggle = <PanelAddAction label="Create access token" open={adding} disabled={busy || !data} onToggle={() => adding ? close() : (setAdding(true), setRevoking(null))} />;
 
-  return <SettingsSection label="Git connections" actions={toggle} aria-busy={busy}
-    description="Clone and push Our Git repositories with your project permissions. The Hamster agent kit creates these automatically.">
-    {!data && !loadError && <LoadingPulse label="Loading Git connections…" />}
+  return <SettingsSection label="Built-in Git access" actions={toggle} aria-busy={busy}
+    description="Clone and push repositories hosted on this instance from your laptop or coding tool.">
+    {!data && !loadError && <LoadingPulse label="Loading Git access tokens…" />}
     {!data && loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError}</p>
       <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(() => reload())}>Try again</Button></div>}
-    {adding && data && <form aria-label="Create Git connection" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && label.trim()) create(); }}>
+    {adding && data && <form aria-label="Create Git access token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && label.trim()) create(); }}>
       {!access ? <>
-        <Field label="Name"><Input value={label} required maxLength={LABEL_MAX} placeholder="Build server" autoFocus disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
+        <Field label="Name"><Input value={label} required maxLength={LABEL_MAX} placeholder="My laptop" autoFocus disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
         <Choice label="Access" items={ceilings} value={ceiling} disabled={busy} onValueChange={value => setCeiling(value === 'read' ? 'read' : 'write')} />
         <Choice label="Expires after" items={lifetimes} value={String(lifetime)} disabled={busy} onValueChange={value => setLifetime(value === '7' ? 7 : 30)} />
         {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
-        <SettingsActions busy={busy} disabled={!label.trim()} submitLabel="Create token" busyLabel="Creating…" />
-      </> : <fieldset aria-label="New Git token">
+        <SettingsActions busy={busy} disabled={!label.trim()} submitLabel="Create access token" busyLabel="Creating…" />
+      </> : <fieldset aria-label="New Git access token">
         <SettingsRow label="Token" control={<CopyValue value={access.token} label="Token" secret disabled={busy} toastId="git:copy-token" />} />
         <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
         <p>Copy the clone address from the project's Source page. Then run:</p>
         <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{gitSetupLines(data.gitUrl).join('\n')}</pre>
-        <p className="text-muted-foreground">When Git asks for a password, paste the token. Your Git credential helper keeps it until the token expires on {day(access.connection.expiresAt)}.</p>
+        <p className="text-muted-foreground">Use the token as your Git password. It expires on {day(access.connection.expiresAt)}.</p>
         <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={close}>Done</Button>
       </fieldset>}
     </form>}
-    {data && !listed.length && !access && <SettingsStatus label="No Git connections" />}
+    {data && !listed.length && !access && <SettingsStatus label="No Git access tokens" />}
     {data && listed.length > 0 && <DividedList card>{listed.map(connection => <DetailRow key={connection.id} icon={<GitBranch size={16} />} title={connection.label} meta={<>{meta(connection)}<br />{lastUse(connection)}</>}
       actions={<Button variant="secondary" size="sm" disabled={busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button>}
       panel={revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`}

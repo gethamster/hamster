@@ -29,7 +29,7 @@ await page.route('**/api/**', route => {
 });
 const connections = page.getByRole('region', { name: 'GitHub connections', exact: true });
 try {
-  await page.goto(`${base}#settings/integrations`);
+  await page.goto(`${base}#settings/organization-source`);
   const returned = page.waitForRequest(request => request.isNavigationRequest() && request.url().startsWith(callback));
   await connections.getByRole('button', { name: 'Connect installations', exact: true }).click();
   // The mocked "GitHub" sends the browser straight back with the callback's parameters, which the page reads once and removes.
@@ -39,7 +39,7 @@ try {
   await connections.getByText('GitHub installations connected.', { exact: true }).waitFor();
   assert.equal(await connections.getByText(chatSentence, { exact: false }).count(), 0, 'a connect started on this page does not send the person to a chat');
   // The same callback reached by a link an assistant sent: nothing on this page started it.
-  await page.goto(`${callback}#settings/integrations`);
+  await page.goto(`${callback}#settings/organization-source`);
   await connections.getByText(chatSentence, { exact: false }).waitFor();
   assert.deepEqual(errors, []);
   console.log('PASS The chat sentence follows only a connect an assistant started.');

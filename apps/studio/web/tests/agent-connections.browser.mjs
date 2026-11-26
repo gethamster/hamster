@@ -222,14 +222,15 @@ try {
   await token.waitFor({ state: 'detached' });
   assert.equal(await agents.getByRole('button', { name: 'Connect agent', exact: true }).isDisabled(), true, 'Connect agent stays disabled while the list is refused.');
 
-  // Git connections use the same add/cancel control; the name field submits by keyboard.
-  const git = page.getByRole('region', { name: 'Git connections', exact: true });
-  await git.getByRole('button', { name: 'Add Git connection', exact: true }).click();
-  const gitForm = git.getByRole('form', { name: 'Create Git connection', exact: true });
-  assert.equal(await gitForm.getByRole('button', { name: 'Create token', exact: true }).isDisabled(), true);
+  // Personal Source owns Git access tokens; the name field submits by keyboard.
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/personal-source`);
+  const git = page.getByRole('region', { name: 'Built-in Git access', exact: true });
+  await git.getByRole('button', { name: 'Create access token', exact: true }).click();
+  const gitForm = git.getByRole('form', { name: 'Create Git access token', exact: true });
+  assert.equal(await gitForm.getByRole('button', { name: 'Create access token', exact: true }).isDisabled(), true);
   await gitForm.getByLabel('Name', { exact: true }).fill('Build script');
   await gitForm.getByLabel('Name', { exact: true }).press('Enter');
-  const gitToken = git.getByRole('group', { name: 'New Git token', exact: true });
+  const gitToken = git.getByRole('group', { name: 'New Git access token', exact: true });
   await gitToken.getByRole('button', { name: 'Copy token', exact: true }).click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'fixture-git-token');
   await gitToken.getByRole('button', { name: 'Done', exact: true }).click();
