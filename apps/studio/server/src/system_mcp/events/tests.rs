@@ -60,6 +60,8 @@ pub(super) struct Callback {
     pub(super) seen: Seen,
     pub(super) challenges: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) verifications: Seen,
+    /// Batch calls as they arrived; their events are also in `seen`.
+    pub(super) batches: Seen,
 }
 
 async fn callback(
@@ -84,11 +86,25 @@ async fn callback(
         };
         return (StatusCode::OK, Json(json!({"challenge": challenge})));
     }
-    callback
-        .seen
-        .lock()
-        .unwrap()
-        .push((headers, body, raw.to_vec()));
+    // A batch is several events in one call: each is recorded as it would arrive alone, with
+    // the batch's headers and bytes, and the call itself in `batches`.
+    if body["name"] == super::batch::BATCH {
+        callback
+            .batches
+            .lock()
+            .unwrap()
+            .push((headers.clone(), body.clone(), raw.to_vec()));
+        let mut seen = callback.seen.lock().unwrap();
+        for event in body["events"].as_array().into_iter().flatten() {
+            seen.push((headers.clone(), event.clone(), raw.to_vec()));
+        }
+    } else {
+        callback
+            .seen
+            .lock()
+            .unwrap()
+            .push((headers, body, raw.to_vec()));
+    }
     let mut statuses = callback.statuses.lock().unwrap();
     let status = if statuses.is_empty() {
         200
@@ -590,7 +606,8 @@ pub(super) async fn received(
 
 pub(super) async fn sweep_and_settle(state: &AppState) -> anyhow::Result<()> {
     sweep::sweep(state, &Sender::loopback()).await?;
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    // A webhook takes batches: its events wait until it has had none for `QUIET`.
+    tokio::time::sleep(super::batch::QUIET + std::time::Duration::from_millis(300)).await;
     Ok(())
 }
 
@@ -850,6 +867,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
         url: url.clone(),
         authorization: Some("Bearer routine-token".into()),
         events: events.iter().map(|e| (*e).to_owned()).collect(),
+        batch: None,
     };
     // Without a way to hear events, help offers one to the person.
     let help = settings::help(&state, &owner).await?;
@@ -873,7 +891,14 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     );
     // The routine names which decision is waiting, who proposed it and what it asks, and
     // offers the decision in the chat.
-    let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
+    // Another client's webhook choice gives the routine its instructions.
+    let webhook_choice = help["suggestion"]["choices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|choice| choice["id"] == "webhook")
+        .expect("a webhook choice");
+    let routine = webhook_choice["steps"][1].as_str().unwrap_or_default();
     for told in [
         "Tell the person data.summary. It is the message",
         "When data has decideWith, ask the person to accept or reject and why",
@@ -914,10 +939,14 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     let seen = received(&callback, 2).await;
     assert_eq!(seen[0].1["name"], "webhook.test");
     assert_eq!(seen[0].0["authorization"], "Bearer routine-token");
-    // Teammates' messages always ride along with the chosen events.
+    // Teammates' messages and followed threads' activity always ride along with the chosen events.
     let held = store::held(&pool, owner.id).await?;
     let events: Vec<&str> = held.iter().map(|h| h.0.as_str()).collect();
-    assert_eq!(events, [MESSAGE_UPDATED, THREAD_UPDATED], "{held:?}");
+    assert_eq!(
+        events,
+        [MESSAGE_UPDATED, THREAD_ACTIVITY, THREAD_UPDATED],
+        "{held:?}"
+    );
     assert!(held.iter().all(|h| h.1 == "studio"), "{held:?}");
 
     step(&state, thread, "UPDATE team_work SET state='running',progress='Reading the code',updated_at=now() WHERE thread_id=$1").await?;
@@ -1004,8 +1033,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     received(&callback, 8).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let view = store::studio(&pool, owner.id).await?.expect("webhook");
+    // The outcome is recorded after the last retry's answer; wait for it rather than a fixed time.
+    let mut view = store::studio(&pool, owner.id).await?.expect("webhook");
+    for _ in 0..60 {
+        if view.last_delivery_error.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        view = store::studio(&pool, owner.id).await?.expect("webhook");
+    }
     assert_eq!(
         view.last_delivery_error.as_deref(),
         Some("Not delivered after retries. The webhook answered with a client error status.")
@@ -1056,7 +1092,11 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(saved["webhook"]["host"], "127.0.0.1");
     assert_eq!(saved["webhook"]["authorization"], true);
     let events = saved["webhook"]["events"].as_array().unwrap().len();
-    assert_eq!(events, 4, "every kind by default: {saved}");
+    assert_eq!(events, 5, "every kind by default: {saved}");
+    assert_eq!(
+        saved["webhook"]["batch"], true,
+        "batches by default: {saved}"
+    );
     let seen = received(&other, 1).await;
     assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
     let read = mcp(&state, &owner, "webhook.get", json!({})).await?;
@@ -1066,7 +1106,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     refuser.statuses.lock().unwrap().push(401);
     let refused = mcp(&state, &owner, "webhook.save", json!({"url": refusing})).await;
     assert!(refused.is_err());
-    assert_eq!(store::held(&pool, owner.id).await?.len(), 4);
+    assert_eq!(store::held(&pool, owner.id).await?.len(), 5);
     mcp(&state, &owner, "webhook.remove", json!({})).await?;
     assert!(store::held(&pool, owner.id).await?.is_empty());
     Ok(())
@@ -1787,6 +1827,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
             url: studio_url,
             authorization: None,
             events: vec![DECISION_REQUESTED.into()],
+            batch: None,
         },
         &sender,
     )

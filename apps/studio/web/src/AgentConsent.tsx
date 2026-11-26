@@ -10,6 +10,7 @@ import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 export type ConsentView = {
   client: {
@@ -145,7 +146,7 @@ export function AgentConsent() {
       if (!response.ok) throw new Error();
       window.location.assign(`/auth/login?another_account=true&next=${encodeURIComponent(authorizationUrl)}`);
     } catch (failure) {
-      setError(userMessage(failure, 'Supabuild couldn’t sign you out. Reload the page and try again.'));
+      setError(userMessage(failure, `${PRODUCT_NAME} couldn’t sign you out. Reload the page and try again.`));
       setBusy(false);
     }
   }

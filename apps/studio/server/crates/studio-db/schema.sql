@@ -140,7 +140,7 @@ END $$;
 CREATE FUNCTION public.authz_permission_valid(org uuid, actor uuid, resource uuid, action text, delegation boolean, visited uuid[]) RETURNS boolean
     LANGUAGE plpgsql STABLE
     AS $$
-DECLARE kind_value TEXT; guest BOOLEAN; allowed BOOLEAN := FALSE; candidate RECORD; admin_root BOOLEAN := authz_org_admin_implies(action,delegation);
+DECLARE kind_value TEXT; guest BOOLEAN; candidate RECORD; admin_root BOOLEAN := authz_org_admin_implies(action,delegation);
 BEGIN
  IF NOT authz_member_valid(org,actor) OR cardinality(visited)>32 THEN RETURN FALSE; END IF;
  SELECT kind INTO kind_value FROM resources WHERE org_id=org AND id=resource;
@@ -153,15 +153,119 @@ BEGIN
   NOT action=ANY(c.actions) AS via_admin
  FROM authz_scope_grants(org,actor,resource,visited) c
  WHERE c.overflow OR ((action=ANY(c.actions) OR (admin_root AND c.resource_id=org AND c.effect='allow' AND 'manage_org'=ANY(c.actions))) AND (c.expires_at IS NULL OR c.expires_at>now()))
+ ORDER BY c.overflow DESC,c.effect='deny' DESC,EXISTS(SELECT 1 FROM authz_grant_lineage l WHERE l.grant_id=c.id)
  LOOP
   IF candidate.overflow THEN RETURN FALSE; END IF;
-  IF authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN
-   IF candidate.effect='deny' THEN RETURN FALSE; END IF;
-   IF NOT candidate.blocked AND (NOT delegation OR candidate.delegable OR candidate.via_admin) THEN allowed:=TRUE; END IF;
+  IF candidate.effect='deny' THEN
+   IF authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN RETURN FALSE; END IF;
+  ELSIF NOT candidate.blocked AND (NOT delegation OR candidate.delegable OR candidate.via_admin)
+   AND authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN
+   RETURN TRUE;
   END IF;
  END LOOP;
- RETURN allowed;
+ RETURN FALSE;
 END $$;
+
+--
+-- Name: authz_permitted_resources(uuid, uuid, uuid[], text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.authz_permitted_resources(org uuid, actor uuid, resource_ids uuid[], action text) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE
+    AS $_$
+DECLARE guest BOOLEAN; admin_root BOOLEAN := authz_org_admin_implies(action,false);
+BEGIN
+ IF NOT authz_member_valid(org,actor) THEN RETURN; END IF;
+ SELECT COALESCE(bool_or(m.kind='guest'),false) INTO guest FROM memberships m WHERE m.org_id=org AND m.user_id=actor;
+ IF guest AND action NOT IN ('read','comment','edit','create','review','approve') THEN RETURN; END IF;
+ -- Planned on each call with the actual values: a cached generic plan cannot see how many
+ -- resources and grants there are and picks nested loops over them.
+ RETURN QUERY EXECUTE '
+ WITH RECURSIVE requested AS MATERIALIZED (
+  SELECT r.id,r.parent_id,r.private FROM resources r
+  WHERE r.org_id=$1 AND r.id=ANY($3)
+   AND NOT ($4=''manage_org'' AND r.kind<>''organization'')
+   AND NOT ($5 AND r.kind IN (''organization'',''business_unit'',''project''))
+ ), a AS (
+  SELECT q.id AS root,q.id,q.parent_id,q.private,FALSE AS blocked,0 AS depth,ARRAY[q.id] AS seen FROM requested q
+  UNION ALL SELECT a.root,p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id
+  FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=$1 AND r.id=a.parent_id OFFSET 0) p
+  WHERE NOT p.id=ANY(a.seen) AND a.depth<128
+ ), chain AS MATERIALIZED (SELECT root,id,parent_id,blocked,depth FROM a),
+ overflowed AS MATERIALIZED (SELECT DISTINCT root FROM chain WHERE depth=128 AND parent_id IS NOT NULL),
+ actor_grants AS MATERIALIZED (
+  SELECT g.id,g.effect,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,ro.actions,ro.tier
+  FROM (SELECT DISTINCT id FROM chain UNION SELECT $1) s
+  CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=$1 AND g.subject_type=''user'' AND g.subject_id=$2 AND g.resource_id=s.id OFFSET 0) g
+  JOIN authz_roles ro ON ro.org_id=g.org_id AND ro.id=g.role_id
+  UNION ALL
+  SELECT g.id,g.effect,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,ro.actions,ro.tier
+  FROM (SELECT DISTINCT id FROM chain UNION SELECT $1) s
+  CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type=''group'' AND g.subject_id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=$2 AND g.resource_id=s.id OFFSET 0) g
+  JOIN authz_roles ro ON ro.org_id=g.org_id AND ro.id=g.role_id
+  WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.user_id=$2 AND m.kind<>''guest'')
+ ), grants AS MATERIALIZED (
+  SELECT g.*,
+   g.tier IS NOT NULL AND g.effect=''allow'' AS tiered,
+   g.source=''role'' AND g.tier IS NOT NULL AND g.effect=''allow'' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   EXISTS(SELECT 1 FROM authz_grant_lineage l WHERE l.grant_id=g.id) AS linked
+  FROM actor_grants g
+ ),
+ -- The weighed rows of authz_scope_grants, for each resource: a grant on the organization weighs 129
+ -- and is open only where the organization is on the chain unblocked; one on the chain weighs
+ -- its depth there and is open where the chain is.
+ placed AS MATERIALIZED (
+  SELECT q.id AS root,g.id,129 AS depth,EXISTS(SELECT 1 FROM chain c WHERE c.root=q.id AND c.id=$1 AND NOT c.blocked) AS open
+  FROM requested q CROSS JOIN grants g WHERE g.resource_id=$1
+  UNION ALL
+  SELECT c.root,g.id,c.depth,NOT c.blocked FROM chain c JOIN grants g ON g.resource_id=c.id WHERE c.id<>$1
+ ),
+ tier_valid AS MATERIALIZED (
+  SELECT g.id FROM grants g WHERE g.live_tier AND (NOT g.linked OR authz_grant_valid(g.id,g.actions[1],ARRAY[]::uuid[]))
+ ),
+ tier_floor AS MATERIALIZED (
+  SELECT p.root,g.subject_type,g.subject_id,min(p.depth) AS depth
+  FROM placed p JOIN grants g ON g.id=p.id JOIN tier_valid v ON v.id=g.id
+  GROUP BY p.root,g.subject_type,g.subject_id
+ ),
+ org_tier AS MATERIALIZED (
+  SELECT DISTINCT g.subject_type,g.subject_id FROM grants g JOIN tier_valid v ON v.id=g.id WHERE g.resource_id=$1
+ ),
+ candidates AS MATERIALIZED (
+  SELECT p.root,g.id,g.effect,g.linked,p.open,CASE WHEN $4=ANY(g.actions) THEN $4 ELSE ''manage_org'' END AS checked_action
+  FROM placed p JOIN grants g ON g.id=p.id
+  WHERE ($4=ANY(g.actions) OR ($6 AND g.resource_id=$1 AND g.effect=''allow'' AND ''manage_org''=ANY(g.actions)))
+   AND (g.expires_at IS NULL OR g.expires_at>now())
+   AND NOT (g.tiered AND EXISTS(SELECT 1 FROM tier_floor f WHERE f.root=p.root AND f.subject_type=g.subject_type AND f.subject_id=g.subject_id AND f.depth<p.depth))
+   AND NOT (g.resource_id=$1 AND g.effect=''allow'' AND g.source IN (''tenant_identity'',''invitation'',''bootstrap'') AND EXISTS(SELECT 1 FROM org_tier o WHERE o.subject_type=g.subject_type AND o.subject_id=g.subject_id))
+ ),
+ linked_denials AS MATERIALIZED (
+  SELECT d.id,d.checked_action FROM (SELECT DISTINCT id,checked_action FROM candidates WHERE effect=''deny'' AND linked) d
+  WHERE authz_grant_valid(d.id,d.checked_action,ARRAY[]::uuid[])
+ ),
+ refused AS MATERIALIZED (
+  SELECT root FROM overflowed
+  UNION SELECT c.root FROM candidates c WHERE c.effect=''deny'' AND NOT c.linked
+  UNION SELECT c.root FROM candidates c JOIN linked_denials d ON d.id=c.id AND d.checked_action=c.checked_action
+ ),
+ plainly_allowed AS MATERIALIZED (
+  SELECT DISTINCT c.root FROM candidates c WHERE c.effect=''allow'' AND c.open AND NOT c.linked
+   AND NOT EXISTS(SELECT 1 FROM refused x WHERE x.root=c.root)
+ ),
+ undecided AS MATERIALIZED (
+  SELECT c.root,c.id,c.checked_action FROM candidates c
+  WHERE c.effect=''allow'' AND c.open AND c.linked
+   AND NOT EXISTS(SELECT 1 FROM refused x WHERE x.root=c.root)
+   AND NOT EXISTS(SELECT 1 FROM plainly_allowed x WHERE x.root=c.root)
+ ),
+ linked_allows AS MATERIALIZED (
+  SELECT d.id,d.checked_action FROM (SELECT DISTINCT id,checked_action FROM undecided) d
+  WHERE authz_grant_valid(d.id,d.checked_action,ARRAY[]::uuid[])
+ )
+ SELECT root FROM plainly_allowed
+ UNION SELECT u.root FROM undecided u JOIN linked_allows l ON l.id=u.id AND l.checked_action=u.checked_action'
+ USING org,actor,resource_ids,action,guest,admin_root;
+END $_$;
 
 --
 -- Name: authz_scope_grants(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
@@ -1178,7 +1282,6 @@ CREATE TABLE public.chat_prompts (
     CONSTRAINT chat_prompts_conversation_id_check CHECK ((char_length(conversation_id) <= 512)),
     CONSTRAINT chat_prompts_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
     CONSTRAINT chat_prompts_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
-    CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'approval'::text, 'overflow'::text, 'relink'::text]))),
     CONSTRAINT chat_prompts_message_ts_check CHECK ((char_length(message_ts) <= 64)),
     CONSTRAINT chat_prompts_request_id_check CHECK ((char_length(request_id) <= 512)),
     CONSTRAINT chat_prompts_state_check CHECK ((state = ANY (ARRAY['open'::text, 'answered'::text, 'closed'::text])))
@@ -2314,6 +2417,7 @@ CREATE TABLE public.mcp_event_subscriptions (
     last_delivery_error text,
     previous_secret text,
     rotated_at timestamp with time zone,
+    batch boolean DEFAULT true NOT NULL,
     CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
     CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
     CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
@@ -2483,6 +2587,18 @@ CREATE TABLE public.member_github_accounts (
     login text NOT NULL,
     linked_at timestamp with time zone DEFAULT now() NOT NULL,
     reach jsonb
+);
+
+--
+-- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_update_choices (
+    org_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    choice text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT member_update_choices_choice_check CHECK ((choice = ANY (ARRAY['slack'::text, 'declined'::text])))
 );
 
 --
@@ -3826,8 +3942,59 @@ CREATE TABLE public.thread_activity (
     CONSTRAINT thread_activity_check CHECK (((thread_id IS NOT NULL) OR (subject_kind = 'document'::text))),
     CONSTRAINT thread_activity_check1 CHECK (((subject_kind IS NULL) = (subject_id IS NULL))),
     CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
-    CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200))),
-    CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text])))
+    CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200)))
+);
+
+--
+-- Name: thread_branch_heads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_branch_heads (
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    full_name text NOT NULL,
+    head_sha text DEFAULT ''::text NOT NULL,
+    ahead boolean NOT NULL,
+    refs_version bigint NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_closeouts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_closeouts (
+    thread_id uuid NOT NULL,
+    kind text NOT NULL,
+    reason text,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_closeouts_check CHECK (((kind = 'done'::text) OR (reason IS NOT NULL))),
+    CONSTRAINT thread_closeouts_kind_check CHECK ((kind = ANY (ARRAY['done'::text, 'more_coming'::text]))),
+    CONSTRAINT thread_closeouts_reason_check CHECK (((reason IS NULL) OR ((char_length(reason) >= 1) AND (char_length(reason) <= 500))))
+);
+
+--
+-- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_idle_notices (
+    thread_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    notified_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_nudges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_nudges (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    thread_id uuid NOT NULL,
+    sender_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    note text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_nudges_note_check CHECK (((note IS NULL) OR (char_length(note) <= 500)))
 );
 
 --
@@ -3841,6 +4008,18 @@ CREATE TABLE public.thread_source_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     checkout_paths jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
+);
+
+--
+-- Name: thread_status_overrides; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_status_overrides (
+    thread_id uuid NOT NULL,
+    status text NOT NULL,
+    set_by uuid NOT NULL,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_status_overrides_status_check CHECK ((status = ANY (ARRAY['in_progress'::text, 'idle'::text, 'done'::text, 'stopped'::text])))
 );
 
 --
@@ -4628,6 +4807,13 @@ ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
 --
+-- Name: chat_prompts chat_prompts_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_prompts
+    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'approval'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text]))) NOT VALID;
+
+--
 -- Name: chat_prompts chat_prompts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5410,6 +5596,13 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_pkey PRIMARY KEY (org_id, member_id);
 
 --
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6253,7 +6446,7 @@ ALTER TABLE ONLY public.telemetry_alerts
 --
 
 ALTER TABLE public.thread_activity
-    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))) NOT VALID;
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text]))) NOT VALID;
 
 --
 -- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6263,11 +6456,53 @@ ALTER TABLE ONLY public.thread_activity
     ADD CONSTRAINT thread_activity_pkey PRIMARY KEY (id);
 
 --
+-- Name: thread_activity thread_activity_subject_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.thread_activity
+    ADD CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text, 'entry'::text]))) NOT VALID;
+
+--
+-- Name: thread_branch_heads thread_branch_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_branch_heads
+    ADD CONSTRAINT thread_branch_heads_pkey PRIMARY KEY (thread_id, repository_id);
+
+--
+-- Name: thread_closeouts thread_closeouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closeouts
+    ADD CONSTRAINT thread_closeouts_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_idle_notices thread_idle_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_nudges thread_nudges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_status_overrides thread_status_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_pkey PRIMARY KEY (thread_id);
 
 --
 -- Name: thread_subscriptions thread_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7111,6 +7346,18 @@ CREATE INDEX thread_activity_subject ON public.thread_activity USING btree (subj
 --
 
 CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: thread_branch_heads_ahead; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_nudges_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_nudges_recent ON public.thread_nudges USING btree (thread_id, sender_id, recipient_id, created_at DESC);
 
 --
 -- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
@@ -8811,6 +9058,20 @@ ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
+-- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_update_choices member_update_choices_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
 -- Name: memberships memberships_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9826,6 +10087,55 @@ ALTER TABLE ONLY public.thread_activity
     ADD CONSTRAINT thread_activity_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
+-- Name: thread_branch_heads thread_branch_heads_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_branch_heads
+    ADD CONSTRAINT thread_branch_heads_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_closeouts thread_closeouts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closeouts
+    ADD CONSTRAINT thread_closeouts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_idle_notices thread_idle_notices_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_idle_notices thread_idle_notices_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
 -- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9838,6 +10148,20 @@ ALTER TABLE ONLY public.thread_source_bindings
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_status_overrides thread_status_overrides_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_set_by_fkey FOREIGN KEY (set_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_status_overrides thread_status_overrides_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: thread_subscriptions thread_subscriptions_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

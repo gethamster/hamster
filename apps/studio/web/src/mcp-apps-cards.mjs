@@ -370,6 +370,9 @@ export function captureCard(data, input) {
     status,
     resultText: text(object(source.result).text),
     errorMessage: text(error.message),
+    // A failed turn's typed failure (Studio's `TurnFailure`): the message already says what
+    // failed and what to do, so the card adds no step of its own.
+    errorTyped: Boolean(text(object(error.failure).code)),
     requests,
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,

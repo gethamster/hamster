@@ -1,12 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentDeliveryError, agentFailureReason, agentResponseError } from "./agent-delivery.mjs";
+import { agentDeliveryError, agentFailureReason, agentResponseError, turnFailure } from "./agent-delivery.mjs";
 import refusals from "./model-refusals.json" with { type: "json" };
+import turnFailures from "./turn-failures.json" with { type: "json" };
 
 const { upstream: UPSTREAM } = JSON.parse(readFileSync(new URL("../tests/fixtures/failed-turns.json", import.meta.url), "utf8"));
-const MODEL_FAILED = "Chief couldn’t get a response from the selected model. Try again.";
-const OTHER_FAILED = "Chief couldn’t complete this reply. Try again.";
+const line = ({ reason, next }) => `${reason} ${next}`;
+const MODEL_FAILED = line(turnFailures.failures.model_call_failed);
+const OTHER_FAILED = line(turnFailures.unknown);
 
 test("every coded refusal reads as its own sentence in Chief and in a thread, whatever the message says", () => {
   for (const [code, sentence] of Object.entries(refusals.sentences)) {
@@ -16,10 +18,31 @@ test("every coded refusal reads as its own sentence in Chief and in a thread, wh
           const failure = { type, data: { code: failureCode, message: UPSTREAM, details: { personFacingReason: code, ...retryability } } };
           assert.equal(agentFailureReason(failure), sentence, code);
           assert.equal(agentResponseError([failure]), sentence, code);
+          assert.equal(turnFailure(failure).retryable, refusals.retryable[code], code);
         }
       }
     }
   }
+});
+
+// Foundry, 25 November 2026: Studio's database pool refused model admission, and every client
+// read the failure as the model's. The harness's typed failure says the call never started.
+test("a model call that did not start says Studio failed, that sending again will not help, and its error id", () => {
+  const failure = { type: "turn.failed", meta: { id: "01JDXV7Q" }, data: { code: "MODEL_CALL_FAILED", message: "Hosted model broker is unavailable.",
+    details: { errorId: "err_7c1" },
+    failure: { success: false, code: "model_call_not_started", reason: "The model call did not start.", effect: "none", retryable: false, next: "Send a message." } } };
+  const read = turnFailure(failure);
+  assert.deepEqual(read, { code: "model_call_not_started", ...turnFailures.failures.model_call_not_started, retryable: false, errorId: "err_7c1" });
+  assert.equal(agentResponseError([failure, { type: "session.waiting" }]), `${line(turnFailures.failures.model_call_not_started)} (Error err_7c1)`);
+  assert.doesNotMatch(agentFailureReason(failure), /broker|selected model/);
+});
+
+test("a code Studio does not know yet reads with the envelope's own fixed sentences", () => {
+  const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message: UPSTREAM,
+    failure: { code: "model_route_closed", reason: "The model route is closed.", next: "Select another model.", retryable: true } } };
+  assert.equal(agentFailureReason(failure), "The model route is closed. Select another model.");
+  const odd = { ...failure, data: { ...failure.data, failure: { code: "model_route_closed", reason: "<b>upstream</b>", retryable: true } } };
+  assert.equal(agentFailureReason(odd), OTHER_FAILED);
 });
 
 test("an earlier agent's message reads only when it is exactly one of Studio's sentences", () => {
@@ -31,7 +54,7 @@ test("an earlier agent's message reads only when it is exactly one of Studio's s
   }
   for (const message of [UPSTREAM, "Sign in to continue.", `${refusals.sentences.conversation_model_budget_used} `, "hosted_model_not_enrolled"]) {
     const failure = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", message } };
-    assert.equal(agentFailureReason(failure), undefined, message);
+    assert.equal(agentFailureReason(failure), MODEL_FAILED, message);
     assert.equal(agentResponseError([failure]), MODEL_FAILED, message);
   }
 });
@@ -48,18 +71,20 @@ test("an unknown reason, a reason out of place, or a message alone never reads a
       { details: { message: coded, retryable: false } },
     ]) {
       const failure = { type: "turn.failed", data: { code, ...detail } };
-      // The thread view shows its fixed line when there is no reason (`useAgentConversation`).
-      assert.equal(agentFailureReason(failure), undefined, JSON.stringify(detail));
-      assert.equal(agentResponseError([failure]), MODEL_FAILED, JSON.stringify(detail));
+      const shown = code === "MODEL_CALL_FAILED" ? MODEL_FAILED : OTHER_FAILED;
+      assert.equal(agentFailureReason(failure), shown, JSON.stringify(detail));
+      assert.equal(agentResponseError([failure]), shown, JSON.stringify(detail));
     }
   }
   for (const type of ["turn.failed", "session.failed"]) {
     for (const code of ["TOOL_CALL_FAILED", "unknown_code", undefined]) {
       const failure = { type, data: { code, message: coded, details: { personFacingReason: "hosted_model_not_enrolled", retryable: false } } };
-      assert.equal(agentFailureReason(failure), undefined);
+      assert.equal(agentFailureReason(failure), OTHER_FAILED);
       assert.equal(agentResponseError([failure]), OTHER_FAILED);
     }
   }
+  const tool = { type: "turn.failed", data: { code: "TOOL_EXECUTION_FAILED", message: UPSTREAM } };
+  assert.equal(agentFailureReason(tool), line(turnFailures.failures.tool_execution_failed));
 });
 
 test("Chief shows a failed turn only while it is the latest terminal event", () => {
@@ -71,7 +96,10 @@ test("Chief shows a failed turn only while it is the latest terminal event", () 
   for (const type of ["model.call.failed", "model.selection.failed", "tool.failed", "session.waiting", "message.received"]) {
     assert.equal(agentResponseError([{ ...failure, type }]), "");
   }
-  assert.equal(agentResponseError([{ type: "session.failed", data: { code: "MODEL_SELECTION_FAILED" } }]), MODEL_FAILED);
+  // A session that failed after its turn: the turn's event says why.
+  const empty = { type: "turn.failed", data: { code: "MODEL_CALL_FAILED", failure: { code: "model_reply_empty", retryable: true } } };
+  assert.equal(agentResponseError([empty, { type: "session.failed", data: { code: "SESSION_FAILED" } }]), line(turnFailures.failures.model_reply_empty));
+  assert.equal(agentResponseError([{ type: "session.failed", data: { code: "MODEL_SELECTION_FAILED" } }]), OTHER_FAILED);
   assert.equal(agentResponseError([{ type: "session.failed" }]), OTHER_FAILED);
 });
 

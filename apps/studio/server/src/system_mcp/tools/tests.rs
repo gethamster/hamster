@@ -342,6 +342,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.get"
         | "providers.subscription.status"
         | "webhook.get"
+        | "updates.get"
         | "teammates.list"
         | "messages.list"
         | "messages.get"
@@ -372,6 +373,8 @@ fn effect(operation: &str) -> Effect {
         // review request: records on the thread that start no agent work and grant nothing.
         "threads.subscribe"
         | "threads.comment"
+        | "threads.pickup"
+        | "messages.pickup"
         | "threads.unsubscribe"
         | "threads.participants.remove"
         | "threads.participants.add"
@@ -408,6 +411,10 @@ fn effect(operation: &str) -> Effect {
         | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
+        // Where the member's own updates go, a test of them, or a decline of the step.
+        | "updates.choose"
+        | "updates.decline"
+        | "updates.test"
         | "source.select"
         // Create a repository in Our Git; check an export address; remove an export.
         | "source.our_git.create"
@@ -528,6 +535,7 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.create",
             "threads.join",
             "knowledge.attach",
+            "threads.pickup",
             "threads.comment",
             "threads.subscribe",
             "threads.participants.add",
@@ -547,7 +555,9 @@ fn search_and_read_split_queries_from_lookups() {
             "changes.raise",
             "source.our_git.create",
             "projects.create",
+            "updates.test",
             "memory.remember",
+            "messages.pickup",
             "signals.start",
             "media.create",
             "media.attach"
@@ -588,6 +598,8 @@ fn search_and_read_split_queries_from_lookups() {
             "models.clear",
             "webhook.save",
             "webhook.remove",
+            "updates.choose",
+            "updates.decline",
             "memory.remember",
             "memory.forget",
             "messages.respond",
@@ -1773,6 +1785,28 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "webhook.remove",
             json!({}),
         ),
+        (Verb::Read, "updates".into(), None, "updates.get", json!({})),
+        (
+            Verb::Update,
+            "updates?to=slack".into(),
+            None,
+            "updates.choose",
+            json!({"to":"slack"}),
+        ),
+        (
+            Verb::Update,
+            "updates/declination".into(),
+            None,
+            "updates.decline",
+            json!({}),
+        ),
+        (
+            Verb::Create,
+            "updates/tests?key=t1".into(),
+            None,
+            "updates.test",
+            json!({"operationId":"t1"}),
+        ),
         (
             Verb::Read,
             "memory?limit=20".into(),
@@ -2139,6 +2173,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "media.detach",
             json!({"mediaId":D,"attachmentId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/conversation/{D}/pickups?key=k1&agent=local-session"),
+            None,
+            "threads.pickup",
+            json!({"threadId":D,"entryId":D,"operationId":"k1","agent":"local-session"}),
+        ),
+        (
+            Verb::Create,
+            format!("messages/{D}/pickups?key=k1"),
+            None,
+            "messages.pickup",
+            json!({"messageId":D,"operationId":"k1"}),
         ),
         (
             Verb::Update,
@@ -2736,7 +2784,10 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
     );
     assert_eq!(
         internal["structuredContent"]["error"]["message"],
-        "Supabuild could not complete this request."
+        concat!(
+            studio_core::product_name!(),
+            " could not complete this request."
+        )
     );
     let missing = outcome(&list, Err(AppError::NotFound));
     assert_eq!(missing["structuredContent"]["error"]["status"], 404);
@@ -3278,6 +3329,7 @@ fn every_contract_says_who_decides_alike() {
 /// A text-only host reads where a thread stands and its next step, with each link it has.
 #[test]
 fn a_thread_reads_as_its_next_step_in_words() {
+    use studio_core::PRODUCT_NAME;
     let studio = "https://studio.example/#thread=t";
     let review = "https://studio.example/#releases?project=p&change=submission%3As";
     let pull = "https://github.com/acme/shop/pull/42";
@@ -3299,20 +3351,20 @@ fn a_thread_reads_as_its_next_step_in_words() {
     for (status, line) in [
         (
             status("running", Value::Null),
-            format!("Working: Delivery in progress. Supabuild: {studio}"),
+            format!("Working: Delivery in progress. {PRODUCT_NAME}: {studio}"),
         ),
         (
             json!({"state":"completed","studioUrl":studio,"sourceChange":null}),
-            format!("Delivered. Supabuild: {studio}"),
+            format!("Delivered. {PRODUCT_NAME}: {studio}"),
         ),
         (
             status("completed", Value::Null),
-            format!("Delivered.{links} Supabuild: {studio}"),
+            format!("Delivered.{links} {PRODUCT_NAME}: {studio}"),
         ),
         (
             status("completed", change("available", true, false)),
             format!(
-                "Delivered. The change is ready to submit for review — submit it with update changes/submission:s/submission?key=<key>&head={HEAD}, or in Supabuild: {review}{links}"
+                "Delivered. The change is ready to submit for review — submit it with update changes/submission:s/submission?key=<key>&head={HEAD}, or in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3324,7 +3376,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
         (
             status("completed", change("pending", true, true)),
             format!(
-                "The change is awaiting your approval — approve and merge it with update changes/submission:s/approval?key=<key>&head={HEAD}, or in Supabuild: {review}{links}"
+                "The change is awaiting your approval — approve and merge it with update changes/submission:s/approval?key=<key>&head={HEAD}, or in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3334,7 +3386,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                     "headSha":HEAD,"baseSha":BASE,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting your approval — approve and merge it with update changes/github:9:42/approval?key=<key>&head={HEAD}&base={BASE}, or in Supabuild: {review}{links}"
+                "The change is awaiting your approval — approve and merge it with update changes/github:9:42/approval?key=<key>&head={HEAD}&base={BASE}, or in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3349,7 +3401,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                 json!({"provider":"github","state":"pending","canReview":false,"canApprove":false,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting approval by an admin of this instance in Supabuild: {review}{links}"
+                "The change is awaiting approval by an admin of this instance in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3383,6 +3435,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
 /// was open, its words said only "Working", and the bot told the person there was none.
 #[test]
 fn a_thread_whose_change_was_not_read_says_so() {
+    use studio_core::PRODUCT_NAME;
     let studio = "https://studio.example/#thread=t";
     let unread =
         "Its change and pull request couldn't be read just now; read the thread again for them.";
@@ -3395,11 +3448,11 @@ fn a_thread_whose_change_was_not_read_says_so() {
     };
     assert_eq!(
         thread_next_step(&status("running")),
-        format!("Working: Delivery in progress. {unread} Supabuild: {studio}")
+        format!("Working: Delivery in progress. {unread} {PRODUCT_NAME}: {studio}")
     );
     assert_eq!(
         thread_next_step(&status("completed")),
-        format!("Delivered. {unread} Supabuild: {studio}")
+        format!("Delivered. {unread} {PRODUCT_NAME}: {studio}")
     );
 }
 

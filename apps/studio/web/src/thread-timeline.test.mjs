@@ -241,6 +241,22 @@ test('a comment on the thread is a bubble with its images', () => {
   assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
 });
 
+// Andrew comments on a proposal and Max's local session folds it into a revision: "Picked up by"
+// sits under Andrew's bubble, never as a line of its own.
+test('which agents acted on a comment shows under its bubble', () => {
+  const thread = { viewerId: 'max', conversation: [
+    { entryId: 'c', kind: 'comment', at: '2026-11-26T09:00:00Z', body: 'Retry three times, not two.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: {},
+      pickedUp: [
+        { entryId: 'p1', agent: 'local-session', as: "Max's local session", at: '2026-11-26T09:05:00Z' },
+        { entryId: 'p2', agent: 'chief', as: 'Chief, for Max', at: 'not a time' },
+      ] },
+    { entryId: 'd', kind: 'comment', at: '2026-11-26T09:10:00Z', body: 'Thanks.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: {}, pickedUp: [] },
+  ] };
+  const [andrew, max] = exchangeMessages(thread);
+  assert.deepEqual(andrew.pickedUp.map(p => p.as), ["Max's local session"]);
+  assert.equal(max.pickedUp, undefined);
+});
+
 // Foundry, 24 November 2026: a comment on one of Edwin's changes showed as a line with a long
 // indented quote, not as the bubble people's words use.
 test('a comment on a change or a proposal, and a reply, are bubbles with what they are about above them', () => {
@@ -280,4 +296,15 @@ test('a stopped or failed delivery says who stopped it and why, from its convers
   const failed = ended('failed', [{ entryId: 'e2', kind: 'outcome', at: '2026-11-25T10:00:00Z', by: null, data: { state: 'failed', reason: 'The model budget is used up.' }, summary: 'Delivery failed: The model budget is used up' }]);
   assert.equal(failed.text, 'Delivery failed: The model budget is used up');
   assert.equal(ended('failed', []).text, 'Delivery failed');
+});
+
+test('a merged change says where Releases took it: live in an environment, or published', () => {
+  const change = { id: 'submission:f', state: 'merged', approvedBy: 'Max', approvedAt: '2026-11-26T01:36:10Z', raisedAt: '2026-11-26T01:35:00Z', headSha: 'a', branch: 'frankfurt' };
+  const thread = (conversation) => ({ id: 't', projectId: 'p', title: 'T', teamWork: { sourceChanges: [change] }, conversation });
+  const line = (conversation) => timelineEvents(thread(conversation)).find(event => event.kind === 'change');
+  assert.equal(line([]).status, null);
+  const merged = { kind: 'change', at: '2026-11-26T01:36:10Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'merged' } };
+  assert.equal(line([merged, { ...merged, data: { state: 'published' } }]).status, 'Published');
+  assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
+  assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
 });

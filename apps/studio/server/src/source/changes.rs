@@ -22,6 +22,9 @@ pub(crate) use github::thread_merge as github_thread_merge;
 mod merge_fixtures;
 pub(super) mod our_git;
 pub(crate) use our_git::backfill::keep_change_counts;
+#[cfg(test)]
+pub(crate) use our_git::heads::keep as keep_branch_head;
+pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -596,6 +599,11 @@ async fn load(
 pub(super) struct ReviewInput {
     operation_id: Uuid,
     head_sha: String,
+    /// What a thread change is raised with, as the member worded it (`submissions::Input`).
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 pub(super) async fn review(
@@ -638,6 +646,8 @@ async fn review_as(
                     thread_id: thread,
                     repository_id,
                     head_sha: input.head_sha,
+                    title: input.title,
+                    description: input.description,
                 },
             )
             .await?;
@@ -1163,6 +1173,8 @@ pub(crate) async fn submit_thread_head(
         ReviewInput {
             operation_id: operation,
             head_sha: input.head_sha,
+            title: None,
+            description: None,
         },
     )
     .await?;
@@ -1182,6 +1194,8 @@ pub(crate) async fn submit_as_member(
     let input = ReviewInput {
         operation_id: operation,
         head_sha,
+        title: None,
+        description: None,
     };
     let change = review_as(
         &member,

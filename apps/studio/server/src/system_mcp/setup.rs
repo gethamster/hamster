@@ -10,6 +10,7 @@ use crate::{
     error::{AppError, AppResult},
     webhooks::{Delivery, Secret, Sender},
 };
+use studio_core::PRODUCT_NAME;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -164,7 +165,7 @@ fn project_receipt(
         let url = format!("{}/#settings/agents", state.config.origin());
         receipt["addProjectUrl"] = json!(url);
         receipt["note"] = json!(format!(
-            "This connection does not cover this project. Only the person can add it to this connection, in Supabuild with their own sign-in. Send them {url}, then read projects."
+            "This connection does not cover this project. Only the person can add it to this connection, in {PRODUCT_NAME} with their own sign-in. Send them {url}, then read projects."
         ));
     }
     receipt

@@ -1,5 +1,5 @@
-// What a thread follows, ordered by kind (decisions, scopes, terms, lessons, then everything else),
-// the most relevant first within each kind. Pure: it orders the thread's own
+// What a thread follows, ordered by kind (decisions, scopes, terms, lessons, then everything else)
+// and relevance, and the few most relevant the side panel lists. Pure: it orders the thread's own
 // guidance (`acceptedKnowledge`, the records of `guidance`: a delivery's binding, or a selection
 // seeded from the thread).
 
@@ -47,6 +47,22 @@ export function followGroups(records, context) {
       .map(item => item.record);
     return { kind, label, items };
   }).filter(group => group.items.length > 0);
+}
+
+/** How many followed documents the side panel lists at most. */
+export const FOLLOWS_SHOWN = 3;
+
+/**
+ * The few followed documents most relevant to the thread, for its one list: only those that share an area with the
+ * thread's own documents or words with its title, most relevant first, then in kind order (decisions first); at most
+ * `limit`. Guidance that relates to nothing the thread did is left out.
+ */
+export function relevantFollows(records, context, limit = FOLLOWS_SHOWN) {
+  return followGroups(records, context).flatMap((group, order) => group.items.map(record => ({ record, order, score: relevance(record, context) })))
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, limit)
+    .map(item => item.record);
 }
 
 /** The areas the thread's own documents apply to (`applies_to: [a, b]` in their front matter). */

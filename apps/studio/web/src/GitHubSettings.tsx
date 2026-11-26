@@ -25,6 +25,7 @@ import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { authorizeInPopup } from './authorization-window.mjs';
 import { toast } from './components/ui/sonner';
 import { runAction, type RunActionOptions } from './run-action';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 function useAction(initialNotice = '', initialError = '') {
   const [busy, setBusy] = useState(false);
@@ -429,7 +430,7 @@ function GitHubSettings({ orgId, projectId, manageApp = false, onSaved, canConne
         {data.installations.some(i => i.newRepositoryUrl) && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           Starting fresh?
           {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}
-          Then reconnect GitHub and choose it here. Supabuild adds a first commit to an empty repository.
+          Then reconnect GitHub and choose it here. {PRODUCT_NAME} adds a first commit to an empty repository.
         </p>}
       </div>
       </>}

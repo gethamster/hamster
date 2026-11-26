@@ -198,6 +198,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
                 thread_id: Uuid::new_v4(),
                 repository_id: None,
                 head_sha: "invalid".into(),
+                title: None,
+                description: None,
             })
         )
         .await,
@@ -213,6 +215,8 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
                 thread_id: Uuid::new_v4(),
                 repository_id: None,
                 head_sha: "invalid".into(),
+                title: None,
+                description: None,
             })
         )
         .await,

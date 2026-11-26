@@ -3,6 +3,7 @@
 pub mod api;
 pub mod verify;
 
+use studio_core::PRODUCT_NAME;
 use super::{AppAddress, Connected, Created, Credentials, Inbound, Message};
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
@@ -51,7 +52,7 @@ fn manifest(app: &AppAddress) -> Value {
     json!({
         "display_information": {
             "name": app.name,
-            "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
+            "description": concat!("Ask your team's ", studio_core::product_name!(), " agent from Slack; updates come back in the same thread.")
         },
         "features": {
             "bot_user": {"display_name": app.name, "always_online": true},
@@ -60,7 +61,7 @@ fn manifest(app: &AppAddress) -> Value {
                 "command": "/hamster",
                 "url": command_url,
                 "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
-                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on",
+                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
                 "should_escape": false
             }]
         },
@@ -599,20 +600,46 @@ fn cut(text: &str, max: usize) -> String {
 /// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
 /// against the prompt's own message and member.
 pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
+    let Some(elements) = option_elements(prompt, options).filter(|e| !e.is_empty()) else {
+        return Vec::new();
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": elements}),
+    ]
+}
+
+/// The buttons (or one select menu) for a prompt's options. `None` when Slack cannot show them:
+/// too many options, or a value too long.
+fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> {
     let values: Vec<String> = options
         .iter()
         .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
         .collect();
-    if options.is_empty()
-        || options.len() > SELECT_MAX
-        || values.iter().any(|v| v.len() > VALUE_MAX)
-    {
-        return Vec::new();
+    if options.len() > SELECT_MAX || values.iter().any(|v| v.len() > VALUE_MAX) {
+        return None;
+    }
+    if options.is_empty() {
+        return Some(Vec::new());
     }
     // The text above names no numbers when buttons show, so neither do the buttons.
-    let labelled =
-        |_: usize, option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
-    let elements: Vec<Value> = if options.len() <= super::prompts::MAX_BUTTONS {
+    let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
+    if options.len() > super::prompts::MAX_BUTTONS {
+        let choices: Vec<Value> = options
+            .iter()
+            .zip(&values)
+            .map(|(option, value)| {
+                json!({"text": {"type": "plain_text", "text": labelled(option)}, "value": value})
+            })
+            .collect();
+        return Some(vec![json!({
+            "type": "static_select",
+            "action_id": "prompt_select",
+            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
+            "options": choices,
+        })]);
+    }
+    Some(
         options
             .iter()
             .zip(&values)
@@ -621,7 +648,7 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
                 let mut button = json!({
                     "type": "button",
                     "action_id": format!("prompt_option_{n}"),
-                    "text": {"type": "plain_text", "text": labelled(n, option)},
+                    "text": {"type": "plain_text", "text": labelled(option)},
                     "value": value,
                 });
                 if let Some(style) = option["style"]
@@ -632,27 +659,84 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
                 }
                 button
             })
-            .collect()
-    } else {
-        let choices: Vec<Value> = options
-            .iter()
-            .zip(&values)
-            .enumerate()
-            .map(|(n, (option, value))| {
-                json!({"text": {"type": "plain_text", "text": labelled(n, option)}, "value": value})
-            })
-            .collect();
-        vec![json!({
-            "type": "static_select",
-            "action_id": "prompt_select",
-            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
-            "options": choices,
-        })]
+            .collect(),
+    )
+}
+
+/// Slack's own relative time ("5 minutes ago") for `at`, in seconds since 1970.
+fn ago(at: i64) -> String {
+    let fallback = chrono::DateTime::from_timestamp(at, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default();
+    format!("<!date^{at}^{{ago}}|{fallback}>")
+}
+
+fn context(text: String) -> Value {
+    json!({"type": "context", "elements": [{"type": "mrkdwn", "text": text}]})
+}
+
+/// A card's grey first line: what it is, who and where, then when.
+fn card_context(card: &Value) -> Option<Value> {
+    let mut line = escaped(card["context"].as_str().unwrap_or_default());
+    if let Some(at) = card["at"].as_i64() {
+        line = [line, ago(at)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
+    (!line.is_empty()).then(|| context(line))
+}
+
+/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, a bold title, the
+/// words, a quoted reason, a grey source line, then the option buttons with a button that opens
+/// `link`, and a grey hint on how to reply. Every word a person or an agent wrote is escaped.
+/// Empty when Slack cannot show the options, so the caller posts the text instead.
+pub(crate) fn prompt_card_blocks(
+    card: &Value,
+    prompt: uuid::Uuid,
+    options: &[Value],
+    link: &str,
+) -> Vec<Value> {
+    let Some(mut elements) = option_elements(prompt, options) else {
+        return Vec::new();
     };
-    vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
-        json!({"type": "actions", "elements": elements}),
-    ]
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let mut blocks: Vec<Value> = card_context(card).into_iter().collect();
+    let mut lines = Vec::new();
+    if let Some(title) = words("title") {
+        lines.push(format!("*{}*", escaped(title)));
+    }
+    if let Some(body) = words("body") {
+        lines.push(escaped(body));
+    }
+    if let Some(quote) = words("quote") {
+        lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
+    }
+    if let Some(why) = words("why") {
+        lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
+    }
+    if !lines.is_empty() {
+        let text = cut(&lines.join("\n"), 3000);
+        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
+    }
+    if let Some(source) = words("source") {
+        blocks.push(context(escaped(source)));
+    }
+    if !link.is_empty() {
+        let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
+        elements.push(json!({
+            "type": "button", "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label}, "url": link,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+    }
+    if let Some(hint) = words("hint") {
+        blocks.push(context(escaped(hint)));
+    }
+    blocks
 }
 
 /// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
@@ -677,30 +761,89 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     });
     let link = detail["link"].as_str().unwrap_or_default();
     let supabuild = if link.is_empty() {
-        "Supabuild".to_owned()
+        studio_core::PRODUCT_NAME.to_owned()
     } else {
-        format!("<{link}|Supabuild>")
+        format!("<{link}|{PRODUCT_NAME}>")
     };
     let when = when.unwrap_or_default();
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
     // `by` is the chat user who answered here; `name` is who decided in Supabuild.
-    let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
-        (Some(answer), Some(user), _) => {
-            format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(user), _) => format!(" by <@{user}>"),
+        (None, Some(name)) => format!(" by {}", escaped(name)),
+        (None, None) => String::new(),
+    };
+    let said = outcome["answer"].as_str().map(str::trim);
+    let line = if detail["decide"] == true {
+        // "Reject: two queues are clearer" reads as "Rejected by … — two queues are clearer".
+        let (action, reason) = said
+            .unwrap_or_default()
+            .split_once(": ")
+            .unwrap_or((said.unwrap_or_default(), ""));
+        let (mark, done) = match action {
+            "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
+            "Reject" | "Rejected" => ("", "Rejected"),
+            _ => ("", "Withdrawn"),
+        };
+        let reason = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", escaped(&cut(reason, 300)))
+        };
+        format!("{mark}*{done}*{who}{when}{reason}{open}")
+    } else if detail["card"]["kind"] == "approval" {
+        let done = said.unwrap_or("Settled");
+        let mark = if done.starts_with("Approved") {
+            ":white_check_mark: "
+        } else {
+            ""
+        };
+        format!("{mark}*{}*{when}{open}", escaped(done))
+    } else {
+        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+            (Some(answer), Some(user), _) => {
+                format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+            }
+            (Some(answer), None, Some(name)) => format!(
+                ":white_check_mark: {answer} by {} in {supabuild}{when}",
+                escaped(name)
+            ),
+            (Some(answer), None, None) => {
+                format!(":white_check_mark: {answer} in {supabuild}{when}")
+            }
+            (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
+            (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
         }
-        (Some(answer), None, Some(name)) => format!(
-            ":white_check_mark: {answer} by {} in {supabuild}{when}",
-            escaped(name)
-        ),
-        (Some(answer), None, None) => format!(":white_check_mark: {answer} in {supabuild}{when}"),
-        (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
-        (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
     };
     let text = format!("{question}\n{}", api::plain(&line));
+    // A card collapses to its title; an older prompt keeps its question.
+    let title = detail["card"]["title"]
+        .as_str()
+        .map(|title| format!("*{}*", escaped(title)))
+        .unwrap_or_else(|| api::bounded_section(question));
     let blocks = vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(question)}}),
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
         json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
     ];
     (text, blocks)
+}
+
+/// A note with an optional link button below it: the summary of what waits.
+pub(crate) fn note_blocks(text: &str, button: Option<(&str, &str)>) -> Vec<Value> {
+    let mut blocks = vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+    ];
+    if let Some((label, url)) = button {
+        blocks.push(json!({"type": "actions", "elements": [{
+            "type": "button", "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }]}));
+    }
+    blocks
 }
 
 /// A note with one button below it. A link button opens its URL; an action button sends its
@@ -739,6 +882,10 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
                 conversation: call.channel_id,
                 text: call.text.trim().to_owned(),
                 workspace: call.team_id,
+                // Only Slack's own address is ever called back.
+                later: call
+                    .response_url
+                    .filter(|url| url.starts_with("https://hooks.slack.com/")),
             })
         }
         _ => None,
@@ -953,8 +1100,28 @@ mod tests {
                 conversation: "C1".into(),
                 text: "mute for 1d".into(),
                 workspace: Some("T1".into()),
+                later: None,
             })
         );
+        // A late answer goes only to Slack's own address.
+        let slack = b"team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1%2F1%2Fx";
+        assert_eq!(
+            command(slack).unwrap().later.as_deref(),
+            Some("https://hooks.slack.com/commands/T1/1/x")
+        );
+        // Another host, a look-alike host, plain HTTP or a userinfo trick is never called back.
+        for other in [
+            "https%3A%2F%2Fhooks.slack.com.evil.example%2Fcommands",
+            "https%3A%2F%2Fevil.example%2Fhooks.slack.com%2F",
+            "http%3A%2F%2Fhooks.slack.com%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%40evil.example%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%3A8443%2Fcommands",
+        ] {
+            let body = format!(
+                "team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url={other}"
+            );
+            assert_eq!(command(body.as_bytes()).unwrap().later, None, "{other}");
+        }
         assert_eq!(command(br#"{"type":"event_callback"}"#), None);
         assert_eq!(command(b"command=%2Fhamster&text=x"), None);
     }
@@ -995,10 +1162,13 @@ mod tests {
         ))["manifest"]
             .clone();
         // Named after its instance, so several instances' apps in one workspace are told apart.
-        assert_eq!(m["display_information"]["name"], "Supabuild Edwin-org");
+        assert_eq!(
+            m["display_information"]["name"],
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
         assert_eq!(
             m["features"]["bot_user"]["display_name"],
-            "Supabuild Edwin-org"
+            concat!(studio_core::product_name!(), " Edwin-org")
         );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],

@@ -1,0 +1,61 @@
+{
+  "failures": {
+    "model_call_not_started": {
+      "reason": "Studio could not start the model call, so the model was not asked.",
+      "next": "Ask the people who run this Studio installation to check Studio, then send your message again."
+    },
+    "model_call_unavailable": {
+      "reason": "The model did not answer.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "model_reply_empty": {
+      "reason": "The model gave an empty reply.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "model_call_outcome_unknown": {
+      "reason": "The reply to a model call did not arrive.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "model_call_failed": {
+      "reason": "A model call failed.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "model_reply_unusable": {
+      "reason": "The model replied, but Chief could not use the reply.",
+      "next": "The work before it stands. Send a message to continue."
+    },
+    "model_reply_filtered": {
+      "reason": "The model provider blocked the reply.",
+      "next": "Change the request, then send it again."
+    },
+    "model_request_refused": {
+      "reason": "The model refused this request.",
+      "next": "Start a new conversation, or select another model."
+    },
+    "model_configuration_invalid": {
+      "reason": "The model settings on this installation are not valid.",
+      "next": "Ask the people who run this Studio installation to check the model settings."
+    },
+    "model_access_refused": {
+      "reason": "Studio did not permit the model call.",
+      "next": "Check the model access and its allowance, then send a message to continue."
+    },
+    "credential_unavailable": {
+      "reason": "This installation’s model access was unavailable, so the work stopped.",
+      "next": "Send a message to try again. If it fails again, ask the people who run this Studio installation."
+    },
+    "tool_execution_failed": {
+      "reason": "A tool that Chief ran failed and stopped the turn.",
+      "next": "Send a message to continue."
+    },
+    "subagent_execution_failed": {
+      "reason": "A helper agent that Chief started failed.",
+      "next": "Send a message to continue."
+    }
+  },
+  "unknown": {
+    "code": "turn_failed",
+    "reason": "Chief stopped before it finished.",
+    "next": "Send a message to continue."
+  }
+}

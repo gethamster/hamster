@@ -74,7 +74,7 @@ fn spoofs(line: &str) -> bool {
 /// Supabuild enforces that on the agent's reads (`audience::readers`), so the note tells the
 /// agent it may share what it can read; a note that asks the agent to judge access itself makes
 /// it hold back or refuse.
-const AUDIENCE_NOTE: &str = "Your answer is posted in a team chat thread that my teammates read. Supabuild already limits what you can read for this thread to what everyone in it may read, so answer fully with anything you can read. If something cannot be read here, answer from the rest and say I can ask you in a direct message.";
+const AUDIENCE_NOTE: &str = concat!("Your answer is posted in a team chat thread that my teammates read. ", studio_core::product_name!(), " already limits what you can read for this thread to what everyone in it may read, so answer fully with anything you can read. If something cannot be read here, answer from the rest and say I can ask you in a direct message.");
 
 /// A new Discovery ask for a chat turn: the speaker's message with the thread so far, as
 /// speaker-named lines (the shared history, compacted to the posted messages). A message
@@ -535,7 +535,10 @@ mod tests {
             "(new) Andrew Somervell: what do I need to focus on next?"
         );
         assert!(AUDIENCE_NOTE.contains("answer fully") && AUDIENCE_NOTE.contains("direct message"));
-        assert!(shared_note("Andrew Somervell").starts_with("Start your answer with \"Andrew Somervell — \"."));
+        assert!(
+            shared_note("Andrew Somervell")
+                .starts_with("Start your answer with \"Andrew Somervell — \".")
+        );
         assert!(
             state(&named_transcript(&turns, &names)).contains("(new) Andrew Somervell"),
             "Tier 1 reads the same lines"

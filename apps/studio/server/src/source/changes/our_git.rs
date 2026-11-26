@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 #[path = "our_git_backfill.rs"]
 pub(super) mod backfill;
+#[path = "our_git_heads.rs"]
+pub(super) mod heads;
 #[path = "our_git_metadata.rs"]
 mod metadata;
 #[path = "our_git_patch.rs"]

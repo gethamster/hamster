@@ -23,6 +23,10 @@ const buttonVariants = cva(
         destructive:
           "bg-destructive-surface text-destructive hover:bg-hover-solid focus-visible:border-destructive/40 focus-visible:bg-hover-solid",
         link: "text-primary underline-offset-4 hover:underline focus-visible:underline",
+        // A control floating over content (the conversation's Jump to latest): the popover surface with a strong
+        // edge and a shadow, so it stands apart from the bubbles under it in light and dark.
+        floating:
+          "border-stroke-strong bg-popover text-popover-foreground shadow-md hover:bg-hover-solid focus-visible:bg-hover-solid",
       },
       // Heights are the --height-control* tokens (index.css), so a token change moves every button.
       size: {

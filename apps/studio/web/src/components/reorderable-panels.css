@@ -213,10 +213,27 @@
   flex: 1;
   min-height: 0;
 }
+/* The conversation's scroller reaches the pane's visible edges, so its scrollbar runs along
+   the edge (the page card, or the gap beside a docked side panel) and not against the
+   bubbles. Its padding gives the same space back, so the content keeps the composer's column. */
+.reorderable-panels > [data-surface="page"] > .pane-content:has(> .conversation) {
+  --conversation-bleed-start: var(--page-gutter);
+  --conversation-bleed-end: var(--page-gutter);
+  overflow: visible;
+}
+.reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="0"] > .pane-content {
+  --conversation-bleed-end: var(--space-4);
+}
+.reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="1"] > .pane-content {
+  --conversation-bleed-start: var(--space-4);
+}
 .workspace-panes .messages {
   position: relative;
   flex: 1;
   min-height: 0;
+  margin-inline: calc(-1 * var(--conversation-bleed-start, 0px)) calc(-1 * var(--conversation-bleed-end, 0px));
+  /* A scrollbar that takes space (useScrollbarSize) takes it from the end margin, not the content. */
+  padding-inline: var(--conversation-bleed-start, 0px) max(0px, var(--conversation-bleed-end, 0px) - var(--scrollbar-size, 0px));
   overflow-y: auto;
   overscroll-behavior: contain;
 }

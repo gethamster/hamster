@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react';
 import { Columns3, GitBranch, GitPullRequest, Table2 } from 'lucide-react';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableTitle } from './components/ui/table';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableTitle, TableTitleText } from './components/ui/table';
 import { Item, ItemContent, ItemMedia, ItemTitle } from './components/ui/item';
 import { ListToolbar } from './components/ListToolbar';
 import { ListDisplay } from './components/ListDisplay';
@@ -59,7 +59,7 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
 function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void; selectedId?: string | null }) {
   return <Table aria-label="Changes" surface="plain" className="table-fixed">
     <TableHeader><TableRow>
-      <TableHead>Name</TableHead><TableHead className="w-40 max-sm:w-36">Status</TableHead>
+      <TableHead>Name</TableHead><TableHead className="w-36 @2xl/table:w-40">Status</TableHead>
     </TableRow></TableHeader>
     <TableBody>{changes.map(change => {
       const named = releaseTitle(change);
@@ -67,7 +67,7 @@ function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]
         <TableCell>
           <TableTitle className="list-row-title" data-change-id={change.id} aria-current={selectedId === change.id ? 'true' : undefined}
             title={named.title} dir="auto" onClick={event => { event.stopPropagation(); onOpen(change); }}>
-            <ChangeIcon change={change} /><span className="min-w-0 truncate">{named.title}</span>
+            <ChangeIcon change={change} /><TableTitleText>{named.title}</TableTitleText>
           </TableTitle>
         </TableCell>
         <TableCell><ChangeStatus state={change.state} /></TableCell>

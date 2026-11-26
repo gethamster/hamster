@@ -3,6 +3,7 @@
 //! no-fallback routing as thread minions, scoped to the project's Chief
 //! conversations; thread-work conversations never route here. An idle workspace
 //! is stopped by its owner and woken by the next Chief message (ADR 0007).
+use studio_core::PRODUCT_NAME;
 use super::*;
 use hmac::{Hmac, Mac};
 
@@ -238,7 +239,7 @@ pub(super) fn start_failed(
     if let Some((tries, cause)) = super::minion::stopped_restarting(lost_reason.unwrap_or_default())
     {
         return AppError::WorkspaceStartFailed(format!(
-            "Supabuild stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
         ));
     }
     let reason = match class {

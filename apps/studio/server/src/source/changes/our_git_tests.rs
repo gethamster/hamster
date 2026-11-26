@@ -126,6 +126,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .unwrap();
     assert_eq!(original["title"], "Fix login");
     assert_eq!(original["state"], "available");
+    // Its commits were never raised as a change. Once asked, Git's answer is kept and read with
+    // no Git call (`our_git_heads.rs`): the Threads list shows that thread as Done with a warning.
+    let binding: crate::source::RepositoryBinding = serde_json::from_value(
+        json!({"provider":"our_git","repositoryId":repository.to_string(),"fullName":"fixture/repo","defaultBranch":"main","remote":remote}),
+    )?;
+    let threads = [thread];
+    let unraised = || changes::unraised(&pool, &threads);
+    assert!(
+        unraised().await.is_empty(),
+        "nothing is kept before Git is asked"
+    );
+    changes::keep_branch_head(&state, &binding, &[thread]).await?;
+    assert!(unraised().await.contains_key(&thread));
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM source_submissions")
             .fetch_one(&pool)
@@ -152,6 +165,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let review = || changes::ReviewInput {
         operation_id: operation,
         head_sha: head.clone(),
+        title: Some("  Fix login for good ".into()),
+        description: Some("Login keeps the session.\nChecked by hand.".into()),
     };
     let frozen = changes::review(
         State(state.clone()),
@@ -162,6 +177,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?
     .0;
     assert_eq!(frozen.id, format!("submission:{operation}"));
+    // The member's own words name the change and describe it.
+    assert_eq!(frozen.title, "Fix login for good");
+    assert_eq!(
+        frozen.description.as_deref(),
+        Some("Login keeps the session.\nChecked by hand.")
+    );
     assert_eq!(frozen.base_sha, Some(base.clone()));
     assert!(frozen.diff.as_ref().unwrap().contains("first change"));
     assert_eq!(
@@ -181,6 +202,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?,
         1
     );
+    // A submission at the branch's head, whatever its state, means someone decided.
+    assert!(unraised().await.is_empty());
     // The submission keeps its counts as it is recorded, so its first status read downloads
     // nothing.
     assert_eq!(
@@ -384,6 +407,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Json(changes::ReviewInput {
             operation_id: Uuid::new_v4(),
             head_sha: head.clone(),
+            title: None,
+            description: None,
         }),
     )
     .await?
@@ -810,6 +835,8 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Json(changes::ReviewInput {
             operation_id: operation,
             head_sha: change.clone(),
+            title: None,
+            description: None,
         }),
     )
     .await?
@@ -950,6 +977,8 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Json(changes::ReviewInput {
             operation_id: operation,
             head_sha: change.clone(),
+            title: None,
+            description: None,
         }),
     )
     .await?
@@ -1248,6 +1277,8 @@ async fn finished_thread_resolves_its_conflict(
             Json(changes::ReviewInput {
                 operation_id: operation,
                 head_sha: head.to_owned(),
+                title: None,
+                description: None,
             }),
         )
     };

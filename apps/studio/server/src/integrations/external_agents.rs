@@ -102,8 +102,8 @@ where
         .await
         .unwrap_or_else(|_| {
             Err(AppError::Unavailable(
-                "Supabuild could not confirm in time that Chief has the ask. \
-                     Send it again with the same key: it applies once."
+                concat!(studio_core::product_name!(), " could not confirm in time that Chief has the ask. \
+                     Send it again with the same key: it applies once.")
                     .into(),
             ))
         })
@@ -428,6 +428,9 @@ async fn execute_observed(
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
         }
+        "updates.get" | "updates.choose" | "updates.decline" | "updates.test" => {
+            Box::pin(crate::system_mcp::events::updates::execute(state, grant, operation, args)).await
+        }
         "memory.recall" | "memory.search" | "memory.remember" | "memory.forget" => {
             crate::intelligence::memory::execute_client(state, grant, operation, args).await
         }
@@ -545,11 +548,12 @@ async fn execute_observed(
                     operation_id: operation_id(args)?.into(),
                     expected_version: None,
                     action: "finish".into(),
-                    payload: json!({}),
+                    // "More coming, because X": the thread stays out of Done and shows X.
+                    payload: json!({"reason": args.get("reason").filter(|v| !v.is_null())}),
                 },
             )
             .await?;
-            Ok(json!({"threadId": thread, "finished": true}))
+            Ok(json!({"threadId": thread, "finished": args.get("reason").is_none_or(Value::is_null)}))
         }
         // Threads start only from Chief (decision ee25dd77, rule 4): an old client is told
         // where the idea goes instead of opening a bare thread record.
