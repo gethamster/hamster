@@ -36,7 +36,7 @@ await page.route('**/api/**', async route => {
   if (path === '/api/v1/admin/organizations/org-1/github') {
     organizationLoads++;
     if (organizationFailure) return reply(route, { error: organizationFailure.error }, organizationFailure.status);
-    return reply(route, { configured, unusable: configured ? null : 'The GitHub App is not available on this installation.', appSlug: 'hamster-system', installUrl: 'https://github.example.test/apps/hamster-system/installations/new', installations, repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations, projectRepositories: [], projects: [] });
+    return reply(route, { configured, unusable: configured ? null : 'The GitHub app is not available on this installation.', appSlug: 'hamster-system', installUrl: 'https://github.example.test/apps/hamster-system/installations/new', installations, repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations, projectRepositories: [], projects: [] });
   }
   if (path === '/api/v1/admin/github/app') return reply(route, { available: true, app: { slug: 'hamster-system', own: false }, callbackUrl: `${base}api/v1/github/callback`, connected: { installations: 0, members: 0 } });
   if (path === '/api/v1/admin/organizations/org-1/chat/slack') return reply(route, { provider: 'slack', available: false, requestUrl: '', setup: { manifest: {} }, install: null, pending: null });
@@ -64,12 +64,12 @@ try {
   await connections.getByText('GitHub · Organization', { exact: true }).waitFor();
   assert.equal(await connections.getByRole('heading', { name: 'Source', exact: true }).count(), 1);
   assert.equal(await connections.getByRole('heading', { name: /^(GitHub|Installations)$/ }).count(), 0, 'Connected sources identify the provider in their row');
-  assert.equal(await connections.getByRole('link', { name: 'Install GitHub App', exact: true }).count(), 0, 'Setup actions stay inside Add source');
+  assert.equal(await connections.getByRole('link', { name: 'Install GitHub app', exact: true }).count(), 0, 'Setup actions stay inside Add source');
   await capture('organization-connected');
   await connections.getByRole('button', { name: 'Add source', exact: true }).click();
   const setup = connections.getByRole('group', { name: 'Add GitHub source', exact: true });
   await setup.getByText('GitHub', { exact: true }).waitFor();
-  const install = setup.getByRole('link', { name: 'Install GitHub App', exact: true });
+  const install = setup.getByRole('link', { name: 'Install GitHub app', exact: true });
   assert.equal(await install.getAttribute('href'), 'https://github.example.test/apps/hamster-system/installations/new');
   assert.equal(await install.getAttribute('data-slot'), 'button', 'Install uses the shared styled Button link');
   assert.equal(await install.getAttribute('target'), '_blank');
@@ -87,14 +87,14 @@ try {
   await capture('organization-add-source');
   const returned = page.waitForRequest(request => request.isNavigationRequest() && request.url().startsWith(callback));
   const started = page.waitForRequest(request => request.url().endsWith('/api/v1/admin/organizations/org-1/github/installations') && request.method() === 'POST');
-  await setup.getByRole('button', { name: 'Connect installed App', exact: true }).evaluate(button => {
+  await setup.getByRole('button', { name: 'Connect installed app', exact: true }).evaluate(button => {
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   });
   await started;
   await page.waitForFunction(() => document.querySelector('[aria-label="GitHub connections"]')?.getAttribute('aria-busy') === 'true');
   assert.equal(starts, 1, 'A pending connection starts OAuth once');
-  assert.ok(await setup.getByRole('button', { name: 'Connect installed App', exact: true }).isDisabled());
+  assert.ok(await setup.getByRole('button', { name: 'Connect installed app', exact: true }).isDisabled());
   assert.ok(await connections.getByRole('button', { name: 'Cancel', exact: true }).isDisabled());
   await capture('organization-connect-pending');
   holdStart = false;
@@ -126,7 +126,7 @@ try {
 
   configured = false;
   await page.reload();
-  await connections.getByText('The GitHub App is not available on this installation.', { exact: true }).waitFor();
+  await connections.getByText('The GitHub app is not available on this installation.', { exact: true }).waitFor();
   assert.equal(await connections.getByRole('button', { name: 'Add source', exact: true }).count(), 0);
 
   configured = true;

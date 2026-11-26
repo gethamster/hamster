@@ -60,7 +60,7 @@ async function run(theme) {
     if (path === '/api/v1/admin/github/app' && method === 'GET') {
       appLoads++;
       if (failNextAppLoad) {
-        return reply(route, { error: 'Could not refresh the GitHub App.' }, 400);
+        return reply(route, { error: 'Could not refresh the GitHub app.' }, 400);
       }
     }
     // The server's own words for a sign-in older than five minutes, which name another page.
@@ -68,7 +68,7 @@ async function run(theme) {
     if (path === '/api/v1/admin/github/app/manifest' && method === 'POST') {
       createRequests++;
       await new Promise(resolve => { releaseCreate = resolve; });
-      return reply(route, { error: 'GitHub could not create this App. Try again.' }, 422);
+      return reply(route, { error: 'GitHub could not create this app. Try again.' }, 422);
     }
     if (path === '/api/v1/admin/github/app/disconnect') {
       // The installation goes at once. A member whose thread still runs stays until it is asked again.
@@ -104,7 +104,7 @@ async function run(theme) {
     }
     return reply(route, []);
   });
-  const section = page.getByRole('region', { name: 'GitHub App', exact: true });
+  const section = page.getByRole('region', { name: 'GitHub app', exact: true });
   // Returns focus to the window and waits until the failed read it starts has been handled.
   const failedFocusReload = async path => {
     const failed = page.waitForResponse(response => new URL(response.url()).pathname === path && response.status() >= 400);
@@ -118,12 +118,12 @@ async function run(theme) {
     await page.reload();
     if (administrator) {
       await section.waitFor();
-      const manage = button('Manage App');
+      const manage = button('Manage app');
       if (expand && await manage.count()) await manage.click();
     }
   };
-  const idle = () => page.waitForFunction(() => document.querySelector('section[aria-label="GitHub App"]')?.getAttribute('aria-busy') === 'false');
-  const form = page.getByRole('form', { name: 'Use an existing App' });
+  const idle = () => page.waitForFunction(() => document.querySelector('section[aria-label="GitHub app"]')?.getAttribute('aria-busy') === 'false');
+  const form = page.getByRole('form', { name: 'Use an existing app' });
   const fill = async slug => {
     await form.getByLabel('App ID').fill('42');
     await form.getByLabel('Client ID').fill('Iv1.fixture');
@@ -133,7 +133,7 @@ async function run(theme) {
   };
   const capture = async name => {
     await page.evaluate(() => document.fonts.ready);
-    const current = page.getByRole('region', { name: /^(GitHub App|GitHub connections)$/ }).first();
+    const current = page.getByRole('region', { name: /^(GitHub app|GitHub connections)$/ }).first();
     await current.scrollIntoViewIfNeeded();
     if (directory) await page.screenshot({ path: join(directory, `${name}-${theme}.png`), fullPage: true });
     measurements[name] = await current.evaluate(element => {
@@ -285,14 +285,14 @@ async function run(theme) {
       connected = connections ? { installations: 1, members: 2 } : { installations: 0, members: 0 };
       await open(false);
       const row = section.getByRole('listitem');
-      const title = row.getByText('Hamster App', { exact: true });
+      const title = row.getByText('Hamster app', { exact: true });
       const measure = await title.evaluate(element => {
         const row = element.closest('.detail-row'), action = row.querySelector('[data-slot="item-actions"]');
         const titleRect = element.getBoundingClientRect(), actionRect = action.getBoundingClientRect();
         return { titleCenter: titleRect.y + titleRect.height / 2, actionCenter: actionRect.y + actionRect.height / 2, contentChildren: row.querySelector('[data-slot="item-content"]').children.length };
       });
       assert.equal(measure.contentChildren, 1, 'A title-only App row has no empty metadata or detail wrapper');
-      if (width > 390) assert.ok(Math.abs(measure.titleCenter - measure.actionCenter) < 1, 'The title and Manage App action share a vertical center');
+      if (width > 390) assert.ok(Math.abs(measure.titleCenter - measure.actionCenter) < 1, 'The title and Manage app action share a vertical center');
       const note = section.getByText('2 members and 1 installation are still connected.', { exact: true });
       assert.equal(await note.count(), connections ? 1 : 0);
       if (connections) {
@@ -305,14 +305,14 @@ async function run(theme) {
         if (directory) await page.screenshot({ path: join(directory, `app-${connections ? 'connected' : 'empty'}-${state}-${width}-${theme}.png`), animations: 'disabled' });
       };
       await shot('collapsed');
-      await button('Manage App').click();
-      await button('Use an existing App').waitFor();
-      assert.equal(await button('Use an existing App').isDisabled(), connections);
+      await button('Manage app').click();
+      await button('Use an existing app').waitFor();
+      assert.equal(await button('Use an existing app').isDisabled(), connections);
       assert.equal(await note.count(), 0, 'Expanded state replaces the collapsed note with the actionable reason');
       if (connections) await disconnectedFact('2 members and 1 installation are still connected.');
       await shot('expanded');
-      await button('Manage App').click();
-      assert.equal(await button('Use an existing App').count(), 0);
+      await button('Manage app').click();
+      assert.equal(await button('Use an existing app').count(), 0);
     }
     // A row with real metadata retains the title/description stack.
     app = own;
@@ -414,13 +414,13 @@ async function run(theme) {
     await initialConnections.getByText('acme', { exact: true }).waitFor();
     assert.equal(appLoads, appLoadsBeforeOrganization);
     assert.equal(await section.count(), 0);
-    assert.equal(await page.getByText('Could not refresh the GitHub App.', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('Could not refresh the GitHub app.', { exact: true }).count(), 0);
     assert.equal(await initialConnections.getByRole('heading', { name: 'Source', exact: true }).count(), 1);
     assert.equal(await initialConnections.getByRole('heading', { name: /^(GitHub|Installations)$/ }).count(), 0);
     await initialConnections.getByText('GitHub · Organization', { exact: true }).waitFor();
     await initialConnections.getByRole('button', { name: 'Add source', exact: true }).click();
-    assert.equal(await initialConnections.getByRole('link', { name: 'Install GitHub App', exact: true }).getAttribute('href'), `${githubWeb}/apps/hamster-system/installations/new`);
-    await initialConnections.getByRole('button', { name: 'Connect installed App', exact: true }).waitFor();
+    assert.equal(await initialConnections.getByRole('link', { name: 'Install GitHub app', exact: true }).getAttribute('href'), `${githubWeb}/apps/hamster-system/installations/new`);
+    await initialConnections.getByRole('button', { name: 'Connect installed app', exact: true }).waitFor();
     await initialConnections.getByRole('button', { name: 'Cancel', exact: true }).click();
     organizationFailure = { status: 400, error: 'Could not refresh GitHub installations.' };
     await failedFocusReload('/api/v1/admin/organizations/org-1/github');
@@ -436,17 +436,17 @@ async function run(theme) {
     // Instance Source owns the App read and never fetches organization installations.
     const organizationLoadsBeforeApp = organizationLoads;
     await page.goto(`${base}#settings/instance-source`);
-    await page.getByRole('region', { name: 'GitHub App settings', exact: true }).getByRole('alert').filter({ hasText: 'Could not refresh the GitHub App.' }).waitFor();
+    await page.getByRole('region', { name: 'GitHub app settings', exact: true }).getByRole('alert').filter({ hasText: 'Could not refresh the GitHub app.' }).waitFor();
     assert.equal(organizationLoads, organizationLoadsBeforeApp);
     failNextAppLoad = false;
     await open();
-    await section.getByText('Hamster App', { exact: true }).waitFor();
+    await section.getByText('Hamster app', { exact: true }).waitFor();
     assert.equal(await initialConnections.count(), 0);
     assert.equal(await section.getByText('hamster-system', { exact: true }).count(), 0);
     await disconnectedFact('2 members and 1 installation are still connected.');
-    assert.ok(await button('Create your own App').isDisabled());
-    assert.ok(await button('Use an existing App').isDisabled());
-    assert.equal(await button('Return to the Hamster App').count(), 0);
+    assert.ok(await button('Create your own app').isDisabled());
+    assert.ok(await button('Use an existing app').isDisabled());
+    assert.equal(await button('Return to the Hamster app').count(), 0);
 
     // A saved instance action can have a failed App reload without becoming a save failure.
     const loadsBefore = appLoads;
@@ -458,15 +458,15 @@ async function run(theme) {
     failNextAppLoad = true;
     await confirm.getByRole('button', { name: 'Disconnect GitHub for everyone', exact: true }).click();
     await section.getByText(thread, { exact: true }).waitFor();
-    const reloadWarning = toastWith(page, 'Changes saved, but the latest GitHub App could not be loaded. Refresh the page.').and(page.locator('[data-type="warning"]'));
+    const reloadWarning = toastWith(page, 'Changes saved, but the latest GitHub app could not be loaded. Refresh the page.').and(page.locator('[data-type="warning"]'));
     await reloadWarning.waitFor();
-    assert.equal(await reloadWarning.locator('[data-description]').getByText('Could not refresh the GitHub App.').count(), 1);
+    assert.equal(await reloadWarning.locator('[data-description]').getByText('Could not refresh the GitHub app.').count(), 1);
     assert.equal(await section.getByRole('status').textContent(), thread);
     await disconnectedFact('1 member is still connected.');
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/github/app/disconnect', method: 'POST', body: null });
     assert.ok(appLoads > loadsBefore);
     assert.equal(organizationLoads, organizationLoadsBeforeDisconnect);
-    assert.ok(await button('Create your own App').isDisabled());
+    assert.ok(await button('Create your own app').isDisabled());
     failNextAppLoad = false;
     await idle();
     await button('Disconnect GitHub for everyone').click();
@@ -481,16 +481,16 @@ async function run(theme) {
 
     // Capture credential forms only before filling: screenshots contain no secrets.
     await capture('01-hamster-none-connected');
-    await button('Manage App').click();
+    await button('Manage app').click();
     await capture('10-neighboring-settings-reference');
-    await button('Create your own App').click();
-    const createForm = section.getByRole('form', { name: 'Create your own App' });
+    await button('Create your own app').click();
+    const createForm = section.getByRole('form', { name: 'Create your own app' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'organization');
-    assert.equal(await createForm.getByRole('heading', { name: 'Create your own App' }).count(), 0);
-    assert.equal(await section.getByText('Create your own App', { exact: true }).count(), 1);
+    assert.equal(await createForm.getByRole('heading', { name: 'Create your own app' }).count(), 0);
+    assert.equal(await section.getByText('Create your own app', { exact: true }).count(), 1);
     assert.equal(await section.getByRole('tab').count(), 0);
-    const personalGuidance = createForm.getByText('Leave empty to create the App on your personal GitHub account.', { exact: true });
-    const publicGuidance = createForm.getByText('The App is public so every member can connect.', { exact: true });
+    const personalGuidance = createForm.getByText('Leave empty to create the app on your personal GitHub account.', { exact: true });
+    const publicGuidance = createForm.getByText('The app is public so every member can connect.', { exact: true });
     await personalGuidance.waitFor();
     await publicGuidance.waitFor();
     await createForm.getByLabel(/GitHub organization.*optional/i).waitFor();
@@ -511,30 +511,30 @@ async function run(theme) {
     releaseCreate();
     const createError = createForm.getByRole('alert');
     await createError.waitFor();
-    assert.equal(await createError.textContent(), 'GitHub could not create this App. Try again.');
+    assert.equal(await createError.textContent(), 'GitHub could not create this app. Try again.');
     await page.waitForFunction(() => document.activeElement?.id === 'github-app-create-error');
     assert.equal(await createForm.getAttribute('aria-describedby'), await createError.getAttribute('id'));
     await capture('09-server-form-error');
     await createForm.getByRole('button', { name: 'Cancel', exact: true }).click();
-    assert.ok(await button('Manage App').evaluate(element => element === document.activeElement), 'Create Cancel restores Manage App focus');
-    await button('Use an existing App').click();
+    assert.ok(await button('Manage app').evaluate(element => element === document.activeElement), 'Create Cancel restores Manage app focus');
+    await button('Use an existing app').click();
     await form.getByText(callbackUrl, { exact: true }).waitFor();
     await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'appId');
-    assert.equal(await form.getByRole('heading', { name: 'Use an existing App' }).count(), 0);
-    assert.equal(await section.getByText('Use an existing App', { exact: true }).count(), 1);
-    await actionsInOrder(form, 'Use this App');
+    assert.equal(await form.getByRole('heading', { name: 'Use an existing app' }).count(), 0);
+    assert.equal(await section.getByText('Use an existing app', { exact: true }).count(), 1);
+    await actionsInOrder(form, 'Use this app');
     assert.equal(await form.getByLabel('Private key').inputValue(), '');
     assert.equal(await form.getByLabel('Client secret').inputValue(), '');
     await capture('03-existing-open-empty');
     await form.getByRole('button', { name: 'Cancel', exact: true }).click();
-    assert.ok(await button('Manage App').evaluate(element => element === document.activeElement), 'Existing-App Cancel restores Manage App focus');
-    await button('Use an existing App').click();
+    assert.ok(await button('Manage app').evaluate(element => element === document.activeElement), 'Existing-App Cancel restores Manage app focus');
+    await button('Use an existing app').click();
     await page.waitForFunction(() => document.activeElement?.getAttribute('name') === 'appId');
     await fill('acme-studio');
     delaySave = true;
     const saveWritesBefore = writes.filter(write => write.method === 'PUT').length;
     const savingRequest = page.waitForRequest(request => request.method() === 'PUT' && request.url().endsWith('/api/v1/admin/github/app'));
-    await form.getByRole('button', { name: 'Use this App', exact: true }).click();
+    await form.getByRole('button', { name: 'Use this app', exact: true }).click();
     await savingRequest;
     const saving = form.getByRole('button', { name: 'Saving…', exact: true });
     await saving.waitFor();
@@ -548,9 +548,9 @@ async function run(theme) {
     releaseSave();
     await section.getByText('Every member must connect GitHub again.', { exact: true }).waitFor();
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/github/app', method: 'PUT', body: { appId: 42, clientId: 'Iv1.fixture', slug: 'acme-studio', privateKey: key, clientSecret: 'fixture-secret' } });
-    await section.getByText('Your own App', { exact: true }).waitFor();
+    await section.getByText('Your own app', { exact: true }).waitFor();
     assert.equal(await section.getByText('acme-studio', { exact: true }).count(), 1, 'The instance App identifies its own slug without borrowing organization data');
-    assert.equal(await button('Create your own App').count(), 0);
+    assert.equal(await button('Create your own app').count(), 0);
     await capture('04-own-none-connected');
 
     // Connected own Apps cannot be changed; the reason is adjacent and accessible.
@@ -563,9 +563,9 @@ async function run(theme) {
     await capture('11-manage-closed-connected');
     await open();
     await disconnectedFact('1 installation is still connected.');
-    assert.ok(await button('Return to the Hamster App').isDisabled());
-    assert.ok(await button('Use an existing App').isDisabled());
-    assert.equal(await button('Use an existing App').getAttribute('aria-describedby'), 'github-app-change-reason');
+    assert.ok(await button('Return to the Hamster app').isDisabled());
+    assert.ok(await button('Use an existing app').isDisabled());
+    assert.equal(await button('Use an existing app').getAttribute('aria-describedby'), 'github-app-change-reason');
     await capture('05-own-connected-counts-actions');
     await capture('07-disabled-action-reason');
     await button('Disconnect GitHub for everyone').click();
@@ -610,15 +610,15 @@ async function run(theme) {
     assert.equal(navigationCount, navigationsBeforeDisconnect, 'Individual disconnect neither reloads nor navigates');
     assert.equal(appLoads, appLoadsBeforeDisconnect, 'Organization changes do not fetch instance-only App settings');
     await open();
-    await button('Use an existing App').waitFor();
+    await button('Use an existing app').waitFor();
     assert.equal(await section.getByText(/still connected\./).count(), 0);
     assert.equal(await button('Disconnect GitHub for everyone').count(), 0);
     // A sign-in older than five minutes: the page asks to sign in again, in its own words only.
     recent = false;
-    await button('Use an existing App').click();
+    await button('Use an existing app').click();
     await fill();
-    await form.getByRole('button', { name: 'Save App', exact: true }).click();
-    await section.getByText('Sign in again to change the GitHub App.', { exact: true }).waitFor();
+    await form.getByRole('button', { name: 'Save app', exact: true }).click();
+    await section.getByText('Sign in again to change the GitHub app.', { exact: true }).waitFor();
     assert.equal(await section.getByText('identity security', { exact: false }).count(), 0);
     assert.equal(await toastWith(page, 'identity security').count(), 0, 'A reauthentication refusal is not toasted in the server’s words');
     recent = true;
@@ -626,10 +626,10 @@ async function run(theme) {
     // Nothing is connected: return to the Hamster App.
     connected = { installations: 0, members: 0 };
     await open();
-    await button('Return to the Hamster App').click();
-    await actionsInOrder(section.getByRole('region', { name: 'Return to the Hamster App', exact: true }), 'Return to the Hamster App');
-    await section.getByRole('region', { name: 'Return to the Hamster App', exact: true }).getByRole('button', { name: 'Return to the Hamster App', exact: true }).click();
-    await button('Create your own App').waitFor();
+    await button('Return to the Hamster app').click();
+    await actionsInOrder(section.getByRole('region', { name: 'Return to the Hamster app', exact: true }), 'Return to the Hamster app');
+    await section.getByRole('region', { name: 'Return to the Hamster app', exact: true }).getByRole('button', { name: 'Return to the Hamster app', exact: true }).click();
+    await button('Create your own app').waitFor();
     assert.deepEqual(writes.at(-1), { path: '/api/v1/admin/github/app', method: 'DELETE', body: null });
 
     // This Studio cannot take its own App (an older sandbox access, or the App in its own settings): show the App by its slug, offer nothing.
@@ -637,7 +637,7 @@ async function run(theme) {
     connected = { installations: 1, members: 1 };
     await open();
     await section.getByText('hamster-system', { exact: true }).waitFor();
-    assert.equal(await section.getByText('Hamster App', { exact: true }).count(), 0);
+    assert.equal(await section.getByText('Hamster app', { exact: true }).count(), 0);
     assert.equal(await section.getByRole('button').count(), 0);
 
     // Only installation administrators see the section, and no one else asks for it.
@@ -652,10 +652,10 @@ async function run(theme) {
     // GitHub returns with an error: Instance Source opens with the message, and the address bar drops the code.
     // No message says to delete an App: after a setup that could not be confirmed, the new App can be the one in use.
     for (const [code, message] of [
-      ['expired', 'That App setup expired. To start again, select Create your own App.'],
-      ['refused', 'GitHub did not accept the new App. The App in use did not change. To start again, select Create your own App.'],
-      ['connected', 'GitHub was connected while you created the App, so the App in use did not change. Disconnect GitHub for everyone, then select Create your own App again.'],
-      ['failed', 'Studio could not confirm the App setup. Reload this page to see which App is in use.'],
+      ['expired', 'That app setup expired. To start again, select Create your own app.'],
+      ['refused', 'GitHub did not accept the new app. The app in use did not change. To start again, select Create your own app.'],
+      ['connected', 'GitHub was connected while you created the app, so the app in use did not change. Disconnect GitHub for everyone, then select Create your own app again.'],
+      ['failed', 'Studio could not confirm the app setup. Reload this page to see which app is in use.'],
     ]) {
       await page.goto(`${base}?githubAppError=${code}`);
       await section.getByText(message, { exact: true }).waitFor();
@@ -668,7 +668,7 @@ async function run(theme) {
     app = own; connected = { installations: 0, members: 0 };
     await page.goto(`${base}?githubApp=created`);
     await section.getByText('Every member must connect GitHub again.', { exact: true }).waitFor();
-    await section.getByText('Your own App', { exact: true }).waitFor();
+    await section.getByText('Your own app', { exact: true }).waitFor();
     // Personal unlink uses the same inline confirmation and safe cancellation.
     await page.goto(`${base}#settings/personal-source`);
     const account = page.getByRole('region', { name: 'GitHub account', exact: true });
@@ -710,7 +710,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write(appLayoutOnly ? 'GitHub App collapsed/expanded layout passed at desktop and 390px in light and dark.\n' : 'GitHub App section: separate personal/organization/instance owners, App transitions, inline confirmations, disabled reasons, form accessibility, pending submission, scoped refresh and GitHub return passed in light and dark.\n');
+  process.stdout.write(appLayoutOnly ? 'GitHub app collapsed/expanded layout passed at desktop and 390px in light and dark.\n' : 'GitHub app section: separate personal/organization/instance owners, App transitions, inline confirmations, disabled reasons, form accessibility, pending submission, scoped refresh and GitHub return passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();
