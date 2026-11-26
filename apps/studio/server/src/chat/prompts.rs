@@ -1210,7 +1210,7 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
     if extra > 0 {
         card["source"] = json!(format!("+{extra} more"));
     }
-    // The newest message, on its thread when all share one, else on the waiting page.
+    // The newest message, on its thread when all share one, else Supabuild.
     let one_thread = messages
         .iter()
         .all(|m| m["thread"]["threadId"] == newest["thread"]["threadId"]);
@@ -1456,29 +1456,18 @@ pub(crate) fn asks_pending(text: &str) -> bool {
     PENDING_WORDS.contains(&flat(&words).as_str())
 }
 
-/// Studio's page of what waits for the signed-in member; empty without an origin.
-pub(crate) fn waiting_page(origin: &str) -> String {
-    if origin.is_empty() {
-        String::new()
-    } else {
-        format!("{}/#waiting", origin.trim_end_matches('/'))
-    }
-}
-
-/// Where one teammate message opens in Supabuild: the thread it is about, else the member's
-/// waiting page, each at the message itself.
+/// Where one teammate message opens in Supabuild: the thread it is about, at the message, else
+/// Supabuild itself.
 fn message_link(origin: &str, read: &Value) -> String {
     let origin = origin.trim_end_matches('/');
-    if origin.is_empty() {
-        return String::new();
-    }
-    let page = match read["thread"]["threadId"].as_str() {
-        Some(thread) => format!("{origin}/#thread={thread}"),
-        None => waiting_page(origin),
-    };
-    match read["messageId"].as_str() {
-        Some(id) => format!("{page}&message={id}"),
-        None => page,
+    match (
+        read["thread"]["threadId"].as_str(),
+        read["messageId"].as_str(),
+    ) {
+        _ if origin.is_empty() => String::new(),
+        (Some(thread), Some(id)) => format!("{origin}/#thread={thread}&message={id}"),
+        (Some(thread), None) => format!("{origin}/#thread={thread}"),
+        (None, _) => origin.to_owned(),
     }
 }
 
@@ -1591,7 +1580,7 @@ pub(crate) async fn waiting(
             let from = newest["from"]["name"].as_str().unwrap_or("A teammate");
             let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
                 .unwrap_or_else(|| "just now".into());
-            // A message about a thread links there, any other to the member's waiting page.
+            // A message about a thread links there, at the message; any other to Supabuild.
             let when = match message_link(origin, newest) {
                 link if link.is_empty() => when,
                 link => format!("[{when}]({link})"),
@@ -1620,7 +1609,7 @@ pub(crate) async fn waiting(
         }))
         .collect::<Vec<_>>();
     lines.extend(previews.into_iter().take(SUMMARY_LINES));
-    // What is not listed, counted, and linked to the member's waiting page.
+    // What is not listed, counted, and linked to Supabuild.
     let unlisted: usize = senders
         .iter()
         .skip(SUMMARY_LINES)
@@ -1635,7 +1624,7 @@ pub(crate) async fn waiting(
         lines.push(if origin.is_empty() {
             format!("{and}.")
         } else {
-            format!("[{and}]({}).", waiting_page(origin))
+            format!("[{and}]({origin}).")
         });
     }
     // How to stop these, in the summary only, so cards stay short.
@@ -1804,10 +1793,9 @@ async fn render_summary(
     let (text, total) = waiting(state, install.id, &prompt.user, &grant).await?;
     let origin = state.config.origin().trim_end_matches('/').to_owned();
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
-    let page = waiting_page(&origin);
-    let (text, button) = summary_link(text, &page, total, actions);
+    let (text, button) = summary_link(text, &origin, total, actions);
     let hash = hashed(&text);
-    let button = button.then_some((concat!("Open in ", studio_core::product_name!()), page.as_str()));
+    let button = button.then_some((concat!("Open in ", studio_core::product_name!()), origin.as_str()));
     let step = summary_step(
         at.is_some(),
         prompt.detail["hash"] == hash.as_str(),

@@ -300,9 +300,9 @@ async fn pending(
         return Ok(LINK_FIRST.into());
     };
     let (text, total) = super::prompts::waiting(state, install, user, &grant).await?;
-    let page = super::prompts::waiting_page(state.config.origin());
-    let open = if total > 0 && !page.is_empty() {
-        format!("\n{}", super::prompts::in_supabuild("Open them", &page))
+    let origin = state.config.origin().trim_end_matches('/');
+    let open = if total > 0 && !origin.is_empty() {
+        format!("\n{}", super::prompts::in_supabuild("Open them", origin))
     } else {
         String::new()
     };

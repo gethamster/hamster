@@ -316,9 +316,9 @@ fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
     assert_eq!(card["source"], "+3 more");
     // The card opens its newest message, on the thread they share.
     assert_eq!(link, "https://s/#thread=t1&message=m9");
-    // Messages about different threads open the newest on the waiting page.
+    // Messages about different threads open Supabuild itself.
     let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s", 0);
-    assert_eq!(link, "https://s/#waiting&message=m1");
+    assert_eq!(link, "https://s");
     assert!(card.get("source").is_none());
 }
 

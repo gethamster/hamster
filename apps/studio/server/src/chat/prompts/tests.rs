@@ -1356,7 +1356,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost/#waiting&message="), "one line per sender: {text}");
+        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
         assert!(text.ends_with("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [Supabuild](http://localhost)._"), "{text}");
         // A question and a decision that wait are counted with the messages.
