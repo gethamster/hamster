@@ -46,7 +46,7 @@ test('a Slack choice waiting for its link says how to link and takes no test', (
 });
 
 test('every destination profile none says notifications are off', () => {
-  assert.equal(updatesWhere({ destinations: [{ kind: 'slack', profile: 'none' }, { kind: 'webhook', host: 'h', profile: 'none' }, { kind: 'agent', profile: 'none' }] }), 'Nowhere. Notifications are off.');
+  assert.equal(updatesWhere({ destinations: [{ kind: 'slack', profile: 'none' }, { kind: 'webhook', host: 'h', profile: 'none' }, { kind: 'agent', profile: 'none' }] }), 'Notifications are off');
   assert.equal(updatesWhere({ destinations: [{ kind: 'slack', profile: 'none' }, { kind: 'webhook', host: 'h', profile: 'balanced' }] }), 'Notifications go to a webhook at h');
   assert.equal(updatesSummary({ destinations: [], declined: false }), 'Notifications aren’t set up');
 });
@@ -55,4 +55,27 @@ test('a linked Slack destination that is starting does not ask to link again', (
   const state = { destinations: [{ kind: 'slack', pending: 'starting' }] };
   assert.equal(testable(state), false);
   assert.equal(updatesLast(state, time), 'Slack direct messages are starting. Refresh to check their status.');
+});
+
+
+test('disabled destinations add no stale failure or pending guidance', () => {
+  const off = { destinations: [
+    { kind: 'slack', profile: 'none', failing: true, pending: 'link' },
+    { kind: 'webhook', profile: 'none', failing: true },
+    { kind: 'agent', profile: 'none', failing: true },
+  ], lastDeliveredAt: '2026-11-26T09:24:00Z' };
+  assert.equal(updatesSummary(off), 'Notifications are off');
+  assert.equal(updatesLast(off, time), '');
+  assert.equal(testable(off), true, 'Explicit manual webhook tests bypass None on the server');
+  const mixed = { ...off, destinations: [...off.destinations, { kind: 'agent', profile: 'balanced', lastDeliveryAt: null }] };
+  assert.equal(updatesLast(mixed, time), 'Nothing delivered yet.');
+  assert.equal(updatesLast({ destinations: [{ kind: 'slack', profile: 'none', pending: 'starting' }] }), '');
+});
+
+test('last delivery describes an enabled destination when per-destination times are present', () => {
+  const state = { destinations: [
+    { kind: 'webhook', profile: 'none', lastDeliveryAt: '2026-11-26T10:00:00Z' },
+    { kind: 'slack', profile: 'balanced', lastDeliveryAt: '2026-11-26T09:24:00Z' },
+  ], lastDeliveredAt: '2026-11-26T10:00:00Z' };
+  assert.equal(updatesLast(state, at => at), 'Last delivered 2026-11-26T09:24:00Z.');
 });
