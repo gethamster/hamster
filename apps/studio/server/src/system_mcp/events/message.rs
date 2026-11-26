@@ -759,7 +759,8 @@ mod tests {
         assert_eq!(root["pendingMessages"], pending, "{response}");
         let help = super::super::settings::help(state, member).await?;
         assert_eq!(help["messageDelivery"], expected, "{help}");
-        if connection == "receiving" {
+        // A member who receives updates on another connection is not offered the step again.
+        if connection == "receiving" || reach == "receiving" {
             assert!(root.get("messageDeliveryNextStep").is_none(), "{root}");
             assert!(root.get("suggestion").is_none(), "{root}");
             assert!(help.get("suggestion").is_none(), "{help}");
@@ -898,7 +899,8 @@ mod tests {
             root["suggestion"]["howToAsk"]
                 .as_str()
                 .expect("offer cadence")
-                .contains("once per conversation"),
+                .to_lowercase()
+                .contains("ask once"),
             "{root}"
         );
     }

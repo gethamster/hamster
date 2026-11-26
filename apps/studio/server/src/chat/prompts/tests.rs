@@ -1454,3 +1454,119 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         "{all}"
     );
 }
+
+/// A member who chose Slack for all their updates gets one short line per event that asks
+/// nothing of them, with its link, and never one for a webhook test.
+#[test]
+fn an_update_that_asks_nothing_is_one_short_line() {
+    let thread = Uuid::new_v4();
+    let event = json!({
+        "eventId": "evt_1",
+        "name": "thread.updated",
+        "data": {"change": "completed", "threadId": thread, "summary": "Checkout totals finished.", "studioUrl": "https://acme.example/#thread=1"},
+    });
+    let item = notice(&event).unwrap();
+    assert_eq!(item.kind, "notice");
+    assert_eq!(item.target, thread);
+    assert_eq!(item.request, "evt_1");
+    assert_eq!(
+        text(&item.detail, None),
+        "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}}))
+            .is_none()
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_3", "name": "thread.updated", "data": {"summary": " "}}))
+            .is_none()
+    );
+    let no_link = json!({"text": TEST_TEXT, "link": "", "notice": true});
+    assert_eq!(text(&no_link, None), TEST_TEXT);
+}
+
+/// A member who chose Slack for their updates gets direct messages with the app's switch off,
+/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
+/// offer is gone. A teammate who did not choose gets nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_updates_choice", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let cara = events::member(&state, "Cara").await?;
+        let install = app(&pool, &bob).await?;
+        set_enabled(&pool, install, false).await?;
+        link(&pool, install, "U1", &bob).await?;
+        link(&pool, install, "U2", &cara).await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &bob).await?, 0, "the switch is off");
+        assert!(updates::open(&pool, bob.org_id, bob.actor_id).await?);
+
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &bob).await?, 4, "Bob's own opt-in");
+        assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
+        let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
+        assert_eq!(shown["setUp"], true, "{shown}");
+        assert_eq!(shown["destinations"][0]["kind"], "slack", "{shown}");
+        assert!(!updates::open(&pool, bob.org_id, bob.actor_id).await?);
+
+        let subscription = Subscription {
+            id: "sub_1".into(),
+            grant_id: bob.id,
+            event: "thread.updated".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+        };
+        let done = json!({"eventId": "evt_done", "name": "thread.updated",
+            "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        record(&state, &subscription, &done.to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
+
+        // A decline is recorded only while the step is open; a choice replaces it.
+        updates::choose(&pool, cara.org_id, cara.actor_id, "declined").await?;
+        assert!(!updates::open(&pool, cara.org_id, cara.actor_id).await?);
+        let declined = updates::state(&pool, cara.org_id, cara.actor_id).await?;
+        assert_eq!(declined["declined"], true, "{declined}");
+        Ok(())
+    })
+    .await
+}
+
+/// A long summary becomes a compact card: a short title and a preview of the rest, never the
+/// whole text, and the notice's fallback text is a preview too.
+#[test]
+fn a_notice_is_a_compact_card() {
+    let long = format!(
+        "Checkout totals finished, and {}",
+        "the rest of it ".repeat(40)
+    );
+    let event = json!({"eventId": "evt_9", "name": "thread.updated", "timestamp": "2026-11-26T09:00:00Z",
+        "data": {"summary": long, "title": "Checkout", "studioUrl": "https://acme.example/#thread=1"}});
+    let item = notice(&event).unwrap();
+    let card = &item.detail["card"];
+    assert_eq!(card["kind"], "notice");
+    assert_eq!(card["context"], "Update · on “Checkout”");
+    assert!(
+        card["title"].as_str().unwrap().chars().count() <= 90,
+        "{card}"
+    );
+    let body = card["body"].as_str().unwrap();
+    assert!(body.chars().count() <= 281 && body.ends_with('…'), "{body}");
+    assert!(item.detail["text"].as_str().unwrap().chars().count() <= 281);
+    let short =
+        json!({"eventId": "evt_11", "name": "thread.updated", "data": {"summary": "Done."}});
+    let short = notice(&short).unwrap();
+    assert_eq!(short.detail["card"]["title"], "Done.");
+    assert!(short.detail["card"]["body"].is_null());
+}

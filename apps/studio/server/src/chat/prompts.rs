@@ -422,15 +422,104 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
     outcome
 }
 
-/// The member a chat connection belongs to, while prompts reach them: (install, chat user).
-async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String)>> {
-    Ok(sqlx::query_as(
-        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled",
-    )
+/// When direct messages reach a linked member (`l` a link, `i` its install): they did not opt
+/// out, and the admin turned prompts on for everyone or the member chose Slack for their updates
+/// (`member_update_choices`), which is their own opt-in.
+pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+
+/// The member a chat connection belongs to, while prompts reach them: (install, chat user,
+/// whether the member chose Slack for all their updates).
+async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT l.install_id,l.external_user_id,EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack') \
+         FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES}"
+    ))
     .bind(connection)
     .fetch_optional(pool)
     .await?)
+}
+
+/// A compact card for an event that asks nothing of the member (progress, completion, a
+/// failure, an outcome), for a member who chose Slack for all their updates (decision 7ae44a52).
+/// It is the same card as every other prompt (decision 622a688a): a grey context line, a short
+/// bold title, at most a preview of the rest, and a button that opens it. One per event; it waits
+/// for nothing, so the member's summary never counts it.
+pub(crate) fn notice(event: &Value) -> Option<Item> {
+    let data = &event["data"];
+    let summary = data["summary"].as_str().unwrap_or_default().trim();
+    let id = event["eventId"].as_str().unwrap_or_default();
+    if event["name"] == "webhook.test" || summary.is_empty() || id.is_empty() {
+        return None;
+    }
+    let target = ["threadId", "invocationId", "documentId", "messageId"]
+        .iter()
+        .find_map(|field| uuid(&data[*field]))
+        .unwrap_or_else(Uuid::nil);
+    let (title, rest) = headline(summary);
+    Some(Item {
+        kind: "notice",
+        target,
+        request: id.chars().take(512).collect(),
+        detail: json!({
+            "text": preview(summary),
+            "link": data["studioUrl"].as_str().unwrap_or_default(),
+            "options": [],
+            "freeform": false,
+            "notice": true,
+            "card": {"kind": "notice", "context": format!("Update{}", on_thread(&data["title"])),
+                "at": at(&event["timestamp"]), "title": title, "body": rest.map(|rest| preview(&rest))},
+        }),
+    })
+}
+
+/// What a Send test direct message says.
+pub(crate) const TEST_TEXT: &str =
+    "Supabuild test: your Supabuild updates arrive here as direct messages. Nothing else happened.";
+
+/// Send test: one direct message to the member's linked Slack account in this organization,
+/// posted now so the caller learns whether Slack took it. `None` when Slack does not reach them.
+pub(crate) async fn send_test(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<AppResult<()>>> {
+    let reached: Option<(Uuid, String)> = sqlx::query_as(&format!(
+        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND {REACHES} ORDER BY l.created_at DESC LIMIT 1"
+    ))
+    .bind(org)
+    .bind(member)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, user)) = reached else {
+        return Ok(None);
+    };
+    let detail = json!({
+        "text": TEST_TEXT,
+        "link": state.config.origin().trim_end_matches('/'),
+        "options": [],
+        "freeform": false,
+        "notice": true,
+        "card": {"kind": "notice", "context": "Supabuild test", "title": TEST_TEXT},
+    });
+    let prompt = Prompt {
+        id: Uuid::new_v4(),
+        install,
+        user,
+        kind: "test".into(),
+        target: Uuid::new_v4(),
+        request: String::new(),
+        detail,
+        state: "open".into(),
+    };
+    sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,attempts) VALUES($1,$2,$3,'test',$4,'',$5,1)")
+        .bind(prompt.id).bind(prompt.install).bind(&prompt.user).bind(prompt.target).bind(&prompt.detail)
+        .execute(&state.pool).await?;
+    let sent = post(state, &prompt).await;
+    // A test is not tried again by the worker: the person asks for another.
+    close(&state.pool, prompt.id, "closed").await?;
+    Ok(Some(sent))
 }
 
 /// Called by the sweep for each event of a chat subscription: closes what the event settles,
@@ -440,7 +529,8 @@ pub(crate) async fn record(
     subscription: &Subscription,
     body: &str,
 ) -> AppResult<()> {
-    let Some((install, user)) = reached(&state.pool, subscription.grant_id).await? else {
+    let Some((install, user, all_updates)) = reached(&state.pool, subscription.grant_id).await?
+    else {
         return Ok(());
     };
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -457,7 +547,14 @@ pub(crate) async fn record(
             .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
             .execute(&state.pool).await?;
     }
-    for mut item in items(&event) {
+    let mut items = items(&event);
+    if items.is_empty()
+        && all_updates
+        && let Some(notice) = notice(&event)
+    {
+        items.push(notice);
+    }
+    for mut item in items {
         if started_in_chat(&state.pool, install, &item).await? {
             continue;
         }
@@ -558,7 +655,7 @@ pub(crate) async fn insert(
         return Ok(Inserted::Again);
     }
     // The sweep runs alone, so the count and the insert do not race another sweep.
-    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink') AND NOT detail ? 'quiet' AND created_at>now()-interval '1 hour'")
+    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ? 'quiet' AND created_at>now()-interval '1 hour'")
         .bind(install).bind(user).fetch_one(pool).await?;
     // Past the limit the item is still recorded, so it is counted and closed like any other,
     // but `quiet`: it gets no post of its own.
@@ -585,13 +682,12 @@ pub(crate) async fn insert(
 /// member who did not opt out, and records one "link again" prompt for it. The link's own id is
 /// the prompt's target, so each lapse is told once.
 pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
-    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(&format!(
         "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
-         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND l.dm_prompts \
-         AND i.revoked_at IS NULL AND i.dm_prompts_enabled \
+         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
-         RETURNING l.id,l.install_id,l.external_user_id",
-    )
+         RETURNING l.id,l.install_id,l.external_user_id"
+    ))
     .fetch_all(pool)
     .await?;
     for (link, install, user) in ended {
@@ -637,6 +733,14 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
     };
     if text.chars().count() > TEXT_MAX {
         text = text.chars().take(TEXT_MAX).collect::<String>() + "…";
+    }
+    if detail["notice"] == true {
+        let link = detail["link"].as_str().unwrap_or_default();
+        return if link.is_empty() {
+            text
+        } else {
+            format!("{text}\n[Open in Supabuild]({link})")
+        };
     }
     let options = detail["options"].as_array().cloned().unwrap_or_default();
     if detail["notify"] == true {
@@ -738,7 +842,7 @@ async fn live_link(
     install: Uuid,
     user: &str,
 ) -> AppResult<Option<(Uuid, Uuid)>> {
-    Ok(sqlx::query_as("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled")
+    Ok(sqlx::query_as(&format!("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND {REACHES}"))
         .bind(install).bind(user).fetch_optional(pool).await?)
 }
 
