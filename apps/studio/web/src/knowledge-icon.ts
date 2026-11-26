@@ -8,5 +8,6 @@ const KIND_ICONS: Partial<Record<KnowledgeKind, LucideIcon>> = {
 
 /** The mark for a knowledge kind or type; any other kind is a page. */
 export function knowledgeIcon(kind?: string | null): LucideIcon {
-  return KIND_ICONS[kind?.toLowerCase() as KnowledgeKind] ?? FileText;
+  const key = kind?.toLowerCase() ?? "";
+  return (Object.hasOwn(KIND_ICONS, key) && KIND_ICONS[key as KnowledgeKind]) || FileText;
 }
