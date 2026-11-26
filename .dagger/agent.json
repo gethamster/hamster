@@ -30,6 +30,7 @@
     "Cargo.toml",
     "LICENSE",
     "apps/agent",
+    "apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md",
     "apps/studio/server/examples/team-workspace/policy.yaml",
     "apps/studio/server/examples/thread-minion/policy.yaml",
     "dagger.json",

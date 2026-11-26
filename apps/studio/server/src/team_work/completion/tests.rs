@@ -165,7 +165,8 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     )
     .await?;
     let args = json!({"operationId":"complete-result","summary":"137 * 29 = 3973","validationRuns":["arithmetic-check","arithmetic-check-recovered"],
-        "newTerms":[{"name":"Stale task","meaning":"An open task untouched for 90 days."}],"_minionBinding":binding});
+        "newTerms":[{"name":"Stale task","meaning":"An open task untouched for 90 days."}],
+        "moreComing":"The new database test was not run here. Run it locally.","_minionBinding":binding});
     // A queued steer message or failed work must never be overwritten as completed.
     let queued = Uuid::new_v4();
     sqlx::query("INSERT INTO team_deliveries(id,thread_id,text) VALUES($1,$2,'steer')")
@@ -204,6 +205,19 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         .execute(&state.pool)
         .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
+    // Work the delivery could not check keeps the thread out of Done (studio-agent-api L16).
+    let closeout: (String, Option<String>) =
+        sqlx::query_as("SELECT kind,reason FROM thread_closeouts WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+    assert_eq!(
+        closeout,
+        (
+            "more_coming".into(),
+            Some("The new database test was not run here. Run it locally.".into())
+        )
+    );
     // Completing is not opening the preview: the suspension right after it is not
     // deferred, so the thread never reads as held for a preview nobody opened.
     let (live, _) = super::super::minion::active(state, binding).await?;
@@ -631,4 +645,133 @@ fn a_delivery_describes_its_change_in_at_most_1000_characters() {
     let cut = change_description(Some(&one_line), None).unwrap();
     assert_eq!(cut.chars().count(), 1000);
     assert!(cut.ends_with('…'));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; run alone"]
+async fn postgres_a_delivery_sandbox_comments_on_its_own_thread() -> anyhow::Result<()> {
+    let identity = crate::identity_fixture::Fixture::start().await?;
+    let scratch = studio_db::test_util::TestSchema::create("sandbox_comment", 8).await?;
+    let pool = scratch.pool();
+    let state = AppState {
+        pool: pool.clone(),
+        config: Arc::new(crate::config::Config {
+            local_auth: Default::default(),
+            federation: Default::default(),
+            bind: "127.0.0.1:0".parse()?,
+            database_url: std::env::var("TEST_DATABASE_URL")?,
+            public_origin: "http://localhost".into(),
+            web_dir: "web/dist".into(),
+            google_client_id: None,
+            google_client_secret: None,
+            bootstrap_subject: None,
+            installation: "sandbox-comment-test".into(),
+            smoke_token: None,
+            local_container: false,
+            agent_oauth_clients: vec![],
+            harness_service_secret: Some("isolated-result-test-service-secret-long-enough".into()),
+        }),
+        authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+    };
+    let outcome = comments(&state, identity.issuer()).await;
+    scratch.drop().await?;
+    outcome
+}
+
+async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
+    let Fixture {
+        context,
+        binding,
+        thread,
+        org,
+        project,
+        reader,
+    } = fixture(state, issuer).await?;
+    let since = chrono::Utc::now() - chrono::Duration::seconds(5);
+    // The member follows the thread they started.
+    let mut conn = state.pool.acquire().await?;
+    crate::thread_conversation::subscribe(
+        &mut conn,
+        org,
+        thread,
+        &[context.actor_id],
+        crate::thread_conversation::Reason::Started,
+    )
+    .await?;
+    drop(conn);
+    let body =
+        "Tabs now keep their place when you switch back. Next I'm checking the release page.";
+    let args = json!({"operationId":"outbox-1","body":body,"_minionBinding":binding});
+    let first = super::super::native(state, &context, "team.comment", args.clone()).await?;
+    let again = super::super::native(state, &context, "team.comment", args).await?;
+    assert_eq!(
+        first["entryId"], again["entryId"],
+        "a retry is the same comment"
+    );
+    let entry: (Uuid, String, Value, Option<String>) = sqlx::query_as(
+        "SELECT actor_id,kind,data,body FROM thread_activity WHERE thread_id=$1 AND operation_id LIKE 'sandbox-comment:%'",
+    )
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    assert_eq!(
+        entry.0, context.actor_id,
+        "written as the member it works for"
+    );
+    assert_eq!(entry.1, "comment");
+    assert_eq!(entry.2["agent"], "delivery-sandbox");
+    assert_eq!(entry.3.as_deref(), Some(body));
+    // The member hears what their sandbox wrote, though it carries their name.
+    let heard = crate::thread_conversation::changed(
+        &state.pool,
+        org,
+        context.actor_id,
+        &[project],
+        Some(thread),
+        since,
+        10,
+    )
+    .await?;
+    let id: Uuid = serde_json::from_value(first["entryId"].clone())?;
+    assert!(heard.iter().any(|(_, entry, _)| *entry == id), "{heard:?}");
+    let shown = crate::thread_conversation::summary(
+        &json!({"kind":"comment","by":{"name":"Result test"},"data":{"agent":"delivery-sandbox"}}),
+    );
+    assert_eq!(
+        shown,
+        "The delivery sandbox, for Result test commented on the thread"
+    );
+    // Too long, or after the thread closed: refused, nothing written.
+    let long = json!({"operationId":"outbox-2","body":"x".repeat(601),"_minionBinding":binding});
+    assert!(matches!(
+        super::super::native(state, &context, "team.comment", long).await,
+        Err(AppError::Invalid(_))
+    ));
+    // A comment for the requester is addressed to whoever asked for the latest work.
+    sqlx::query("INSERT INTO team_deliveries(id,thread_id,text,origin_actor_id,state,sequence) VALUES($1,$2,'Also the release page',$3,'delivered',1)")
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(reader)
+        .execute(&state.pool)
+        .await?;
+    let told = json!({"operationId":"outbox-3","body":"A design choice is up as a proposal on this thread.","notify":"requester","_minionBinding":binding});
+    let told = super::super::native(state, &context, "team.comment", told).await?;
+    let addressed: Vec<Uuid> =
+        sqlx::query_scalar("SELECT addressed FROM thread_activity WHERE id=$1")
+            .bind(Uuid::parse_str(told["entryId"].as_str().unwrap())?)
+            .fetch_one(&state.pool)
+            .await?;
+    assert_eq!(addressed, vec![reader]);
+    // Without a live binding, a sandbox writes nothing.
+    sqlx::query("UPDATE team_delivery_bindings SET state='revoked' WHERE id=$1")
+        .bind(binding)
+        .execute(&state.pool)
+        .await?;
+    let revoked = json!({"operationId":"outbox-4","body":"Still here.","_minionBinding":binding});
+    assert!(
+        super::super::native(state, &context, "team.comment", revoked)
+            .await
+            .is_err()
+    );
+    Ok(())
 }

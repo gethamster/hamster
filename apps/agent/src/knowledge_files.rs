@@ -1148,16 +1148,124 @@ fn merge_files(base: &[File], local: &[File], shared: &[File]) -> anyhow::Result
     Ok(merged)
 }
 
+/// A question for a person, in Chief's accepted shape (decision "A question from Chief is one
+/// short line with real options"): a line they read in a list, the answers they choose from,
+/// background for agents and the links they open to decide.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Question {
     pub operation_id: String,
     pub respondent_id: String,
-    pub question: String,
+    /// The question itself, on one line of at most 140 characters, naming the choice the
+    /// person makes. Put background in context and links in links; never paste a report here.
+    pub prompt: String,
+    /// Two to four answers the person can choose, each a short label of at most 60 characters.
+    pub options: Vec<String>,
+    /// Optional background, at most 600 characters, for agents that read the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+    /// Up to three links the person opens to decide: the thread, a document or screenshots.
+    /// Use only links a tool returned.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<QuestionLink>,
     /// False for judgment that may remain open while authorized delivery continues.
     /// Omitted questions wait for an answer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait_for_answer: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QuestionLink {
+    /// What the link opens, at most 60 characters.
+    pub label: String,
+    pub url: String,
+}
+
+impl Question {
+    /// What is wrong with the question's shape, in words the model can act on.
+    pub fn problem(&self) -> Option<String> {
+        use crate::channels::outreach::{
+            CONTEXT_MAX_CHARS, OPTION_LABEL_MAX_CHARS, QUESTION_MAX_CHARS,
+        };
+        let chars = |text: &str| text.chars().count() as u64;
+        let prompt = self.prompt.trim();
+        if prompt.is_empty() || prompt.contains(['\n', '\r']) || chars(prompt) > QUESTION_MAX_CHARS
+        {
+            return Some(format!(
+                "prompt must be one line of 1 to {QUESTION_MAX_CHARS} characters that names the choice. Put background in context and ask again."
+            ));
+        }
+        if !(2..=4).contains(&self.options.len())
+            || self.options.iter().any(|option| {
+                let option = option.trim();
+                option.is_empty() || option.contains('\n') || chars(option) > OPTION_LABEL_MAX_CHARS
+            })
+        {
+            return Some(format!(
+                "Give two to four options, each a short label of at most {OPTION_LABEL_MAX_CHARS} characters."
+            ));
+        }
+        if self
+            .context
+            .as_deref()
+            .is_some_and(|context| chars(context) > CONTEXT_MAX_CHARS)
+        {
+            return Some(format!(
+                "context must be at most {CONTEXT_MAX_CHARS} characters."
+            ));
+        }
+        if self.links.len() > 3
+            || self.links.iter().any(|link| {
+                let label = link.label.trim();
+                label.is_empty()
+                    || chars(label) > OPTION_LABEL_MAX_CHARS
+                    || !(link.url.starts_with("https://") || link.url.starts_with("http://"))
+                    || link.url.chars().any(char::is_whitespace)
+                    || link.url.len() > 2000
+            })
+        {
+            return Some("Give at most three links, each a short label and an http(s) URL.".into());
+        }
+        None
+    }
+
+    /// The question as Studio stores it (`team.question`): the line first, then the answers,
+    /// the background and the links, each as written.
+    pub fn studio_arguments(&self) -> anyhow::Result<Value> {
+        if let Some(problem) = self.problem() {
+            anyhow::bail!("The question was not asked: {problem}");
+        }
+        let mut text = format!(
+            "{}\n\nAnswers: {}",
+            self.prompt.trim(),
+            self.options
+                .iter()
+                .map(|o| o.trim())
+                .collect::<Vec<_>>()
+                .join(" · ")
+        );
+        if let Some(context) = self
+            .context
+            .as_deref()
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+        {
+            text.push_str(&format!("\n\n{context}"));
+        }
+        for link in &self.links {
+            text.push_str(&format!("\n- {}: {}", link.label.trim(), link.url));
+        }
+        let mut args = json!({
+            "operationId": self.operation_id,
+            "respondentId": self.respondent_id,
+            "question": text,
+        });
+        if let Some(wait) = self.wait_for_answer {
+            args["waitForAnswer"] = json!(wait);
+        }
+        Ok(args)
+    }
 }
 /// Chief delegation: one thread per operation, bound to accepted scope.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

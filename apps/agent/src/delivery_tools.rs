@@ -83,6 +83,11 @@ pub(crate) fn catalog_admitted(
 
 pub(crate) fn arguments(name: &str, input: Value) -> anyhow::Result<Value> {
     let command = match name {
+        // A question takes Chief's shape; Studio stores it as one text (`Question`).
+        "team_question" => {
+            let input: crate::knowledge_files::Question = serde_json::from_value(input)?;
+            return input.studio_arguments();
+        }
         "system_work_inspect" => {
             let input: WorkInspect = serde_json::from_value(input)?;
             return Ok(serde_json::to_value(ContextQuery::ThreadDelivery {

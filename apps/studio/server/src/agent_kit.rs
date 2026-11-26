@@ -61,6 +61,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "skills/hamster-oss/references/media.md",
     "skills/hamster-oss/references/notes.md",
     "skills/hamster-oss/references/setup.md",
+    "skills/hamster-oss/references/thread-writing.md",
     "skills/hamster-oss/scripts/media.py",
 ];
 

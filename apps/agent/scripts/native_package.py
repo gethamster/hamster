@@ -35,6 +35,10 @@ SOURCE_FILES = ("Cargo.toml", "Cargo.lock", "build.rs", "LICENSE")
 QUALIFICATION_SOURCE_FILES = frozenset({"evals/fixtures/synthetic_oauth_provider.py"})
 HASH = re.compile(r"^[0-9a-f]{64}$")
 IDENTITY_PREFIX = "shared/identity/"
+# The agent kit's thread-writing rules, which the coding session's guide includes
+# (build.rs). A checkout reads them from the kit beside the app; a package keeps them here.
+KIT_FILE = "shared/agent-kit/thread-writing.md"
+KIT_CHECKOUT = "studio/agent-kit/skills/hamster-oss/references/thread-writing.md"
 SEAL_SUFFIX = ".seal"
 
 
@@ -155,6 +159,21 @@ def identity_source(root):
     return source
 
 
+def kit_source(root):
+    bundled = root / KIT_FILE
+    source = bundled if bundled.exists() else root.parent / KIT_CHECKOUT
+    require(source.is_file() and not source.is_symlink(), "The agent kit's thread-writing rules are required")
+    return source
+
+
+def authored_source(root, name):
+    if name.startswith(IDENTITY_PREFIX):
+        return identity_source(root) / name[len(IDENTITY_PREFIX):]
+    if name == KIT_FILE:
+        return kit_source(root)
+    return root / name
+
+
 def source_files(root, generated=False):
     paths = [root / name for name in SOURCE_FILES]
     for name in SOURCE_ROOTS:
@@ -189,6 +208,7 @@ def source_files(root, generated=False):
             if path.is_file():
                 require(path.name in ("Cargo.toml", "LICENSE") or path.suffix == ".rs", "Unrecognized shared identity source")
                 result[IDENTITY_PREFIX + path.relative_to(identity).as_posix()] = digest(path)
+    result[KIT_FILE] = digest(kit_source(root))
     return result
 
 
@@ -237,7 +257,7 @@ def stage_source(root, destination, files, reuse=False):
     for name, expected in files.items():
         target = destination / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        source = identity_source(root) / name[len(IDENTITY_PREFIX):] if name.startswith(IDENTITY_PREFIX) else root / name
+        source = authored_source(root, name)
         if reuse:
             sync_file(source, target, expected)
         else:

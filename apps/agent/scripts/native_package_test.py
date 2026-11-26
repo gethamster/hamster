@@ -293,6 +293,9 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
         fixture = root / FIXTURE
         fixture.parent.mkdir(parents=True)
         fixture.write_text("# synthetic qualification fixture\n")
+        kit = root / package.KIT_FILE
+        kit.parent.mkdir(parents=True)
+        kit.write_text("# synthetic thread-writing rules\n")
         return fixture
 
     def test_fixture_is_hashed_and_verified_in_copied_snapshot(self):
@@ -322,6 +325,17 @@ class AuthoredSourceInventoryTests(unittest.TestCase):
             output.parent.mkdir(parents=True)
             output.write_text("{}")
             self.assertNotIn("delivery/.adam/compile/manifest.json", package.source_files(root))
+
+    def test_kit_thread_writing_rules_are_packaged_from_the_kit(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        original = package.source_files(root)
+        kit = root.parent / package.KIT_CHECKOUT
+        self.assertEqual(original[package.KIT_FILE], package.digest(kit))
+        with tempfile.TemporaryDirectory(prefix="native-kit-") as temporary:
+            app = pathlib.Path(temporary) / "app"
+            package.stage_source(root, app, original)
+            self.assertEqual((app / package.KIT_FILE).read_bytes(), kit.read_bytes())
+            self.assertEqual(package.source_files(app, generated=True), original)
 
     def test_shared_identity_is_packaged_hashed_and_available_to_cargo(self):
         root = pathlib.Path(__file__).resolve().parent.parent

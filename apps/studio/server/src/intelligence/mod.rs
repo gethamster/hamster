@@ -233,6 +233,8 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.delivery_screenshot"
             | "team.media"
             | "team.pickup"
+            | "team.comment"
+            | "team.knowledge"
             | "terminology.check"
     )
 }
@@ -258,6 +260,10 @@ fn minion_authority_excludes_chief_operations() {
         "team.delivery_screenshot",
         // Larger images and video in parts, and the thread's media for /sandbox/media.
         "team.media",
+        // The coding session's comments, lessons and proposals on its own thread
+        // (`team_work/sandbox_writes.rs`); never other knowledge.
+        "team.comment",
+        "team.knowledge",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
@@ -503,6 +509,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.delivery_screenshot",
         "team.media",
         "team.pickup",
+        "team.comment",
+        "team.knowledge",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",
