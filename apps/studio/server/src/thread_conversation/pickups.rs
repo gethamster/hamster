@@ -1,10 +1,11 @@
-//! What agents did with a thread's comments and messages (decision "An agent that acts on a
-//! thread comment or teammate message records a Picked up note under it").
+//! Which agents acted on a thread's comments and messages (decision "An agent that acts on a
+//! thread comment or teammate message records Picked up under it").
 //!
 //! A pickup is a `picked_up` entry about the bubble it picks up (a `comment` or `message`
-//! entry), with a short note and the agent that acted. It is addressed to the bubble's author,
-//! the only member who hears of it. It shows under its bubble (`pickedUp`), never as a line of
-//! its own. Nothing records who read what.
+//! entry), naming the agent that acted and the member it acted for: "Picked up by Max's local
+//! session". It carries no note. It is addressed to the bubble's author, the only member who
+//! hears of it, and shows under its bubble (`pickedUp`), never as a line of its own. Nothing
+//! records who read what.
 use super::{Entry, Subject};
 use crate::error::{AppError, AppResult};
 use chrono::{DateTime, Utc};
@@ -17,8 +18,6 @@ use uuid::Uuid;
 pub const BUBBLES: [&str; 2] = ["comment", "message"];
 /// The kind of a pickup entry.
 pub const KIND: &str = "picked_up";
-/// The longest pickup note, in characters.
-pub const NOTE_MAX: usize = 500;
 
 /// The agent that picked an entry up, from the closed list the route takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +26,8 @@ pub enum Agent {
     DeliverySandbox,
     Chief,
     Chat,
-    Agent,
+    /// No agent named: "Max's agent".
+    Other,
 }
 
 impl Agent {
@@ -38,7 +38,7 @@ impl Agent {
             "delivery-sandbox" => Self::DeliverySandbox,
             "chief" => Self::Chief,
             "chat" => Self::Chat,
-            "agent" | "" => Self::Agent,
+            "agent" | "" => Self::Other,
             other => {
                 return Err(AppError::Invalid(format!(
                     "agent={other} is not one of local-session, delivery-sandbox, chief, chat or agent. Nothing was recorded. Name the agent that acted, or leave agent out."
@@ -52,7 +52,7 @@ impl Agent {
             Self::DeliverySandbox => "delivery-sandbox",
             Self::Chief => "chief",
             Self::Chat => "chat",
-            Self::Agent => "agent",
+            Self::Other => "agent",
         }
     }
 }
@@ -96,8 +96,7 @@ fn is_bubble(entry: &Value) -> bool {
         .is_some_and(|kind| BUBBLES.contains(&kind))
 }
 
-/// Adds `pickedUp` to each bubble among `entries`: each agent's note on what it did with it,
-/// oldest first.
+/// Adds `pickedUp` to each bubble among `entries`: each agent that acted on it, oldest first.
 pub async fn attach(conn: &mut PgConnection, entries: &mut [Value]) -> AppResult<()> {
     let ids: Vec<String> = bubble_ids(entries).iter().map(Uuid::to_string).collect();
     if ids.is_empty() {
@@ -108,23 +107,21 @@ pub async fn attach(conn: &mut PgConnection, entries: &mut [Value]) -> AppResult
         Uuid,
         Option<Uuid>,
         Option<String>,
-        Option<String>,
         Value,
         DateTime<Utc>,
     );
-    let rows: Vec<Row> = sqlx::query_as("SELECT e.subject_id,e.id,e.actor_id,u.name,e.body,e.data,e.created_at FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.kind='picked_up' AND e.subject_kind='entry' AND e.subject_id=ANY($1) ORDER BY e.created_at,e.id")
+    let rows: Vec<Row> = sqlx::query_as("SELECT e.subject_id,e.id,e.actor_id,u.name,e.data,e.created_at FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.kind='picked_up' AND e.subject_kind='entry' AND e.subject_id=ANY($1) ORDER BY e.created_at,e.id")
         .bind(&ids)
         .fetch_all(&mut *conn)
         .await?;
     let mut picked: HashMap<String, Vec<Value>> = HashMap::new();
-    for (entry, id, actor, name, body, data, at) in rows {
+    for (entry, id, actor, name, data, at) in rows {
         let agent = data["agent"].as_str().unwrap_or("agent").to_owned();
         picked.entry(entry).or_default().push(json!({
             "entryId": id,
             "by": actor.map(|id| json!({"memberId": id, "name": name})),
             "agent": agent,
             "as": acted_as(&agent, name.as_deref()),
-            "note": body,
             "at": at,
         }));
     }
@@ -154,7 +151,6 @@ pub struct Pickup<'a> {
     pub thread: Uuid,
     pub project: Option<Uuid>,
     pub agent: Agent,
-    pub note: &'a str,
     /// The caller's key, made unique per actor.
     pub operation: &'a str,
 }
@@ -162,12 +158,6 @@ pub struct Pickup<'a> {
 /// Records a pickup on a bubble, addressed to its author. Returns the pickup entry's id (the
 /// first one's on a retry).
 pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<Uuid> {
-    let note = pickup.note.trim();
-    if note.is_empty() || note.chars().count() > NOTE_MAX {
-        return Err(AppError::Invalid(format!(
-            "Say in body what you did with it, in one plain sentence of 1 to {NOTE_MAX} characters. Nothing was recorded."
-        )));
-    }
     if !is_bubble(pickup.entry) {
         return Err(AppError::Invalid(
             "Only a comment or a teammate message on the thread can be picked up. Nothing was recorded. Use the entryId of a comment or message from read threads/<threadId>/conversation.".into(),
@@ -190,8 +180,8 @@ pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<U
             kind: KIND,
             subject: Some(Subject::Entry(target)),
             addressed: author.into_iter().collect(),
-            body: Some(note),
-            data: json!({"agent": pickup.agent.as_str(), "excerpt": excerpt(pickup.entry)}),
+            body: None,
+            data: json!({"agent": pickup.agent.as_str(), "on": pickup.entry["kind"], "excerpt": excerpt(pickup.entry)}),
             operation: format!("pickup:{}:{}", pickup.actor, pickup.operation),
         },
     )
@@ -235,7 +225,7 @@ mod tests {
         );
         assert_eq!(acted_as("chief", Some("Andrew")), "Chief, for Andrew");
         assert!(Agent::parse(Some("robot")).is_err());
-        assert_eq!(Agent::parse(None).unwrap(), Agent::Agent);
+        assert_eq!(Agent::parse(None).unwrap(), Agent::Other);
     }
 
     #[test]
@@ -245,11 +235,11 @@ mod tests {
             json!({"entryId": "b", "kind": "joined"}),
             json!({"kind": "fold", "entries": [{"entryId": "c", "kind": "message"}]}),
         ];
-        let picked = HashMap::from([("c".to_owned(), vec![json!({"note": "Done"})])]);
+        let picked = HashMap::from([("c".to_owned(), vec![json!({"as": "Max's agent"})])]);
         fill(&mut entries, &picked);
         assert_eq!(entries[0]["pickedUp"], json!([]));
         assert!(entries[1].get("pickedUp").is_none());
-        assert_eq!(entries[2]["entries"][0]["pickedUp"][0]["note"], "Done");
+        assert_eq!(entries[2]["entries"][0]["pickedUp"][0]["as"], "Max's agent");
     }
 
     #[test]

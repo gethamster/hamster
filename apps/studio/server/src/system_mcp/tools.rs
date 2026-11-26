@@ -535,15 +535,15 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.pickup",
             object(
-                json!({"threadId":uuid(),"entryId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::pickups::NOTE_MAX},"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
-                &["threadId", "entryId", "operationId", "body"],
+                json!({"threadId":uuid(),"entryId":uuid(),"operationId":key(),"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
+                &["threadId", "entryId", "operationId"],
             ),
         ),
         (
             "messages.pickup",
             object(
-                json!({"messageId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::pickups::NOTE_MAX},"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
-                &["messageId", "operationId", "body"],
+                json!({"messageId":uuid(),"operationId":key(),"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
+                &["messageId", "operationId"],
             ),
         ),
         (

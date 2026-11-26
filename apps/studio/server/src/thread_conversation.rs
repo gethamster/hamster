@@ -906,7 +906,7 @@ pub fn summary(entry: &Value) -> String {
         "picked_up" => {
             let member = entry["by"]["name"].as_str();
             let agent = data["agent"].as_str().unwrap_or("agent");
-            // "The delivery sandbox picked up Andrew's comment for Max: …"
+            // "The delivery sandbox picked up Andrew's comment for Max"
             let (who, acting_for) = match agent {
                 "delivery-sandbox" => ("The delivery sandbox".to_owned(), member),
                 "chief" => ("Chief".to_owned(), member),
@@ -923,13 +923,11 @@ pub fn summary(entry: &Value) -> String {
             let acting_for = acting_for
                 .map(|member| format!(" for {member}"))
                 .unwrap_or_default();
-            let line = format!("{who} picked up {whose} comment{words}{acting_for}");
-            match entry["body"].as_str().map(str::trim) {
-                Some(note) if !note.is_empty() => {
-                    format!("{line}: {}", note.trim_end_matches('.'))
-                }
-                _ => line,
-            }
+            let what = match data["on"].as_str() {
+                Some("message") => "message",
+                _ => "comment",
+            };
+            format!("{who} picked up {whose} {what}{words}{acting_for}")
         }
         "outcome" => {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
@@ -965,25 +963,24 @@ mod tests {
     use super::summary;
 
     #[test]
-    fn a_pickup_says_who_acted_on_whose_comment_and_what_it_did() {
+    fn a_pickup_says_who_acted_on_whose_comment() {
         let line = summary(&json!({
             "kind": "picked_up",
             "by": {"memberId": "m", "name": "Max"},
             "to": [{"name": "Andrew"}],
-            "body": "Folded into the revised proposal.",
             "data": {"agent": "local-session", "excerpt": "Retry three times"},
         }));
         assert_eq!(
             line,
-            "Max's local session picked up Andrew's comment “Retry three times”: Folded into the revised proposal"
+            "Max's local session picked up Andrew's comment “Retry three times”"
         );
         let line = summary(&json!({
-            "kind": "picked_up", "by": {"name": "Max"}, "to": [], "body": "Fixed it",
-            "data": {"agent": "delivery-sandbox"},
+            "kind": "picked_up", "by": {"name": "Max"}, "to": [{"name": "Edwin"}],
+            "data": {"agent": "delivery-sandbox", "on": "message"},
         }));
         assert_eq!(
             line,
-            "The delivery sandbox picked up a comment for Max: Fixed it"
+            "The delivery sandbox picked up Edwin's message for Max"
         );
     }
     use serde_json::json;

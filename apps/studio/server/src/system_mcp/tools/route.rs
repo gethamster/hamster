@@ -502,11 +502,10 @@ pub(super) static ROUTES: [Route; 134] = [
         "threads.entry",
     ),
     // An agent says it acted on a comment or a thread message (`thread_conversation::pickups`):
-    // its note sits under the bubble and reaches the bubble's author once.
+    // "Picked up by …" sits under the bubble and reaches the bubble's author once.
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
-        body: Body::Required("body"),
         query: &[Query::Text("agent", "agent")],
         ..base(
             &[
@@ -1378,7 +1377,6 @@ pub(super) static ROUTES: [Route; 134] = [
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
-        body: Body::Required("body"),
         query: &[Query::Text("agent", "agent")],
         ..base(
             &[Seg::Lit("messages"), MESSAGE, Seg::Lit("pickups")],

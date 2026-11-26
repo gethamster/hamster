@@ -1,8 +1,8 @@
--- Agents say what they did with a thread's comments (decision "An agent that acts on a thread
--- comment or teammate message records a Picked up note under it").
+-- Agents mark the thread comments they act on (decision "An agent that acts on a thread comment
+-- or teammate message marks it Picked up by that agent").
 --
 -- A pickup is a conversation entry of kind 'picked_up' about the comment or message it picks up
--- (subject kind 'entry'), with the agent's short note as its body. Every existing row has an
+-- (subject kind 'entry'), naming the agent in its data; it has no body. Every existing row has an
 -- earlier kind and subject kind, so the wider checks are added NOT VALID and hold for them.
 ALTER TABLE thread_activity DROP CONSTRAINT thread_activity_kind_check;
 ALTER TABLE thread_activity ADD CONSTRAINT thread_activity_kind_check CHECK (kind IN (

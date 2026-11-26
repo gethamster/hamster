@@ -3154,6 +3154,21 @@
       "when": "she scrolls the conversation",
       "then": "its scrollbar runs along the conversation pane's edge (in the gap beside the side panel, or at the page's edge), with the messages inset from it; the messages, comment box, header and jump button keep one column",
       "falsifier": "The scrollbar runs against the message bubbles, the messages move out of the comment box's column, or the page scrolls sideways"
+    },
+    {
+      "id": "an-agent-picks-up-the-comment",
+      "label": "Picked up",
+      "title": "Max's local session acts on Andrew's comment and says so under it, and only Andrew hears of it",
+      "who": "Max",
+      "screens": [
+        {
+          "missing": "Under Andrew's bubble a quiet line reads Picked up by Max's local session. Several agents each keep their own line. There is no note, and nothing shows who read the comment."
+        }
+      ],
+      "given": "Andrew commented on the idea's thread and Max's local session read it through the thread's conversation (or the event that told Max of it)",
+      "when": "the session folds the comment into its work and sends create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session, with no body",
+      "then": "Picked up by Max's local session shows under Andrew's bubble in Studio and in read threads/<threadId>/conversation as pickedUp; Andrew's agent hears of it once through thread.activity, naming who picked up which comment; the thread's other followers are not told and no timeline line is added; a teammate message is picked up the same way with create messages/<messageId>/pickups",
+      "falsifier": "The pickup shows as a line of its own or carries a note, names the wrong agent or person, reaches a follower who did not write the comment, is recorded twice on a retry, or anything says who read the comment"
     }
   ],
   "observed": {
@@ -4575,6 +4590,42 @@
           "at": "2026-11-26",
           "on": "test instance",
           "build": "oss-system cf3e2f98"
+        }
+      },
+      {
+        "step": "an-agent-picks-up-the-comment",
+        "title": "create threads/<threadId>/conversation/<entryId>/pickups puts Picked up by … under the comment; only its author hears of it",
+        "who": "Max",
+        "given": "A thread seeded with the studio operator command; the teammate had Contributor on the project; each member had a Studio webhook to a local receiver",
+        "when": "the teammate commented over MCP; the founder read the conversation and picked the comment up with agent=local-session, then again with the same key, then with agent=chat, and once with a body; the teammate's agent picked up a comment of the founder's; the founder picked up a teammate message that named the thread and one that did not",
+        "then": "the conversation listed the comment with pickedUp [Local founder's local session, Local founder's chat bot] and no picked_up line; the retry recorded nothing new; a body and agent=robot were refused; the teammate's receiver got one thread.activity picked_up per pickup on their comment or message (\"Local founder's local session picked up Demo teammate's comment “Retry three times, not two…”\") and the founder's receiver only the one on theirs; the thread message's pickup sat on its thread entry and the other message was acknowledged as seen; Studio showed Picked up by … under each bubble, light, dark and 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "live-eval harness",
+              "title": "Picked up by",
+              "elements": [
+                "Demo teammate: Retry three times, not two…",
+                "Picked up by Local founder's local session",
+                "Picked up by Local founder's chat bot",
+                "teammate receiver: thread.activity picked_up"
+              ],
+              "actions": [
+                "create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session",
+                "create messages/<messageId>/pickups?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max's local session and the seeded teammate standing in for Andrew, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; Studio as the teammate in a real browser",
+        "departs": null,
+        "setup": "The thread was seeded with the studio operator command, because Chief needs sandboxes this stack ran without. Chief's and the delivery sandbox's own tool is not released yet.",
+        "note": "Screenshots in light, dark and phone width are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 4247360d"
         }
       }
     ]

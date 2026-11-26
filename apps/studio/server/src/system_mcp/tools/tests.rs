@@ -2177,16 +2177,16 @@ fn each_path_and_verb_runs_its_studio_operation() {
         (
             Verb::Create,
             format!("threads/{D}/conversation/{D}/pickups?key=k1&agent=local-session"),
-            Some("Folded into the revised proposal"),
+            None,
             "threads.pickup",
-            json!({"threadId":D,"entryId":D,"operationId":"k1","body":"Folded into the revised proposal","agent":"local-session"}),
+            json!({"threadId":D,"entryId":D,"operationId":"k1","agent":"local-session"}),
         ),
         (
             Verb::Create,
             format!("messages/{D}/pickups?key=k1"),
-            Some("Answered it"),
+            None,
             "messages.pickup",
-            json!({"messageId":D,"operationId":"k1","body":"Answered it"}),
+            json!({"messageId":D,"operationId":"k1"}),
         ),
         (
             Verb::Update,

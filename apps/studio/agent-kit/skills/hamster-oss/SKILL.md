@@ -222,12 +222,11 @@ raise it once, when the work is done (step 4).
 message on the thread (fold it into a revision, change code for it, answer it, or decide not
 to act on it), record that you picked it up:
 `create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
-one plain sentence as body on what you did, written like a progress comment (for example
-"Folded into the revised proposal" or "Not changed: the retry count is set by the accepted
-decision"). The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
+no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
 event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
-The note shows under the comment as "Picked up by <developer>'s local session", and only its
-author hears of it. It starts no work and decides nothing.
+"Picked up by <developer>'s local session" then shows under the comment, and only its author
+hears of it. It carries no note: when people need to know what you did, say it in your next
+progress comment. It starts no work and decides nothing.
 
 **With a thread, everything goes on it.** When the work file has `thread:`, publish every
 lesson, result note and decision proposal with that thread:

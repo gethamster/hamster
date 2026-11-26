@@ -742,7 +742,7 @@ export function Detail({
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
                     about={m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : undefined}
-                    // What agents did with a comment or message, quietly under its bubble.
+                    // Which agents acted on a comment or message, quietly under its bubble.
                     footer={m.pickedUp?.length ? <PickupNotes pickups={m.pickedUp} outgoing={!!m.outgoing} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}

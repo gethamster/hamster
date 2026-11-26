@@ -241,19 +241,19 @@ test('a comment on the thread is a bubble with its images', () => {
   assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
 });
 
-// Andrew comments on a proposal and Max's local session folds it into a revision: the note sits
-// under Andrew's bubble, never as a line of its own.
-test('what agents did with a comment shows under its bubble', () => {
+// Andrew comments on a proposal and Max's local session folds it into a revision: "Picked up by"
+// sits under Andrew's bubble, never as a line of its own.
+test('which agents acted on a comment shows under its bubble', () => {
   const thread = { viewerId: 'max', conversation: [
     { entryId: 'c', kind: 'comment', at: '2026-11-26T09:00:00Z', body: 'Retry three times, not two.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: {},
       pickedUp: [
-        { entryId: 'p1', agent: 'local-session', as: "Max's local session", note: 'Folded into the revised proposal', at: '2026-11-26T09:05:00Z' },
-        { entryId: 'p2', agent: 'chief', as: 'Chief, for Max', note: null, at: '2026-11-26T09:06:00Z' },
+        { entryId: 'p1', agent: 'local-session', as: "Max's local session", at: '2026-11-26T09:05:00Z' },
+        { entryId: 'p2', agent: 'chief', as: 'Chief, for Max', at: 'not a time' },
       ] },
     { entryId: 'd', kind: 'comment', at: '2026-11-26T09:10:00Z', body: 'Thanks.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: {}, pickedUp: [] },
   ] };
   const [andrew, max] = exchangeMessages(thread);
-  assert.deepEqual(andrew.pickedUp.map(p => [p.as, p.note]), [["Max's local session", 'Folded into the revised proposal']]);
+  assert.deepEqual(andrew.pickedUp.map(p => p.as), ["Max's local session"]);
   assert.equal(max.pickedUp, undefined);
 });
 

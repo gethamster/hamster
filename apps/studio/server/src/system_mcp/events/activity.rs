@@ -118,10 +118,7 @@ pub fn facts(
         " (on a thread you follow)"
     };
     let mut summary = format!("{line}{place}.");
-    // A pickup's line already ends with its note.
-    if change != "picked_up"
-        && let Some(quoted) = quote(&data["body"])
-    {
+    if let Some(quoted) = quote(&data["body"]) {
         summary.push_str(&format!(" {quoted}"));
     }
     let shown: Vec<&str> = data["media"]
@@ -197,16 +194,16 @@ mod tests {
     }
 
     #[test]
-    fn a_pickup_tells_the_author_once_without_quoting_the_note_twice() {
+    fn a_pickup_tells_the_author_who_picked_up_their_comment() {
         let andrew = uuid::Uuid::new_v4();
         let data = json!({"threadId": "t", "entryId": "p",
-            "line": "Max's local session picked up Andrew's comment “Retry three times”: Folded into the revised proposal",
+            "line": "Max's local session picked up Andrew's comment “Retry three times”",
             "to": [{"memberId": andrew.to_string(), "name": "Andrew"}],
-            "about": {"kind": "entry", "id": "c"}, "body": "Folded into the revised proposal"});
+            "about": {"kind": "entry", "id": "c"}, "body": null});
         let (summary, _, read, act) = facts("picked_up", &data, andrew);
         assert_eq!(
             summary,
-            "Max's local session picked up Andrew's comment “Retry three times”: Folded into the revised proposal (on a thread, for you)."
+            "Max's local session picked up Andrew's comment “Retry three times” (on a thread, for you)."
         );
         assert_eq!(read, "threads/t/conversation/p");
         assert!(act.is_none());

@@ -219,12 +219,12 @@ struct PickUp {
     thread_id: Uuid,
     entry_id: Uuid,
     operation_id: String,
-    body: String,
     agent: Option<String>,
 }
 
-/// An agent says it acted on a comment or a thread message: its note sits under the bubble and
-/// reaches the bubble's author once (`super::pickups`). It grants nothing and starts no work.
+/// An agent says it acted on a comment or a thread message: "Picked up by …" shows under the
+/// bubble and reaches the bubble's author once (`super::pickups`). It grants nothing and starts
+/// no work.
 async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Value> {
     let agent = super::pickups::Agent::parse(input.agent.as_deref())?;
     let thread = external_agents::target(
@@ -250,7 +250,6 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
             thread,
             project,
             agent,
-            note: &input.body,
             operation: &input.operation_id,
         },
     )
@@ -266,7 +265,7 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
     )
     .await?;
     read["guidance"] = json!(
-        "Your note is under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
+        "Picked up by you shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
     );
     Ok(read)
 }
@@ -278,7 +277,6 @@ struct NativePickUp {
     thread_id: Option<Uuid>,
     entry_id: Uuid,
     operation_id: String,
-    body: String,
 }
 
 /// `team.pickup`, the native tool of Chief and the delivery sandbox: the same record as
@@ -333,7 +331,6 @@ pub(crate) async fn native_pickup(
             thread,
             project,
             agent,
-            note: &input.body,
             operation: &input.operation_id,
         },
     )
@@ -344,7 +341,7 @@ pub(crate) async fn native_pickup(
         "pickupId": id,
         "threadId": thread,
         "agent": agent.as_str(),
-        "guidance": "Your note is under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing.",
+        "guidance": "Picked up shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing.",
     }))
 }
 
@@ -353,12 +350,12 @@ pub(crate) async fn native_pickup(
 struct PickUpMessage {
     message_id: Uuid,
     operation_id: String,
-    body: String,
     agent: Option<String>,
 }
 
 /// A pickup on a teammate message. A message that names a thread is picked up on its thread
-/// entry; one with no thread has no bubble, so the note goes back to its sender as the reply.
+/// entry; one with no thread has no bubble, so it is acknowledged as seen, as the message's own
+/// route does without a reply.
 async fn pick_up_message(
     state: &AppState,
     grant: &Grant,
@@ -383,7 +380,6 @@ async fn pick_up_message(
                     thread_id,
                     entry_id,
                     operation_id: input.operation_id,
-                    body: input.body,
                     agent: input.agent,
                 },
             )
@@ -396,11 +392,11 @@ async fn pick_up_message(
                 state,
                 grant,
                 "messages.respond",
-                &json!({"messageId": input.message_id, "operationId": format!("pickup:{}", input.operation_id), "body": input.body.trim()}),
+                &json!({"messageId": input.message_id, "operationId": format!("pickup:{}", input.operation_id)}),
             )
             .await?;
             reply["guidance"] = json!(
-                "This message names no thread, so your note went back to its sender as your reply and the message is marked answered for you."
+                "This message names no thread, so it was acknowledged as seen for you; its sender hears of it as from any acknowledgement."
             );
             Ok(reply)
         }
