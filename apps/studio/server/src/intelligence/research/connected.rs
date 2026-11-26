@@ -27,20 +27,22 @@ const MAX_STDERR_LOG: usize = 600;
 const BUDGET: Duration = Duration::from_secs(20);
 /// Time a content search keeps for `git grep` after it downloads file contents.
 const GREP_RESERVE: Duration = Duration::from_secs(3);
-/// Most file contents a content search downloads into one mirror, in bytes; 64 MiB downloads
-/// in about 12 seconds at the 5.5 MB/s measured from GitHub, inside `BUDGET`. A hosted Studio's
-/// /tmp holds every mirror in 256 MiB and Studio is evicted when it fills, and no limit counts
-/// the mirrors together yet.
-const SEARCH_DOWNLOAD_LIMIT: u64 = 64 * 1024 * 1024;
-/// Least time a content search needs left to download file contents.
-const SEARCH_DOWNLOAD_WINDOW: Duration = Duration::from_secs(10);
+/// Most bytes every mirror together may hold. A hosted Studio's /tmp holds 256 MiB and Studio
+/// is evicted when it fills; this leaves 56 MiB for Studio's other temporary files. A 163 MB
+/// tip (twentyhq/twenty) takes 166 MiB with its folders.
+const DISK_LIMIT: u64 = 200 * 1024 * 1024;
+/// Longest a background download of a branch's files may take.
+const DOWNLOAD_LIMIT: Duration = Duration::from_secs(600);
+/// How long a downloaded copy is kept from eviction after a search used it.
+const IN_USE: Duration = Duration::from_secs(30);
 /// Longest a fetch of the branch's folders may take, so a remote that stops answering leaves
 /// time to answer from the last fetch.
 const FETCH_LIMIT: Duration = Duration::from_secs(8);
 const COULD_NOT_READ: &str = "Studio could not read the connected repository.";
 /// Stands for the remote refusing a fetch until `execute` names the provider.
 const REFUSED: &str = "The remote refused to send the connected repository.";
-const TOO_LARGE: &str = "This repository is too large to search by content. Search with mode paths to find files by name, then read them.";
+const TOO_LARGE: &str = "This repository's files do not fit in Studio's temporary disk, so Studio cannot search them by content. Search with mode paths to find files by name, then read them.";
+const STILL_DOWNLOADING: &str = "Studio is still downloading this repository's files to search them. Try again in a minute. Search with mode paths and reading files work now.";
 /// How long a fetched branch answers reads before it is fetched again. An agent reads a
 /// repository in bursts of many calls; they share one fetch and see one commit.
 const MIRROR_FRESH: Duration = Duration::from_secs(30);
@@ -182,7 +184,7 @@ pub(super) async fn execute(
             &authorization,
             &source.binding.base_branch,
             request,
-            SEARCH_DOWNLOAD_LIMIT,
+            DISK_LIMIT,
         )
         .await
     };
@@ -381,34 +383,32 @@ struct Mirror {
     directory: tempfile::TempDir,
     created: Instant,
     fetched: Option<Instant>,
-    /// The commit whose file contents are all present, so a content search reads no missing file.
-    contents: Option<String>,
-    /// A commit whose contents did not download within the limits; searching it fails at once.
-    too_large: Option<String>,
+    contents: Arc<Contents>,
 }
 
 impl Mirror {
-    async fn create(remote: &str) -> AppResult<Self> {
+    async fn create(remote: &str, branch: &str) -> AppResult<Self> {
         Ok(Self {
             directory: blank(remote).await?,
             created: Instant::now(),
             fetched: None,
-            contents: None,
-            too_large: None,
+            contents: Contents::create(remote, branch),
         })
-    }
-
-    /// Start over with an empty repository. What it learned about a commit's size stays.
-    async fn reset(&mut self, remote: &str) -> AppResult<()> {
-        self.directory = blank(remote).await?;
-        self.fetched = None;
-        self.contents = None;
-        Ok(())
     }
 }
 
+/// Every mirror lives here, so one limit counts them together. Studio empties it when it
+/// starts, so a download a stopped Studio left behind takes no space.
+static MIRROR_ROOT: LazyLock<std::path::PathBuf> = LazyLock::new(|| {
+    let root = std::env::temp_dir().join("studio-repository-mirrors");
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::create_dir_all(&root);
+    root
+});
+
 async fn blank(remote: &str) -> AppResult<tempfile::TempDir> {
-    let directory = tempfile::tempdir().map_err(|err| AppError::Internal(err.into()))?;
+    let directory =
+        tempfile::tempdir_in(&*MIRROR_ROOT).map_err(|err| AppError::Internal(err.into()))?;
     git(
         directory.path(),
         None,
@@ -424,6 +424,250 @@ async fn blank(remote: &str) -> AppResult<tempfile::TempDir> {
     )
     .await?;
     Ok(directory)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Phase {
+    Missing,
+    Downloading,
+    /// The copy holds every file of this commit.
+    Ready(String),
+    /// This commit's files did not fit in `DISK_LIMIT`.
+    TooLarge(String),
+}
+
+/// A branch's files for content search, in a copy of its own that downloads in the background,
+/// so listing and reading never wait for it.
+struct Contents {
+    remote: String,
+    branch: String,
+    phase: tokio::sync::watch::Sender<Phase>,
+    /// Shared while it is searched or updated; taken alone to install or evict it.
+    copy: tokio::sync::RwLock<Option<tempfile::TempDir>>,
+    used: std::sync::Mutex<Instant>,
+    download: std::sync::Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+static CONTENTS_SET: LazyLock<std::sync::Mutex<Vec<std::sync::Weak<Contents>>>> =
+    LazyLock::new(Default::default);
+
+impl Contents {
+    fn create(remote: &str, branch: &str) -> Arc<Self> {
+        let contents = Arc::new(Self {
+            remote: remote.to_owned(),
+            branch: branch.to_owned(),
+            phase: tokio::sync::watch::Sender::new(Phase::Missing),
+            copy: Default::default(),
+            used: std::sync::Mutex::new(Instant::now()),
+            download: Default::default(),
+        });
+        let mut set = CONTENTS_SET
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        set.retain(|contents| contents.strong_count() > 0);
+        set.push(Arc::downgrade(&contents));
+        contents
+    }
+
+    fn phase(&self) -> Phase {
+        self.phase.borrow().clone()
+    }
+
+    fn used(&self) -> Instant {
+        *self
+            .used
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Start downloading the branch's files, or the commits since the copy's, unless a download
+    /// runs already.
+    fn start(self: &Arc<Self>, authorization: &str, commit: &str, disk_limit: u64) {
+        let mut previous = Phase::Missing;
+        let started = self.phase.send_if_modified(|phase| {
+            if *phase == Phase::Downloading {
+                return false;
+            }
+            previous = std::mem::replace(phase, Phase::Downloading);
+            true
+        });
+        if !started {
+            return;
+        }
+        // Set back when the download ends any way but finishing, a stopped task included.
+        let restore = Restore {
+            contents: self.clone(),
+            phase: match previous {
+                Phase::Ready(commit) => Phase::Ready(commit),
+                _ => Phase::Missing,
+            },
+        };
+        let (authorization, commit) = (authorization.to_owned(), commit.to_owned());
+        let task = tokio::spawn(async move {
+            let phase = restore
+                .contents
+                .download(&authorization, commit, disk_limit)
+                .await;
+            match phase {
+                Ok(phase) => restore.finish(phase),
+                Err(error) => tracing::warn!(%error, "downloading a repository's files failed"),
+            }
+        });
+        *self
+            .download
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task.abort_handle());
+    }
+
+    async fn download(
+        &self,
+        authorization: &str,
+        commit: String,
+        disk_limit: u64,
+    ) -> AppResult<Phase> {
+        let copy = self.copy.read().await;
+        let fresh = match &*copy {
+            Some(_) => None,
+            None => Some(blank(&self.remote).await?),
+        };
+        let directory = fresh
+            .as_ref()
+            .or(copy.as_ref())
+            .map(|copy| copy.path().to_owned())
+            .ok_or_else(unavailable)?;
+        remove_stale_locks(&directory);
+        let refspec = format!("+refs/heads/{}:{TREE_REF}", self.branch);
+        let args = [
+            "fetch",
+            "--no-tags",
+            "--depth=1",
+            "--no-recurse-submodules",
+            "--quiet",
+            "origin",
+            &refspec,
+        ];
+        let fetched = tokio::select! {
+            fetched = tokio::time::timeout(DOWNLOAD_LIMIT, git(&directory, Some(authorization), &args, false)) => Some(fetched),
+            () = self.outgrows(disk_limit) => None,
+        };
+        let Some(fetched) = fetched else {
+            // A partial download would crowd /tmp, so nothing of it is kept.
+            drop(copy);
+            self.copy.write().await.take();
+            return Ok(Phase::TooLarge(commit));
+        };
+        fetched.map_err(|_| timed_out())??;
+        let commit = head(&directory).await?;
+        drop(copy);
+        if let Some(fresh) = fresh {
+            *self.copy.write().await = Some(fresh);
+        }
+        Ok(Phase::Ready(commit))
+    }
+
+    /// Resolves when the mirrors together pass `disk_limit` and no copy is left to evict.
+    async fn outgrows(&self, disk_limit: u64) {
+        loop {
+            if dir_size(&MIRROR_ROOT) > disk_limit && !self.evict_another() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+
+    /// Remove the least recently used downloaded copy of another branch that nobody searched
+    /// within `IN_USE`.
+    fn evict_another(&self) -> bool {
+        let idle = CONTENTS_SET
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .filter_map(std::sync::Weak::upgrade)
+            .filter(|other| {
+                !std::ptr::eq(other.as_ref(), self)
+                    && matches!(other.phase(), Phase::Ready(_))
+                    && other.used().elapsed() >= IN_USE
+            })
+            .min_by_key(|other| other.used());
+        let Some(idle) = idle else {
+            return false;
+        };
+        let Ok(mut copy) = idle.copy.try_write() else {
+            return false;
+        };
+        tracing::info!("evicting a repository's downloaded files to make room");
+        copy.take();
+        idle.phase.send_replace(Phase::Missing);
+        true
+    }
+}
+
+struct Restore {
+    contents: Arc<Contents>,
+    phase: Phase,
+}
+
+impl Restore {
+    fn finish(mut self, phase: Phase) {
+        self.phase = phase;
+    }
+}
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let phase = std::mem::replace(&mut self.phase, Phase::Missing);
+        self.contents.phase.send_replace(phase);
+    }
+}
+
+/// Search the branch's files at `commit`. The first search starts their download and waits
+/// for it until the call must answer; a large repository answers that it is still downloading.
+async fn search_contents(
+    contents: &Arc<Contents>,
+    authorization: &str,
+    commit: &str,
+    deadline: Instant,
+    disk_limit: u64,
+    request: Request<'_>,
+) -> AppResult<(String, Value)> {
+    *contents
+        .used
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+    match contents.phase() {
+        Phase::TooLarge(large) if large == commit => {
+            return Err(AppError::Unavailable(TOO_LARGE.into()));
+        }
+        Phase::Ready(ready) if ready == commit => {}
+        Phase::Downloading => {}
+        _ => {
+            contents.start(authorization, commit, disk_limit);
+            let wait = deadline
+                .saturating_duration_since(Instant::now())
+                .saturating_sub(GREP_RESERVE);
+            let mut phase = contents.phase.subscribe();
+            let _ =
+                tokio::time::timeout(wait, phase.wait_for(|phase| *phase != Phase::Downloading))
+                    .await;
+        }
+    }
+    if let Phase::TooLarge(_) = contents.phase() {
+        return Err(AppError::Unavailable(TOO_LARGE.into()));
+    }
+    // A copy of an earlier commit answers while the commits since download.
+    let wait = deadline.saturating_duration_since(Instant::now());
+    let copy = tokio::time::timeout(wait, contents.copy.read())
+        .await
+        .map_err(|_| still_downloading())?;
+    match &*copy {
+        Some(copy) => read_tree(copy.path(), None, TREE_REF, request).await,
+        None if contents.phase() == Phase::Downloading => Err(still_downloading()),
+        None => Err(AppError::Unavailable(COULD_NOT_READ.into())),
+    }
+}
+
+fn still_downloading() -> AppError {
+    AppError::Unavailable(STILL_DOWNLOADING.into())
 }
 
 type SharedMirror = Arc<tokio::sync::Mutex<Mirror>>;
@@ -444,7 +688,9 @@ async fn mirror(remote: &str, branch: &str) -> AppResult<SharedMirror> {
     {
         return Ok(existing);
     }
-    let created = Arc::new(tokio::sync::Mutex::new(Mirror::create(remote).await?));
+    let created = Arc::new(tokio::sync::Mutex::new(
+        Mirror::create(remote, branch).await?,
+    ));
     let mut set = MIRROR_SET
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -465,91 +711,49 @@ async fn mirror(remote: &str, branch: &str) -> AppResult<SharedMirror> {
 /// Read the branch at its fetched commit. Calls within `MIRROR_FRESH` share one fetch, where
 /// each call used to fetch the whole repository again and failed whenever that fetch did.
 /// The fetch brings the branch's folders only; a read downloads its one file, and a content
-/// search downloads every file of the commit, up to `search_limit` bytes.
+/// search reads the branch's files from `Contents`.
 async fn inspect(
     started: Instant,
     remote: &str,
     authorization: &str,
     branch: &str,
     request: Request<'_>,
-    search_limit: u64,
+    disk_limit: u64,
 ) -> AppResult<(String, Value)> {
     let mirror = mirror(remote, branch).await?;
     // The lock covers the fetch and the read, so a read never sees a half-written fetch.
     let mut mirror = mirror.lock().await;
     remove_stale_locks(mirror.directory.path());
     let refspec = format!("+refs/heads/{branch}:{TREE_REF}");
-    let fetch = |filter: &'static [&'static str]| {
-        let mut args = vec!["fetch", "--no-tags", "--depth=1", "--no-recurse-submodules"];
-        args.extend(filter);
-        args.extend(["--quiet", "origin", refspec.as_str()]);
-        args
-    };
-    let folders = fetch(&["--filter=blob:none"]);
-    let mut directory = mirror.directory.path().to_owned();
+    let folders = [
+        "fetch",
+        "--no-tags",
+        "--depth=1",
+        "--no-recurse-submodules",
+        "--filter=blob:none",
+        "--quiet",
+        "origin",
+        &refspec,
+    ];
+    let directory = mirror.directory.path().to_owned();
     let fetched = git(&directory, Some(authorization), &folders, false);
     refresh(&mut mirror, bounded(fetched)).await?;
-    let searches_contents =
-        matches!(&request, Request::Search(search) if search.mode != Mode::Paths);
-    if searches_contents {
-        let mut commit = head(&directory).await?;
-        if mirror.too_large.as_ref() == Some(&commit) {
-            return Err(AppError::Unavailable(TOO_LARGE.into()));
-        }
-        if mirror.contents.as_ref() != Some(&commit) {
-            if mirror.contents.is_some() {
-                // Another commit's contents would stay beside the new ones, so start over.
-                mirror.reset(remote).await?;
-                directory = mirror.directory.path().to_owned();
-                let fetched = git(&directory, Some(authorization), &folders, false);
-                refresh(&mut mirror, bounded(fetched)).await?;
-                commit = head(&directory).await?;
-            }
-            let contents = fetch(&["--refetch", "--no-filter"]);
-            let limit = BUDGET
-                .saturating_sub(started.elapsed())
-                .saturating_sub(GREP_RESERVE);
-            // A short window would call a repository too large only because time ran out.
-            if limit < SEARCH_DOWNLOAD_WINDOW {
-                return Err(timed_out());
-            }
-            let before = objects_size(&directory);
-            let ceiling = before + search_limit;
-            let download = async {
-                tokio::select! {
-                    result = git(&directory, Some(authorization), &contents, false) => Some(result),
-                    () = grows_past(&directory, ceiling) => None,
-                }
-            };
-            match tokio::time::timeout(limit, download).await {
-                Ok(Some(result)) if objects_size(&directory) <= ceiling => {
-                    result?;
-                    mirror.contents = Some(commit);
-                }
-                Ok(_) => {
-                    // A download above the limit would crowd /tmp, and git may have been
-                    // stopped mid-download, so start over.
-                    mirror.too_large = Some(commit);
-                    mirror.reset(remote).await?;
-                    return Err(AppError::Unavailable(TOO_LARGE.into()));
-                }
-                Err(_) => {
-                    // Still downloading after a quarter of the limit arrived: the repository
-                    // is too large to download in one call. A stalled download says nothing of
-                    // the size, so it is not remembered.
-                    let large = objects_size(&directory) >= before + search_limit / 4;
-                    if large {
-                        mirror.too_large = Some(commit);
-                    }
-                    mirror.reset(remote).await?;
-                    return Err(if large {
-                        AppError::Unavailable(TOO_LARGE.into())
-                    } else {
-                        timed_out()
-                    });
-                }
-            }
-        }
+    if let Request::Search(search) = &request
+        && search.mode != Mode::Paths
+    {
+        let commit = head(&directory).await?;
+        let contents = mirror.contents.clone();
+        drop(mirror);
+        let deadline = started + BUDGET;
+        return search_contents(
+            &contents,
+            authorization,
+            &commit,
+            deadline,
+            disk_limit,
+            request,
+        )
+        .await;
     }
     read_tree(&directory, Some(authorization), TREE_REF, request).await
 }
@@ -606,32 +810,21 @@ async fn head(repo: &Path) -> AppResult<String> {
     Ok(commit.trim().to_owned())
 }
 
-/// Bytes of the mirror's objects. A fetch writes a pack into `objects/pack` as it arrives,
-/// or loose objects when it brings fewer than `fetch.unpackLimit`.
-fn objects_size(repo: &Path) -> u64 {
-    fn size(path: &Path) -> u64 {
-        std::fs::read_dir(path).map_or(0, |entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter_map(|entry| {
-                    let metadata = entry.metadata().ok()?;
-                    Some(if metadata.is_dir() {
-                        size(&entry.path())
-                    } else {
-                        metadata.len()
-                    })
+/// Bytes of the files under `path`.
+fn dir_size(path: &Path) -> u64 {
+    std::fs::read_dir(path).map_or(0, |entries| {
+        entries
+            .filter_map(Result::ok)
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                Some(if metadata.is_dir() {
+                    dir_size(&entry.path())
+                } else {
+                    metadata.len()
                 })
-                .sum()
-        })
-    }
-    size(&repo.join("objects"))
-}
-
-/// Resolves once the mirror's objects hold more than `ceiling` bytes.
-async fn grows_past(repo: &Path, ceiling: u64) {
-    while objects_size(repo) <= ceiling {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+            })
+            .sum()
+    })
 }
 
 /// Run `fetch` unless the mirror was fetched within `MIRROR_FRESH`. A failed fetch is not
@@ -1221,7 +1414,7 @@ mod tests {
                 }
             }
         };
-        let mut mirror = Mirror::create("https://example.invalid/a.git").await?;
+        let mut mirror = Mirror::create("https://example.invalid/a.git", "main").await?;
         // Nothing fetched yet: an unreachable remote is an error.
         assert!(refresh(&mut mirror, fetch(false)).await.is_err());
         refresh(&mut mirror, fetch(true)).await?;
@@ -1353,34 +1546,19 @@ mod tests {
             json!({"mode":"paths","path":"*"}),
             json!({"mode":"paths","path":"src/4/1","limit":200}),
         );
-        let (_, listed) = ask(
-            &remote,
-            Request::Search(Search::parse(&top)?),
-            SEARCH_DOWNLOAD_LIMIT,
-        )
-        .await?;
+        let (_, listed) = ask(&remote, Request::Search(Search::parse(&top)?), DISK_LIMIT).await?;
         assert_eq!(listed["files"], json!(["asset.bin"]));
-        let (_, folder) = ask(
-            &remote,
-            Request::Search(Search::parse(&deep)?),
-            SEARCH_DOWNLOAD_LIMIT,
-        )
-        .await?;
+        let (_, folder) = ask(&remote, Request::Search(Search::parse(&deep)?), DISK_LIMIT).await?;
         assert_eq!(folder["files"].as_array().unwrap().len(), 143);
         assert_eq!(missing_files(&remote).await?, 3001);
 
         let read = || Request::Read("src/4/1/file4.rs", (1, 10));
-        let (_, first) = ask(&remote, read(), SEARCH_DOWNLOAD_LIMIT).await?;
-        let (_, again) = ask(&remote, read(), SEARCH_DOWNLOAD_LIMIT).await?;
+        let (_, first) = ask(&remote, read(), DISK_LIMIT).await?;
+        let (_, again) = ask(&remote, read(), DISK_LIMIT).await?;
         assert_eq!(first["content"], "fn item_4() {}");
         assert_eq!(again["version"], first["version"]);
         assert_eq!(missing_files(&remote).await?, 3000);
-        let folder_read = ask(
-            &remote,
-            Request::Read("src/4/1", (1, 10)),
-            SEARCH_DOWNLOAD_LIMIT,
-        )
-        .await;
+        let folder_read = ask(&remote, Request::Read("src/4/1", (1, 10)), DISK_LIMIT).await;
         assert!(matches!(folder_read, Err(AppError::NotFound)));
 
         let needle = json!({"query":"item_2999"});
@@ -1396,12 +1574,7 @@ mod tests {
                 "{refused:?}"
             );
         }
-        let (_, listed) = ask(
-            &remote,
-            Request::Search(Search::parse(&top)?),
-            SEARCH_DOWNLOAD_LIMIT,
-        )
-        .await?;
+        let (_, listed) = ask(&remote, Request::Search(Search::parse(&top)?), DISK_LIMIT).await?;
         assert_eq!(listed["files"], json!(["asset.bin"]));
 
         // A repository within the limit is searched by content as before.
@@ -1409,12 +1582,7 @@ mod tests {
         source(root.path(), 30).await?;
         let (small, _daemon) = serve(root.path()).await?;
         let needle = json!({"query":"item_29"});
-        let (_, found) = ask(
-            &small,
-            Request::Search(Search::parse(&needle)?),
-            SEARCH_DOWNLOAD_LIMIT,
-        )
-        .await?;
+        let (_, found) = ask(&small, Request::Search(Search::parse(&needle)?), DISK_LIMIT).await?;
         assert_eq!(found["results"][0]["path"], "src/1/2/file29.rs");
         Ok(())
     }
@@ -1426,7 +1594,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         source(root.path(), 20).await?;
         let (remote, daemon) = serve(root.path()).await?;
-        let read = |path| ask(&remote, Request::Read(path, (1, 5)), SEARCH_DOWNLOAD_LIMIT);
+        let read = |path| ask(&remote, Request::Read(path, (1, 5)), DISK_LIMIT);
         read("src/1/1/file1.rs").await?;
         drop(daemon);
         let hang = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -1465,7 +1633,7 @@ mod tests {
             .port())
     }
 
-    /// Searching contents again after the branch moves replaces the old contents.
+    /// Searching contents again after the branch moves downloads only the commits since.
     #[tokio::test]
     async fn content_searches_across_commits_keep_one_copy() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
@@ -1489,17 +1657,95 @@ mod tests {
             let (_, found) = ask(
                 &remote,
                 Request::Search(Search::parse(&needle)?),
-                SEARCH_DOWNLOAD_LIMIT,
+                DISK_LIMIT,
             )
             .await?;
             assert_eq!(found["results"][0]["path"], "src/5/1/file19.rs");
-            let mirror = super::mirror(&remote, "main").await?;
-            sizes.push(objects_size(mirror.lock().await.directory.path()));
+            let contents = super::mirror(&remote, "main")
+                .await?
+                .lock()
+                .await
+                .contents
+                .clone();
+            let copy = contents.copy.read().await;
+            sizes.push(dir_size(copy.as_ref().unwrap().path()));
         }
         assert!(
             sizes.iter().all(|size| *size < 3 * 1024 * 1024),
             "{sizes:?}"
         );
+        Ok(())
+    }
+
+    /// A content search the call cannot wait for answers that it is still downloading, the
+    /// download goes on without it, and a later search answers from the copy.
+    #[tokio::test]
+    async fn a_content_search_downloads_in_the_background() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        source(root.path(), 300).await?;
+        let (remote, _daemon) = serve(root.path()).await?;
+        let needle = json!({"query":"item_299"});
+        let search = |started| {
+            let request = Request::Search(Search::parse(&needle).unwrap());
+            inspect(started, &remote, "Bearer none", "main", request, DISK_LIMIT)
+        };
+        // The call has no time left to wait for the download.
+        let waiting = search(Instant::now() - BUDGET + GREP_RESERVE).await;
+        assert!(
+            matches!(&waiting, Err(AppError::Unavailable(message)) if message == STILL_DOWNLOADING),
+            "{waiting:?}"
+        );
+        let read = ask(
+            &remote,
+            Request::Read("src/1/1/file1.rs", (1, 5)),
+            DISK_LIMIT,
+        )
+        .await?;
+        assert_eq!(read.1["content"], "fn item_1() {}");
+        let contents = super::mirror(&remote, "main")
+            .await?
+            .lock()
+            .await
+            .contents
+            .clone();
+        let mut phase = contents.phase.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            phase.wait_for(|phase| matches!(phase, Phase::Ready(_))),
+        )
+        .await??;
+        let (_, found) = search(Instant::now()).await?;
+        assert_eq!(found["results"][0]["path"], "src/5/2/file299.rs");
+        Ok(())
+    }
+
+    /// A download stopped any way leaves no copy behind, and the next search starts it again.
+    #[tokio::test]
+    async fn a_stopped_content_download_starts_again() -> anyhow::Result<()> {
+        let hang = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let silent = format!("git://{}/repo", hang.local_addr()?);
+        let _held = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = hang.accept().await {
+                held.push(socket);
+            }
+        });
+        let contents = Contents::create(&silent, "main");
+        contents.start("Bearer none", "abc", DISK_LIMIT);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(contents.phase(), Phase::Downloading);
+        let task = contents.download.lock().unwrap().take().unwrap();
+        task.abort();
+        let mut phase = contents.phase.subscribe();
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            phase.wait_for(|phase| *phase != Phase::Downloading),
+        )
+        .await??;
+        assert_eq!(contents.phase(), Phase::Missing);
+        assert!(contents.copy.read().await.is_none());
+        contents.start("Bearer none", "abc", DISK_LIMIT);
+        assert_eq!(contents.phase(), Phase::Downloading);
         Ok(())
     }
 
@@ -1554,7 +1800,7 @@ mod tests {
             ask(
                 &remote,
                 Request::Read("src/1/1/file1.rs", (1, 5)),
-                SEARCH_DOWNLOAD_LIMIT,
+                DISK_LIMIT,
             )
         };
         // Calls dropped at any point, killing git wherever it was.
