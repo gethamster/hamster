@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, MessageCircle, UserRound } from "lucide-react";
+import { ChevronDown, ChevronRight, UserRound } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import type { ThreadCommand } from "./api";
@@ -87,7 +87,6 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
           return <TableRow key={row.id} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
             <TableCell className="min-w-0">
               <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
-                <MessageCircle size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <TableTitleText>{row.title}</TableTitleText>
               </TableTitle>
             </TableCell>
