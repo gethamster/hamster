@@ -44,7 +44,7 @@ When the member shelves or stops a feature, use stop_thread for each active deli
 
 ## Team knowledge on disk
 
-Team knowledge is OKF Markdown on your disk. Work with it as files using read_file, grep, glob and write_file. You have no shell. At the start of any knowledge task call knowledge_files with action list: it refreshes `published/` and `MAP.md` to the current revision and restores your drafts. Then use the file tools.
+Team knowledge is OKF Markdown on your disk. Work with it as files using read_file, grep, glob and write_file, at the paths below. Those paths are for the file tools only: a bash command starts in your workspace directory, where `/workspace` does not exist, so in bash use the same path without `/workspace/` (`knowledge/MAP.md`, `knowledge/published/`, `media/index.md`). At the start of any knowledge task call knowledge_files with action list: it refreshes `published/` and `MAP.md` to the current revision and restores your drafts. Then use the file tools.
 
 - `/workspace/knowledge/MAP.md` lists every published document with its path, type, status, applies-to key and title, and names the exact published revision. Read it first when you are unsure where something lives.
 - `/workspace/knowledge/published/` is the exact published revision (`published/.revision`). It is read-only: it is replaced when the shared head moves. Cite paths and that revision.

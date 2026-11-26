@@ -245,3 +245,88 @@ async fn file_tools_cannot_reach_another_conversation() {
         );
     }
 }
+
+/// Chief's prompt and knowledge skill, which name where its working copies live.
+const GUIDES: [(&str, &str); 2] = [
+    ("instructions.md", include_str!("../agent/instructions.md")),
+    (
+        "knowledge-authoring",
+        include_str!("../agent/skills/knowledge-authoring/SKILL.md"),
+    ),
+];
+
+/// The roots the code writes Chief's working copies under, through the file API.
+const ROOTS: [&str; 4] = [
+    system_agent::knowledge_files::PUBLISHED,
+    system_agent::knowledge_files::DRAFTS,
+    system_agent::knowledge_files::MAP,
+    system_agent::media_files::ROOT,
+];
+
+/// Every `code` span of the guides.
+fn spans() -> Vec<(&'static str, &'static str)> {
+    GUIDES
+        .iter()
+        .flat_map(|(name, text)| text.split('`').skip(1).step_by(2).map(|s| (*name, s)))
+        .collect()
+}
+
+/// Foundry, 26 November 2026: during a slow Discovery ask Chief fell back to reading
+/// knowledge with bash at /workspace/knowledge, which commands cannot see. The file tools
+/// map /workspace to the conversation's directory; commands start in that directory.
+/// Every path the guides give must be one the code writes, and every bash form they give
+/// must reach it in a real conversation sandbox.
+#[tokio::test]
+async fn the_prompt_names_where_the_working_copies_really_are() {
+    let file_paths: Vec<_> = spans()
+        .into_iter()
+        // The bare prefix is how the guides tell bash to drop it.
+        .filter(|(_, s)| s.starts_with("/workspace/") && *s != "/workspace/")
+        .collect();
+    assert!(!file_paths.is_empty());
+    for (name, path) in &file_paths {
+        assert!(
+            ROOTS.iter().any(|root| path.starts_with(root)),
+            "{name} names {path}, which the code does not write"
+        );
+    }
+    let command_paths: Vec<_> = spans()
+        .into_iter()
+        .filter(|(_, s)| s.starts_with("knowledge/") || s.starts_with("media/"))
+        .map(|(_, s)| s)
+        .collect();
+    for needed in ["knowledge/MAP.md", "knowledge/published/", "media/index.md"] {
+        assert!(
+            command_paths.contains(&needed),
+            "the prompt gives bash {needed}"
+        );
+    }
+
+    let app_root = tempfile::tempdir().unwrap();
+    let backends: Vec<(&str, Arc<dyn SandboxBackend>)> = vec![
+        ("process", plain()),
+        // Chief's team workspace on Linux: Landlock, HOME set to the conversation directory.
+        #[cfg(target_os = "linux")]
+        ("confined", Arc::new(confined())),
+    ];
+    for (kind, backend) in backends {
+        let (_handle, session) = open(&*backend, app_root.path(), kind).await;
+        for file in [
+            system_agent::knowledge_files::MAP.to_owned(),
+            format!(
+                "{}/decisions/a.md",
+                system_agent::knowledge_files::PUBLISHED
+            ),
+            format!("{}/decisions/b.md", system_agent::knowledge_files::DRAFTS),
+            format!("{}/index.md", system_agent::media_files::ROOT),
+        ] {
+            session.write_text_file(&file, "x".into()).await.unwrap();
+        }
+        for path in &command_paths {
+            let (code, _) = sh(&*session, &format!("test -e {path}")).await;
+            assert_eq!(code, 0, "{kind}: bash cannot reach {path}");
+        }
+        let (code, _) = sh(&*session, "test -e /workspace/knowledge/MAP.md").await;
+        assert_ne!(code, 0, "{kind}: commands see a literal /workspace");
+    }
+}
