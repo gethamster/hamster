@@ -15,8 +15,10 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The operations this module serves.
-pub const OPERATIONS: [&str; 11] = [
+pub const OPERATIONS: [&str; 13] = [
     "threads.participants.add",
+    "threads.pickup",
+    "messages.pickup",
     "threads.conversation",
     "threads.comment",
     "threads.entry",
@@ -39,6 +41,8 @@ pub(crate) async fn execute(
         "threads.conversation" => conversation(state, grant, parse(args)?).await,
         "threads.entry" => entry(state, grant, parse(args)?).await,
         "threads.comment" => comment_thread(state, grant, parse(args)?).await,
+        "threads.pickup" => pick_up(state, grant, parse(args)?).await,
+        "messages.pickup" => pick_up_message(state, grant, parse(args)?).await,
         "threads.subscribe" => follow(state, grant, args, true).await,
         "threads.unsubscribe" => follow(state, grant, args, false).await,
         "threads.participants.remove" => remove_participant(state, grant, parse(args)?).await,
@@ -207,6 +211,200 @@ async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -
         "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
     );
     Ok(read)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PickUp {
+    thread_id: Uuid,
+    entry_id: Uuid,
+    operation_id: String,
+    body: String,
+    agent: Option<String>,
+}
+
+/// An agent says it acted on a comment or a thread message: its note sits under the bubble and
+/// reaches the bubble's author once (`super::pickups`). It grants nothing and starts no work.
+async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Value> {
+    let agent = super::pickups::Agent::parse(input.agent.as_deref())?;
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    let mut conn = state.pool.acquire().await?;
+    let (target, on, project) = super::entry(&mut conn, grant.org_id, input.entry_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if on != Some(thread) {
+        return Err(AppError::NotFound);
+    }
+    super::pickups::pick_up(
+        &mut conn,
+        super::pickups::Pickup {
+            org: grant.org_id,
+            actor: grant.actor_id,
+            entry: &target,
+            thread,
+            project,
+            agent,
+            note: &input.body,
+            operation: &input.operation_id,
+        },
+    )
+    .await?;
+    drop(conn);
+    let mut read = entry(
+        state,
+        grant,
+        EntryRead {
+            thread_id: Some(thread),
+            entry_id: input.entry_id,
+        },
+    )
+    .await?;
+    read["guidance"] = json!(
+        "Your note is under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
+    );
+    Ok(read)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativePickUp {
+    /// Chief names the thread; a delivery sandbox's is its own.
+    thread_id: Option<Uuid>,
+    entry_id: Uuid,
+    operation_id: String,
+    body: String,
+}
+
+/// `team.pickup`, the native tool of Chief and the delivery sandbox: the same record as
+/// `create threads/<threadId>/conversation/<entryId>/pickups`, said as "the delivery sandbox"
+/// on a thread's own session and as "Chief" in a conversation with the member. It needs
+/// `comment` on the thread, under the member the agent acts for.
+pub(crate) async fn native_pickup(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: NativePickUp = parse(args)?;
+    let own: Option<Uuid> = match context.conversation_id {
+        Some(conversation) => sqlx::query_scalar(
+            "SELECT thread_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3",
+        )
+        .bind(conversation)
+        .bind(context.organization_id)
+        .bind(context.actor_id)
+        .fetch_optional(&state.pool)
+        .await?,
+        None => None,
+    };
+    let (thread, agent) = match (own, input.thread_id) {
+        (Some(own), Some(named)) if own != named => return Err(AppError::NotFound),
+        (Some(own), _) => (own, super::pickups::Agent::DeliverySandbox),
+        (None, Some(named)) => (named, super::pickups::Agent::Chief),
+        (None, None) => {
+            return Err(AppError::Invalid(
+                "Name the thread the comment is on in threadId. Nothing was recorded.".into(),
+            ));
+        }
+    };
+    state
+        .authz
+        .check(context.actor_id, context.organization_id, thread, "comment")
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    let mut conn = state.pool.acquire().await?;
+    let (target, on, project) = super::entry(&mut conn, context.organization_id, input.entry_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if on != Some(thread) {
+        return Err(AppError::NotFound);
+    }
+    let id = super::pickups::pick_up(
+        &mut conn,
+        super::pickups::Pickup {
+            org: context.organization_id,
+            actor: context.actor_id,
+            entry: &target,
+            thread,
+            project,
+            agent,
+            note: &input.body,
+            operation: &input.operation_id,
+        },
+    )
+    .await?;
+    Ok(json!({
+        "pickedUp": true,
+        "entryId": input.entry_id,
+        "pickupId": id,
+        "threadId": thread,
+        "agent": agent.as_str(),
+        "guidance": "Your note is under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing.",
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PickUpMessage {
+    message_id: Uuid,
+    operation_id: String,
+    body: String,
+    agent: Option<String>,
+}
+
+/// A pickup on a teammate message. A message that names a thread is picked up on its thread
+/// entry; one with no thread has no bubble, so the note goes back to its sender as the reply.
+async fn pick_up_message(
+    state: &AppState,
+    grant: &Grant,
+    input: PickUpMessage,
+) -> AppResult<Value> {
+    super::pickups::Agent::parse(input.agent.as_deref())?;
+    let found: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as("SELECT t.thread_id,(SELECT e.id FROM thread_activity e WHERE e.org_id=t.org_id AND e.kind='message' AND e.subject_kind='message' AND e.subject_id=t.id::text ORDER BY e.created_at LIMIT 1) FROM team_messages t WHERE t.id=$1 AND t.org_id=$2 AND (t.sender_id=$3 OR EXISTS(SELECT 1 FROM team_message_recipients r WHERE r.message_id=t.id AND r.recipient_id=$3))")
+        .bind(input.message_id)
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((thread, entry_id)) = found else {
+        return Err(AppError::NotFound);
+    };
+    match (thread, entry_id) {
+        (Some(thread_id), Some(entry_id)) => {
+            let mut read = pick_up(
+                state,
+                grant,
+                PickUp {
+                    thread_id,
+                    entry_id,
+                    operation_id: input.operation_id,
+                    body: input.body,
+                    agent: input.agent,
+                },
+            )
+            .await?;
+            read["messageId"] = json!(input.message_id);
+            Ok(read)
+        }
+        _ => {
+            let mut reply = crate::team_messages::execute(
+                state,
+                grant,
+                "messages.respond",
+                &json!({"messageId": input.message_id, "operationId": format!("pickup:{}", input.operation_id), "body": input.body.trim()}),
+            )
+            .await?;
+            reply["guidance"] = json!(
+                "This message names no thread, so your note went back to its sender as your reply and the message is marked answered for you."
+            );
+            Ok(reply)
+        }
+    }
 }
 
 #[derive(Deserialize)]

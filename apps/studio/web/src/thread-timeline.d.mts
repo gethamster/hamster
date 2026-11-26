@@ -18,10 +18,14 @@ export type ConversationEntry = {
   entryId: string; kind: string; at: string; summary: string; body?: string | null;
   by?: { memberId: string; name?: string | null } | null; to?: { memberId: string; name?: string | null }[];
   about?: { kind: string; id: string; title?: string; name?: string } | null; data?: Record<string, any>;
+  /** On a comment or message: each agent that said it acted on it, oldest first (`pickups.rs`). */
+  pickedUp?: Pickup[];
 };
+/** An agent's note that it acted on a comment or message: who acted, for whom, and what it did. */
+export type Pickup = { entryId: string; agent: string; as: string; note: string | null; at: string; by?: { memberId: string; name?: string | null } | null };
 /** What a message is about, shown as a pill above its bubble: a change, a proposal, or the message a reply answers. */
 export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null; artifactId?: string | null };
-export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout };
+export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[] };
 
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
 export function exchangeMessages(thread: { viewerId?: string; conversation?: ConversationEntry[] } | null | undefined): ExchangeMessage[];

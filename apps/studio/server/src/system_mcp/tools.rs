@@ -533,6 +533,20 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(json!({"threadId":uuid(),"entryId":uuid()}), &["entryId"]),
         ),
         (
+            "threads.pickup",
+            object(
+                json!({"threadId":uuid(),"entryId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::pickups::NOTE_MAX},"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
+                &["threadId", "entryId", "operationId", "body"],
+            ),
+        ),
+        (
+            "messages.pickup",
+            object(
+                json!({"messageId":uuid(),"operationId":key(),"body":{"type":"string","minLength":1,"maxLength":crate::thread_conversation::pickups::NOTE_MAX},"agent":{"type":"string","enum":["local-session","delivery-sandbox","chief","chat","agent"]}}),
+                &["messageId", "operationId", "body"],
+            ),
+        ),
+        (
             "threads.subscribe",
             object(
                 json!({"threadId":uuid(),"operationId":key()}),
@@ -1966,7 +1980,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "threads.conversation" => &["conversation"],
         // Titles, lesson text and reasons are written by people and agents.
         "threads.guidance" => &["guidance"],
-        "threads.entry" | "threads.comment" => {
+        "threads.entry" | "threads.comment" | "threads.pickup" => {
             &["by", "to", "about", "body", "data", "summary", "media"]
         }
         "threads.participants.remove" | "threads.participants.add" => &["involved"],

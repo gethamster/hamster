@@ -889,6 +889,10 @@ def progress_context(work):
         "only at the end: after each commit, post a short comment on the thread (create "
         f"threads/{found}/comments?key=<key>){screenshots}. {COMMENT_STYLE} Raise the "
         "branch as a change once, when the work is done (close-out).",
+        "When you act on a teammate's comment or message on the thread, say so under it: "
+        f"create threads/{found}/conversation/<entryId>/pickups?key=<key>&agent=local-session "
+        "with one plain sentence on what you did (for example 'Folded into the revised "
+        "proposal'); its author hears of it.",
         "If the planned work is itself a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"

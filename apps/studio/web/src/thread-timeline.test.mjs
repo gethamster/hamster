@@ -241,6 +241,22 @@ test('a comment on the thread is a bubble with its images', () => {
   assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
 });
 
+// Andrew comments on a proposal and Max's local session folds it into a revision: the note sits
+// under Andrew's bubble, never as a line of its own.
+test('what agents did with a comment shows under its bubble', () => {
+  const thread = { viewerId: 'max', conversation: [
+    { entryId: 'c', kind: 'comment', at: '2026-11-26T09:00:00Z', body: 'Retry three times, not two.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: {},
+      pickedUp: [
+        { entryId: 'p1', agent: 'local-session', as: "Max's local session", note: 'Folded into the revised proposal', at: '2026-11-26T09:05:00Z' },
+        { entryId: 'p2', agent: 'chief', as: 'Chief, for Max', note: null, at: '2026-11-26T09:06:00Z' },
+      ] },
+    { entryId: 'd', kind: 'comment', at: '2026-11-26T09:10:00Z', body: 'Thanks.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: {}, pickedUp: [] },
+  ] };
+  const [andrew, max] = exchangeMessages(thread);
+  assert.deepEqual(andrew.pickedUp.map(p => [p.as, p.note]), [["Max's local session", 'Folded into the revised proposal']]);
+  assert.equal(max.pickedUp, undefined);
+});
+
 // Foundry, 24 November 2026: a comment on one of Edwin's changes showed as a line with a long
 // indented quote, not as the bubble people's words use.
 test('a comment on a change or a proposal, and a reply, are bubbles with what they are about above them', () => {

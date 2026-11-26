@@ -19,6 +19,7 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod operations;
+pub(crate) mod pickups;
 pub(crate) mod quiet;
 
 /// The event a member's connection subscribes to for the threads they follow.
@@ -35,6 +36,8 @@ pub enum Subject<'a> {
     Change(&'a str),
     Message(Uuid),
     Member(Uuid),
+    /// Another conversation entry: the comment or message a pickup is about.
+    Entry(Uuid),
 }
 
 impl Subject<'_> {
@@ -44,11 +47,14 @@ impl Subject<'_> {
             Self::Change(_) => "change",
             Self::Message(_) => "message",
             Self::Member(_) => "member",
+            Self::Entry(_) => "entry",
         }
     }
     fn id(self) -> String {
         match self {
-            Self::Document(id) | Self::Message(id) | Self::Member(id) => id.to_string(),
+            Self::Document(id) | Self::Message(id) | Self::Member(id) | Self::Entry(id) => {
+                id.to_string()
+            }
             Self::Change(id) => id.to_owned(),
         }
     }
@@ -607,10 +613,13 @@ pub async fn thread_entries(
     before: Option<DateTime<Utc>>,
     limit: i64,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
+    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND e.kind<>'picked_up' AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
         .bind(thread).bind(before).bind(limit)
         .fetch_all(&mut *conn).await?;
-    render(conn, &rows).await
+    let mut entries = render(conn, &rows).await?;
+    // What agents did with each bubble, under the bubble (`pickups`).
+    pickups::attach(conn, &mut entries).await?;
+    Ok(entries)
 }
 
 /// The entries about one subject (a document's or a change's discussion), oldest first.
@@ -622,7 +631,9 @@ pub async fn subject_entries(
     let rows = sqlx::query(&format!("SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.subject_kind=$2 AND e.subject_id=$3 ORDER BY e.created_at,e.id LIMIT 200"))
         .bind(org).bind(subject.kind()).bind(subject.id())
         .fetch_all(&mut *conn).await?;
-    render(conn, &rows).await
+    let mut entries = render(conn, &rows).await?;
+    pickups::attach(conn, &mut entries).await?;
+    Ok(entries)
 }
 
 /// One entry, with the thread it is on (its own, or its document's).
@@ -638,6 +649,7 @@ pub async fn entry(
     let thread: Option<Uuid> = row.get("on_thread");
     let project: Option<Uuid> = row.get("project_id");
     let mut rendered = render(conn, std::slice::from_ref(&row)).await?;
+    pickups::attach(conn, &mut rendered).await?;
     let mut value = rendered.pop().unwrap_or(Value::Null);
     value["threadId"] = json!(thread);
     Ok(Some((value, thread, project)))
@@ -678,6 +690,7 @@ pub async fn changed(
         AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
             AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$7))) \
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
+        AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
@@ -890,6 +903,34 @@ pub fn summary(entry: &Value) -> String {
                 .unwrap_or_default();
             format!("{by} added {what} to the thread{caption}")
         }
+        "picked_up" => {
+            let member = entry["by"]["name"].as_str();
+            let agent = data["agent"].as_str().unwrap_or("agent");
+            // "The delivery sandbox picked up Andrew's comment for Max: …"
+            let (who, acting_for) = match agent {
+                "delivery-sandbox" => ("The delivery sandbox".to_owned(), member),
+                "chief" => ("Chief".to_owned(), member),
+                _ => (capitalized(&pickups::acted_as(agent, member)), None),
+            };
+            let whose = match entry["to"][0]["name"].as_str() {
+                Some(name) => format!("{name}'s"),
+                None => "a".to_owned(),
+            };
+            let words = data["excerpt"]
+                .as_str()
+                .map(|words| format!(" “{words}”"))
+                .unwrap_or_default();
+            let acting_for = acting_for
+                .map(|member| format!(" for {member}"))
+                .unwrap_or_default();
+            let line = format!("{who} picked up {whose} comment{words}{acting_for}");
+            match entry["body"].as_str().map(str::trim) {
+                Some(note) if !note.is_empty() => {
+                    format!("{line}: {}", note.trim_end_matches('.'))
+                }
+                _ => line,
+            }
+        }
         "outcome" => {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
                 (Some("finished"), true) => format!("{by} marked the thread finished"),
@@ -910,9 +951,41 @@ pub fn summary(entry: &Value) -> String {
     }
 }
 
+/// `text` with its first letter in capitals: "the delivery sandbox" starts a line as "The".
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::summary;
+
+    #[test]
+    fn a_pickup_says_who_acted_on_whose_comment_and_what_it_did() {
+        let line = summary(&json!({
+            "kind": "picked_up",
+            "by": {"memberId": "m", "name": "Max"},
+            "to": [{"name": "Andrew"}],
+            "body": "Folded into the revised proposal.",
+            "data": {"agent": "local-session", "excerpt": "Retry three times"},
+        }));
+        assert_eq!(
+            line,
+            "Max's local session picked up Andrew's comment “Retry three times”: Folded into the revised proposal"
+        );
+        let line = summary(&json!({
+            "kind": "picked_up", "by": {"name": "Max"}, "to": [], "body": "Fixed it",
+            "data": {"agent": "delivery-sandbox"},
+        }));
+        assert_eq!(
+            line,
+            "The delivery sandbox picked up a comment for Max: Fixed it"
+        );
+    }
     use serde_json::json;
 
     #[test]
