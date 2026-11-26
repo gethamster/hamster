@@ -1224,7 +1224,7 @@ fn context_names_the_sender_recipients_and_message_for_chief() {
         "to": [{"memberId": "m-max", "name": "Max"}],
         "body": "missing\nplease check",
     });
-    let text = context_text("msg-1", &read);
+    let text = context_text("msg-1", &read, &[]);
     assert!(text.contains("Message id: msg-1"));
     assert!(text.contains("From: Andrew (m-andrew)"));
     assert!(text.contains("To: Max (m-max)"));
@@ -1243,7 +1243,7 @@ fn context_on_a_group_message_lists_everyone_and_tells_chief_to_ask_who_him_is()
         ],
         "body": "missing",
     });
-    let text = context_text("msg-2", &read);
+    let text = context_text("msg-2", &read, &[]);
     for name in ["Andrew", "Edwin", "Eyal", "Max"] {
         assert!(text.contains(name), "{name} missing: {text}");
     }
@@ -2103,6 +2103,32 @@ fn a_closed_message_card_links_to_supabuild() {
         ])
     );
     assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
+}
+
+#[test]
+fn context_on_a_grouped_card_lists_the_earlier_messages_and_names_the_newest() {
+    let from = json!({"memberId": "m-ana", "name": "Ana"});
+    let read =
+        json!({"from": from, "to": [{"memberId": "m-bob", "name": "Bob"}], "body": "newest"});
+    let earlier = [
+        json!({"from": from, "body": "first\nline two"}),
+        json!({"from": from, "body": "second"}),
+    ];
+    let text = context_text("msg-3", &read, &earlier);
+    assert!(
+        text.contains("Message id: msg-3 (the newest: reply to this one)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("From Ana (m-ana):\n> first\n> line two\nFrom Ana (m-ana):\n> second"),
+        "{text}"
+    );
+    assert!(
+        text.find("second").unwrap() < text.find("> newest").unwrap(),
+        "{text}"
+    );
+    // One message alone reads as before.
+    assert!(!context_text("msg-3", &read, &[]).contains("Earlier messages"));
 }
 
 mod burst;

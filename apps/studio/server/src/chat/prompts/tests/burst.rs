@@ -391,3 +391,93 @@ fn a_summary_line_quotes_plain_words_cut_at_a_word() {
         "“quoted title line”"
     );
 }
+
+/// A reply under a grouped card: Chief gets every message on it, with the newest as the one to
+/// reply to, and Studio marks the older ones seen as the replier. "Seen" marks all of them.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> anyhow::Result<()> {
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_prompt_card_reply", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let installed = crate::chat::Install {
+            id: install,
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: String::new(),
+            project_id: None,
+            app_version: 5,
+        };
+        // Two cards from Ana, three messages and two, each already posted.
+        let mut cards = Vec::new();
+        for (card, bodies) in [("1.000100", ["first ask", "second ask", "newest ask"].as_slice()), ("2.000100", ["one", "two"].as_slice())] {
+            let mut sent = Vec::new();
+            for (n, body) in bodies.iter().enumerate() {
+                let message = send(&state, &ana, &bob, &format!("{card}-{n}"), body).await?;
+                record(&state, &chat_subscription(&bob), &received(message, &ana, "Ana")).await?;
+                // Slack orders them by when they were sent.
+                sqlx::query("UPDATE team_messages SET created_at=now()-make_interval(secs=>$2) WHERE id=$1")
+                    .bind(message).bind(60 - n as i32).execute(&pool).await?;
+                sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts=$2 WHERE target_id=$1")
+                    .bind(message).bind(card).execute(&pool).await?;
+                sent.push(message);
+            }
+            cards.push(sent);
+        }
+        let under = |thread: &str, text: &str| Message {
+            conversation: "D1".into(),
+            thread: thread.into(),
+            user: "UBOB".into(),
+            text: text.into(),
+            in_thread: true,
+            direct: true,
+            mention: false,
+            mentions_other: false,
+        };
+        let state_of = |message: Uuid| {
+            let pool = pool.clone();
+            let bob = bob.actor_id;
+            async move {
+                let prompt: String = sqlx::query_scalar("SELECT state FROM chat_prompts WHERE target_id=$1")
+                    .bind(message).fetch_one(&pool).await?;
+                let recipient: String = sqlx::query_scalar("SELECT state FROM team_message_recipients WHERE message_id=$1 AND recipient_id=$2")
+                    .bind(message).bind(bob).fetch_one(&pool).await?;
+                anyhow::Ok((prompt, recipient))
+            }
+        };
+        // Words under the first card go to Chief, not to the prompt step.
+        let words = under("1.000100", "tell her all three are done");
+        assert!(reply(&state, &installed, &words, &bob, "e1").await?.is_none());
+        let context = message_context(&state, &installed, &words, &bob).await?.expect("context");
+        let newest = cards[0][2];
+        assert!(context.contains(&format!("Message id: {newest} (the newest: reply to this one)")), "{context}");
+        let (first, second, last) = (
+            context.find("first ask").expect("first"),
+            context.find("second ask").expect("second"),
+            context.find("newest ask").expect("newest"),
+        );
+        assert!(first < second && second < last, "oldest first: {context}");
+        // The older two are seen, as Bob; the newest waits for Chief's reply.
+        for older in &cards[0][..2] {
+            assert_eq!(state_of(*older).await?, ("answered".into(), "acknowledged".into()));
+        }
+        assert_eq!(state_of(newest).await?.0, "open");
+        // The same reply again (a retry) still has every message as context and the same target.
+        let again = message_context(&state, &installed, &words, &bob).await?.expect("context");
+        assert!(again.contains("first ask") && again.contains(&newest.to_string()), "{again}");
+        // "thanks" under the second card marks both of its messages seen.
+        let said = reply(&state, &installed, &under("2.000100", "thanks"), &bob, "e2").await?;
+        assert_eq!(said.as_deref(), Some("Marked as seen."));
+        for message in &cards[1] {
+            assert_eq!(state_of(*message).await?, ("answered".into(), "acknowledged".into()));
+        }
+        // The first card was not touched by it.
+        assert_eq!(state_of(newest).await?.0, "open");
+        Ok(())
+    })
+    .await
+}

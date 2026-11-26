@@ -2193,6 +2193,24 @@ pub(crate) async fn reply(
             if prompt.kind == "message" && !is_seen(&message.text) {
                 return Ok(None);
             }
+            // "Seen" under a grouped card is for every message on it.
+            if prompt.kind == "message" {
+                let mut sentence = String::new();
+                for row in card_rows(state, install, message).await? {
+                    if row.state == "open" {
+                        let operation = format!("chat:{event_id}:{}", row.id);
+                        sentence = answer(
+                            state,
+                            grant,
+                            &row,
+                            Given::Text(message.text.clone()),
+                            &operation,
+                        )
+                        .await?;
+                    }
+                }
+                return Ok(Some(sentence));
+            }
             let sentence = answer(
                 state,
                 grant,
@@ -2209,8 +2227,10 @@ pub(crate) async fn reply(
 }
 
 /// What Chief needs to act on a reply under a teammate's message prompt: the message's id,
-/// sender, recipients and words, read as the replier. `None` when the reply is not under an open
-/// message prompt, or the replier cannot read the message.
+/// sender, recipients and words, read as the replier. On a grouped card, every message on it is
+/// context and the newest open one is the one to reply to; the older open ones were read with it,
+/// so they are marked seen here, as the replier. `None` when the reply is not under an open
+/// message prompt, or the replier cannot read any message on it.
 pub(crate) async fn message_context(
     state: &AppState,
     install: &Install,
@@ -2235,25 +2255,64 @@ pub(crate) async fn message_context(
     {
         return Ok(None);
     }
-    let read = match worker::run(
-        state,
-        grant,
-        "messages.get",
-        json!({"messageId": prompt.target}),
-    )
-    .await
-    {
-        Ok(read) => read,
-        Err(AppError::NotFound | AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
-            return Ok(None);
+    let mut on_card = Vec::new();
+    for row in card_rows(state, install, message).await? {
+        match worker::run(
+            state,
+            grant,
+            "messages.get",
+            json!({"messageId": row.target}),
+        )
+        .await
+        {
+            Ok(read) => on_card.push((row, read)),
+            Err(AppError::NotFound | AppError::Forbidden | AppError::ForbiddenBecause(_)) => {}
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
+    }
+    on_card.sort_by_key(|(_, read)| at(&read["sentAt"]));
+    let Some(newest) = on_card.iter().rposition(|(row, _)| row.state == "open") else {
+        return Ok(None);
     };
-    Ok(Some(context_text(&prompt.target.to_string(), &read)))
+    let (target, read) = on_card.remove(newest);
+    for (row, _) in on_card.iter().filter(|(row, _)| row.state == "open") {
+        // A retry finds it answered and skips it; a failure leaves it open, never stops the turn.
+        if let Err(error) = answer(
+            state,
+            grant,
+            row,
+            Given::Text("Seen".into()),
+            &format!("chat:seen:{}", row.id),
+        )
+        .await
+        {
+            tracing::warn!(prompt = %row.id, %error, "older message on the card not marked seen");
+        }
+    }
+    let earlier: Vec<Value> = on_card.into_iter().map(|(_, read)| read).collect();
+    Ok(Some(context_text(
+        &target.target.to_string(),
+        &read,
+        &earlier,
+    )))
 }
 
-/// The context text for Chief, from a `messages.get` result.
-fn context_text(id: &str, read: &Value) -> String {
+/// Every message prompt on the card a reply is under, for the member who replied: a sender's
+/// burst and its follow-ups share the card's id.
+async fn card_rows(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+) -> AppResult<Vec<Prompt>> {
+    let rows = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND external_user_id=$4 AND kind='message' ORDER BY created_at"))
+        .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(&message.user)
+        .fetch_all(&state.pool).await?;
+    Ok(rows.iter().map(prompt).collect())
+}
+
+/// The context text for Chief, from `messages.get` results: the one to reply to, and the earlier
+/// messages on the same card, oldest first.
+fn context_text(id: &str, read: &Value, earlier: &[Value]) -> String {
     let who = |p: &Value| {
         format!(
             "{} ({})",
@@ -2261,22 +2320,36 @@ fn context_text(id: &str, read: &Value) -> String {
             p["memberId"].as_str().unwrap_or_default()
         )
     };
+    let quote = |r: &Value| r["body"].as_str().unwrap_or_default().replace('\n', "\n> ");
     let recipients = read["to"]
         .as_array()
         .map(|to| to.iter().map(who).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
+    let (before, newest) = if earlier.is_empty() {
+        (String::new(), "")
+    } else {
+        let lines: Vec<String> = earlier
+            .iter()
+            .map(|r| format!("From {}:\n> {}", who(&r["from"]), quote(r)))
+            .collect();
+        (
+            format!(
+                "Earlier messages on the same card, for context only. They are marked seen; do not \
+                 reply to each one.\n{}\n\n",
+                lines.join("\n")
+            ),
+            " (the newest: reply to this one)",
+        )
+    };
     format!(
         "Context: the person is replying in chat to a teammate message waiting for them.\n\
-         Message id: {id}\nFrom: {}\nTo: {recipients}\nMessage:\n> {}\n\n\
+         {before}Message id: {id}{newest}\nFrom: {}\nTo: {recipients}\nMessage:\n> {}\n\n\
          Decide from the person's words: reply to the message (its sender and the other recipients \
          get the reply), send a message to a named teammate, or do what they ask. When a word such \
          as \"him\" or \"them\" could mean more than one person, ask who is meant before you send \
          anything. Do not repeat the message back as the reply.\n\nThe person's reply:",
         who(&read["from"]),
-        read["body"]
-            .as_str()
-            .unwrap_or_default()
-            .replace('\n', "\n> "),
+        quote(read),
     )
 }
 
