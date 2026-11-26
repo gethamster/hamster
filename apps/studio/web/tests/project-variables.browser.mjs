@@ -13,10 +13,14 @@ page.setDefaultTimeout(10000);
 const errors=[];
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
-const environments={'project-1':{name:'',revision:1},'project-2':{name:'',revision:1}};
+const environments={'project-1':{name:'retained',revision:1},'project-2':{name:'retained',revision:1}};
+const previewLinks={'project-1':{enabled:false,offered:false,sizePage:'https://account.example.test/tenants/t-1/settings'},'project-2':{enabled:false,offered:false}};
+let previewFailure=false,previewHold=null;
+const previewWrites=[];
 const records={'project-1':[],'project-2':[
   {id:'origin-2',name:'API_ORIGIN',environment:'',kind:'variable',value:'https://second.example.test',consumers:['build'],revision:1},
   {id:'secret-1',name:'DEPLOY_KEY',environment:'',kind:'secret',consumers:['deployment'],revision:1},
+  {id:'secret-2',name:'SERVICE_TOKEN',environment:'',kind:'secret',consumers:['build'],revision:1},
 ]};
 let secretsAvailable=false;
 const secretWrites=[];
@@ -29,14 +33,8 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   const parts=url.pathname.split('/');
   const project=parts[parts.indexOf('projects')+1];
   const list=records[project];
-  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list,buildSecretsAvailable:secretsAvailable,deliveryEnvironment:environments[project],previewLinks:{enabled:false,offered:false,sizePage:'https://account.example.test/tenants/t-1/settings'}});
-  if(route.request().method()==='PUT'){
-    assert.equal(parts.at(-1),'delivery-environment');
-    const input=route.request().postDataJSON();
-    if(input.expectedRevision!==environments[project].revision)return reply(route,{error:'Reload the delivery environment.'},409);
-    environments[project]={name:input.name,revision:environments[project].revision+1};
-    return reply(route,environments[project]);
-  }
+  if(route.request().method()==='GET')return reply(route,{projectId:project,variables:list,buildSecretsAvailable:secretsAvailable,deliveryEnvironment:environments[project],previewLinks:previewLinks[project]});
+  assert.notEqual(route.request().method(),'PUT','the stored environment selection is preserved without writes');
   if(route.request().method()==='DELETE'){
     const index=list.findIndex(record=>record.id===parts.at(-1));
     if(index<0 || list[index].revision!==Number(url.searchParams.get('revision')))return reply(route,{error:'Reload the changed variable.'},409);
@@ -49,6 +47,15 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/variables**',ro
   const saved={id:prior?.id || `variable-${list.length+1}`,kind:'variable',...input,revision:(prior?.revision || 0)+1};
   if(prior)list.splice(list.indexOf(prior),1,saved);else list.push(saved);
   return reply(route,saved);
+});
+await page.route('**/api/v1/admin/organizations/org-1/projects/*/preview-links',async route=>{
+  const project=new URL(route.request().url()).pathname.split('/').at(-2);
+  const input=route.request().postDataJSON();
+  previewWrites.push(input);
+  await previewHold;
+  if(previewFailure)return reply(route,{error:'Preview links could not be saved. Try again.'},422);
+  previewLinks[project]={...previewLinks[project],enabled:input.enabled};
+  return reply(route,previewLinks[project]);
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/*/secrets**',route=>{
   assert.equal(secretsAvailable,true,'secret actions require an available store');
@@ -95,6 +102,12 @@ async function capture(name){
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
     await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
+    const toggle=page.getByRole('switch',{name:'Send a preview link',exact:true});
+    if(await toggle.count()){
+      const control=await toggle.boundingBox();
+      const label=await page.locator(`label[for="${await toggle.getAttribute('id')}"]`).boundingBox();
+      assert.ok(control.x>label.x+label.width,'preview switch stays right of its label');
+    }
   }
   await page.setViewportSize(original);
   await page.evaluate(()=>document.documentElement.classList.remove('dark'));
@@ -104,24 +117,37 @@ try{
   await open();
   await page.getByText('No variables configured').waitFor();
   await capture('variables-empty');
-  // Editable thread environment controls stay visible, using the standard settings section.
-  await page.getByRole('heading',{name:'Thread environments',exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:'Delivery',exact:true}).count(),0);
-  await page.getByLabel('Variable environment',{exact:true}).waitFor();
-  await capture('variables-delivery');
-  assert.equal(await page.getByRole('checkbox',{name:'Send a preview link',exact:true}).isDisabled(),true);
+  assert.equal(await page.getByRole('heading',{name:'Thread environments',exact:true}).count(),0);
+  assert.equal(await page.getByLabel('Variable environment',{exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).count(),0);
+  const previewSwitch=page.getByRole('switch',{name:'Send a preview link',exact:true});
+  assert.equal(await previewSwitch.isDisabled(),true);
   assert.equal(await page.getByRole('link',{name:'Change it to Small or larger',exact:true}).getAttribute('href'),'https://account.example.test/tenants/t-1/settings');
-  if(process.env.SCREENSHOT)await page.screenshot({path:process.env.SCREENSHOT,fullPage:true});
-  assert.equal(await page.getByRole('button',{name:'Save environment',exact:true}).isDisabled(),true);
-  await page.getByLabel('Variable environment',{exact:true}).fill('preview');
-  await page.getByRole('button',{name:'Save environment',exact:true}).click();
-  await page.getByText('Delivery environment saved.',{exact:true}).waitFor();
-  assert.deepEqual(environments['project-1'],{name:'preview',revision:2});
-  await page.getByLabel('Variable environment',{exact:true}).fill('early-access');
-  environments['project-1'].revision++;
-  await page.getByRole('button',{name:'Save environment',exact:true}).click();
-  await page.getByRole('alert').waitFor();
-  assert.equal(environments['project-1'].name,'preview');
+  previewLinks['project-1']={enabled:false,offered:true};
+  await open();
+  await previewSwitch.waitFor();
+  let releasePreview;
+  previewHold=new Promise(resolve=>{releasePreview=resolve;});
+  const previewRequested=page.waitForRequest(request=>request.url().endsWith('/preview-links'));
+  await previewSwitch.click();
+  await previewRequested;
+  assert.equal(await previewSwitch.isDisabled(),true,'pending autosave disables the switch');
+  await capture('variables-preview-pending');
+  releasePreview();previewHold=null;
+  await page.getByText('Preview link setting saved.',{exact:true}).waitFor();
+  assert.equal(await previewSwitch.isChecked(),true);
+  assert.deepEqual(previewWrites.at(-1),{enabled:true});
+  previewFailure=true;
+  await previewSwitch.click();
+  await page.getByRole('alert').getByText('Preview links could not be saved. Try again.',{exact:true}).waitFor();
+  assert.equal(await previewSwitch.isChecked(),true,'rejected autosave keeps the saved state');
+  assert.equal(await previewSwitch.getAttribute('aria-describedby'),await page.getByRole('alert').getAttribute('id'));
+  await capture('variables-preview-rejected');
+  previewFailure=false;
+  await previewSwitch.click();
+  await page.getByText('Preview link setting saved.',{exact:true}).waitFor();
+  assert.equal(await previewSwitch.isChecked(),false);
+  assert.equal(environments['project-1'].name,'retained');
   await page.getByRole('button',{name:'Add variable',exact:true}).click();
   await page.getByLabel('Name',{exact:true}).fill('API_ORIGIN');
   await page.getByLabel('Environment',{exact:true}).fill('production');
@@ -163,7 +189,10 @@ try{
   const variableRow=page.getByRole('listitem').filter({has:page.getByText('API_ORIGIN',{exact:true})});
   await variableRow.getByText('https://second.example.test',{exact:true}).waitFor();
   assert.equal(await variableRow.getByRole('button',{name:'Edit',exact:true}).isEnabled(),true);
-  await secretRow.getByText('Secret values are never shown. The secret store is unavailable, so this secret cannot be replaced or deleted.',{exact:true}).waitFor();
+  const storeNotice=page.getByText('Secret store unavailable',{exact:true});
+  assert.equal(await storeNotice.count(),1,'one store notice covers every secret');
+  assert.equal(await page.getByText(/Secret values are never shown/).count(),0);
+  assert.equal(await secretRow.getByRole('button',{name:'Replace',exact:true}).getAttribute('aria-describedby'),await storeNotice.evaluate(element=>element.closest('[id]').id));
   for(const name of ['Replace','Delete'])assert.equal(await secretRow.getByRole('button',{name,exact:true}).isDisabled(),true);
   assert.equal(await page.getByRole('button',{name:'Add secret',exact:true}).count(),0);
   assert.equal(await secretRow.locator('input,textarea,code').count(),0,'saved secret values are not rendered');
@@ -172,7 +201,8 @@ try{
   secretsAvailable=true;
   await page.getByRole('button',{name:'Appearance',exact:true}).click();
   await page.getByRole('button',{name:'Variables and secrets',exact:true}).click();
-  await secretRow.getByText('Secret values are never shown.',{exact:true}).waitFor();
+  await secretRow.waitFor();
+  assert.equal(await page.getByText('Secret store unavailable',{exact:true}).count(),0);
   await page.getByRole('button',{name:'Add secret',exact:true}).waitFor();
   await secretRow.getByRole('button',{name:'Replace',exact:true}).click();
   const replacement=page.getByLabel('Replacement secret',{exact:true});
@@ -192,9 +222,9 @@ try{
   await secretRow.getByRole('button',{name:'Delete',exact:true}).click();
   await deleteSecret.getByRole('button',{name:'Delete',exact:true}).click();
   await secretRow.waitFor({state:'detached'});
-  assert.equal(records['project-2'].some(record=>record.kind==='secret'),false);
+  assert.equal(records['project-2'].some(record=>record.id==='secret-1'),false);
   await variableRow.getByText('https://second.example.test',{exact:true}).waitFor();
-  assert.equal(await page.getByLabel('Variable environment',{exact:true}).inputValue(),'');
+  assert.equal(environments['project-2'].name,'retained');
   // Telemetry: a failed revoke (a row action) toasts; the create form shows its rejection at the form.
   await page.getByRole('button',{name:'Telemetry',exact:true}).click();
   const telemetry=page.getByRole('region',{name:'Telemetry',exact:true});
@@ -237,5 +267,5 @@ try{
   await page.getByText('Preparation requested.',{exact:true}).waitFor();
   assert.equal(preparationRetries,1);
   assert.deepEqual(errors,[]);
-  console.log('Project variable creation, stale writes, deletion, project isolation, write-only secret replacement/deletion, unavailable secret store and narrow layout passed.');
+  console.log('Project variable creation, stale writes, deletion, project isolation, write-only secret replacement/deletion, one global secret store notice, preview autosave and narrow layout passed.');
 }finally{await browser.close();await server.close();}
