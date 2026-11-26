@@ -659,6 +659,7 @@ impl DecisionKey {
 /// member can decide it now, with its title and who proposed it (`proposedBy` from
 /// `knowledge.get`). A document the member can no longer read carries nothing of it.
 pub fn decision_payload(change: &str, status: &Value) -> Value {
+    let change = decision_change(change, status);
     let document = &status["document"];
     let standing = document["standing"].as_str().unwrap_or(GONE);
     let mut data = json!({"documentId": document["id"], "change": change, "standing": standing, "untrusted": []});
@@ -694,6 +695,17 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
         data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
         data["receipt"] = json!({"id":receipt["id"],"action":receipt["action"],"reviewedRevision":receipt["reviewedRevision"],"revision":receipt["revision"]});
         data["reason"] = Value::Null;
+        // An accepted revision is folded into the document it revises; this one ends historical.
+        if change == "accepted"
+            && standing == "historical"
+            && let Some(target) = receipt["superseded"].as_array().and_then(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .find(|id| Some(*id) != document["id"].as_str())
+            })
+        {
+            data["mergedInto"] = json!(target);
+        }
         let mut choice = document.clone();
         choice["rationale"] = Value::Null;
         if let Some(text) = excerpt(&choice) {
@@ -711,6 +723,20 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     }
     data["untrusted"] = json!(untrusted);
     data
+}
+
+/// The change that agrees with the newest receipt: a proposal that ends historical was rejected
+/// unless its newest receipt accepted it (a revision folded into the document it revises).
+pub fn decision_change<'a>(change: &'a str, status: &Value) -> &'a str {
+    let accepted = status["receipts"]
+        .as_array()
+        .and_then(|receipts| receipts.first())
+        .is_some_and(|receipt| receipt["action"] == "accept");
+    if change == "rejected" && accepted {
+        "accepted"
+    } else {
+        change
+    }
 }
 
 /// Longest `excerpt`, in characters: a chat line, not the document.
@@ -855,7 +881,10 @@ fn calls(
     };
     if event == super::DECISION_REQUESTED {
         let document = data["documentId"].as_str().unwrap_or_default();
-        let read = format!("knowledge/{document}");
+        let read = format!(
+            "knowledge/{}",
+            data["mergedInto"].as_str().unwrap_or(document)
+        );
         let revision = data["revision"].as_str().unwrap_or_default();
         return match change {
             "requested" => (
@@ -1005,7 +1034,16 @@ fn decision_notice(change: &str, data: &Value) -> (String, bool) {
             words(&data["proposedBy"]["actor"]).as_deref(),
             words(&data["excerpt"]).as_deref(),
         ),
-        "accepted" => proposal_outcome("accepted", "The proposal was accepted.", data),
+        "accepted" => {
+            let (mut line, written) =
+                proposal_outcome("accepted", "The proposal was accepted.", data);
+            if let Some(target) = data["mergedInto"].as_str() {
+                line.push_str(&format!(
+                    " It is now part of the accepted document {target}."
+                ));
+            }
+            (line, written)
+        }
         "rejected" => proposal_outcome("rejected", "The proposal was rejected.", data),
         _ => match title.as_deref() {
             Some(title) => (
@@ -2509,6 +2547,30 @@ mod tests {
         );
     }
 
+    /// An accepted revision ends historical, folded into the document it revises: the event says
+    /// accepted, and where the accepted standing now lives.
+    #[test]
+    fn an_accepted_revision_is_reported_accepted() {
+        let status = json!({"document":{"id":"rev","standing":"historical","title":"T"},"receipts":[
+            {"id":"r1","action":"accept","actor":"Edwin","at":"2026-11-25T20:08:00Z","rationale":"","reviewedRevision":"a","revision":"b","superseded":["orig"]}]});
+        assert_eq!(decision_change("rejected", &status), "accepted");
+        let mut data = decision_payload("rejected", &status);
+        assert_eq!(data["change"], "accepted");
+        assert_eq!(data["receipt"]["action"], "accept");
+        assert_eq!(data["mergedInto"], "orig");
+        describe(
+            "decision.requested",
+            "accepted",
+            &mut data,
+            uuid::Uuid::nil(),
+        );
+        assert!(data["summary"].as_str().unwrap().contains("Edwin accepted"));
+        assert!(data["summary"].as_str().unwrap().contains("orig"));
+        assert_eq!(data["readWith"]["arguments"]["path"], "knowledge/orig");
+        let rejected = json!({"document":{"id":"rev","standing":"historical"},"receipts":[{"action":"reject"}]});
+        assert_eq!(decision_change("rejected", &rejected), "rejected");
+    }
+
     /// The member who proposed a document hears how it ends, but is never asked to decide it
     /// by having proposed it.
     #[test]
@@ -2849,10 +2911,11 @@ mod tests {
         }
     }
 
-    /// Nothing tells a member their change was released: until an event does, the "Deployed" step in
-    /// `web/src/flows/6-ship.json` stays a missing screen.
+    /// A release is a thread entry, told as `thread.activity` (`telemetry::signal_releases::watch`,
+    /// accepted decision "A change's outcomes reach every follower"): no event name of its own,
+    /// and `thread.updated` says nothing of it.
     #[test]
-    fn no_event_announces_a_release() {
+    fn a_release_is_a_thread_entry_not_its_own_event() {
         let names = super::super::OFFERS.map(|offer| offer.name);
         assert_eq!(
             names,

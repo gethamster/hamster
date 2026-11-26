@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
+pub(crate) mod actions;
 pub(crate) mod attention;
 pub(crate) mod base_conflict;
 pub mod capacity;
@@ -19,6 +20,17 @@ mod code_checkpoint;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
+pub(crate) mod idle;
+
+/// The two background tasks behind the Threads list statuses: the kept branch findings
+/// (`source::keep_branch_heads`) and the idle notices (`idle`). Runs for as long as Studio does.
+pub async fn keep_status_facts(state: AppState) {
+    tokio::join!(
+        crate::source::keep_branch_heads(state.clone()),
+        idle::keep_idle_notices(state)
+    );
+}
+pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
@@ -350,6 +362,8 @@ pub(crate) async fn status_with(
         view.source_access,
         view.asked,
     );
+    let mut attention = attention;
+    status::add_one(state, actor, org, thread, &mut attention).await;
     let activity = attention::project_activity(
         activities.remove(&thread),
         view.execution,
@@ -1558,6 +1572,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.submit"
                 | "team.delivery_screenshot"
                 | "team.media"
+                | "team.pickup"
                 | "terminology.check"
         )
     });
@@ -3150,19 +3165,21 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
-/// The agent writes the event, and its `message` may be a provider's upstream text, so only
-/// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
-/// any other failure reads as a fixed line.
+/// The agent writes the event, and its `message` may be a provider's upstream text, so the
+/// line is the failure's typed sentence (`TurnFailure`), never that text.
 pub(crate) fn observed_failure(history: &Value) -> Option<String> {
-    for event in history["events"].as_array()?.iter().rev() {
+    let events = history["events"].as_array()?;
+    for (index, event) in events.iter().enumerate().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
-                return Some(
-                    match crate::error::ModelRefusal::failed_turn_sentence(&event["data"]) {
-                        Some(sentence) => format!("Delivery execution failed: {sentence}"),
-                        None => "Delivery execution failed.".into(),
-                    },
-                );
+                // A session that failed after its turn: the turn's event says why.
+                let failed = studio_core::turn_failure::TurnFailure::latest(&events[..=index]);
+                return Some(match failed {
+                    Some(failed) => {
+                        format!("Delivery execution failed: {}", failed.sentence_with_id())
+                    }
+                    None => "Delivery execution failed.".into(),
+                });
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}
@@ -3384,7 +3401,9 @@ mod tests {
             ]}))
         };
         let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
-        let fixed = Some("Delivery execution failed.".to_owned());
+        let fixed =
+            line("A model call failed. The work before it stands. Send a message to continue.");
+        let unknown = line("Chief stopped before it finished. Send a message to continue.");
         // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
             failed(
@@ -3417,15 +3436,20 @@ mod tests {
             let data = json!({"code":"MODEL_CALL_FAILED","message":sentence});
             assert_eq!(failed("turn.failed", data), line(sentence));
         }
-        // Neither a reason nor a message, an unknown reason, a reason on another failure, and
-        // a Studio sentence that is not a model refusal.
+        // An unknown reason and a Studio sentence that is not a model refusal read as a
+        // failed model call; neither a code nor a message, and a reason on another failure,
+        // as a turn that stopped.
         for data in [
-            json!({}),
             json!({"code":"MODEL_CALL_FAILED","details":{"personFacingReason":"unknown_reason"}}),
-            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
             json!({"code":"MODEL_CALL_FAILED","message":"Sign in to continue."}),
         ] {
             assert_eq!(failed("turn.failed", data), fixed);
+        }
+        for data in [
+            json!({}),
+            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
+        ] {
+            assert_eq!(failed("turn.failed", data), unknown);
         }
         let resumed = json!({"events":[
             {"type":"turn.failed","data":{"message":"Old failure"}},
@@ -3462,17 +3486,19 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped."
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
-        // Only the code itself: text around it is the agent's and reads as the fixed line.
+        // Only the code itself: text around it is the agent's and reads as a failed call.
         for message in [
             "credential_unavailable: token expired",
             "Credential_Unavailable",
         ] {
             assert_eq!(
                 failed(message).as_deref(),
-                Some("Delivery execution failed."),
+                Some(
+                    "Delivery execution failed: A model call failed. The work before it stands. Send a message to continue. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                ),
                 "{message}"
             );
         }

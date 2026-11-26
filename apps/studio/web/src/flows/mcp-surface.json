@@ -1341,6 +1341,14 @@
         {
           "flow": "collaboration-outreach",
           "step": "continue-authorized-work-without-an-alert"
+        },
+        {
+          "flow": "sign-up",
+          "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+        },
+        {
+          "flow": "sign-up",
+          "step": "hear-a-long-ask-finish-through-updates"
         }
       ],
       "surface": "path",
@@ -1584,6 +1592,10 @@
         {
           "flow": "collaboration-events",
           "step": "recover-from-a-wake-without-a-payload"
+        },
+        {
+          "flow": "sign-up",
+          "step": "fill-in-tesseras-knowledge-with-the-first-ask"
         }
       ],
       "surface": "path",
@@ -3492,6 +3504,197 @@
   ],
   "flowMap": {
     "actions": {
+        "B15": {
+          "moves": [
+            {
+              "id": "ask-with-updates",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot for work that takes Chief more than a minute.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-long-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/integrations/external_agents.rs"
+                }
+              ],
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "hear-a-long-ask-finish-through-updates"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
+              }
+            },
+            {
+              "id": "answer-arrives-as-an-update",
+              "kind": "system",
+              "actor": "system",
+              "surface": "bot",
+              "text": "Chief's answer reaches the bot as a Discovery update.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "hear-a-long-ask-finish-through-updates"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+                }
+              ]
+            }
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
+        "B14": {
+          "moves": [
+            {
+              "id": "ask-to-fill-in-knowledge",
+              "kind": "person",
+              "actor": "you",
+              "surface": "bot",
+              "text": "Ask your bot to fill in the new project\u2019s knowledge.",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                }
+              ],
+              "place": null,
+              "owner": null,
+              "mustBeBrowser": false,
+              "mcpPath": null
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "start-the-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/integrations/external_agents.rs"
+                }
+              ],
+              "call": {
+                "operation": "instance:create discovery?key=<key>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/integrations/external_agents.rs"
+                  }
+                ],
+                "selection": {
+                  "result": "invocation",
+                  "optionalInputs": [
+                    "body"
+                  ]
+                },
+                "caller": "bot"
+              }
+            },
+            {
+              "kind": "call",
+              "actor": "bot",
+              "surface": "bot",
+              "id": "follow-the-ask",
+              "references": [
+                {
+                  "kind": "journey",
+                  "file": "2-sign-up.json",
+                  "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                },
+                {
+                  "kind": "source",
+                  "server": "instance",
+                  "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                  "path": "apps/studio/server/src/system_mcp/ontology.md"
+                }
+              ],
+              "call": {
+                "operation": "instance:read discovery/<invocationId>",
+                "references": [
+                  {
+                    "kind": "journey",
+                    "file": "2-sign-up.json",
+                    "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+                  },
+                  {
+                    "kind": "source",
+                    "server": "instance",
+                    "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
+                    "path": "apps/studio/server/src/system_mcp/ontology.md"
+                  }
+                ],
+                "selection": {
+                  "result": "completed"
+                },
+                "caller": "bot"
+              }
+            }
+          ],
+          "findings": [],
+          "otherPaths": []
+        },
       "B1": {
         "moves": [
           {
@@ -7495,25 +7698,39 @@
           }
         ]
       },
-      "D7": {
+      "D61": {
         "moves": [
           {
-            "kind": "missing",
+            "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Report a deployment",
+            "text": "The member who merged a change hears it merged on their own connection, as thread.activity.",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
-                "file": "6-ship.json",
-                "step": "deployed"
-              },
+                "file": "24-thread-conversation.json",
+                "step": "your-own-merge-reaches-you"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D7": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Once a Releases build carries the merge, every follower of the thread, the merger included, hears the change is published or live, as thread.activity.",
+            "id": "move-1",
+            "references": [
               {
-                "kind": "source",
-                "server": "instance",
-                "commit": "5b50c3ca2d9a937504768b6a1fad39dfed150a64",
-                "path": "apps/studio/server/src/system_mcp/events/observe.rs"
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-change-goes-live"
               }
             ]
           }
@@ -10367,6 +10584,106 @@
         "findings": [],
         "otherPaths": []
       },
+      "D56": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Right after onboarding connects the instance, the account MCP has your bot, when it is Grok Bot desktop, offer once to become your coordinator; \"always allow\" for its commands stays optional.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "offer-the-coordinator-in-onboarding"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D57": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your bot reads help, which points a Grok Bot to the coordinator skill, then reads the instance's agent-kit steps for Grok Bot and saves the coordinator skill; the agent kit goes on your computer, never on your bot's own.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "grok-bot-gets-the-coordinator-skill"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D58": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your bot picks the project and the idea's thread, joins it, reads its guidance and posts the brief there before any coding agent starts.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "the-brief-goes-on-the-thread-first"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D59": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Claude Code on your computer, started with a prompt that names the thread, reads the brief, joins the thread with its branch and posts its progress there.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "a-worker-joins-and-posts-progress"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D60": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Your bot shows you the coding agent's screenshots from the thread; only after you approve does the coding agent push and raise one change, and your bot never merges it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "review-the-screenshots-before-raising"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D47": {
         "moves": [
           {
@@ -11047,6 +11364,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D55": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The side panel is one list: what the thread produced, then only the few followed documents most relevant to it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "artifacts-are-what-the-thread-produced"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D37": {
         "moves": [
           {
@@ -11153,13 +11490,33 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Each member who follows the thread, or is addressed on it, gets thread.activity for what others did.",
+            "text": "Each member who follows the thread, or is addressed on it, gets thread.activity for what others did, and for their own change's outcomes.",
             "id": "move-1",
             "references": [
               {
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "followers-hear-of-it"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E36": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Updates that come within a few seconds reach a webhook as one events.batch call with a combined summary; one alone keeps the single-event shape.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-burst-is-one-call"
               }
             ]
           }
@@ -11436,6 +11793,226 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "an-ended-question-closes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E25": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio keeps one side-panel layout per viewer in the browser: where it is docked, its width beside the chat and its height at the bottom, in pixels fitted to the window, so every thread and every reload opens it the same way; refused storage keeps it for the visit, and a phone keeps the full-width drawer.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-panel-stays-where-you-left-it"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E26": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "A decision on a document someone else already decided records nothing: Studio shows who decided it and when in place of the buttons, and an agent is told the same, with no decision needed.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-late-decision-says-who-decided"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E27": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "An open proposal is read again on focus and every ten seconds: an edit by someone else shows with who made it and keeps the typed reason, and an unrelated publication no longer blocks a decision.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "a-changed-proposal-shows-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E28": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A member who decides a proposal on a thread, or comments there, is listed among its people and follows it, so later activity reaches them.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "deciding-puts-you-on-the-thread"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E29": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio opens a thread's conversation at its newest message, just above the comment box, every time and at any width, and keeps it there while images and lines load.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-thread-opens-at-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E30": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Once the reader scrolls up from the newest message, Studio shows a Jump to latest button over the conversation; pressing it scrolls back to the newest message and the button goes away.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "jump-back-to-the-latest"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E31": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Activity that arrives while the reader is further up leaves the view where it is and turns the button into New activity; activity that arrives while they are at the bottom shows and keeps them there; their own comment takes them to the latest.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "new-activity-never-pulls-you-down"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E34": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The conversation scrolls in an area that reaches the pane's edge, so its scrollbar runs along that edge, beside the side panel or at the page's edge, while the messages keep the comment box's column.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-scrollbar-runs-along-the-edge"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E35": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Back-to-back revisions of one document by one person, with nothing else on the thread between them and each within 30 minutes of the last, read as one line that says how many revisions it covers, with their lines summed and View changes opening the changes from the first version to the last; the thread read and conversation read over MCP group them the same way, keeping each revision's id.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "revisions-in-a-row-are-one-line"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E33": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When a Chief turn fails, the ask reads failed with what failed in plain words, the one next step and the error id, plus the failure's code and whether asking again helps; Studio logs the failed turn once with that error id.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E32": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Studio's Threads list gives the title the width the other columns leave: Owner narrows to its avatar, Detail narrows then hides, and on a phone each row stacks the title above its status, detail and time.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "titles-keep-the-room"
               }
             ]
           }

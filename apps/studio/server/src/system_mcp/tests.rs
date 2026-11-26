@@ -495,8 +495,10 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
         let state = state_for(pool.clone()).await?;
         for (name, letter, redirect, client, asked) in [
             ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
-            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Do you want Supabuild updates?"),
-            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Do you want Supabuild updates in this chat?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Where should updates reach you?"),
+            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Codex cannot receive updates by itself."),
+            // Grok Bot desktop registers as Cursor.
+            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Where should updates reach you?"),
         ] {
             let mut grant = member(&state, name).await?;
             grant.client_id = format!("dcr_{}", letter.repeat(43));
@@ -531,6 +533,13 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
             let help = events::settings::help(&state, &grant).await?;
             assert_eq!(help["client"], client, "{name}");
             assert_eq!(offer, &help["suggestion"], "{name}");
+            // A Grok Bot (it registers as Cursor) is offered the coordinator skill.
+            let kit = if matches!(client, "cursor" | "grok") {
+                "agent-kit?client=grok-bot"
+            } else {
+                "agent-kit?client=<claude-code or codex>"
+            };
+            assert_eq!(help["agentKit"]["read"], kit, "{name}");
             if client != "openai" {
                 assert!(!offer.to_string().contains("events/subscribe"), "{name}: {offer}");
             }
@@ -542,7 +551,7 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
 
 /// How ChatGPT's offer opens; `watch_suggestion` is unchanged from `main`, so the question
 /// still carries how each event is told, which the person approves with their yes.
-const CHATGPT_ASK_OPENS: &str = "Teammates' messages wait until you next use this bot. Do you want me to watch Supabuild for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. When a proposal is waiting for you, I tell you here in text:";
+const CHATGPT_ASK_OPENS: &str = "Updates already work in this ChatGPT chat, with nothing for you to set up. Do you want me to watch Supabuild for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. When a proposal is waiting for you, I tell you here in text:";
 
 /// What ChatGPT's step says about the offer in the same result's `suggestion`.
 const CHATGPT_DETAIL: &str = "Follow suggestion.howToAsk to ask suggestion.ask, once. After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.";
@@ -3358,7 +3367,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
             {"type":"session.waiting"}
         ]}))
         .expect("a failed turn has a failure line");
-        let sentence = "This installation’s model access was unavailable, so the work stopped.";
+        let sentence = "This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation.";
         assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
         sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
             .bind(thread).bind(&progress).execute(&pool).await?;
@@ -4471,6 +4480,15 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(stale["isError"], true, "{stale}");
     assert_eq!(
         stale["structuredContent"]["error"]["code"], "conflict",
+        "{stale}"
+    );
+    // The refusal names who already decided, so the agent tells the person instead of retrying.
+    let recovery = stale["structuredContent"]["error"]["recovery"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        recovery.contains("already accepted this document on")
+            && recovery.contains("no decision is needed"),
         "{stale}"
     );
 

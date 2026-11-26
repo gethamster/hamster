@@ -1,0 +1,402 @@
+//! A failed agent turn, as every reader shows it: one typed failure with a code, a plain
+//! reason, the one next step, whether sending the message again can help, and an error id.
+//!
+//! The agent harness records a typed failure (ADR 0014's envelope) on `turn.failed`. Studio
+//! reads it here, once, for every reader: a Discovery ask over MCP, Slack, the thread status
+//! line and the operator log. The web app's Chief page reads the same table
+//! (`apps/studio/web/src/turn-failures.json`, checked against [`READER_SENTENCES`]).
+//!
+//! The agent writes the event, and its free `message` may be a provider's upstream text, so it
+//! is never shown. What is shown comes from Studio's own sentences, or from the envelope's
+//! `reason` and `next`, which the harness takes from a closed set of fixed sentences.
+
+use serde_json::{Value, json};
+
+use crate::error::ModelRefusal;
+
+/// Studio's sentences for each failure code it knows: the code, what happened, and the one
+/// step the reader can take. A code the harness adds later that is missing here still reads,
+/// with the envelope's own sentences; a row here only improves its wording.
+///
+/// Where the harness sentence could be read as the model's fault when it is not, Studio's
+/// sentence says who failed: a call that did not start never reached the model.
+pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
+    (
+        "model_call_not_started",
+        "Studio could not start the model call, so the model was not asked.",
+        "Ask the people who run this Studio installation to check Studio, then send your message again.",
+    ),
+    (
+        "model_call_unavailable",
+        "The model did not answer.",
+        "The work before it stands. Send a message to continue.",
+    ),
+    (
+        "model_reply_empty",
+        "The model gave an empty reply.",
+        "The work before it stands. Send a message to continue.",
+    ),
+    (
+        "model_call_outcome_unknown",
+        "The reply to a model call did not arrive.",
+        "The work before it stands. Send a message to continue.",
+    ),
+    (
+        "model_call_failed",
+        "A model call failed.",
+        "The work before it stands. Send a message to continue.",
+    ),
+    (
+        "model_reply_unusable",
+        "The model replied, but Chief could not use the reply.",
+        "The work before it stands. Send a message to continue.",
+    ),
+    (
+        "model_reply_filtered",
+        "The model provider blocked the reply.",
+        "Change the request, then send it again.",
+    ),
+    (
+        "model_request_refused",
+        "The model refused this request.",
+        "Start a new conversation, or select another model.",
+    ),
+    (
+        "model_configuration_invalid",
+        "The model settings on this installation are not valid.",
+        "Ask the people who run this Studio installation to check the model settings.",
+    ),
+    (
+        "model_access_refused",
+        "Studio did not permit the model call.",
+        "Check the model access and its allowance, then send a message to continue.",
+    ),
+    (
+        "credential_unavailable",
+        "This installation’s model access was unavailable, so the work stopped.",
+        "Send a message to try again. If it fails again, ask the people who run this Studio installation.",
+    ),
+    (
+        "tool_execution_failed",
+        "A tool that Chief ran failed and stopped the turn.",
+        "Send a message to continue.",
+    ),
+    (
+        "subagent_execution_failed",
+        "A helper agent that Chief started failed.",
+        "Send a message to continue.",
+    ),
+];
+
+/// The code and sentences of a failed turn that says nothing Studio can read.
+pub const UNKNOWN: (&str, &str, &str) = (
+    "turn_failed",
+    "Chief stopped before it finished.",
+    "Send a message to continue.",
+);
+
+/// The longest envelope sentence Studio passes on as written.
+const MAX_SENTENCE: usize = 300;
+
+/// A failed turn as its readers show it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnFailure {
+    /// Stable and machine-readable: the envelope's code, a refusal's code, or the harness
+    /// code in lower case.
+    pub code: String,
+    /// What happened, in one plain sentence.
+    pub reason: String,
+    /// The one step the reader can take. Empty when `reason` already names it (a refusal).
+    pub next: String,
+    /// Whether the same message can succeed later without anyone changing anything.
+    pub retryable: bool,
+    /// Whether the failed action happened (`none`, `unknown`, `done`), when the agent said.
+    pub effect: Option<String>,
+    /// The harness's error id for the failure (else the event's id), shown to readers and
+    /// logged by Studio and the agent, so an operator can find both log lines.
+    pub error_id: Option<String>,
+}
+
+impl TurnFailure {
+    /// The failure a list of events ends on: the last `turn.failed`, or the last
+    /// `session.failed` when the turn recorded none. A `session.failed` that follows a
+    /// `turn.failed` carries no envelope, so the turn's event is the one that says why.
+    pub fn latest(events: &[Value]) -> Option<Self> {
+        let failed = |kind: &str| events.iter().rev().find(|e| e["type"] == kind);
+        failed("turn.failed")
+            .or_else(|| failed("session.failed"))
+            .and_then(Self::from_event)
+    }
+
+    /// The failure one `turn.failed` or `session.failed` event records; `None` for any other
+    /// event.
+    pub fn from_event(event: &Value) -> Option<Self> {
+        if !matches!(
+            event["type"].as_str(),
+            Some("turn.failed" | "session.failed")
+        ) {
+            return None;
+        }
+        let data = &event["data"];
+        let mut failure = refusal(data)
+            .or_else(|| envelope(&data["failure"]))
+            .unwrap_or_else(|| uncoded(data));
+        failure.error_id = error_id(event);
+        Some(failure)
+    }
+
+    /// What happened and what to do, as one or two short sentences.
+    pub fn sentence(&self) -> String {
+        if self.next.is_empty() {
+            self.reason.clone()
+        } else {
+            format!("{} {}", self.reason, self.next)
+        }
+    }
+
+    /// The sentence with the error id, for a person who may pass it on to an operator.
+    pub fn sentence_with_id(&self) -> String {
+        match &self.error_id {
+            Some(id) => format!("{} (Error {id})", self.sentence()),
+            None => self.sentence(),
+        }
+    }
+
+    /// The machine fields every client reads.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "code": self.code,
+            "reason": self.reason,
+            "next": self.next,
+            "retryable": self.retryable,
+            "errorId": self.error_id,
+        })
+    }
+
+    /// Studio's sentences for `code`, if it has its own.
+    pub fn known(code: &str) -> Option<(&'static str, &'static str)> {
+        READER_SENTENCES
+            .iter()
+            .find(|(known, _, _)| *known == code)
+            .map(|(_, reason, next)| (*reason, *next))
+    }
+}
+
+fn failure(code: &str, reason: &str, next: &str, retryable: bool) -> TurnFailure {
+    TurnFailure {
+        code: code.to_owned(),
+        reason: reason.to_owned(),
+        next: next.to_owned(),
+        retryable,
+        effect: None,
+        error_id: None,
+    }
+}
+
+/// A refusal Studio typed for the person keeps its code and sentence, as it always has: the
+/// coded `personFacingReason`, the model access code the sandbox gateway answers with, or (from
+/// an agent before `agent-harness` level 2) one of Studio's sentences as the `message`.
+fn refusal(data: &Value) -> Option<TurnFailure> {
+    let sentence = ModelRefusal::failed_turn_sentence(data)?;
+    if let Some(refused) = data["details"]["personFacingReason"]
+        .as_str()
+        .and_then(ModelRefusal::from_code)
+    {
+        return Some(failure(refused.code(), sentence, "", refused.retryable()));
+    }
+    let (code, _) = ModelRefusal::MODEL_ACCESS_UNAVAILABLE;
+    if data["message"] == code {
+        let (reason, next) = TurnFailure::known(code)?;
+        return Some(failure(code, reason, next, true));
+    }
+    Some(failure("model_access_refused", sentence, "", false))
+}
+
+/// The harness's typed failure. Studio's sentences win for a code it knows; any other code
+/// reads with the envelope's own fixed sentences.
+fn envelope(envelope: &Value) -> Option<TurnFailure> {
+    let code = envelope["code"].as_str().filter(|code| is_code(code))?;
+    let (reason, next) = match TurnFailure::known(code) {
+        Some((reason, next)) => (reason.to_owned(), next.to_owned()),
+        None => (
+            plain(&envelope["reason"]).unwrap_or_else(|| UNKNOWN.1.to_owned()),
+            plain(&envelope["next"]).unwrap_or_else(|| UNKNOWN.2.to_owned()),
+        ),
+    };
+    Some(TurnFailure {
+        code: code.to_owned(),
+        reason,
+        next,
+        retryable: envelope["retryable"].as_bool().unwrap_or(false),
+        effect: envelope["effect"]
+            .as_str()
+            .filter(|effect| matches!(*effect, "none" | "unknown" | "done"))
+            .map(str::to_owned),
+        error_id: None,
+    })
+}
+
+/// A failed turn with no envelope: an older agent, or a step other than a model call that
+/// ended the turn. Its harness code (`TOOL_EXECUTION_FAILED`) is the code, in lower case.
+/// The session waits for the next message, so sending one is the step.
+fn uncoded(data: &Value) -> TurnFailure {
+    let code = data["code"]
+        .as_str()
+        .map(str::to_ascii_lowercase)
+        .filter(|code| is_code(code))
+        .unwrap_or_else(|| UNKNOWN.0.to_owned());
+    let (reason, next) = TurnFailure::known(&code).unwrap_or((UNKNOWN.1, UNKNOWN.2));
+    failure(&code, reason, next, true)
+}
+
+fn is_code(code: &str) -> bool {
+    (1..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// An envelope sentence passed on as written: one line, bounded, never empty.
+fn plain(value: &Value) -> Option<String> {
+    let text = value.as_str()?.trim();
+    (!text.is_empty() && text.len() <= MAX_SENTENCE && !text.contains(['\n', '\r', '<', '>']))
+        .then(|| text.to_owned())
+}
+
+/// The harness's own error id (`details.errorId`, which the agent's log line also carries),
+/// else the event's sortable id, when it is a plain token.
+fn error_id(event: &Value) -> Option<String> {
+    let token = |value: &Value| {
+        let id = value.as_str()?;
+        ((1..=80).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':')))
+        .then(|| id.to_owned())
+    };
+    token(&event["data"]["details"]["errorId"]).or_else(|| token(&event["meta"]["id"]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn turn_failed(data: Value) -> Value {
+        json!({"type":"turn.failed","meta":{"id":"01JDXV7Q2R9K"},"data":data})
+    }
+
+    /// Foundry, 25 November 2026: Studio's database pool refused model admission, and the
+    /// agent reported a call that did not start. The reader learns Studio failed, not the model.
+    #[test]
+    fn a_call_that_did_not_start_says_studio_failed_not_the_model() {
+        let event = turn_failed(json!({
+            "code":"MODEL_CALL_FAILED",
+            "message":"Hosted model broker is unavailable.",
+            "failure":{"success":false,"code":"model_call_not_started",
+                "reason":"The model call did not start.","effect":"none","retryable":false,
+                "next":"Send a message to try again. If it fails again, ask an administrator."}
+        }));
+        let failure = TurnFailure::from_event(&event).unwrap();
+        assert_eq!(failure.code, "model_call_not_started");
+        assert_eq!(
+            failure.reason,
+            "Studio could not start the model call, so the model was not asked."
+        );
+        assert!(!failure.retryable);
+        assert_eq!(failure.effect.as_deref(), Some("none"));
+        assert_eq!(failure.error_id.as_deref(), Some("01JDXV7Q2R9K"));
+        assert!(failure.sentence_with_id().ends_with("(Error 01JDXV7Q2R9K)"));
+        assert!(!failure.sentence().contains("broker"));
+    }
+
+    /// A code a later harness adds reads with the envelope's own sentences, no change here.
+    #[test]
+    fn a_new_code_surfaces_with_the_envelopes_sentences() {
+        let event = turn_failed(json!({"code":"MODEL_CALL_FAILED","message":"upstream text",
+            "failure":{"code":"model_route_closed","reason":"The model route is closed.",
+                "next":"Select another model.","effect":"none","retryable":true}}));
+        let failure = TurnFailure::from_event(&event).unwrap();
+        assert_eq!(failure.code, "model_route_closed");
+        assert_eq!(
+            failure.sentence(),
+            "The model route is closed. Select another model."
+        );
+        assert!(failure.retryable);
+    }
+
+    /// The agent's free text never reaches a reader, nor does an envelope sentence that is not
+    /// one plain line.
+    #[test]
+    fn the_agents_own_text_is_never_shown() {
+        let upstream = "Upstream 429 from api.provider.example: org-7f3a quota exceeded";
+        let bare = TurnFailure::from_event(&turn_failed(
+            json!({"code":"MODEL_CALL_FAILED","message":upstream}),
+        ))
+        .unwrap();
+        assert_eq!(bare.code, "model_call_failed");
+        assert!(!bare.sentence().contains("429"));
+        let odd = TurnFailure::from_event(&turn_failed(json!({"code":"X","message":upstream,
+            "failure":{"code":"model_new","reason":"line one\nline two","retryable":false}})))
+        .unwrap();
+        assert_eq!(odd.reason, UNKNOWN.1);
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_code_and_sentence() {
+        let refused = ModelRefusal::InstanceModelBudgetUsed;
+        let failure = TurnFailure::from_event(&turn_failed(json!({"code":"MODEL_CALL_FAILED",
+            "details":{"personFacingReason":refused.code(),"retryable":true},
+            "failure":{"code":"model_access_refused","retryable":true,"effect":"none"}})))
+        .unwrap();
+        assert_eq!(failure.code, refused.code());
+        assert_eq!(failure.sentence(), refused.sentence());
+        let logged = TurnFailure::from_event(&turn_failed(json!({"code":"MODEL_CALL_FAILED",
+            "details":{"errorId":"err_7c1"}})))
+        .unwrap();
+        assert_eq!(logged.error_id.as_deref(), Some("err_7c1"));
+        assert_eq!(failure.retryable, refused.retryable());
+        let credential = TurnFailure::from_event(&turn_failed(
+            json!({"code":"MODEL_CALL_FAILED","message":"credential_unavailable"}),
+        ))
+        .unwrap();
+        assert_eq!(credential.code, "credential_unavailable");
+    }
+
+    /// A step that is not a model call, and a session that failed after its turn.
+    #[test]
+    fn other_failures_read_by_their_harness_code() {
+        let events = [
+            json!({"type":"message.received"}),
+            turn_failed(json!({"code":"TOOL_EXECUTION_FAILED","message":"boom"})),
+            json!({"type":"session.failed","data":{"code":"SESSION_FAILED","message":"x"}}),
+        ];
+        let failure = TurnFailure::latest(&events).unwrap();
+        assert_eq!(failure.code, "tool_execution_failed");
+        assert_eq!(
+            failure.reason,
+            "A tool that Chief ran failed and stopped the turn."
+        );
+        let unknown = TurnFailure::latest(&[json!({"type":"session.failed","data":{}})]).unwrap();
+        assert_eq!(unknown.code, "turn_failed");
+        assert_eq!(unknown.error_id, None);
+        assert_eq!(
+            TurnFailure::latest(&[json!({"type":"turn.completed"})]),
+            None
+        );
+    }
+
+    /// Every sentence follows the user-messages rules: short sentences, no internals.
+    #[test]
+    fn sentences_are_short_and_plain() {
+        for (code, reason, next) in READER_SENTENCES.iter().chain([&UNKNOWN]) {
+            assert!(is_code(code), "{code}");
+            for sentence in [reason, next] {
+                assert!(sentence.ends_with('.'), "{code}: {sentence}");
+                assert!(!sentence.contains('_'), "{code}: {sentence}");
+                for part in sentence.split(". ") {
+                    assert!(part.split_whitespace().count() <= 20, "{code}: {part}");
+                }
+            }
+        }
+    }
+}

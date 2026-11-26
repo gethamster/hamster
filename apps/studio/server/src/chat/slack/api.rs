@@ -96,6 +96,25 @@ fn adam_api(token: &str) -> adam_channel_slack::chat_adapter_slack::api::SlackAp
     }
 }
 
+/// Answers a slash command at its `response_url`, in place of the first reply.
+pub(crate) async fn respond(response_url: &str, reply: &Value) -> AppResult<()> {
+    let mut body = reply.clone();
+    body["replace_original"] = Value::Bool(true);
+    let sent = reqwest::Client::new()
+        .post(response_url)
+        .json(&body)
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|_| {
+            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+        })?;
+    if !sent.status().is_success() {
+        return Err(slack_refused("a command answer", sent.status()));
+    }
+    Ok(())
+}
+
 fn slack_refused(method: &str, error: impl std::fmt::Display) -> AppError {
     AppError::Unavailable(format!("Slack refused {method} ({error})."))
 }

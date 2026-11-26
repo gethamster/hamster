@@ -25,6 +25,8 @@ pub struct Subscription {
     /// `client` (events/subscribe), `studio` (Settings) or `chat` (a linked chat member's
     /// direct-message prompts, `super::chat`).
     pub origin: String,
+    /// Its receiver takes events in batches (`super::batch`); false when it opted out.
+    pub batch: bool,
 }
 
 pub struct New<'a> {
@@ -39,6 +41,8 @@ pub struct New<'a> {
     pub seen: &'a Seen,
     /// `client` or `chat`; Studio-configured webhooks are written by `replace_studio`.
     pub origin: &'a str,
+    /// The receiver takes events in batches.
+    pub batch: bool,
 }
 
 /// What a new `decision.requested` subscription starts from: the states it records without
@@ -71,8 +75,8 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     }
     // `xmax = 0` only on a row this statement inserted, not on one it updated. SET reads the
     // row's values from before the update.
-    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,origin) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
-        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at).bind(new.origin)
+    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,origin,batch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET batch=EXCLUDED.batch,secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
+        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at).bind(new.origin).bind(new.batch)
         .fetch_one(&mut *tx).await?;
     if created {
         record_seen(&mut tx, new.id, new.seen).await?;
@@ -246,7 +250,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .await?;
     add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at,origin FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at,origin,batch FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -263,6 +267,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             observed_through: row.get("observed_through"),
             created_at: row.get("created_at"),
             origin: row.get("origin"),
+            batch: row.get("batch"),
         })
         .collect();
     Ok((now, subscriptions))
@@ -280,7 +285,7 @@ async fn add_message_events(pool: &PgPool) -> AppResult<()> {
 }
 
 async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
-    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header FROM mcp_event_subscriptions s \
+    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header,s.batch FROM mcp_event_subscriptions s \
         WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
         AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
         ORDER BY s.grant_id,s.id")
@@ -293,9 +298,9 @@ async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
         let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
         let id = super::subscription_id(grant_id, &url, event, &origin);
         let mut tx = pool.begin().await?;
-        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now()) ON CONFLICT(id) DO NOTHING")
+        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now(),$7) ON CONFLICT(id) DO NOTHING")
             .bind(&id).bind(grant_id).bind(event).bind(&url)
-            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header"))
+            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header")).bind(row.get::<bool, _>("batch"))
             .execute(&mut *tx).await?;
         if added.rows_affected() == 1 {
             start_from_waiting_messages(&mut tx, &id).await?;
@@ -313,6 +318,8 @@ pub struct StudioWebhook<'a> {
     pub events: &'a [&'a str],
     /// What its `decision.requested` subscription starts from.
     pub seen: &'a Seen,
+    /// It takes events in batches.
+    pub batch: bool,
 }
 
 /// Replace the grant's Studio-configured webhook (`None` removes it). Durable: it ends with
@@ -352,8 +359,8 @@ pub async fn replace_studio(
         let origin = serde_json::json!({"origin": "studio"});
         for event in webhook.events {
             let id = super::subscription_id(grant_id, webhook.url, event, &origin);
-            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now())")
-                .bind(&id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header)
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now(),$7)")
+                .bind(&id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header).bind(webhook.batch)
                 .execute(&mut *tx).await?;
             if *event == super::DECISION_REQUESTED {
                 record_seen(&mut tx, &id, webhook.seen).await?;
@@ -371,28 +378,40 @@ pub struct StudioView {
     pub url: String,
     pub authorization: bool,
     pub events: Vec<String>,
+    /// It takes events in batches.
+    pub batch: bool,
     /// The latest delivery across its events, and its error if it failed.
     pub last_delivery_at: Option<DateTime<Utc>>,
     pub last_delivery_error: Option<String>,
 }
 
 pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioView>> {
-    type Row = (String, bool, String, Option<DateTime<Utc>>, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
+    type Row = (
+        String,
+        bool,
+        String,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?;
-    Ok(rows.first().map(|(url, authorization, _, at, error)| {
-        let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
-        events.sort();
-        StudioView {
-            url: url.clone(),
-            authorization: *authorization,
-            events,
-            last_delivery_at: *at,
-            last_delivery_error: error.clone(),
-        }
-    }))
+    Ok(rows
+        .first()
+        .map(|(url, authorization, _, at, error, batch)| {
+            let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
+            events.sort();
+            StudioView {
+                url: url.clone(),
+                authorization: *authorization,
+                events,
+                batch: *batch,
+                last_delivery_at: *at,
+                last_delivery_error: error.clone(),
+            }
+        }))
 }
 
 /// Every subscription the grant holds, for `read help`: (event, origin, URL).

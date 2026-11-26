@@ -115,15 +115,20 @@ when a design choice the hooks point out was already settled.
    first time in the conversation. Tell the developer how many teammate messages are
    waiting, including none, and how long ago the oldest was sent. Offer to read them;
    do not open or answer them unasked.
-3. The instance root says when this sign-in ends (`connection.expiresAt`; a
+3. **Updates.** While the developer has nowhere for updates (teammates' messages,
+   questions, decisions, progress and results) and has not declined, the instance root
+   carries a suggestion: "Where should updates reach you?". Ask it once, with only the
+   choices this client can do, and follow it to its test round trip. A no is recorded on
+   the instance, so no session asks again.
+4. The instance root says when this sign-in ends (`connection.expiresAt`; a
    connection lasts 30 days and does not renew). When it warns that the end is near
    (`connection.detail`), tell the developer once and offer to reconnect. A refused
    call with `unauthorized` or `forbidden` on a path that worked before means the
    sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
    continue.
-4. When the session-start context asks for it, `read source` and save the repository
+5. When the session-start context asks for it, `read source` and save the repository
    list (see "When this skill is on").
-5. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
+6. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
    what changed since, join it again if this is a new session on another branch, and
    pick up any unsaved lessons. With a claim instead, follow
    [claims](references/claims.md#refresh).
@@ -212,6 +217,16 @@ commit or a saved screenshot when nothing reached the thread yet, or after about
 of work with nothing on the thread (a long build or setup), and stop you once before
 you end if nothing reached it since the last commit. Do not raise the change for progress:
 raise it once, when the work is done (step 4).
+
+**Say when you act on a teammate's comment.** When you act on a comment or a teammate
+message on the thread (fold it into a revision, change code for it, answer it, or decide not
+to act on it), record that you picked it up:
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
+no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
+event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
+"Picked up by <developer>'s local session" then shows under the comment, and only its author
+hears of it. It carries no note: when people need to know what you did, say it in your next
+progress comment. It starts no work and decides nothing.
 
 **With a thread, everything goes on it.** When the work file has `thread:`, publish every
 lesson, result note and decision proposal with that thread:
@@ -311,11 +326,16 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Mark the thread finished** when this session's work on it is done (nothing more
-   will be built here): `update threads/<threadId>/completion?key=<key>`, no body. The
-   thread then reads Done once none of its changes is still open (pending, held or
-   approved); until then it reads as waiting on that change. Skip it when more work on
-   the thread will follow, and when the instance refuses the path (an older instance):
-   the thread then reads Done after 3 quiet days once its changes merged. Joining the
-   thread again reopens it.
+8. **Close the thread out** with one of two words when this session's work on it ends:
+   - **Done** (nothing more will be built): `update threads/<threadId>/completion?key=<key>`,
+     no body. The thread then reads Done once none of its changes is still open (pending,
+     held or approved) and no question waits; until then it reads as waiting on that.
+   - **More coming, because X**: the same path with X as the body, in one short sentence
+     (for example "the migration lands in a second change"). The thread stays out of Done
+     and shows X as its detail. Close out again with no body when the rest is done.
+
+   With no close-out, the thread reads Idle after 24 quiet hours, and stays Idle until
+   someone closes it out or sets its status by hand; its creator is told once when it goes
+   idle. When the instance refuses the path (an older instance), skip this step. Joining
+   the thread again reopens it.
 9. Tick the close-out items. Give the developer the links.

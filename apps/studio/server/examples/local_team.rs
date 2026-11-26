@@ -218,6 +218,8 @@ async fn main() -> anyhow::Result<()> {
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
+    // Merged changes the local Releases host published or deployed, told on their threads.
+    tokio::spawn(studio::telemetry::watch_releases(state.clone()));
     // As `studio serve`: media nobody attached, and the stored files of deleted media.
     tokio::spawn(studio::media::run(state.clone()));
     studio::github::start(state.config.origin())?;
@@ -233,6 +235,8 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
     // branches current with their base branch.
     tokio::spawn(studio::source::run(state.clone()));
+    // As `studio serve`: the Threads list's kept branch findings and idle notices.
+    let status_facts = tokio::spawn(studio::team_work::keep_status_facts(state.clone()));
     // As `studio serve`: Our Git repositories Studio created gain the host rules creation now
     // sets (`system-source-threads`); the task stops once none is left to check.
     tokio::spawn(studio::source::converge_policies(state.clone()));
@@ -311,6 +315,7 @@ async fn main() -> anyhow::Result<()> {
     worker.abort();
     dreaming.abort();
     workspace_sweep.abort();
+    status_facts.abort();
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.

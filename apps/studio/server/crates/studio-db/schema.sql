@@ -1178,7 +1178,6 @@ CREATE TABLE public.chat_prompts (
     CONSTRAINT chat_prompts_conversation_id_check CHECK ((char_length(conversation_id) <= 512)),
     CONSTRAINT chat_prompts_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
     CONSTRAINT chat_prompts_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
-    CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'approval'::text, 'overflow'::text, 'relink'::text]))),
     CONSTRAINT chat_prompts_message_ts_check CHECK ((char_length(message_ts) <= 64)),
     CONSTRAINT chat_prompts_request_id_check CHECK ((char_length(request_id) <= 512)),
     CONSTRAINT chat_prompts_state_check CHECK ((state = ANY (ARRAY['open'::text, 'answered'::text, 'closed'::text])))
@@ -2314,6 +2313,7 @@ CREATE TABLE public.mcp_event_subscriptions (
     last_delivery_error text,
     previous_secret text,
     rotated_at timestamp with time zone,
+    batch boolean DEFAULT true NOT NULL,
     CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
     CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
     CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
@@ -2483,6 +2483,18 @@ CREATE TABLE public.member_github_accounts (
     login text NOT NULL,
     linked_at timestamp with time zone DEFAULT now() NOT NULL,
     reach jsonb
+);
+
+--
+-- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_update_choices (
+    org_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    choice text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT member_update_choices_choice_check CHECK ((choice = ANY (ARRAY['slack'::text, 'declined'::text])))
 );
 
 --
@@ -3826,8 +3838,59 @@ CREATE TABLE public.thread_activity (
     CONSTRAINT thread_activity_check CHECK (((thread_id IS NOT NULL) OR (subject_kind = 'document'::text))),
     CONSTRAINT thread_activity_check1 CHECK (((subject_kind IS NULL) = (subject_id IS NULL))),
     CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
-    CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200))),
-    CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text])))
+    CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200)))
+);
+
+--
+-- Name: thread_branch_heads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_branch_heads (
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    full_name text NOT NULL,
+    head_sha text DEFAULT ''::text NOT NULL,
+    ahead boolean NOT NULL,
+    refs_version bigint NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_closeouts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_closeouts (
+    thread_id uuid NOT NULL,
+    kind text NOT NULL,
+    reason text,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_closeouts_check CHECK (((kind = 'done'::text) OR (reason IS NOT NULL))),
+    CONSTRAINT thread_closeouts_kind_check CHECK ((kind = ANY (ARRAY['done'::text, 'more_coming'::text]))),
+    CONSTRAINT thread_closeouts_reason_check CHECK (((reason IS NULL) OR ((char_length(reason) >= 1) AND (char_length(reason) <= 500))))
+);
+
+--
+-- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_idle_notices (
+    thread_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    notified_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_nudges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_nudges (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    thread_id uuid NOT NULL,
+    sender_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    note text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_nudges_note_check CHECK (((note IS NULL) OR (char_length(note) <= 500)))
 );
 
 --
@@ -3841,6 +3904,18 @@ CREATE TABLE public.thread_source_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     checkout_paths jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
+);
+
+--
+-- Name: thread_status_overrides; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_status_overrides (
+    thread_id uuid NOT NULL,
+    status text NOT NULL,
+    set_by uuid NOT NULL,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_status_overrides_status_check CHECK ((status = ANY (ARRAY['in_progress'::text, 'idle'::text, 'done'::text, 'stopped'::text])))
 );
 
 --
@@ -4628,6 +4703,13 @@ ALTER TABLE ONLY public.chat_mutes
     ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
 
 --
+-- Name: chat_prompts chat_prompts_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_prompts
+    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'approval'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text]))) NOT VALID;
+
+--
 -- Name: chat_prompts chat_prompts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5410,6 +5492,13 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_pkey PRIMARY KEY (org_id, member_id);
 
 --
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6253,7 +6342,7 @@ ALTER TABLE ONLY public.telemetry_alerts
 --
 
 ALTER TABLE public.thread_activity
-    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text]))) NOT VALID;
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text]))) NOT VALID;
 
 --
 -- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6263,11 +6352,53 @@ ALTER TABLE ONLY public.thread_activity
     ADD CONSTRAINT thread_activity_pkey PRIMARY KEY (id);
 
 --
+-- Name: thread_activity thread_activity_subject_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.thread_activity
+    ADD CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text, 'entry'::text]))) NOT VALID;
+
+--
+-- Name: thread_branch_heads thread_branch_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_branch_heads
+    ADD CONSTRAINT thread_branch_heads_pkey PRIMARY KEY (thread_id, repository_id);
+
+--
+-- Name: thread_closeouts thread_closeouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closeouts
+    ADD CONSTRAINT thread_closeouts_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_idle_notices thread_idle_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_nudges thread_nudges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_status_overrides thread_status_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_pkey PRIMARY KEY (thread_id);
 
 --
 -- Name: thread_subscriptions thread_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7111,6 +7242,18 @@ CREATE INDEX thread_activity_subject ON public.thread_activity USING btree (subj
 --
 
 CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: thread_branch_heads_ahead; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_nudges_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_nudges_recent ON public.thread_nudges USING btree (thread_id, sender_id, recipient_id, created_at DESC);
 
 --
 -- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
@@ -8811,6 +8954,20 @@ ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
 --
+-- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_update_choices member_update_choices_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
 -- Name: memberships memberships_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9826,6 +9983,55 @@ ALTER TABLE ONLY public.thread_activity
     ADD CONSTRAINT thread_activity_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
+-- Name: thread_branch_heads thread_branch_heads_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_branch_heads
+    ADD CONSTRAINT thread_branch_heads_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_closeouts thread_closeouts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closeouts
+    ADD CONSTRAINT thread_closeouts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_idle_notices thread_idle_notices_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_idle_notices thread_idle_notices_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
 -- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -9838,6 +10044,20 @@ ALTER TABLE ONLY public.thread_source_bindings
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_status_overrides thread_status_overrides_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_set_by_fkey FOREIGN KEY (set_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_status_overrides thread_status_overrides_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: thread_subscriptions thread_subscriptions_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

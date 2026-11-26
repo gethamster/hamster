@@ -34,6 +34,7 @@ export type CaptureCard = {
   status: "pending" | "completed" | "failed" | "input_required" | "working";
   resultText: string;
   errorMessage: string;
+  errorTyped: boolean;
   requests: CaptureRequest[];
   activity: string;
   pollAfterMs: number;

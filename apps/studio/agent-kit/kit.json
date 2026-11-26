@@ -1,4 +1,5 @@
 {
   "clients": ["claude-code", "codex"],
+  "coordinators": ["grok-bot"],
   "minimumClient": {"claudeCode": "2.1.0", "codex": "0.163.0"}
 }

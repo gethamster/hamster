@@ -294,15 +294,15 @@ async fn run(
     client: &Client,
     last_preference: &mut Option<Preference>,
 ) -> Result<()> {
-    let mut connection = pool.acquire().await?;
-    connection.close_on_drop();
+    // The loop keeps its connection for as long as it runs, so it is not one of the pool's.
+    let mut connection = crate::db_lock::dedicated(pool, "studio-telemetry").await?;
     if let Some(modified) = last_preference
         .as_ref()
         .and_then(|preference| preference.modified)
     {
         sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start < $1")
             .bind(DateTime::<Utc>::from(modified))
-            .execute(&mut *connection)
+            .execute(&mut connection)
             .await?;
     }
     refresh_release().await;
@@ -314,13 +314,13 @@ async fn run(
             *CAPTURE.lock().expect("platform telemetry capture lock") = Capture::default();
             if !preference.enabled {
                 sqlx::query("DELETE FROM platform_telemetry_windows")
-                    .execute(&mut *connection)
+                    .execute(&mut connection)
                     .await?;
             } else if let Some(modified) = preference.modified {
                 let cutoff = DateTime::<Utc>::from(modified);
                 sqlx::query("DELETE FROM platform_telemetry_windows WHERE window_start < $1")
                     .bind(cutoff)
-                    .execute(&mut *connection)
+                    .execute(&mut connection)
                     .await?;
             }
             *last_preference = Some(preference);

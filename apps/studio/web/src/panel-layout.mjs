@@ -18,9 +18,17 @@ export function loadPanelOrder(storage, scope, ids) {
 }
 const layoutPrefix = "studio:panels:v2:";
 const sides = ["left", "right", "top", "bottom"];
+const validSize = (value) => value === undefined || (Number.isFinite(value) && value > 0 && value < 100000);
+const validSizes = (value) =>
+  value === undefined ||
+  (value !== null &&
+    typeof value === "object" &&
+    validSize(value.horizontal) &&
+    validSize(value.vertical));
 const validLayout = (value) =>
   value &&
   valid(value.order) &&
+  validSizes(value.sizes) &&
   ["horizontal", "vertical"].includes(value.orientation) &&
   Number.isFinite(value.ratio) &&
   value.ratio >= 0 &&
@@ -39,6 +47,7 @@ export function dockPanel(layout, id, side) {
     orientation:
       side === "left" || side === "right" ? "horizontal" : "vertical",
     ratio: order[0] === layout.order[0] ? layout.ratio : 1 - layout.ratio,
+    ...(layout.sizes ? { sizes: { ...layout.sizes } } : {}),
   };
 }
 export function resizeLayout(layout, ratio, bounds = { min: 0, max: 1 }) {
@@ -145,4 +154,27 @@ export function resizeFromDelta(layout, initialRatio, delta, bounds) {
 /** Only an explicit cancellation rolls a resize back. */
 export function finishResize(session, cancelled = false) {
   return cancelled || !session.moved ? session.initial : session.current;
+}
+
+/**
+ * A kept panel's pixel size, per orientation: its width when docked left or right, its height at
+ * the top or bottom. The split shown is that size inside the space there is now, clamped to the
+ * bounds, so a size saved on a big screen still fits a small one. Without a saved size it is the
+ * saved ratio. `first` is the panel shown first.
+ */
+export function layoutForSize(layout, id, span, bounds, first = layout.order[0]) {
+  const size = layout.sizes?.[layout.orientation];
+  if (!id || !Number.isFinite(size) || !(span > 0) || !layout.order.includes(id))
+    return resizeLayout(layout, layout.ratio, bounds);
+  const share = size / span;
+  return resizeLayout(layout, first === id ? share : 1 - share, bounds);
+}
+
+/** Records the kept panel's current pixel size for the layout's orientation. */
+export function rememberSize(layout, id, span, first = layout.order[0]) {
+  if (!id || !(span > 0) || !layout.order.includes(id)) return layout;
+  const share = first === id ? layout.ratio : 1 - layout.ratio;
+  const size = Math.round(share * span);
+  if (!(size > 0)) return layout;
+  return { ...layout, sizes: { ...layout.sizes, [layout.orientation]: size } };
 }
