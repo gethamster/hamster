@@ -133,10 +133,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )?;
     let threads = [thread];
     let unraised = || changes::unraised(&pool, &threads);
-    assert!(
-        unraised().await.is_empty(),
-        "nothing is kept before Git is asked"
-    );
+    assert!(unraised().await.is_empty(), "nothing is kept before Git is asked");
     changes::keep_branch_head(&state, &binding, &[thread]).await?;
     assert!(unraised().await.contains_key(&thread));
     assert_eq!(
