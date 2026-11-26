@@ -10,8 +10,8 @@ use crate::{
     error::{AppError, AppResult},
     variables::secret_store,
 };
-use studio_core::PRODUCT_NAME;
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 enum Done {

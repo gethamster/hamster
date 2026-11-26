@@ -1183,6 +1183,10 @@ pub struct Delegate {
     /// joins the thread. Omit it to start delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_delivery: Option<bool>,
+    /// The thread this new thread follows from: set it when the request is new work for a
+    /// Closed thread, so the new thread links back to it. Omit it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows_from: Option<String>,
 }
 /// A scoped adjustment to delivery already underway, with a stable retry identity.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

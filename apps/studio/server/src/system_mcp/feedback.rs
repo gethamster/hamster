@@ -236,7 +236,11 @@ pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
     {
         return Err(mcp_apps::invalid(
             CALL,
-            concat!("body is empty. Say what the person said about ", studio_core::product_name!(), "."),
+            concat!(
+                "body is empty. Say what the person said about ",
+                studio_core::product_name!(),
+                "."
+            ),
         ));
     }
     let input: SupabuildInput = mcp_apps::checked(CALL, INPUT.as_ref(), arguments)?;
@@ -627,23 +631,44 @@ pub(super) fn discovery_intake(
 fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
     let (place, changing) = match (receipt["destination"].as_str(), receipt["status"].as_str()) {
         (Some("maintenance"), Some("started")) => (
-            concat!("The people who run this ", studio_core::product_name!(), " installation have this report in their maintenance project, and have started work on it."),
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report in their maintenance project, and have started work on it."
+            ),
             false,
         ),
         (Some("maintenance"), _) => (
-            concat!("The people who run this ", studio_core::product_name!(), " installation have this report in their maintenance project. They decide whether to start work."),
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report in their maintenance project. They decide whether to start work."
+            ),
             false,
         ),
         (Some("hosted_operators"), Some("queued")) => (
-            concat!("This report is waiting to be sent to the people who run this ", studio_core::product_name!(), " installation. Delivery is not confirmed."),
+            concat!(
+                "This report is waiting to be sent to the people who run this ",
+                studio_core::product_name!(),
+                " installation. Delivery is not confirmed."
+            ),
             true,
         ),
         (Some("hosted_operators"), Some("delivered")) => (
-            concat!("The people who run this ", studio_core::product_name!(), " installation have this report."),
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report."
+            ),
             false,
         ),
         (Some("hosted_operators"), Some("not_confirmed")) => (
-            concat!(studio_core::product_name!(), " cannot confirm that the people who run this ", studio_core::product_name!(), " installation have this report."),
+            concat!(
+                studio_core::product_name!(),
+                " cannot confirm that the people who run this ",
+                studio_core::product_name!(),
+                " installation have this report."
+            ),
             true,
         ),
         _ => (KEPT_HERE, false),
@@ -667,9 +692,11 @@ fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
 /// nobody else has it: where to ask for help. `read feedback/<feedbackId>` gives the same
 /// sentence, so a hosted report the relay refused for good says it too.
 fn local_help(receipt: &Value, about: About) -> Option<&'static str> {
-    (about == About::Product && receipt["destination"] == "installation").then_some(
-        concat!("Also tell them: \"For help, contact the people who run this ", studio_core::product_name!(), " installation.\""),
-    )
+    (about == About::Product && receipt["destination"] == "installation").then_some(concat!(
+        "Also tell them: \"For help, contact the people who run this ",
+        studio_core::product_name!(),
+        " installation.\""
+    ))
 }
 
 fn transport_receipt(id: Uuid, transport: Option<&str>) -> Value {

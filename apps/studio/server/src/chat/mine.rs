@@ -85,7 +85,12 @@ async fn choose(
 async fn set(state: &AppState, org: Uuid, member: Uuid, enabled: bool) -> AppResult<Value> {
     let Some((install, chat_user, _, _)) = own_link(state, org, member).await? else {
         return Err(AppError::Invalid(
-            concat!("Your Slack account is not linked. In Slack, send /hamster updates to the ", studio_core::product_name!(), " app and open the link it sends.").into(),
+            concat!(
+                "Your Slack account is not linked. In Slack, send /hamster updates to the ",
+                studio_core::product_name!(),
+                " app and open the link it sends."
+            )
+            .into(),
         ));
     };
     super::prompts::set_dm(&state.pool, install, &chat_user, enabled).await?;

@@ -187,7 +187,9 @@ pub async fn execute(
                     }
                     Ok(json!(visible))
                 }
-                "threads" => execute_orientation(state, context).await,
+                "threads" => {
+                    threads_for(state, context, args.get("q").and_then(Value::as_str)).await
+                }
                 "thread" => projected_thread(state, context, id(&args, "id")?).await,
                 "thread_delivery" => delivery::inspect(state, context, id(&args, "id")?).await,
                 "document" => {
@@ -356,6 +358,26 @@ fn thread_summary(thread: &Value) -> Value {
             summary.insert(key.into(), value.clone());
         }
     }
+    // Status and brief let Chief tell where new work goes (decision 3b0dca1d): it joins an open
+    // or Done thread whose brief it serves, and a Closed thread only gets a new thread after it.
+    let status = &thread["teamWork"]["attention"]["status"];
+    if status.is_object() {
+        summary.insert(
+            "status".into(),
+            json!({"key": status["key"], "label": status["label"], "detail": status["detail"]}),
+        );
+    }
+    if let Some(brief) = thread["brief"].as_str().filter(|b| !b.is_empty()) {
+        summary.insert(
+            "brief".into(),
+            json!(
+                brief
+                    .chars()
+                    .take(SUMMARY_PROGRESS_CHARS)
+                    .collect::<String>()
+            ),
+        );
+    }
     let work = &thread["teamWork"];
     if work.is_object() {
         let mut delivery = json!({"state": work["state"]});
@@ -369,12 +391,91 @@ fn thread_summary(thread: &Value) -> Value {
     Value::Object(summary)
 }
 
-async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
-    let ids = orientation_threads(state, context).await?;
+/// How many threads a title or brief search returns. The newest-100 orientation stays the
+/// default; a search is how Chief finds an older Done thread without reading every thread.
+const SEARCH_THREADS: i64 = 25;
+const THREAD_QUERY_MAX: usize = 200;
+
+/// Words of `q` as `LIKE` patterns, with `%`, `_` and `\` escaped. Empty when `q` is blank.
+fn search_patterns(q: &str) -> AppResult<Vec<String>> {
+    if q.chars().count() > THREAD_QUERY_MAX {
+        return Err(AppError::Invalid(format!(
+            "Give q as words of up to {THREAD_QUERY_MAX} characters."
+        )));
+    }
+    Ok(q.split_whitespace()
+        .map(|word| {
+            let mut pattern = String::from('%');
+            for ch in word.chars() {
+                if matches!(ch, '%' | '_' | '\\') {
+                    pattern.push('\\');
+                }
+                pattern.push(ch);
+            }
+            pattern.push('%');
+            pattern
+        })
+        .collect())
+}
+
+/// Thread ids for Chief. With no `q`, the 100 newest the actor may read. With `q`, every
+/// thread whose title or brief holds each word, newest first, capped at [`SEARCH_THREADS`].
+/// The title filter runs before the permission check, so a search does not read the whole
+/// organization the way an uncapped listing did (about 13 s on Foundry, 2026-11-25).
+pub(crate) async fn thread_ids(
+    state: &AppState,
+    context: &ExecutionContext,
+    q: Option<&str>,
+) -> AppResult<Vec<Uuid>> {
+    let patterns = q
+        .map(search_patterns)
+        .transpose()?
+        .filter(|p| !p.is_empty());
+    let Some(patterns) = patterns else {
+        return orientation_threads(state, context).await;
+    };
+    Ok(sqlx::query_scalar(
+        "SELECT r.id FROM resources r JOIN workspace_threads t ON t.id=r.id \
+         WHERE r.org_id=$1 AND r.kind='thread' \
+         AND lower(t.title || ' ' || coalesce(t.brief,'')) LIKE ALL ($3::text[]) \
+         AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) \
+         ORDER BY r.updated_at DESC, r.id LIMIT $4",
+    )
+    .bind(context.organization_id)
+    .bind(context.actor_id)
+    .bind(
+        patterns
+            .iter()
+            .map(|p| p.to_lowercase())
+            .collect::<Vec<_>>(),
+    )
+    .bind(SEARCH_THREADS)
+    .fetch_all(&state.pool)
+    .await?)
+}
+
+async fn threads_for(
+    state: &AppState,
+    context: &ExecutionContext,
+    q: Option<&str>,
+) -> AppResult<Value> {
+    list_threads(state, context, thread_ids(state, context, q).await?).await
+}
+
+async fn list_threads(
+    state: &AppState,
+    context: &ExecutionContext,
+    ids: Vec<Uuid>,
+) -> AppResult<Value> {
     let mut visible = Vec::new();
     for thread in ids {
         match projected_thread(state, context, thread).await {
-            Ok(value) => visible.push(thread_summary(&value)),
+            Ok(value) => {
+                // Chief names each thread with its real link, never one it composes.
+                let mut summary = thread_summary(&value);
+                summary["studioUrl"] = json!(crate::team_work::actions::thread_link(state, thread));
+                visible.push(summary);
+            }
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }
@@ -385,6 +486,14 @@ async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> Ap
 #[cfg(test)]
 mod summary_tests {
     use super::*;
+
+    #[test]
+    fn a_search_escapes_like_wildcards() {
+        let patterns = search_patterns(r"100%_done\now").unwrap();
+        assert_eq!(patterns, vec![r"%100\%\_done\\now%"]);
+        assert!(search_patterns("").unwrap().is_empty());
+        assert!(search_patterns(&"x".repeat(201)).is_err());
+    }
 
     /// Foundry, 2026-11-10: five full thread projections were a 103 kB tool result that
     /// tripled a Chief ask's context and was resent on each of its later model calls.
@@ -435,5 +544,18 @@ mod summary_tests {
         let short = thread_summary(&json!({"teamWork": {"state": "running", "progress": "ok"}}));
         assert_eq!(short["teamWork"]["progress"], "ok");
         assert_eq!(short["teamWork"]["progressTruncated"], false);
+        // Chief sees each thread's status and brief, to tell where new work goes.
+        let closed = thread_summary(&json!({
+            "brief": "b".repeat(1_000),
+            "teamWork": {"attention": {"status": {"key": "closed", "label": "Closed", "detail": "Dropped", "closed": {"note": "n"}}}},
+        }));
+        assert_eq!(
+            closed["status"],
+            json!({"key": "closed", "label": "Closed", "detail": "Dropped"})
+        );
+        assert_eq!(
+            closed["brief"].as_str().map(|b| b.chars().count()),
+            Some(SUMMARY_PROGRESS_CHARS)
+        );
     }
 }

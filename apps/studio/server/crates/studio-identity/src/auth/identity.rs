@@ -101,7 +101,11 @@ impl IdentityConfig {
     }
 }
 
-pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = concat!("Local password sign-in is disabled in this installation's identity provider, so ", studio_core::product_name!(), " cannot create a new account. Invite the email address of an existing account, or enable local authentication.");
+pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = concat!(
+    "Local password sign-in is disabled in this installation's identity provider, so ",
+    studio_core::product_name!(),
+    " cannot create a new account. Invite the email address of an existing account, or enable local authentication."
+);
 
 fn local_authentication_allowed(policy: &Value) -> bool {
     policy["allowLocalAuthentication"]

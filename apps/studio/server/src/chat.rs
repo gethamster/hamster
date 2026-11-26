@@ -66,11 +66,11 @@ pub mod slack;
 pub mod update;
 pub mod worker;
 
-use studio_core::PRODUCT_NAME;
 use crate::{AppState, error::AppResult};
 use axum::http::HeaderMap;
 use serde_json::Value;
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// The chat providers Studio has an adapter for.
