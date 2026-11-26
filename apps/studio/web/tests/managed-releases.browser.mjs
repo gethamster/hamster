@@ -175,7 +175,8 @@ try{
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await page.getByText('Build settings are managed by this installation.',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Build settings',exact:true}).click();
- await page.getByRole('combobox',{name:'Add build provider',exact:true}).waitFor();
+ await page.getByRole('region',{name:'Build providers',exact:true}).getByText('Installation default',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('region',{name:'Build providers',exact:true}).getByRole('button',{name:'Add provider',exact:true}).isDisabled(),true);
  assert.equal(await page.getByLabel('Recipe',{exact:true}).count(),0);
  await page.getByRole('button',{name:'Close build settings',exact:true}).click();
  assert.equal(await page.getByText('Build settings have changed. Open Build settings to apply them.',{exact:true}).count(),0);

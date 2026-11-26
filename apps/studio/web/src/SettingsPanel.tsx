@@ -14,14 +14,14 @@ import { SettingsLayout } from "./components/SettingsLayout";
 import { setAppearance } from "./appearance.mjs";
 import { useAppearanceMode } from "./useAppearanceMode";
 import { Infrastructure } from "./Infrastructure";
-import { Providers } from "./Providers";
-import { Models } from "./Models";
+import { ProjectBuildSettings } from "./BuildSettings";
+import { InferenceSettings } from "./InferenceSettings";
 import { PillPicker } from "./components/PillPicker";
 import { ProjectPicker } from "./components/ProjectPicker";
 import { AgentConnections } from "./AgentConnections";
-import { GitConnections } from "./GitConnections";
-import { GitHubAccount } from "./GitHubSettings";
-import { IntegrationsSettings } from "./IntegrationsSettings";
+import { PersonalSourceSettings, InstanceSourceSettings, OrganizationSourceSettings } from "./SourceProviderSettings";
+import { AgentProviderSettings } from "./IntegrationsSettings";
+import { SlackDecisions } from "./SlackDecisions";
 import { SourceSettings } from "./SourceSettings";
 import { SignInSettings } from "./admin/SignInSettings";
 import { AccountSecurity } from "./AccountSecurity";
@@ -33,16 +33,20 @@ import { ProjectVariables } from "./ProjectVariables";
 import { DependencyPreparations } from "./DependencyPreparations";
 import { useAuth } from "./auth/AuthBoundary";
 
-export type SettingsPage = "source" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
+export type SettingsPage = "source" | "build" | "dependencies" | "variables" | "telemetry" | "alerts" | "github" | "github-organization" | "personal-source" | "instance-source" | "organization-source" | "organization-agents" | "slack-decisions" | "personal-inference" | "instance-inference" | "updates" | "appearance" | "security" | "identity" | "sign-in" | "integrations" | "agents" | "providers" | "networks" | "build-providers" | "models" | "usage" | OrganizationPage;
 
 type SettingsNavItem = { id: SettingsPage; label: string; icon: LucideIcon };
 const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
-  { id: "github", label: "GitHub account", icon: GitBranch },
+  { id: "personal-inference", label: "Inference", icon: Cpu },
+  { id: "personal-source", label: "Source", icon: GitBranch },
 ];
 const organizationPages: SettingsNavItem[] = [
+  { id: "organization-agents", label: "Agents", icon: Plug },
+  { id: "organization-source", label: "Source", icon: GitBranch },
+  { id: "slack-decisions", label: "Slack decisions", icon: SlidersHorizontal },
   { id: "people", label: "People", icon: UserRound },
   { id: "sign-in", label: "Sign-in", icon: Fingerprint },
   { id: "units", label: "Business units", icon: Building2 },
@@ -53,42 +57,42 @@ const organizationPages: SettingsNavItem[] = [
   { id: "usage", label: "Usage", icon: Receipt },
 ];
 const projectPages: SettingsNavItem[] = [
-  { id: "source", label: "Source", icon: GitBranch },
-  { id: "dependencies", label: "Dependencies", icon: Package },
   { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
+  { id: "source", label: "Source", icon: GitBranch },
+  { id: "build", label: "Build", icon: Package },
+  { id: "dependencies", label: "Dependencies", icon: Package },
   { id: "telemetry", label: "Telemetry", icon: Radio },
   { id: "access", label: "Access", icon: LockKeyhole },
 ];
 const instancePages: SettingsNavItem[] = [
   { id: "alerts", label: "Alerts", icon: Bell },
   { id: "networks", label: "Networks", icon: Plug },
-  { id: "build-providers", label: "Build providers", icon: Package },
-  { id: "providers", label: "Providers", icon: Cpu },
-  { id: "models", label: "Models", icon: SlidersHorizontal },
-  { id: "integrations", label: "Integrations", icon: Plug },
+  { id: "instance-inference", label: "Inference", icon: Cpu },
+  { id: "instance-source", label: "Source", icon: GitBranch },
+  { id: "build-providers", label: "Build", icon: Package },
   { id: "updates", label: "Updates", icon: CloudDownload },
 ];
 
 // Keep existing bookmarks/callbacks resolving to the page that now owns their work.
 export function canonicalSettingsPage(page: SettingsPage): SettingsPage {
-  return page === "identity" ? "people" : page === "github-organization" ? "integrations" : page;
+  return page === "identity" ? "people" : page === "github" ? "personal-source" : page === "github-organization" ? "organization-source" : page === "integrations" ? "organization-agents" : page;
 }
 
 // Deep link: `#settings`, `#settings/<page>`, or `#settings/projects/<id>/<page>`.
 // Returns null when the hash is not a settings link,
 // "" for the default page. Unknown or hidden pages fall back to Appearance in the panel.
 export function settingsPageFromHash(hash = window.location.hash): SettingsPage | "" | null {
-  const project = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
+  const project = /^#settings\/projects\/([^/]+)\/(source|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   if (project) return settingsProjectFromHash(hash) ? project[2] as SettingsPage : null;
   const match = /^#settings(?:\/([\w-]+))?$/.exec(hash);
   return match ? (match[1] ? canonicalSettingsPage(match[1] as SettingsPage) : "") : null;
 }
 export function settingsProjectFromHash(hash = window.location.hash): string | null {
-  const match = /^#settings\/projects\/([^/]+)\/(source|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
+  const match = /^#settings\/projects\/([^/]+)\/(source|build|dependencies|variables|telemetry|access)(?:\?.*)?$/.exec(hash);
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
-const replaceHash = (hash: string) => history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
+const replaceHash = (hash: string) => { if (location.hash !== hash) history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`); };
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.
 let beneathHash = "";
 // True when a hashchange leaves Settings for the page beneath it (Back, or close in the UI):
@@ -148,23 +152,25 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const orgPages = orgId && managesOrg ? organizationPages : [];
   // Every project member reads Dependencies and Telemetry; their actions check project permissions. Source also shows for a member who manages the project's repositories.
   const projPages = !orgId || !hasProject ? [] : projectPages.filter(p => p.id === "access" ? canManageAccess : managesOrg || p.id === "dependencies" || p.id === "telemetry" || (p.id === "source" && canManageSource));
-  const instPages = instancePages.filter(p => ["updates", "networks", "build-providers"].includes(p.id) ? session.canManageInstance : p.id === "integrations" ? !!orgId && managesOrg : true);
+  const instPages = instancePages.filter(p => ["updates", "networks", "build-providers", "instance-source"].includes(p.id) ? session.canManageInstance : true);
   const visible = [...personalPages, ...orgPages, ...projPages, ...instPages].map(item => item.id);
   const selectedProjectPage = projectPages.some(item => item.id === selected);
-  const page: SettingsPage = visible.includes(selected) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
+  const legacyInference = selected === "providers" || selected === "models";
+  const page: SettingsPage = (visible.includes(selected) || legacyInference) && (!selectedProjectPage || !unknownProject) ? selected : "appearance";
+  const navPage = legacyInference ? "personal-inference" : page;
   const onProjectPage = projectPages.some(item => item.id === page);
   const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
   useEffect(() => { if (open) replaceHash(`#settings/${destination}`); }, [open, destination]);
   const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(id); };
-  // Choosing a project from another page opens that project's first page.
+  // Changing project from outside its settings opens Source when it is available.
   const chooseProject = (id: string) => {
     setSettingsProjectId(id);
     if (!onProjectPage || (page === "access" && !projects.find(project => project.id === id)?.canManageAccess)) {
-      setPage(projPages.find(item => item.id !== "access")?.id ?? "appearance");
+      setPage(projPages.find(item => item.id === "source")?.id ?? projPages.find(item => item.id !== "access")?.id ?? "appearance");
     }
   };
   const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;
-  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={page === id ? "page" : undefined} onClick={() => openPage(id)}
+  const navItem = ({ id, label, icon: Icon }: SettingsNavItem) => <Button key={id} variant="ghost" aria-current={navPage === id ? "page" : undefined} onClick={() => openPage(id)}
     className="w-full min-w-0 justify-start gap-2 px-2 font-normal text-muted-foreground hover:bg-hover-solid hover:text-foreground aria-[current=page]:bg-secondary aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:hover:bg-hover-secondary aria-[current=page]:focus-visible:bg-hover-secondary [&_svg]:opacity-80 aria-[current=page]:[&_svg]:opacity-100">
     <Icon aria-hidden="true" /><span className="min-w-0 truncate" title={label}>{label}</span></Button>;
   // Each group is a region named by its heading; Instance keeps its longer name, which tests and assistive tech already use.
@@ -194,14 +200,14 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           {orgPages.length > 0 && navGroup("Organization", orgPages)}
         </nav>
         <div className="grid gap-2 sm:hidden">
-          <PillPicker variant="field" ariaLabel="Settings page" value={page} onChange={value => openPage(value as SettingsPage)} options={[
+          <PillPicker variant="field" ariaLabel="Settings page" value={navPage} onChange={value => openPage(value as SettingsPage)} options={[
             ...([["Personal", personalPages], ["Instance", instPages], ["Project", projPages], ["Organization", orgPages]] as const).flatMap(([group, items]) => items.map(item => ({ value: item.id, label: item.label, group }))),
           ]} />
           {onProjectPage && projectPicker("field")}
         </div>
       </aside>
       <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere" key={`${orgId}:${page}`}>
-        <div className="w-full max-w-4xl p-4 sm:ps-8 sm:pe-16 sm:pt-6 sm:pb-8">
+        <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
           <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
@@ -209,14 +215,18 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
             {open && page === "security" && <AccountSecurity />}
             {open && page === "sign-in" && orgId && <SignInSettings orgId={orgId} />}
             {open && page === "usage" && orgId && <UsagePage orgId={orgId} />}
-            {open && page === "providers" && <Providers />}
+            {open && (page === "personal-inference" || legacyInference) && <InferenceSettings scope="personal" initialView={page === "models" ? "models" : "connections"} />}
+            {open && page === "instance-inference" && <InferenceSettings scope="instance" />}
             {open && page === "networks" && <Infrastructure key="networks" kind="networks" />}
-            {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" onOpenNetworks={() => setPage("networks")} />}
-            {open && page === "models" && <Models onOpenProviders={()=>setPage("providers")} />}
-            {open && page === "agents" && <div className="grid grid-cols-1 gap-8"><AgentConnections orgId={orgId} /><GitConnections /></div>}
-            {open && page === "github" && <GitHubAccount />}
-            {open && page === "integrations" && orgId && <IntegrationsSettings orgId={orgId} manageApp={session.canManageInstance} projects={projects} />}
+            {open && page === "build-providers" && <Infrastructure key="builds" kind="builds" heading="Build" onOpenNetworks={() => setPage("networks")} />}
+            {open && page === "agents" && <AgentConnections orgId={orgId} />}
+            {open && page === "personal-source" && <PersonalSourceSettings />}
+            {open && page === "instance-source" && <InstanceSourceSettings />}
+            {open && page === "organization-source" && orgId && <OrganizationSourceSettings orgId={orgId} />}
+            {open && page === "organization-agents" && orgId && <AgentProviderSettings orgId={orgId} projects={projects} />}
+            {open && page === "slack-decisions" && orgId && <><PanelContentHeader title="Slack decisions" /><SlackDecisions orgId={orgId} /></>}
             {open && page === "source" && orgId && <SourceSettings orgId={orgId} projectId={activeProjectId} />}
+            {open && page === "build" && orgId && <ProjectBuildSettings orgId={orgId} projectId={activeProjectId} />}
             {open && page === "dependencies" && orgId && <DependencyPreparations key={activeProjectId} orgId={orgId} projectId={activeProjectId} />}
             {open && page === "variables" && orgId && <ProjectVariables orgId={orgId} projectId={activeProjectId} />}
             {open && page === "telemetry" && orgId && <TelemetrySettings key={activeProjectId} orgId={orgId} projectId={activeProjectId} canManageAccess={canManageAccess} />}

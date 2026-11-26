@@ -1,1 +1,6 @@
 .panel-title-typography { font: var(--font-section-heading); }
+
+.panel-content-header { container: panel-header / inline-size; }
+@container panel-header (max-width: 32rem) {
+  .panel-content-tabs { order: 3; flex-basis: 100%; padding-left: 0; }
+}

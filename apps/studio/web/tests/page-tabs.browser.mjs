@@ -20,6 +20,8 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
+  if (path === '/api/v1/provider-library') return reply(route, { providers: [], canManageInstance: true });
+  if (path === '/api/v1/providers') return reply(route, { connections: [], canManageInstance: true });
   if (path === '/api/v1/alerts') return reply(route, { projects: [{ id: project, name: 'System' }], destinations: [], agents: [], items: [] });
   if (path.endsWith('/releases/changes')) return reply(route, { changes: [] });
   if (path.includes('/telemetry')) return reply(route, { items: [] });
@@ -42,7 +44,7 @@ await page.route('**/api/**', route => {
 const cases = [
   { title: 'Releases', label: 'Release views', hash: `#releases?project=${project}` },
   { title: 'Signals', label: 'Signals views', hash: `#signals&project=${project}` },
-  { title: 'Models', label: 'Model settings scope', hash: '#settings/models' },
+  { title: 'Inference', label: 'Inference sections', hash: '#settings/personal-inference' },
   { title: 'People', label: 'People sections', hash: '#settings/people' },
   { title: 'Security', label: 'Security sections', hash: '#settings/security' },
 ];
@@ -60,10 +62,12 @@ try {
       animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
     const geometry = await list.evaluate(list => {
       const header = list.closest('header'), title = header.querySelector('h1,h2').getBoundingClientRect(), strip = list.getBoundingClientRect();
-      return { titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
+      return { headerWidth: header.clientWidth, panelHeader: header.classList.contains('panel-content-header'), titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
     });
+    if (!geometry.panelHeader || geometry.headerWidth > 512) {
     assert.ok(geometry.stripLeft - geometry.titleRight >= 24, `${item.title}: title and tabs have the shared doubled gap ${JSON.stringify(geometry)}`);
     assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1, `${item.title}: title and tabs share one row`);
+    } else assert.ok(geometry.stripMiddle > geometry.titleMiddle, `${item.title}: narrow tabs use their own row`);
     await list.getByRole('tab').first().focus();
     await page.keyboard.press('End');
     const last = list.getByRole('tab').last();
@@ -89,7 +93,7 @@ try {
     }
   }
   assert.deepEqual(errors, []);
-  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Models, People and Security.');
+  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Inference, People and Security.');
 } catch (error) {
   console.error(current, await page.evaluate(() => {
     const el = document.activeElement, list = el?.closest('[role=tablist]');

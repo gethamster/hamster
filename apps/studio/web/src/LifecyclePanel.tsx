@@ -1,6 +1,6 @@
 import { useLocalDraft } from "./components/useLocalDraft";
 import { useState } from "react";
-import { CircleCheck, Check, Clock, AlertCircle, MessageCircle, Activity } from "lucide-react";
+import { CircleCheck, Check, Clock, AlertCircle, MessageCircleQuestion, Activity } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DividedList } from "./components/DividedList";
 import { PanelContentHeader } from "./components/PanelContentHeader";
@@ -71,7 +71,7 @@ function Question({threadId,question:q,members,currentUserId,apply,enabled}:{thr
   const [answer,setAnswer,clearAnswer]=useLocalDraft([threadId,"question",q.versionId,q.id,currentUserId,"answer"]);
   const [error,setError]=useState("");
   const assignee = memberName(members, q.assigneeId, "an authorized teammate");
-  return <DetailRow icon={<MessageCircle size={16}/>} title={q.text} meta={q.status === "answered" ? `Answered by ${assignee}` : undefined} actions={q.status !== "answered" && <PillPicker value={q.assigneeId} ariaLabel="Assign question" disabled={!enabled} onChange={assigneeId=>apply({type:"question/reassign",id:q.id,assigneeId})} options={members.map(m=>({value:m.id,label:m.name}))}/>}>
+  return <DetailRow icon={<MessageCircleQuestion size={16}/>} title={q.text} meta={q.status === "answered" ? `Answered by ${assignee}` : undefined} actions={q.status !== "answered" && <PillPicker value={q.assigneeId} ariaLabel="Assign question" disabled={!enabled} onChange={assigneeId=>apply({type:"question/reassign",id:q.id,assigneeId})} options={members.map(m=>({value:m.id,label:m.name}))}/>}>
     {q.evidence && <EvidenceDisclosure label="Context"><p>{q.evidence}</p></EvidenceDisclosure>}
     {q.status === "answered" ? <p>{q.answer}</p> : q.assigneeId === currentUserId && enabled && <ChatComposer label="Answer" value={answer} submitLabel="Answer" error={error} textareaProps={{placeholder:"Your answer…",onChange:e=>setAnswer(e.target.value)}} onSubmit={async ()=>{setError("");if(await apply({type:"question/answer",id:q.id,actorId:currentUserId,answer},setError)) clearAnswer();}}/>}
   </DetailRow>;

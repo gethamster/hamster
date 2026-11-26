@@ -11,6 +11,23 @@ use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
+const EVALUATION_UNAVAILABLE: &str =
+    "Signals alert evaluation is unavailable. Update Signals to enable alert evaluation.";
+const EVALUATION_ACCESS_CHANGED: &str =
+    "Alert access changed. Check the project and destination permissions.";
+const EVALUATION_FAILED: &str = "Studio could not evaluate this alert. It will retry.";
+const EVALUATION_GAP: &str = "Evaluation resumed after a gap beyond telemetry retention.";
+const EVALUATION_EMPTY: &str = "Telemetry has no observations for this alert window.";
+// Evaluation and delivery share this column. Evaluation only owns these sentences,
+// so a recovered read must not hide a destination failure that still needs delivery.
+const EVALUATION_WARNINGS: [&str; 5] = [
+    EVALUATION_UNAVAILABLE,
+    EVALUATION_ACCESS_CHANGED,
+    EVALUATION_FAILED,
+    EVALUATION_GAP,
+    EVALUATION_EMPTY,
+];
+
 pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(10));
@@ -60,15 +77,12 @@ pub(super) async fn evaluate(state: &AppState, id: Uuid, latest: DateTime<Utc>) 
     let result = evaluate_claimed(state, &row, &definition, actor, lease, latest).await;
     if let Err(error) = &result {
         let message = match error {
-            AppError::NotFound => {
-                "Signals alert evaluation is unavailable. Update Signals to enable alert evaluation."
-            }
-            AppError::Forbidden | AppError::Unauthorized => {
-                "Alert access changed. Check the project and destination permissions."
-            }
-            _ => "Studio could not evaluate this alert. It will retry.",
+            AppError::NotFound => EVALUATION_UNAVAILABLE,
+            AppError::Forbidden | AppError::Unauthorized => EVALUATION_ACCESS_CHANGED,
+            _ => EVALUATION_FAILED,
         };
-        sqlx::query("UPDATE telemetry_alerts SET lease_id=NULL,lease_until=NULL,last_delivery_error=$3 WHERE id=$1 AND lease_id=$2").bind(id).bind(lease).bind(message).execute(&state.pool).await?;
+        sqlx::query("UPDATE telemetry_alerts SET lease_id=NULL,lease_until=NULL,last_delivery_error=CASE WHEN last_delivery_error IS NULL OR last_delivery_error=ANY($4::text[]) THEN $3 ELSE last_delivery_error END WHERE id=$1 AND lease_id=$2")
+            .bind(id).bind(lease).bind(message).bind(&EVALUATION_WARNINGS[..]).execute(&state.pool).await?;
     }
     result
 }
@@ -93,8 +107,8 @@ async fn evaluate_claimed(
     let previous: Option<DateTime<Utc>> = row.get("last_evaluated_at");
     // Resume one minute at a time after downtime so duration and recovery evidence stay complete.
     if previous.is_some_and(|at| latest - at > TimeDelta::days(29)) {
-        sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$3,breached_since=NULL,last_delivery_error='Evaluation resumed after a gap beyond telemetry retention.',lease_id=NULL,lease_until=NULL WHERE id=$1 AND lease_id=$2")
-            .bind(row.get::<Uuid,_>("id")).bind(lease).bind(latest-TimeDelta::minutes(1)).execute(&state.pool).await?;
+        sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$3,breached_since=NULL,last_delivery_error=CASE WHEN last_delivery_error IS NULL OR last_delivery_error=ANY($5::text[]) THEN $4 ELSE last_delivery_error END,lease_id=NULL,lease_until=NULL WHERE id=$1 AND lease_id=$2")
+            .bind(row.get::<Uuid,_>("id")).bind(lease).bind(latest-TimeDelta::minutes(1)).bind(EVALUATION_GAP).bind(&EVALUATION_WARNINGS[..]).execute(&state.pool).await?;
         return Ok(());
     }
     let end = previous.map_or(latest, |at| (at + TimeDelta::minutes(1)).min(latest));
@@ -124,8 +138,8 @@ async fn evaluate_claimed(
     }
     if observed.get("observed").and_then(Value::as_bool) == Some(false) {
         // A complete empty window breaks duration evidence, but cannot recover a firing alert.
-        sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$4,breached_since=NULL,lease_id=NULL,lease_until=NULL,last_delivery_error='Telemetry has no observations for this alert window.' WHERE id=$1 AND revision=$2 AND lease_id=$3")
-            .bind(row.get::<Uuid,_>("id")).bind(row.get::<i64,_>("revision")).bind(lease).bind(end).execute(&state.pool).await?;
+        sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$4,breached_since=NULL,lease_id=NULL,lease_until=NULL,last_delivery_error=CASE WHEN last_delivery_error IS NULL OR last_delivery_error=ANY($6::text[]) THEN $5 ELSE last_delivery_error END WHERE id=$1 AND revision=$2 AND lease_id=$3")
+            .bind(row.get::<Uuid,_>("id")).bind(row.get::<i64,_>("revision")).bind(lease).bind(end).bind(EVALUATION_EMPTY).bind(&EVALUATION_WARNINGS[..]).execute(&state.pool).await?;
         return Ok(());
     }
     if observed.get("observed").and_then(Value::as_bool) != Some(true) {
@@ -207,8 +221,8 @@ pub(super) async fn commit(
             return Ok(());
         }
     }
-    let update=sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$4,last_value=$5,breached_since=$6,firing=$7,incident_id=$8,lease_id=NULL,lease_until=NULL WHERE id=$1 AND revision=$2 AND lease_id=$3 AND enabled")
-        .bind(id).bind(revision).bind(lease).bind(end).bind(value).bind(change.breached_since).bind(change.firing).bind(if change.firing {incident}else{None}).execute(&mut *tx).await?;
+    let update=sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$4,last_value=$5,breached_since=$6,firing=$7,incident_id=$8,lease_id=NULL,lease_until=NULL,last_delivery_error=CASE WHEN last_delivery_error=ANY($9::text[]) THEN NULL ELSE last_delivery_error END WHERE id=$1 AND revision=$2 AND lease_id=$3 AND enabled")
+        .bind(id).bind(revision).bind(lease).bind(end).bind(value).bind(change.breached_since).bind(change.firing).bind(if change.firing {incident}else{None}).bind(&EVALUATION_WARNINGS[..]).execute(&mut *tx).await?;
     if update.rows_affected() == 1
         && let Some(status) = change.event
     {

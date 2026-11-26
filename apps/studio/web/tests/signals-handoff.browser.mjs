@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -39,12 +40,27 @@ async function open(handoff, canManageAccess = true) {
   await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
   return { page, errors, sent, section: page.getByRole('region', { name: 'Incident hand-off', exact: true }) };
 }
+async function capture({ page, section }, name) {
+  if (!process.env.SIGNALS_HANDOFF_SCREENSHOTS) return;
+  await mkdir(process.env.SIGNALS_HANDOFF_SCREENSHOTS, { recursive: true });
+  for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], [390, 'dark']]) {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+    await section.scrollIntoViewIfNeeded();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${name} stays inside ${width}px`);
+    await page.screenshot({ path: `${process.env.SIGNALS_HANDOFF_SCREENSHOTS}/${name}-${theme}-${width}.png`, animations: 'disabled' });
+  }
+}
 try {
-  // The hand-off is one row named for itself: its state, who it runs as and its controls. It runs as the member who
+  // The analysis row names its outcome, state, who it runs as and its controls. It runs as the member who
   // turns it on, with nothing to pick.
   const off = await open({ on: false, canManage: true });
-  await off.section.getByText('New incidents wait on the Signals page until a member starts work.', { exact: true }).waitFor();
+  await off.section.getByText('Off. Turn this on to run analysis with your project access.', { exact: true }).waitFor();
+  await off.section.getByText('Analyze new incidents', { exact: true }).waitFor();
+  await off.section.getByText('Chief records each analysis on the incident’s issue thread.', { exact: true }).waitFor();
+  assert.equal(await off.section.getByText('Hand-off', { exact: true }).count(), 0, 'The row names the outcome instead of repeating the section title');
   assert.equal(await off.section.getByText('State', { exact: true }).count(), 0, 'No row names nothing but a state');
+  await capture(off, 'analysis-off');
   await off.section.getByRole('button', { name: 'Turn on', exact: true }).click();
   await off.section.getByText('Running as you.', { exact: true }).waitFor();
   assert.equal(await off.section.getByRole('combobox').count(), 0, 'There is no connection to pick');
@@ -52,13 +68,22 @@ try {
   assert.deepEqual(off.sent.filter(request => request.method === 'PUT').map(request => request.body), [null]);
   assert.equal(await off.section.getByRole('button', { name: /^(Turn on|Run as you)$/ }).count(), 0, 'Running as you, it only turns off');
   await off.section.getByRole('button', { name: 'Turn incident hand-off off', exact: true }).click();
-  await off.section.getByText('New incidents wait on the Signals page until a member starts work.', { exact: true }).waitFor();
+  await off.section.getByText('Off. Turn this on to run analysis with your project access.', { exact: true }).waitFor();
   assert.deepEqual(off.errors, []);
   await off.page.close();
+
+  const unavailable = await open({ on: false, canManage: false }, false);
+  await unavailable.section.getByText('Off. Ask a member who manages this project’s access to turn this on.', { exact: true }).waitFor();
+  assert.equal(await unavailable.section.getByRole('button').count(), 0, 'A viewer cannot enable analysis without managing project access');
+  assert.equal(await unavailable.section.getByText('Start work', { exact: true }).count(), 0, 'Automatic work is not offered before analysis is on');
+  await capture(unavailable, 'analysis-unavailable');
+  assert.deepEqual(unavailable.errors, []);
+  await unavailable.page.close();
 
   // Another manager runs a member's hand-off as themselves instead.
   const taking = await open({ ...on, turnedOnBy: other, canStartWork: false });
   await taking.section.getByText('Running as Other.', { exact: true }).waitFor();
+  await taking.section.getByText(/Only Other can change this setting\./).waitFor();
   await taking.section.getByRole('button', { name: 'Run as you', exact: true }).click();
   await taking.section.getByText('Running as you.', { exact: true }).waitFor();
   assert.deepEqual(taking.sent.filter(request => request.method === 'PUT').map(request => request.body), [null]);
@@ -66,18 +91,19 @@ try {
   await taking.page.close();
 
   const starting = await open({ ...on, startWork: false });
-  await starting.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
+  await starting.section.getByText('Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.', { exact: true }).waitFor();
   await starting.section.getByRole('button', { name: 'Turn Start work on', exact: true }).click();
-  await starting.section.getByText(/^When Chief recommends work .* as you, with your edit and approve permission\./).waitFor();
+  await starting.section.getByText(/^When Chief recommends work .* as you\. It uses your edit and approve permission\./).waitFor();
+  await capture(starting, 'analysis-and-work-on');
   await starting.section.getByRole('button', { name: 'Turn Start work off', exact: true }).click();
-  await starting.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
+  await starting.section.getByText('Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.', { exact: true }).waitFor();
   assert.deepEqual(starting.sent.filter(request => request.method === 'PUT start-work').map(request => request.body), [{ on: true }, { on: false }]);
   assert.deepEqual(starting.errors, []);
   await starting.page.close();
 
-  const another = await open({ ...on, canStartWork: false });
-  await another.section.getByText('Incidents wait for a member to start work.', { exact: true }).waitFor();
-  assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, "Only the hand-off's own member changes Start work");
+  const another = await open({ ...on, canManage: false, canStartWork: false }, false);
+  await another.section.getByText(/You need permission to manage this project’s access to change this setting\./).waitFor();
+  assert.equal(await another.section.getByRole('button', { name: /Start work/ }).count(), 0, 'The enabling member still needs permission to manage access');
   await another.page.close();
 
   const operator = await open({ on: true, operator: true, canManage: false, active: true, stopped: null });
@@ -108,7 +134,8 @@ try {
 
   const reader = await open({ ...on, turnedOnBy: other, canManage: false, canStartWork: false, startWork: true }, false);
   await reader.section.getByText('Running as Other.', { exact: true }).waitFor();
-  await reader.section.getByText(/^When Chief recommends work .* as Other, with their edit and approve permission\./).waitFor();
+  await reader.section.getByText(/^When Chief recommends work .* as Other\. It uses their edit and approve permission\./).waitFor();
+  await reader.section.getByText(/Only Other can change this setting\./).waitFor();
   assert.equal(await reader.section.getByRole('button').count(), 0, 'A member who does not manage access only reads it');
   await reader.page.close();
   console.log('PASS A member who manages access turns the incident hand-off on as themselves and its Start work on and off; others only read it.');

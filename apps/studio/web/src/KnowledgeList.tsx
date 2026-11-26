@@ -1,17 +1,15 @@
-import { BookOpen, FileText, GraduationCap, Scale, StickyNote } from "lucide-react";
 import { cn } from "cn";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
 import { displayTitle } from "./display-title.mjs";
 import { relativeTime } from "./chief-search.mjs";
 import { knowledgeTypeLabel, listedDocuments, plainExcerpt, standingLabel } from "./knowledge.mjs";
+import { knowledgeIcon } from "./knowledge-icon";
 import type { Summary } from "./knowledge-types";
 import { useEffect, useRef } from "react";
 
 /** The type icon, in a box one body line tall so it sits on a title's first line. `knowledge-icon` is a test hook. */
 export function KnowledgeIcon({ item }: { item: Summary }) {
-  const kind = item.type?.toLowerCase();
-  const Icon = kind === "term" ? BookOpen : kind === "decision" ? Scale
-    : kind === "note" ? StickyNote : kind === "lesson" ? GraduationCap : FileText;
+  const Icon = knowledgeIcon(item.type);
   return <span title={knowledgeTypeLabel(item.type)} className="knowledge-icon flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground">
     <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
   </span>;

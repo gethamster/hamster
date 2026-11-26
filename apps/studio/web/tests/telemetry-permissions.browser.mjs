@@ -22,6 +22,7 @@ async function open(canManageAccess, items, binding = { backendProjectId: 'backe
   }));
   await page.route('**/api/**', route => reply(route, []));
   await page.route('**/api/v1/organizations/org-1/projects/project-1/telemetry**', route => reply(route, { items, ...endpoints }));
+  await page.route('**/telemetry/handoff', route => reply(route, { on: false, canManage: canManageAccess }));
   await page.goto(`${server.resolvedUrls.local[0]}tests/project-variables.html`);
   await page.getByRole('button', { name: 'Telemetry', exact: true }).click();
   return { page, errors, telemetry: page.getByRole('region', { name: 'Telemetry', exact: true }) };
@@ -32,6 +33,14 @@ try {
     await listed.telemetry.getByText('web', { exact: true }).waitFor();
     assert.equal(await listed.telemetry.getByRole('button', { name: 'Add application', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Add application`);
     assert.equal(await listed.telemetry.getByRole('button', { name: 'Revoke', exact: true }).count(), canManageAccess ? 1 : 0, `${who}: Revoke`);
+    const filter = listed.telemetry.locator('header').getByRole('combobox', { name: 'Environment', exact: true });
+    await filter.waitFor();
+    const protocol = listed.telemetry.getByRole('combobox', { name: 'Protocol', exact: true });
+    const inset = await protocol.evaluate(element => element.closest('[data-slot=settings-row], .settings-field').getBoundingClientRect().right - element.getBoundingClientRect().right);
+    assert.ok(Math.abs(inset - 16) < 1, `Protocol ends at the card inset: ${inset}`);
+    await listed.page.setViewportSize({ width: 390, height: 1000 });
+    assert.equal(await listed.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await filter.waitFor();
     assert.deepEqual(listed.errors, []);
     await listed.page.close();
     const empty = await open(canManageAccess, []);

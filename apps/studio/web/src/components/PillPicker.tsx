@@ -37,6 +37,7 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
     {option.icon}<Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
   </Select.Item>;
   const groups = [...new Set(options.map(option => option.group))];
+  const grouped = options.some(option => option.group);
   if (searchable) return <SearchablePillPicker {...{value,defaultValue,onChange,options,ariaLabel,disabled,autoFocus,portalContainer,name,form,id,required,placeholder,variant}} />;
   return (
     <Select.Root value={value} defaultValue={defaultValue} items={options} disabled={disabled}
@@ -45,7 +46,7 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
       <Select.Trigger className={`pill-picker-trigger${field ? " pill-picker-field" : ""}${compactIcon ? " pill-picker-icon-only" : ""}`} aria-label={ariaLabel} title={compactIcon ? ariaLabel : options.find(option => option.value === value)?.label} autoFocus={autoFocus}
         render={<Button size="sm" variant={field ? "outline" : variant === "ghost" ? "ghost" : "secondary"} />}>
         <Select.Value placeholder={placeholder} className={compactIcon ? "sr-only" : glyphs ? "pill-picker-glyph-value" : "pill-picker-value"}>
-          {glyphs ? (selected: string | null) => { const option = options.find(item => item.value === selected); return <>{option?.icon}<span className="pill-picker-value">{option?.label ?? placeholder}</span></>; } : undefined}
+          {glyphs || grouped ? (selected: string | null) => { const option = options.find(item => item.value === selected); return <>{option?.icon}<span className="pill-picker-value">{option?.group ? `${option.group} · ${option.label}` : option?.label ?? placeholder}</span></>; } : undefined}
         </Select.Value>
         <Select.Icon className="pill-picker-icon">{compactIcon || <ChevronDown size={14} />}</Select.Icon>
       </Select.Trigger>

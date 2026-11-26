@@ -20,6 +20,9 @@ type Preparation = {
   status: { logTail?: string; build?: { state?: string }; result?: { outcome?: { status?: string; reason?: string; code?: string } } };
 };
 type Listing = { preparations: Preparation[]; available: boolean; permissions: { retry: boolean } };
+const ecosystems: Record<string, string> = { node: "Node.js", python: "Python", rust: "Rust", go: "Go" };
+const platforms: Record<string, string> = { "linux/arm64": "Linux ARM64", "linux/amd64": "Linux x86-64" };
+const preparationFailed = (item: Preparation) => (item.status.result?.outcome?.status ?? item.status.build?.state) === "failed";
 
 export function DependencyPreparations({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [listing, setListing] = useState<Listing | null>(null);
@@ -56,25 +59,31 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
     setUncertain(null);
     try {
       await runAction(() => post(`${base}/retry`, {}), {
-        toastId: "preparation:retry", describe: failure => userMessage(failure, "Couldn’t retry preparation. Refresh the page."),
+        toastId: "preparation:retry", describe: failure => userMessage(failure, "Couldn’t request a dependency cache rebuild. Refresh the page."),
         onUncertain: message => setUncertain({ message, after: reads.current }),
-        success: { id: "preparation:requested", message: () => "Preparation requested." },
+        success: { id: "preparation:requested", message: () => "Dependency cache rebuild requested." },
       });
     } finally { setRetrying(false); }
   }
-  return <section className="grid gap-5" aria-label="Dependencies">
-    <PanelContentHeader title="Dependencies" actions={listing?.permissions.retry && listing.preparations.length > 0 && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting…" : "Retry preparation"}</Button>} />
+  const canRebuild = listing?.available && listing.permissions.retry && listing.preparations.some(preparationFailed);
+  return <section className="grid gap-5" aria-label="Dependencies" aria-busy={retrying}>
+    <PanelContentHeader title="Dependencies" actions={canRebuild && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting rebuild…" : "Rebuild caches"}</Button>} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!listing && !error && <LoadingPulse label="Loading dependencies…" />}
-    {listing && !listing.available && <SettingsStatus label="Preparation unavailable" description="Threads install dependencies normally." />}
-    {listing?.available && listing.preparations.length === 0 && <SettingsStatus label="No dependencies to prepare" description="Link a repository with supported dependency files." />}
-    {!!listing?.preparations.length && <DividedList card>{listing.preparations.map(item => {
+    {listing && !listing.available && <SettingsStatus label="Dependency caches unavailable" description="Threads install dependencies normally." />}
+    {listing?.available && listing.preparations.length === 0 && <SettingsStatus label="No dependency caches" description="Caches are prepared automatically for connected repositories with supported dependency files." />}
+    {listing?.available && !!listing.preparations.length && <p className="text-sm text-muted-foreground">New threads reuse these caches to install dependencies faster.{canRebuild && " Rebuilding refreshes all dependency caches for this project."}</p>}
+    {listing?.available && !!listing.preparations.length && <DividedList card>{listing.preparations.map(item => {
       const outcome = item.status.result?.outcome;
-      const label = outcome?.status === "succeeded" ? "Ready for new threads" : outcome?.status === "failed" ? "Preparation failed — installing normally" : outcome?.status === "unsupported" ? "Installing normally" : "Preparing…";
-      return <DetailRow key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} icon={<Package size={16} />} title={item.workspace === "." ? "Repository root" : item.workspace} meta={`${item.ecosystem} · ${item.platform} · ${label}`}>
+      const failed = preparationFailed(item);
+      const label = outcome?.status === "succeeded" ? "Ready for new threads" : failed ? "Preparation failed. Threads install dependencies normally." : outcome?.status === "unsupported" ? "Not supported. Threads install dependencies normally." : item.status.build?.state === "queued" ? "Queued for preparation…" : "Preparing dependency cache…";
+      return <DetailRow key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} icon={<Package size={16} />} title={`${ecosystems[item.ecosystem] ?? item.ecosystem} dependencies`} meta={`Folder: ${item.workspace === "." ? "Repository root" : item.workspace} · ${platforms[item.platform] ?? item.platform}`}>
+        <p className="text-sm">{label}</p>
         {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
-        {outcome?.code && <p className="text-sm">Build stopped: {outcome.code.replaceAll("_", " ")}. Check the dependency inputs and retry preparation.</p>}
-        {item.status.logTail && <EvidenceDisclosure label="Build details"><pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre></EvidenceDisclosure>}
+        {(item.status.logTail || outcome?.code) && <EvidenceDisclosure label={item.status.logTail ? "Preparation log" : "Preparation details"}>
+          {outcome?.code && <p>Build stopped: {outcome.code.replaceAll("_", " ")}.</p>}
+          {item.status.logTail && <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre>}
+        </EvidenceDisclosure>}
       </DetailRow>;
     })}</DividedList>}
     {uncertain && <p className="uncertain-line text-sm text-destructive" role="alert">{uncertain.message}</p>}
