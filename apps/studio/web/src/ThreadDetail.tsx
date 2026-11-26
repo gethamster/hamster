@@ -7,7 +7,8 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type MessageAbout, type TimelineEvent } from "./thread-timeline.mjs";
+import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
+import { PickupNotes } from "./components/PickupNotes";
 import { foldedNodes } from "./TimelineFold";
 import { AboutPill, ClampedText } from "./components/MessageAbout";
 import { inTimeOrder } from "./timeline-order.mjs";
@@ -150,7 +151,7 @@ export function Detail({
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
-  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout})[]=[
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout;pickedUp?:Pickup[]})[]=[
     // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
     ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
       : conversation.messages),
@@ -741,6 +742,8 @@ export function Detail({
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
                     about={m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : undefined}
+                    // Which agents acted on a comment or message, quietly under its bubble.
+                    footer={m.pickedUp?.length ? <PickupNotes pickups={m.pickedUp} outgoing={!!m.outgoing} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     author={

@@ -373,6 +373,8 @@ fn effect(operation: &str) -> Effect {
         // review request: records on the thread that start no agent work and grant nothing.
         "threads.subscribe"
         | "threads.comment"
+        | "threads.pickup"
+        | "messages.pickup"
         | "threads.unsubscribe"
         | "threads.participants.remove"
         | "threads.participants.add"
@@ -533,6 +535,7 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.create",
             "threads.join",
             "knowledge.attach",
+            "threads.pickup",
             "threads.comment",
             "threads.subscribe",
             "threads.participants.add",
@@ -554,6 +557,7 @@ fn search_and_read_split_queries_from_lookups() {
             "projects.create",
             "updates.test",
             "memory.remember",
+            "messages.pickup",
             "signals.start",
             "media.create",
             "media.attach"
@@ -2169,6 +2173,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "media.detach",
             json!({"mediaId":D,"attachmentId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/conversation/{D}/pickups?key=k1&agent=local-session"),
+            None,
+            "threads.pickup",
+            json!({"threadId":D,"entryId":D,"operationId":"k1","agent":"local-session"}),
+        ),
+        (
+            Verb::Create,
+            format!("messages/{D}/pickups?key=k1"),
+            None,
+            "messages.pickup",
+            json!({"messageId":D,"operationId":"k1"}),
         ),
         (
             Verb::Update,

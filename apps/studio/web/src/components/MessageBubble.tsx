@@ -3,7 +3,7 @@ import { cn } from "cn";
 
 /** One chat message: people get a bubble (`outgoing` for your own, right-aligned), with the author's
  * label above it; `assistant` replies render as plain prose under the label. `about` (a pill naming the
- * change, document or message) and `attachments` sit between the label and the bubble; a message of only
+ * change, document or message) and `attachments` sit between the label and the bubble, and `footer` under it; a message of only
  * attachments passes no children and shows no empty bubble. The `chat-message*` classes are hooks for
  * tests and the MCP index's per-bot skins, not styles. */
 export function MessageBubble({
@@ -15,8 +15,11 @@ export function MessageBubble({
   showAuthor = true,
   attachments,
   about,
+  footer,
   id,
 }: {
+  /** Quiet lines under the bubble, such as what agents did with it (`PickupNotes`). */
+  footer?: ReactNode;
   /** What the message is about, as a pill above the bubble (`AboutPill`). */
   about?: ReactNode;
   /** The element id a reply's pill scrolls to. */
@@ -67,6 +70,7 @@ export function MessageBubble({
           {children}
         </div>
       )}
+      {footer}
     </article>
   );
 }

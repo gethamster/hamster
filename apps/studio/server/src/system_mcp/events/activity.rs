@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 13] = [
+pub const KINDS: [&str; 14] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -20,6 +20,7 @@ pub const KINDS: [&str; 13] = [
     "change",
     "outcome",
     "media",
+    "picked_up",
 ];
 
 /// How much of a comment or message the summary quotes; the payload carries the whole body.
@@ -210,6 +211,22 @@ mod tests {
         assert_eq!(call["arguments"]["path"], "messages/m?key=<key>");
         let (summary, _, _, act) = facts("message", &data, uuid::Uuid::new_v4());
         assert!(summary.contains("on a thread you follow"));
+        assert!(act.is_none());
+    }
+
+    #[test]
+    fn a_pickup_tells_the_author_who_picked_up_their_comment() {
+        let andrew = uuid::Uuid::new_v4();
+        let data = json!({"threadId": "t", "entryId": "p",
+            "line": "Max's local session picked up Andrew's comment “Retry three times”",
+            "to": [{"memberId": andrew.to_string(), "name": "Andrew"}],
+            "about": {"kind": "entry", "id": "c"}, "body": null});
+        let (summary, _, read, act) = facts("picked_up", &data, andrew);
+        assert_eq!(
+            summary,
+            "Max's local session picked up Andrew's comment “Retry three times” (on a thread, for you)."
+        );
+        assert_eq!(read, "threads/t/conversation/p");
         assert!(act.is_none());
     }
 }
