@@ -651,13 +651,15 @@ async fn readable_change(
         .strip_prefix("submission:")
         .and_then(|id| Uuid::parse_str(id).ok())
     {
-        Some(id) => sqlx::query_scalar(
-            "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
-        )
-        .bind(id)
-        .bind(grant.project_id)
-        .fetch_optional(&state.pool)
-        .await?,
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
+            )
+            .bind(id)
+            .bind(grant.project_id)
+            .fetch_optional(&state.pool)
+            .await?
+        }
         None => None,
     };
     Ok((read, thread, raiser))

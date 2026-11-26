@@ -13,7 +13,7 @@ const DIGEST_QUOTED: usize = 5;
 
 /// When the message was sent, in words, once it is older than a live alert would be:
 /// "2 days ago". `None` for a message sent in the last two minutes.
-fn sent_ago(sent_at: &Value, now: DateTime<Utc>) -> Option<String> {
+pub(crate) fn sent_ago(sent_at: &Value, now: DateTime<Utc>) -> Option<String> {
     let sent = DateTime::parse_from_rfc3339(sent_at.as_str()?).ok()?;
     let minutes = (now - sent.with_timezone(&Utc)).num_minutes();
     let (count, unit) = match minutes {

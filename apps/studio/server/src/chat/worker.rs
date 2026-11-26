@@ -50,6 +50,12 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat prompt post stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat summary pending"),
+                Err(error) => tracing::error!(%error, "chat summary stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
@@ -386,6 +392,26 @@ async fn route(
         super::prompts::reply(state, install, &message, &grant, event_id).await?
     {
         say(install, &message, &sentence).await?;
+        return Ok(true);
+    }
+    // "What's pending", alone in a new direct message, gets the summary of what waits for the
+    // member, built here as them. It starts no ask, so it works when the agent cannot answer.
+    if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
+        let (text, total) =
+            super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        let origin = state.config.origin().trim_end_matches('/');
+        let button = (buttons(install) && !origin.is_empty() && total > 0)
+            .then_some(("Open in Supabuild", origin));
+        install
+            .provider
+            .post_note(
+                install,
+                &message.conversation,
+                Some(&message.thread),
+                &text,
+                button,
+            )
+            .await?;
         return Ok(true);
     }
     // A reply while a delivery question is open answers that question, rather than starting

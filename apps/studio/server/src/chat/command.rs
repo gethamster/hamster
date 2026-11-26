@@ -34,7 +34,8 @@ pub(crate) const USAGE: &str = "Commands:\n\
     • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.
-    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.";
+    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
+    • `/hamster pending` shows what waits for you.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -53,6 +54,8 @@ pub(crate) enum Command {
     Quiet(bool),
     /// Direct-message prompts on or off for the person who ran it.
     Dm(bool),
+    /// What waits for the person who ran it.
+    Pending,
 }
 
 /// Reads the text after `/hamster`. The error is the sentence to show the person.
@@ -76,6 +79,7 @@ pub(crate) fn parse(text: &str, channel: &str) -> Result<Command, String> {
             (Some("off"), None) => Ok(Command::Dm(false)),
             _ => Err("Say `/hamster dm off` or `/hamster dm on`.".into()),
         },
+        Some("pending") if words.next().is_none() => Ok(Command::Pending),
         Some(verb @ ("mute" | "unmute")) => {
             let mute = verb == "mute";
             let mut scope = Scope::Channel;
@@ -185,6 +189,9 @@ pub(crate) async fn run(
             },
         );
     }
+    if command == Command::Pending {
+        return pending(state, provider, install, user).await;
+    }
     if provider.private_conversation(conversation) {
         return Ok("Commands work in channels. In a direct message I answer every message.".into());
     }
@@ -236,7 +243,9 @@ pub(crate) async fn run(
             })
         }
         // Answered before the channel check above.
-        Command::Dm(_) => unreachable!("dm is handled before the channel check"),
+        Command::Dm(_) | Command::Pending => {
+            unreachable!("dm and pending are handled before the channel check")
+        }
         Command::Unmute(scope) => {
             let thread = thread_of(&scope);
             let was = channels::unmute(&state.pool, install, conversation, thread).await?;
@@ -252,6 +261,38 @@ pub(crate) async fn run(
             })
         }
     }
+}
+
+/// `/hamster pending`: what waits for the person, read as the member they are linked to.
+async fn pending(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    user: &str,
+) -> AppResult<String> {
+    const LINK_FIRST: &str =
+        "Link your account first: send me a direct message, and I will send you the link.";
+    let connection: Option<Uuid> = sqlx::query_scalar(
+        "SELECT connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(connection) = connection else {
+        return Ok(LINK_FIRST.into());
+    };
+    let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
+        return Ok(LINK_FIRST.into());
+    };
+    let (text, total) = super::prompts::waiting(state, install, user, &grant).await?;
+    let origin = state.config.origin().trim_end_matches('/');
+    let open = if total > 0 && !origin.is_empty() {
+        format!("\n{}", super::prompts::in_supabuild("Open them", origin))
+    } else {
+        String::new()
+    };
+    Ok(provider.markup(&format!("{text}{open}")))
 }
 
 fn thread_of(scope: &Scope) -> Option<&str> {
