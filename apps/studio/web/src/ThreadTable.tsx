@@ -32,7 +32,7 @@ function StatusMenu({ row, onSetStatus }: { row: ThreadTableRow; onSetStatus: (r
   const choose = (status: string | null) => { setOpen(false); onSetStatus(row, status); };
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger aria-label={`Status of ${row.title}: ${row.status}. Change it`} onClick={event => event.stopPropagation()}
-      render={<button type="button" className="rounded-full focus-visible:outline-2" />}>
+      render={<button type="button" className="max-w-full rounded-full focus-visible:outline-2" />}>
       {row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
     </PopoverTrigger>
     <PopoverContent side="bottom" align="start" className="w-48 gap-1 p-2" onClick={event => event.stopPropagation()}>
