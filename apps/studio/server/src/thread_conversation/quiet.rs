@@ -1,6 +1,7 @@
 //! A thread's conversation as the timeline tells it, the same in Studio and over MCP: one entry
 //! per change that updates in place, result notes about a change on its entry, a person's
-//! local-session join merged into their first action, two levels (`full` for people's words,
+//! local-session join merged into their first action, back-to-back revisions of one document and
+//! a burst of media each told as one entry (`super::runs`), two levels (`full` for people's words,
 //! proposals, decisions, media and outcomes; `system` for raised, merged, dropped, joined and
 //! people added or removed), and each run of [`FOLD_AT`] or more system entries between two
 //! full-size ones folded into one summary entry that keeps every entry it folds.
@@ -22,6 +23,7 @@ const SYSTEM: [&str; 4] = [
 /// The conversation, oldest first, made quieter. `results` maps a change id to the result notes
 /// about it (see [`results_by_change`]).
 pub fn quieter(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) -> Vec<Value> {
+    let entries = super::runs::together(entries);
     let entries = one_per_change(entries, results);
     let entries = joins_into_first_action(entries);
     fold(entries.into_iter().map(with_level).collect())

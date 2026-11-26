@@ -819,7 +819,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Invite teammates to this instance | `invitations` | Read the invitation guidance, then use authorized recipients. |
 | Contact teammates | `teammates` | Find the teammate and send the person's authorized message. |
 | Receive progress and messages | `help` | `read help`; follow the client's supported delivery options below. |
-| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code` or `codex`. |
+| Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code` or `codex`; Grok Bot desktop reads it with `grok-bot`. |
 
 Connect code when the work needs it so Hamster can inspect and change the actual project.
 Keep knowledge and planning moving while a required connection waits. Account signup and
@@ -831,7 +831,7 @@ ongoing work.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `help` | none | Your client, the event webhooks this connection holds, `messageDelivery` (`connection` and `member`, each `receiving`, `failing` or `none`), and the steps that let it receive events. When `messageDelivery.connection` is `none` or `failing`, also a `suggestion`: one yes-or-no question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. A subscription to other events does not establish message delivery. |
+| read | `help` | none | Your client, the event webhooks this connection holds, `messageDelivery` (`connection` and `member`, each `receiving`, `failing` or `none`), the steps that let it receive events, and `agentKit`: what to read to set up the agent kit from this client (Grok Bot desktop is offered the coordinator skill). When `messageDelivery.connection` is `none` or `failing`, also a `suggestion`: one yes-or-no question for the person (`ask`, asked as `howToAsk` says) and the steps after a yes. A subscription to other events does not establish message delivery. |
 
 `connection` describes only this bot's connection. `member` covers all of this person's
 live connections in this instance: another receiving bot does not make this bot receive
@@ -1011,7 +1011,7 @@ hooks that connect a person's own coding agent to this instance, served by this 
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `agent-kit[?client=claude-code\|codex]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
+| read | `agent-kit[?client=claude-code\|codex\|grok-bot]` | none | The kit's `version`, `instance` (`name`, `mcpUrl`, `origin`), `bundle` (`url`, `sha256`, `bytes`), `clients`, `minimumClient` and `folder`, and `steps` for the named client (for each client when none is named): `install`, `update`, `uninstall` and `doctor`, each a list of `step`, `detail` and, where a command runs, `run`. |
 
 When the person asks to set up the Hamster agent kit, or for their coding agent to work with
 this instance, read it with their client and follow its `steps` one at a time, from a client
@@ -1019,6 +1019,14 @@ with a shell on their computer. In a chat app without one, say they can ask for 
 Claude Code or Codex. Ask the person once before anything is written. The kit holds no
 secret: only this instance's public MCP address. The same manifest is served without sign-in
 at `<origin>/agent-kit/manifest.json`, and the `agent-kit` MCP prompt runs these steps.
+
+Grok Bot desktop coordinates and never codes. With `client=grok-bot` the result also holds
+`skill` (the `hamster-oss-coordinator` skill's `name`, `description`, `sha256` and `text`, which
+Grok Bot saves in its own skills library), `workers` (the coding agents it can start on the
+person's computer, each with its own `read`), and `order` (where coding runs by default). Its
+steps add the skill, set up a coding agent on the person's computer through Grok Bot's access to
+it, leave Grok Bot's approval setting as the person has it, save the person's order in their
+private memory, and offer updates.
 
 ## models
 

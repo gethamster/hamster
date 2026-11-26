@@ -24,6 +24,7 @@ import {
 } from "./jobs.mjs";
 import { RevisionArtifact } from "./RevisionArtifact";
 import { revisionEntryId } from "./thread-timeline.mjs";
+import { revisionRuns } from "./revision-runs.mjs";
 import type { ThreadDetail } from "./thread-shapes";
 import { runAction } from "./run-action";
 type Props = {
@@ -139,7 +140,8 @@ export function ThreadArtifacts({
   ];
   const selected = !browsing && documents.find(document => document.id === selectedRecordId);
   const revisionId = browsing ? null : revisionEntryId(selectedRecordId);
-  const selectedRevision = revisionId ? (thread.conversation ?? []).find(entry => entry.entryId === revisionId) : undefined;
+  // A run of revisions opens under its latest revision's id, as its timeline line does.
+  const selectedRevision = revisionId ? revisionRuns(thread.conversation).find(entry => entry.entryId === revisionId) : undefined;
   const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
   if (selectedRevision && thread.projectId) return <section className="work-panel-ui artifact-workspace overflow-hidden">
     <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision} onClose={onCloseDocument}

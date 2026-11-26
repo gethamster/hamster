@@ -12,6 +12,7 @@
 //! the version is `<Studio release>+<first 8 hex of a hash over the kit's source files>`, so the
 //! address does not change it.
 
+mod coordinator;
 mod steps;
 #[cfg(test)]
 mod tests;
@@ -53,6 +54,7 @@ pub(crate) static SOURCE: &[(&str, &[u8])] = kit_files![
     "scripts/git_credential.py",
     "scripts/hooks.py",
     "scripts/kit.py",
+    "skills/hamster-oss-coordinator/SKILL.md",
     "skills/hamster-oss/SKILL.md",
     "skills/hamster-oss/agents/openai.yaml",
     "skills/hamster-oss/references/claims.md",
@@ -143,6 +145,7 @@ impl Kit {
             "instance": self.instance.json(),
             "bundle": {"url": self.bundle_url(), "sha256": self.sha256, "bytes": self.bundle.len()},
             "clients": settings["clients"],
+            "coordinators": settings["coordinators"],
             "minimumClient": settings["minimumClient"],
         })
     }
@@ -200,8 +203,9 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
         }
         out.insert(market_path.to_owned(), pretty(&market));
     }
+    // The Claude Code plugin carries the coder skill only; the coordinator skill is for Grok Bot.
     for (name, data) in SOURCE {
-        if name.starts_with("skills/") || name.starts_with("scripts/") {
+        if name.starts_with("skills/hamster-oss/") || name.starts_with("scripts/") {
             out.insert(format!("claude/plugin/{name}"), data.to_vec());
         }
     }
@@ -215,6 +219,7 @@ fn files(version: &str, instance: &Instance) -> BTreeMap<String, Vec<u8>> {
         "version": version,
         "instance": instance.json(),
         "clients": settings["clients"],
+        "coordinators": settings["coordinators"],
         "minimumClient": settings["minimumClient"],
         "files": hashes,
     });
