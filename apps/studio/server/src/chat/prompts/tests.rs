@@ -51,11 +51,11 @@ fn only_items_the_member_can_act_on_become_prompts() {
     }}));
     assert_eq!(message.len(), 1);
     assert!(!message[0].detail.to_string().contains("secret plans"));
-    // Approval: link only, and only when this member can approve.
-    let submitted = |can: bool| {
+    // Approval: link only, and only for a named reviewer. Who can merge sends no card.
+    let submitted = |reviewer: bool| {
         json!({"name": "thread.updated", "data": {
             "change": "submitted", "threadId": thread, "summary": "A change waits.",
-            "sourceChange": {"canApprove": can, "headSha": "abc", "studioUrl": "https://s/#releases"},
+            "sourceChange": {"canApprove": true, "forReviewer": reviewer, "headSha": "abc", "studioUrl": "https://s/#releases"},
         }})
     };
     assert!(items(&submitted(false)).is_empty());
@@ -1554,7 +1554,7 @@ fn submitted() -> Value {
     json!({"name": "thread.updated", "timestamp": "2026-11-26T01:00:00Z", "data": {
         "change": "submitted", "threadId": Uuid::new_v4(), "title": "Slack DM cards",
         "summary": "A change waits. Decide this in Supabuild.",
-        "sourceChange": {"canApprove": true, "headSha": "abc", "title": "Compact Slack DM cards",
+        "sourceChange": {"canApprove": false, "forReviewer": true, "headSha": "abc", "title": "Compact Slack DM cards",
             "studioUrl": "https://s/#releases", "fileCount": 2, "additions": 81, "deletions": 3},
     }})
 }
@@ -1580,6 +1580,24 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         "{all}"
     );
     assert!(blocks.iter().any(|b| b["type"] == "actions"));
+    // Named after the change is waiting: the same card, and only while it is pending.
+    let later = json!({"name": "thread.activity", "data": {
+        "change": "review_requested", "threadId": Uuid::new_v4(), "summary": "Asked to review.",
+        "about": {"kind": "change", "id": "submission:1"},
+        "reviewWith": {"tool": "read"},
+        "data": {"state": "pending", "headSha": "abc", "title": "Name the change",
+            "studioUrl": "https://s/#releases", "threadTitle": "Raise a branch"},
+    }});
+    let named = &items(&later)[0];
+    assert_eq!(named.kind, "approval");
+    assert_eq!(
+        named.detail["card"]["open"],
+        concat!("Review in ", studio_core::product_name!())
+    );
+    assert_eq!(named.detail["card"]["context"], "Change to approve · on “Raise a branch”");
+    let mut held = later;
+    held["data"]["data"]["state"] = json!("held");
+    assert!(items(&held).is_empty());
     // Settled anywhere: the title and how it ended.
     for (change, shown) in [("merged", "Approved · merged"), ("rejected", "Rejected")] {
         let mut detail = item.detail.clone();
