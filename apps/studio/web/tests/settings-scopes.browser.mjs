@@ -495,11 +495,11 @@ try {
   // Dependencies: a retry reports its outcome as a toast, a failed poll keeps the listing, a refusal replaces it.
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const failedPreparationRead = code => page.waitForResponse(response => response.url().endsWith('/dependency-preparations') && response.status() === code);
-  preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'npm', platform: 'linux', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
+  preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'node', platform: 'linux/arm64', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
   await page.reload();
   const dependencies = page.getByRole('region', { name: 'Dependencies', exact: true });
-  const preparationRow = dependencies.getByRole('listitem').filter({ has: page.getByText('Repository root', { exact: true }) });
-  const retryPreparation = dependencies.getByRole('button', { name: 'Retry preparation', exact: true });
+  const preparationRow = dependencies.getByRole('listitem').filter({ has: page.getByText('Node.js dependencies', { exact: true }) });
+  const retryPreparation = dependencies.getByRole('button', { name: 'Rebuild dependency caches', exact: true });
   await preparationRow.waitFor();
   // A retry whose outcome is not known says so under the button, never in a toast; the next retry clears it.
   retryFailure = { code: 503, error: 'The preparation may have been requested. Wait for its status before retrying.' };
@@ -509,7 +509,7 @@ try {
   await noToast(page, 'A retry whose outcome is not known shows inline, not in a toast');
   retryFailure = undefined;
   await retryPreparation.click();
-  await toastWith(page, 'Preparation requested.').waitFor();
+  await toastWith(page, 'Dependency cache rebuild requested.').waitFor();
   assert.equal(await retryUncertain.count(), 0, 'The next retry clears the line about the last one');
   retryFailure = { code: 500, error: 'The preparation queue is unavailable.' };
   await retryPreparation.click();
