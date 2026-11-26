@@ -18,6 +18,7 @@ const hamster = { available: true, app: { slug: 'hamster-system', own: false }, 
 const own = { available: true, app: { slug: 'acme-studio', own: true }, callbackUrl };
 const key = '-----BEGIN RSA PRIVATE KEY-----\nfixture\n-----END RSA PRIVATE KEY-----';
 const screenshotRoot = process.env.GITHUB_APP_SCREENSHOT_DIR;
+const appLayoutOnly = process.argv.includes('--app-layout');
 
 async function run(theme) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, deviceScaleFactor: 1 });
@@ -141,12 +142,12 @@ async function run(theme) {
         const { x, y, width, height } = value.getBoundingClientRect();
         return { x, y, width, height, right: x + width };
       };
-      return { viewport: { width: innerWidth, devicePixelRatio }, provider: rect(element.closest('[data-slot="settings-section"]')), content: rect(element) };
+      return { viewport: { width: innerWidth, devicePixelRatio }, provider: rect(element.closest('[data-slot="settings-section"], section[aria-label="Organization source settings"]')), content: rect(element) };
     });
     const { provider, content, viewport } = measurements[name];
     assert.equal(viewport.width, 1440);
     assert.equal(viewport.devicePixelRatio, 1);
-    assert.ok(provider && content, 'The active scope has a provider section');
+    assert.ok(provider && content, 'The active scope has an owning settings section');
     assert.ok(Math.abs(provider.x - content.x) <= 1, 'Provider content shares its section left edge');
     assert.ok(Math.abs(provider.right - content.right) <= 1, 'Provider content shares its section right edge');
     if (directory) await writeFile(join(directory, `measurements-${theme}.json`), JSON.stringify(measurements, null, 2));
@@ -278,7 +279,73 @@ async function run(theme) {
     personalAccount = previousAccount;
     projectRepositories = previousRepositories;
   }
+  async function appLayout() {
+    for (const width of [1440, 390]) for (const connections of [true, false]) {
+      await page.setViewportSize({ width, height: 1000 });
+      connected = connections ? { installations: 1, members: 2 } : { installations: 0, members: 0 };
+      await open(false);
+      const row = section.getByRole('listitem');
+      const title = row.getByText('Hamster App', { exact: true });
+      const measure = await title.evaluate(element => {
+        const row = element.closest('.detail-row'), action = row.querySelector('[data-slot="item-actions"]');
+        const titleRect = element.getBoundingClientRect(), actionRect = action.getBoundingClientRect();
+        return { titleCenter: titleRect.y + titleRect.height / 2, actionCenter: actionRect.y + actionRect.height / 2, contentChildren: row.querySelector('[data-slot="item-content"]').children.length };
+      });
+      assert.equal(measure.contentChildren, 1, 'A title-only App row has no empty metadata or detail wrapper');
+      if (width > 390) assert.ok(Math.abs(measure.titleCenter - measure.actionCenter) < 1, 'The title and Manage App action share a vertical center');
+      const note = section.getByText('2 members and 1 installation are still connected.', { exact: true });
+      assert.equal(await note.count(), connections ? 1 : 0);
+      if (connections) {
+        const noteLeft = await note.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return range.getClientRects()[0].x; });
+        const labelLeft = await section.evaluate(element => element.closest('[data-slot="settings-section"]').querySelector('h3').getBoundingClientRect().x);
+        assert.ok(Math.abs(noteLeft - labelLeft) <= 1, 'The connected note shares the section label inset');
+      }
+      const shot = async state => {
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'App layout fits the viewport');
+        if (directory) await page.screenshot({ path: join(directory, `app-${connections ? 'connected' : 'empty'}-${state}-${width}-${theme}.png`), animations: 'disabled' });
+      };
+      await shot('collapsed');
+      await button('Manage App').click();
+      await button('Use an existing App').waitFor();
+      assert.equal(await button('Use an existing App').isDisabled(), connections);
+      assert.equal(await note.count(), 0, 'Expanded state replaces the collapsed note with the actionable reason');
+      if (connections) await disconnectedFact('2 members and 1 installation are still connected.');
+      await shot('expanded');
+      await button('Manage App').click();
+      assert.equal(await button('Use an existing App').count(), 0);
+    }
+    // A row with real metadata retains the title/description stack.
+    app = own;
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await open(false);
+    const ownRow = section.getByRole('listitem');
+    await ownRow.getByText('acme-studio', { exact: true }).waitFor();
+    assert.equal(await ownRow.locator('[data-slot="item-description"]').count(), 1);
+    assert.equal(await ownRow.evaluate(element => getComputedStyle(element).alignItems), 'flex-start');
+    // The same shared title-only row also balances a disconnected personal account.
+    personalAccount = null;
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.goto(`${base}#settings/personal-source`);
+      await page.reload();
+      const account = page.getByRole('region', { name: 'GitHub account', exact: true });
+      await account.getByText('Not connected', { exact: true }).waitFor();
+      const row = account.getByRole('listitem');
+      const aligned = await row.evaluate(element => {
+        const title = element.querySelector('[data-slot="item-title"]').getBoundingClientRect();
+        const icon = element.querySelector('[data-slot="item-media"]').getBoundingClientRect();
+        const action = element.querySelector('[data-slot="item-actions"]').getBoundingClientRect();
+        return { icon: Math.abs(icon.y + icon.height / 2 - title.y - title.height / 2), action: Math.abs(action.y + action.height / 2 - title.y - title.height / 2) };
+      });
+      assert.ok(aligned.icon < 1, 'A sibling title-only row centers its icon with the title');
+      if (width > 390) assert.ok(aligned.action < 1, 'A sibling title-only row centers its action with the title');
+      if (directory) await page.screenshot({ path: join(directory, `account-disconnected-${width}-${theme}.png`), animations: 'disabled' });
+    }
+    assert.deepEqual(errors, []);
+    assert.deepEqual(writes, [], 'Layout checks only read settings');
+  }
   try {
+    if (appLayoutOnly) { await appLayout(); return; }
     // A project with no installation must offer the same GitHub handoff as Integrations.
     connected = { installations: 0, members: 1 };
     projectRepositories = [];
@@ -348,9 +415,13 @@ async function run(theme) {
     assert.equal(appLoads, appLoadsBeforeOrganization);
     assert.equal(await section.count(), 0);
     assert.equal(await page.getByText('Could not refresh the GitHub App.', { exact: true }).count(), 0);
-    const installationIntro = initialConnections.locator('p').filter({ hasText: /^Install / });
-    assert.equal(await installationIntro.textContent(), 'Install the GitHub App on GitHub, then connect it here.');
-    assert.equal(await page.getByRole('link', { name: 'Install on GitHub', exact: true }).getAttribute('href'), `${githubWeb}/apps/hamster-system/installations/new`);
+    assert.equal(await initialConnections.getByRole('heading', { name: 'Source', exact: true }).count(), 1);
+    assert.equal(await initialConnections.getByRole('heading', { name: /^(GitHub|Installations)$/ }).count(), 0);
+    await initialConnections.getByText('GitHub · Organization', { exact: true }).waitFor();
+    await initialConnections.getByRole('button', { name: 'Add source', exact: true }).click();
+    assert.equal(await initialConnections.getByRole('link', { name: 'Install GitHub App', exact: true }).getAttribute('href'), `${githubWeb}/apps/hamster-system/installations/new`);
+    await initialConnections.getByRole('button', { name: 'Connect installed App', exact: true }).waitFor();
+    await initialConnections.getByRole('button', { name: 'Cancel', exact: true }).click();
     organizationFailure = { status: 400, error: 'Could not refresh GitHub installations.' };
     await failedFocusReload('/api/v1/admin/organizations/org-1/github');
     assert.equal(await initialConnections.getByText('acme', { exact: true }).count(), 1);
@@ -573,7 +644,7 @@ async function run(theme) {
     app = hamster; administrator = false;
     const loads = appLoads;
     await open();
-    await page.getByRole('heading', { name: 'Installations', exact: true }).waitFor();
+    await page.getByRole('region', { name: 'GitHub connections', exact: true }).getByRole('button', { name: 'Add source', exact: true }).waitFor();
     assert.equal(await section.count(), 0);
     assert.equal(appLoads, loads);
     administrator = true;
@@ -639,7 +710,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('GitHub App section: separate personal/organization/instance owners, App transitions, inline confirmations, disabled reasons, form accessibility, pending submission, scoped refresh and GitHub return passed in light and dark.\n');
+  process.stdout.write(appLayoutOnly ? 'GitHub App collapsed/expanded layout passed at desktop and 390px in light and dark.\n' : 'GitHub App section: separate personal/organization/instance owners, App transitions, inline confirmations, disabled reasons, form accessibility, pending submission, scoped refresh and GitHub return passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();

@@ -56,7 +56,7 @@ try {
   await open();
   const configured = dialog.getByRole('region', { name: 'Configured single sign-on', exact: true });
   await configured.getByText('Company sign-in', { exact: true }).waitFor();
-  await configured.getByText('Shown as options on the sign-in screen.', { exact: true }).waitFor();
+  assert.equal(await configured.getByText('Shown as options on the sign-in screen.', { exact: true }).count(), 0);
   assert.equal(await configured.getByRole('button').count(), 0, 'the contract has no edit/remove actions');
   assert.equal(await dialog.getByRole('button', { name: 'Identity provider', exact: true }).count(), 0);
   await dialog.getByText('Issuer', { exact: true }).waitFor();

@@ -1,0 +1,16 @@
+<!doctype html><html><body><div id="root"></div><script type="module">
+import React, { useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { Switch } from '/src/components/ui/switch.tsx';
+import { SettingsRow } from '/src/components/SettingsSection.tsx';
+import { DividedList } from '/src/components/DividedList.tsx';
+import '/src/index.css';
+function Example() {
+  const [checked, setChecked] = useState(false), [pending, setPending] = useState(false);
+  window.setPending = setPending;
+  return React.createElement('main', { className: 'm-4 max-w-3xl' }, React.createElement(DividedList, { as: 'div', card: true },
+    React.createElement(SettingsRow, { label: 'Allow a preview link when this project changes a web application', htmlFor: 'preview', controlLayout: 'inline', control: React.createElement(Switch, { id: 'preview', checked, disabled: pending, onCheckedChange: setChecked }) }),
+    React.createElement(SettingsRow, { label: 'Responsive sibling', control: React.createElement('button', null, 'Existing control') })));
+}
+createRoot(document.getElementById('root')).render(React.createElement(Example));
+</script></body></html>

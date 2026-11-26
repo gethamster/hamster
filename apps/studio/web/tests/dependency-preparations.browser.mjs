@@ -41,7 +41,7 @@ await page.route('**/api/v1/organizations/org-1/projects/project-1/dependency-pr
   return retryFailure ? reply(route, { error: retryFailure.error }, retryFailure.code) : reply(route, { requested: true });
 });
 const dependencies = page.getByRole('region', { name: 'Dependencies', exact: true });
-const rebuild = () => dependencies.getByRole('button', { name: 'Rebuild dependency caches', exact: true });
+const rebuild = () => dependencies.getByRole('button', { name: 'Rebuild caches', exact: true });
 const node = () => dependencies.getByRole('listitem').filter({ has: page.getByText('Node.js dependencies', { exact: true }) });
 const open = () => page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/dependencies`);
 const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
