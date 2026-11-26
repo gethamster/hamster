@@ -211,7 +211,7 @@ export function PeopleSettings({
                     setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl, memberId: person.id });
                   }, { toastId: 'identity:recovery-link' });
                 }}>Issue recovery link</DropdownMenuItem>}
-                <DropdownMenuItem disabled={busy} aria-label={`Revoke Git connections of ${person.name}`} onClick={() => { setConfirmGit(person.id); setConfirmSuspend(null); setChangingRole(null); }}>Revoke Git</DropdownMenuItem>
+                <DropdownMenuItem disabled={busy} aria-label={`Revoke Git access tokens for ${person.name}`} onClick={() => { setConfirmGit(person.id); setConfirmSuspend(null); setChangingRole(null); }}>Revoke Git access tokens</DropdownMenuItem>
                 <DropdownMenuItem disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} onClick={() => {
                   if (person.active) { setConfirmSuspend(person.id); setChangingRole(null); setConfirmGit(null); return; }
                   void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
@@ -219,11 +219,11 @@ export function PeopleSettings({
               </DropdownMenuContent>
             </DropdownMenu>}
           </>}
-          panel={confirmGit === person.id ? <ConfirmInline label={`Revoke Git connections of ${person.name}`} message={`Revoke every Git connection of ${person.name}? Git stops accepting their tokens at once. They can create new ones while they have access.`} confirmLabel="Revoke Git connections" busy={busy}
+          panel={confirmGit === person.id ? <ConfirmInline label={`Revoke Git access tokens for ${person.name}`} message={`Revoke all Git access tokens for ${person.name}? Git stops accepting them at once. They can create new tokens while they have access.`} confirmLabel="Revoke Git access tokens" busy={busy}
             onConfirm={() => void act(async () => {
               const { revoked } = await revokeMemberGitConnections(person.id);
               setConfirmGit(null);
-              return revoked === 1 ? `Revoked 1 Git connection of ${person.name}.` : `Revoked ${revoked} Git connections of ${person.name}.`;
+              return revoked === 1 ? `Revoked 1 Git access token for ${person.name}.` : `Revoked ${revoked} Git access tokens for ${person.name}.`;
             }, { toastId: 'admin:revoke-git' })} onCancel={() => setConfirmGit(null)} />
             : changingRole === person.id ? <MemberRole person={person} tiers={tiers} projects={organization.projects} orgId={orgId} base={organizationBase} busy={busy} mutate={mutate} onDone={() => setChangingRole(null)} />
             : confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}

@@ -26,7 +26,7 @@ type Creation = {operationId:string;name:string;baseBranch:string};
 type Connected = {repositoryId:string;fullName:string;displayName?:string;baseBranch:string};
 type Source = {exportAvailable?:boolean;exports?:SourceExportState[];provider:Provider;ourGitAvailable:boolean;ourGitCreationAvailable?:boolean;ourGitEnrollmentAvailable?:boolean;ourGitCreations?:Creation[];ourGitRepositories:Connected[];repositories:{repositoryId:string;fullName:string;defaultBranch:string;cloneUrl?:string}[]};
 type Available = {repositories:{fullName:string}[]};
-const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Our Git'};
+const providerLabel:Record<Provider,string> = {github:'GitHub',our_git:'Built-in Git'};
 const path=(org:string,project:string)=>`/api/v1/admin/organizations/${org}/projects/${project}/source`;
 
 export function SourceSettings(props:ProjectSettingsProps) {
@@ -116,7 +116,7 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
   if(exportError)setError(exportError);
  }
  function openForm(next:'create'|'import'){setForm(next);setHostKind('github');setRemote('');setKeepUpdated(true);setEditing(false);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
- if(!data.ourGitAvailable)return <SettingsStatus label="Our Git" description="Not configured" />;
+ if(!data.ourGitAvailable)return <SettingsStatus label="Built-in Git" description="Not configured" />;
  const current=data.provider==='our_git'?data.repositories:[];
  // Connected repositories (by name, with the branch they were connected on) and the rest the installation can see.
  const names=[...new Set([...data.ourGitRepositories.map(repo=>repo.fullName),...(available??[])])].sort();
@@ -127,7 +127,7 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
   <DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title="Repositories"
    meta={current.length?current.map(repo=>`${repositoryLabel(repo.fullName)}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
    actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setForm(null);setEditing(true)}}>Choose</Button>}>
-   {editing&&<RepositoryPicker legend="Our Git repositories" busy={busy} repositories={choices}
+   {editing&&<RepositoryPicker legend="Built-in Git repositories" busy={busy} repositories={choices}
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
   </DetailRow></DividedList>
@@ -147,8 +147,8 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>{setRemote(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy}/></Field>
-   <p className="text-sm text-muted-foreground">Studio copies this branch into a new Our Git repository. The token needs read access. Studio does not keep it unless you keep the other host updated.</p>
-   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep that repository updated after each merge</label><p id="import-keep-hint" className="text-sm text-muted-foreground">The token must also be able to write to it.</p></div>}
+   <p className="text-sm text-muted-foreground">Studio copies this branch into a new repository hosted on this instance. The token needs read access. Studio keeps it only if you connect the remote repository below.</p>
+   {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep the remote repository connected</label><p id="import-keep-hint" className="text-sm text-muted-foreground">Studio opens a remote pull request when a thread submits a change for review. Merges here update its base branch. Changes on the remote are not read back. The token must write repository contents and pull requests.</p></div>}
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
    <SettingsActions busy={busy} submitLabel="Import" busyLabel="Importing…" onCancel={()=>{setForm(null);setToken('');setError('')}} />
   </form>}
@@ -161,6 +161,6 @@ function CloneAddresses({repositories}:{repositories:Source['repositories']}) {
  if(!listed.length)return null;
  return <SettingsSection label="Clone address">
   <DividedList card>{listed.map(repo=><SettingsRow key={repo.repositoryId} label={repositoryLabel(repo.fullName)} control={<CopyValue value={repo.cloneUrl!} label="Clone address" toastId="source:copy-clone"/>}/>)}</DividedList>
-  <p className="text-sm text-muted-foreground">Use your Hamster agent kit, or create a Git credential in <a className="underline underline-offset-2" href="#settings/agents">Settings → Agents</a>.</p>
+  <p className="text-sm text-muted-foreground">To clone or push, create an access token in <a className="underline underline-offset-2" href="#settings/personal-source">Settings → Personal → Source</a>. Use it as your Git password.</p>
  </SettingsSection>;
 }

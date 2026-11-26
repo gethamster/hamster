@@ -18,6 +18,8 @@ const ourGitRepositories=[
   {repositoryId:'our-2',fullName:'example/second',baseBranch:'release/2026'},
 ];
 let ourGitSelection=[];
+let sourceExports=[];
+const remoteWrites=[];
 // Milliseconds each settings read takes; a live GitHub listing asks GitHub for every installation's repositories.
 let readDelay=0;
 const slow=()=>new Promise(resolve=>setTimeout(resolve,readDelay));
@@ -36,7 +38,13 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source'
   const repositories=provider==='our_git'
     ?ourGitRepositories.filter(r=>ourGitSelection.includes(r.repositoryId)).map(r=>({...r,defaultBranch:r.baseBranch}))
     :selections.map(r=>({repositoryId:String(r.id),fullName:r.fullName,defaultBranch:r.baseBranch}));
-  return reply(route,{provider,ourGitAvailable:true,ourGitRepositories,repositories});
+  return reply(route,{provider,ourGitAvailable:true,ourGitRepositories,repositories,exportAvailable:true,exports:sourceExports});
+});
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/repositories/*/export',route=>{
+  remoteWrites.push({method:route.request().method(),body:route.request().postDataJSON()});
+  const input=route.request().postDataJSON();
+  sourceExports=route.request().method()==='DELETE'?[]:[{repositoryId:'our-1',kind:input.kind,remote:input.remote,state:'current',pushedSha:'a'.repeat(40),detail:null,updatedAt:'2026-11-26T12:00:00Z'}];
+  return reply(route,{});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/selection',route=>{
   if(failOurGitSelection)return reply(route,{error:'Our Git could not save that selection.'},400);
@@ -90,7 +98,7 @@ try{
   assert.equal(await page.getByRole('alert').count(),0);
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor();
   await page.getByRole('combobox',{name:'Source provider settings'}).click();
-  await page.getByRole('option',{name:'Our Git',exact:true}).click();
+  await page.getByRole('option',{name:'Built-in Git',exact:true}).click();
   await page.getByRole('button',{name:'Choose',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
   await page.getByRole('checkbox',{name:'example/second',exact:true}).check();
@@ -128,6 +136,25 @@ try{
   assert.deepEqual([...ourGitSelection].sort(),['our-1','our-2']);
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   assert.equal(await page.getByRole('alert').filter({hasText:'Could not load the project source.'}).count(),0,'a failed reload after a save says nothing inline');
+  // A connected remote copies reviewed branches and later base-branch merges; its controls remain usable after the rename.
+  await page.reload();
+  const remotes=page.getByRole('region',{name:'Remote repositories',exact:true});
+  const remoteRow=remotes.getByRole('listitem').filter({hasText:'example/first'});
+  await remoteRow.getByRole('button',{name:'Connect remote',exact:true}).click();
+  await remoteRow.getByRole('combobox',{name:'Git host',exact:true}).click();
+  await page.getByRole('option',{name:'GitLab',exact:true}).click();
+  await remoteRow.getByLabel('Repository address',{exact:true}).fill('https://gitlab.com/example/first.git');
+  await remoteRow.getByLabel('Access token',{exact:true}).fill('fixture-remote-token');
+  await remoteRow.getByText('The repository there must be empty, with no README.',{exact:false}).waitFor();
+  await remoteRow.getByRole('button',{name:'Connect',exact:true}).click();
+  await remoteRow.getByText('GitLab: https://gitlab.com/example/first.git',{exact:true}).waitFor();
+  assert.deepEqual(remoteWrites[0],{method:'PUT',body:{kind:'gitlab',remote:'https://gitlab.com/example/first.git',token:'fixture-remote-token'}});
+  await remoteRow.getByRole('button',{name:'Disconnect',exact:true}).click();
+  const disconnect=remoteRow.getByRole('region',{name:'Disconnect remote',exact:true});
+  await disconnect.getByText('The repository there stays as it is.',{exact:false}).waitFor();
+  await disconnect.getByRole('button',{name:'Disconnect remote',exact:true}).click();
+  await remoteRow.getByRole('button',{name:'Connect remote',exact:true}).waitFor();
+  assert.equal(remoteWrites.at(-1).method,'DELETE');
   await capture('source-selected');
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
