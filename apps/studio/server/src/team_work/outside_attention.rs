@@ -203,18 +203,49 @@ mod tests {
     #[test]
     fn a_record_thread_is_done_only_when_finished_and_no_change_is_open() {
         let viewer = Uuid::new_v4();
-        let read = |o: Outside| derive_outside(&o, viewer).map(|a| a["stage"].as_str().unwrap().to_owned());
+        let read = |o: Outside| {
+            derive_outside(&o, viewer).map(|a| a["stage"].as_str().unwrap().to_owned())
+        };
         let merged = || vec![change("merged", viewer)];
         // Merged and still being worked on: in progress.
-        let building = Outside { changes: merged(), active: true, ..Default::default() };
+        let building = Outside {
+            changes: merged(),
+            active: true,
+            ..Default::default()
+        };
         assert_eq!(read(building).as_deref(), Some("In progress"));
         // Merged and quiet: not Done on its own (Idle, read from the thread's last activity, until closed out).
-        assert_eq!(read(Outside { changes: merged(), ..Default::default() }), None);
+        assert_eq!(
+            read(Outside {
+                changes: merged(),
+                ..Default::default()
+            }),
+            None
+        );
         // Finished with a merged change: Done. Finished with none: Done too (key done_no_change).
-        assert_eq!(read(Outside { changes: merged(), finished: true, ..Default::default() }).as_deref(), Some("Merged"));
-        assert_eq!(read(Outside { finished: true, ..Default::default() }).as_deref(), Some("Execution complete"));
+        assert_eq!(
+            read(Outside {
+                changes: merged(),
+                finished: true,
+                ..Default::default()
+            })
+            .as_deref(),
+            Some("Merged")
+        );
+        assert_eq!(
+            read(Outside {
+                finished: true,
+                ..Default::default()
+            })
+            .as_deref(),
+            Some("Execution complete")
+        );
         // Finished but a change is still open: not Done.
-        let open = Outside { changes: vec![change("merged", viewer), change("pending", viewer)], finished: true, ..Default::default() };
+        let open = Outside {
+            changes: vec![change("merged", viewer), change("pending", viewer)],
+            finished: true,
+            ..Default::default()
+        };
         assert_eq!(derive_outside(&open, viewer).unwrap()["state"], "Needs you");
     }
 

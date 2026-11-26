@@ -413,11 +413,14 @@ async fn postgres_a_member_gets_at_most_twenty_prompts_an_hour() -> anyhow::Resu
         assert_eq!(insert(&pool, install, "U1", &item(100)).await?, Inserted::Capped);
         assert_eq!(insert(&pool, install, "U1", &item(101)).await?, Inserted::Capped);
         let overflow: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE kind='overflow'").fetch_one(&pool).await?;
-        assert_eq!(overflow, 1, "one 'more wait' message an hour");
+        assert_eq!(overflow, 1, "one summary, not one 'more wait' message an hour");
+        // The capped items are recorded, without a post of their own.
+        let quiet: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE detail ? 'quiet'").fetch_one(&pool).await?;
+        assert_eq!(quiet, 2);
         // Another member has their own limit; an hour later the member's limit is free again.
         assert_eq!(insert(&pool, install, "U2", &item(100)).await?, Inserted::New);
         sqlx::query("UPDATE chat_prompts SET created_at=now()-interval '61 minutes' WHERE external_user_id='U1'").execute(&pool).await?;
-        assert_eq!(insert(&pool, install, "U1", &item(100)).await?, Inserted::New);
+        assert_eq!(insert(&pool, install, "U1", &item(102)).await?, Inserted::New);
         Ok(())
     })
     .await
@@ -1108,4 +1111,594 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     detail["buttons"] = json!(false);
     assert!(text(&detail, None).contains("\n1. Region 1\n"));
     assert!(text(&detail, None).contains("\n7. Region 7\n"));
+}
+
+// --- the summary of what waits ---
+
+#[test]
+fn only_the_fixed_pending_phrases_get_the_summary() {
+    for asked in [
+        "what's pending",
+        "What’s pending?",
+        "pending",
+        "Inbox",
+        "what is waiting for me?",
+    ] {
+        assert!(asks_pending(asked), "{asked}");
+    }
+    // Anything longer, or about something else, still goes to the agent.
+    for other in [
+        "what's pending on the login thread?",
+        "is the release pending",
+        "send him an update",
+        "",
+    ] {
+        assert!(!asks_pending(other), "{other}");
+    }
+    use super::super::command::{Command, parse};
+    assert_eq!(parse("pending", "D1"), Ok(Command::Pending));
+    assert!(parse("pending now", "D1").is_err());
+}
+
+fn chat_subscription(grant: &Grant) -> Subscription {
+    Subscription {
+        id: "sub_1".into(),
+        grant_id: grant.id,
+        event: "message.updated".into(),
+        arguments: json!({}),
+        url: "chat:x".into(),
+        secret: String::new(),
+        previous_secret: None,
+        auth_header: None,
+        observed_through: chrono::Utc::now(),
+        created_at: chrono::Utc::now(),
+        origin: "chat".into(),
+    }
+}
+
+async fn summary_rows(pool: &sqlx::PgPool, user: &str) -> anyhow::Result<Vec<Value>> {
+    Ok(sqlx::query_scalar(
+        "SELECT detail FROM chat_prompts WHERE external_user_id=$1 AND kind='overflow'",
+    )
+    .bind(user)
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Messages that waited before a link arrive as one event. It records the member's one summary
+/// and no prompt per message; the row holds no body. The summary is read as the member when it
+/// is rendered, so it shows only their own pending messages, and an answered one drops out.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Result<()> {
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_prompt_summary", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let carol = roleplay_eval::teammate(&state, &ana, "Carol").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let mut sent = Vec::new();
+        for (n, body) in ["it works! <!channel>", "secret plans for the launch", "missing"].iter().enumerate() {
+            let message = worker::run(&state, &ana, "messages.send",
+                json!({"operationId": format!("m{n}"), "body": body, "memberId": bob.actor_id})).await?;
+            sent.push(Uuid::parse_str(message["messageId"].as_str().unwrap())?);
+        }
+        // One for Carol, which Bob's summary must not show.
+        worker::run(&state, &ana, "messages.send",
+            json!({"operationId": "c1", "body": "only for Carol", "memberId": carol.actor_id})).await?;
+        let digest = json!({"name": "message.updated", "data": {"change": "waiting", "count": 3,
+            "messages": [{"messageId": sent[0], "body": "it works!"}], "summary": "3 messages waited"}});
+        record(&state, &chat_subscription(&bob), &digest.to_string()).await?;
+        record(&state, &chat_subscription(&bob), &digest.to_string()).await?;
+        let rows = summary_rows(&pool, "UBOB").await?;
+        assert_eq!(rows.len(), 1, "one summary row, also when the event comes twice");
+        assert_eq!(rows[0]["dirty"], true);
+        assert!(!rows[0].to_string().contains("it works"), "no body in the row: {}", rows[0]);
+        assert_eq!(prompts(&pool).await?.len(), 1, "no prompt per old message");
+        // The summary row is never posted as a prompt of its own.
+        assert!(!post_next(&state).await?);
+
+        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        assert_eq!(total, 3);
+        assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
+        assert!(text.contains("• Ana, just now: “secret plans for the launch”"), "{text}");
+        assert!(text.contains("it works! &lt;!channel&gt;"), "a quote pings nobody: {text}");
+        assert!(!text.contains("only for Carol"), "{text}");
+        // A question and a decision that wait are counted with the messages.
+        insert(&pool, install, "UBOB", &item(1)).await?;
+        insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
+            detail: json!({"card": {"title": "Use Postgres for carts"}}) }).await?;
+        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        assert_eq!(total, 5);
+        assert!(text.starts_with("**3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
+        assert!(text.contains("• Decision: “Use Postgres for carts”"), "{text}");
+        // Bob answers one message: it leaves the summary.
+        worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[2]})).await?;
+        let (text, _) = waiting(&state, install, "UBOB", &bob).await?;
+        assert!(text.starts_with("**2 messages · "), "{text}");
+        assert!(!text.contains("missing"), "{text}");
+        // Carol, with nothing asked of her in this DM, sees her own message only.
+        let (text, total) = waiting(&state, install, "UCAROL", &carol).await?;
+        assert_eq!(total, 1);
+        assert!(text.contains("only for Carol") && !text.contains("secret plans"), "{text}");
+        // A reply under the summary answers nothing.
+        let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE kind='overflow'")).fetch_one(&pool).await?;
+        let note = answer(&state, &bob, &prompt(&row), Given::Text("ok".into()), "chat:e9").await?;
+        assert!(note.starts_with("Open a message to answer it in "), "{note}");
+        // Nobody waits on Ana.
+        assert_eq!(waiting(&state, install, "UANA", &ana).await?, (CAUGHT_UP.to_owned(), 0));
+        Ok(())
+    })
+    .await
+}
+
+/// Past the hourly limit an item is still recorded, without a post of its own, and the member
+/// gets one summary row instead of a "more wait" post each hour. A settling event closes the
+/// quiet item like any other and marks a posted summary for a fresh render.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_overflow", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        for n in 0..HOURLY as u128 {
+            insert(&pool, install, "U1", &item(n)).await?;
+        }
+        sqlx::query("UPDATE chat_prompts SET message_ts='1.0',conversation_id='D1'").execute(&pool).await?;
+        let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
+        let asked = thread_question(thread, question, true);
+        let mut subscription = chat_subscription(&bob);
+        subscription.event = "thread.updated".into();
+        record(&state, &subscription, &asked.to_string()).await?;
+        let quiet: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE target_id=$1").bind(thread).fetch_one(&pool).await?;
+        assert_eq!(quiet["quiet"], true);
+        assert!(!post_next(&state).await?, "a quiet item and the summary get no prompt post");
+        assert_eq!(summary_rows(&pool, "U1").await?.len(), 1);
+        insert(&pool, install, "U1", &item(200)).await?;
+        assert_eq!(summary_rows(&pool, "U1").await?.len(), 1, "still one summary");
+        // The summary was posted and rendered; the question is then answered elsewhere.
+        sqlx::query("UPDATE chat_prompts SET message_ts='2.0',conversation_id='D1',detail=detail-'dirty' WHERE kind='overflow'").execute(&pool).await?;
+        let answered = json!({"name": "thread.updated", "data": {"change": "answered", "threadId": thread,
+            "questions": [{"id": question, "answer": "yes"}]}});
+        record(&state, &subscription, &answered.to_string()).await?;
+        let state_now: String = sqlx::query_scalar("SELECT state FROM chat_prompts WHERE target_id=$1").bind(thread).fetch_one(&pool).await?;
+        assert_eq!(state_now, "closed");
+        assert_eq!(summary_rows(&pool, "U1").await?[0]["dirty"], true, "the live summary follows");
+        Ok(())
+    })
+    .await
+}
+
+// --- cards ---
+
+fn texts(blocks: &[Value]) -> String {
+    blocks
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
+    let read = json!({
+        "from": {"name": "Andrew"}, "thread": {"title": "Slack DMs both ways"},
+        "sentAt": "2026-11-26T01:00:00Z", "replyTo": null,
+        "body": "one\ntwo\n\nthree\nfour <!channel>",
+    });
+    let card = message_card(&json!({"from": "Andrew"}), &read);
+    assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
+    assert_eq!(card["quote"], "one\ntwo\nthree…");
+    assert_eq!(card["hint"], "Reply to answer");
+    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "https://s/#m");
+    let all = texts(&blocks);
+    assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
+    assert!(
+        all.contains("Open in Supabuild") && all.contains("https://s/#m"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("sent you a message") && !all.contains("Reply in this thread"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("<!channel>"),
+        "typed words cannot mention: {all}"
+    );
+    // A long one-line body is cut at the preview limit.
+    let long = message_card(&json!({}), &json!({"body": "x".repeat(400)}));
+    assert_eq!(
+        long["quote"].as_str().unwrap().chars().count(),
+        PREVIEW_CHARS + 1
+    );
+    assert_eq!(
+        message_card(&json!({}), &json!({"body": "ok"}))["quote"],
+        "ok"
+    );
+}
+
+fn decision(title: &str, excerpt: &str) -> Value {
+    json!({"name": "decision.requested", "data": {
+        "change": "requested", "documentId": Uuid::new_v4(), "revision": "r1",
+        "summary": "s", "studioUrl": "https://s/#doc", "decideWith": {"tool": "update"},
+        "title": title, "proposedBy": {"actor": "Max"}, "excerpt": excerpt,
+    }})
+}
+
+#[test]
+fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
+    let long = format!("Grouped per sender: {}", "reasons go on and on ".repeat(10));
+    let item = &items(&decision(
+        &long,
+        "Proposed by Max from local work on oss-system branch b. Quiet DMs matter.",
+    ))[0];
+    let card = &item.detail["card"];
+    assert_eq!(card["context"], "Decision for you · proposed by Max");
+    assert!(card["title"].as_str().unwrap().chars().count() <= 90);
+    assert_eq!(card["why"], "Quiet DMs matter.");
+    assert_eq!(card["source"], "From local work on oss-system branch b");
+    assert_eq!(card["hint"], "Or reply with a reason");
+    let options = item.detail["options"].as_array().unwrap().clone();
+    let blocks =
+        super::super::slack::prompt_card_blocks(card, Uuid::nil(), &options, "https://s/#doc");
+    let all = texts(&blocks);
+    for label in [
+        "Accept",
+        "Reject",
+        "Open in Supabuild",
+        "Why: Quiet DMs matter.",
+    ] {
+        assert!(all.contains(label), "{label}: {all}");
+    }
+    // A short title is shown whole.
+    let short = &items(&decision("Use one queue", "Because."))[0];
+    assert_eq!(short.detail["card"]["title"], "Use one queue");
+}
+
+#[test]
+fn a_decided_card_becomes_its_title_and_who_decided() {
+    use super::super::slack::outcome_blocks;
+    let item = &items(&decision("Use one queue", "Because."))[0];
+    let mut detail = item.detail.clone();
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
+    let (_, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let all = texts(&blocks);
+    assert!(
+        all.contains("Use one queue") && all.contains("*Accepted* by Edwin"),
+        "{all}"
+    );
+    assert!(!all.contains("\"actions\""), "{all}");
+    detail["outcome"] =
+        elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
+    assert!(texts(&outcome_blocks(&lead(&detail), &detail).1).contains("Rejected"));
+}
+
+fn submitted() -> Value {
+    json!({"name": "thread.updated", "timestamp": "2026-11-26T01:00:00Z", "data": {
+        "change": "submitted", "threadId": Uuid::new_v4(), "title": "Slack DM cards",
+        "summary": "A change waits. Decide this in Supabuild.",
+        "sourceChange": {"canApprove": true, "headSha": "abc", "title": "Compact Slack DM cards",
+            "studioUrl": "https://s/#releases", "fileCount": 2, "additions": 81, "deletions": 3},
+    }})
+}
+
+#[test]
+fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
+    let item = &items(&submitted())[0];
+    let card = &item.detail["card"];
+    assert_eq!(card["context"], "Change to approve · on “Slack DM cards”");
+    assert_eq!(card["title"], "Compact Slack DM cards");
+    assert_eq!(card["source"], "2 files, +81 −3");
+    let blocks =
+        super::super::slack::prompt_card_blocks(card, Uuid::nil(), &[], "https://s/#releases");
+    let all = texts(&blocks);
+    assert!(
+        all.contains("Review in Supabuild") && all.contains("https://s/#releases"),
+        "{all}"
+    );
+    assert!(
+        !all.contains("Approve") && !all.contains("Decide this in Supabuild"),
+        "{all}"
+    );
+    assert!(blocks.iter().any(|b| b["type"] == "actions"));
+    // Settled anywhere: the title and how it ended.
+    for (change, shown) in [("merged", "Approved · merged"), ("rejected", "Rejected")] {
+        let mut detail = item.detail.clone();
+        detail["outcome"] =
+            elsewhere(&json!({"name": "thread.updated", "data": {"change": change}}));
+        let all = texts(&super::super::slack::outcome_blocks(&lead(&detail), &detail).1);
+        assert!(
+            all.contains("Compact Slack DM cards") && all.contains(shown),
+            "{shown}: {all}"
+        );
+        assert!(!all.contains("\"actions\""), "{all}");
+    }
+}
+
+#[test]
+fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
+    let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut event = thread_question(thread, question, true);
+    event["data"]["title"] = json!("Slack DMs");
+    event["data"]["questions"] = json!([{"id": question, "question": "Which file?"}]);
+    let asked = &items(&event)[0];
+    assert_eq!(
+        asked.detail["card"]["context"],
+        "Question for you · on “Slack DMs”"
+    );
+    assert_eq!(asked.detail["card"]["title"], "Which file?");
+    assert_eq!(asked.detail["card"]["hint"], "Reply to answer");
+    let input = &items(&json!({"name": "discovery.updated", "data": {
+        "change": "input_required", "invocationId": Uuid::new_v4(), "answerWith": {"tool": "update"},
+        "inputRequests": {"a": {"prompt": "Which repo?", "options": [{"id": "x", "label": "X"}], "allowFreeform": true}},
+    }}))[0];
+    let options = input.detail["options"].as_array().unwrap().clone();
+    let all = texts(&super::super::slack::prompt_card_blocks(
+        &input.detail["card"],
+        Uuid::nil(),
+        &options,
+        "",
+    ));
+    assert!(
+        all.contains("Chief needs your input") && all.contains("Which repo?"),
+        "{all}"
+    );
+    assert!(
+        all.contains("prompt_option_0") && all.contains("Or reply with your own answer"),
+        "{all}"
+    );
+}
+
+/// A summary is kept when nothing changed, edited in place when the total fell or stayed, and
+/// posted again only when its post is stale and more waits than before.
+#[test]
+fn a_summary_is_posted_again_only_when_more_waits() {
+    use SummaryStep::{Edit, Keep, Post};
+    // (posted, unchanged, stale, total, before)
+    assert_eq!(
+        summary_step(false, false, false, 3, 0),
+        Post,
+        "the first post"
+    );
+    assert_eq!(
+        summary_step(false, false, false, 0, 0),
+        Keep,
+        "nothing waits: no post"
+    );
+    assert_eq!(summary_step(true, true, false, 3, 3), Keep);
+    assert_eq!(
+        summary_step(true, true, true, 3, 3),
+        Keep,
+        "stale but the same"
+    );
+    assert_eq!(
+        summary_step(true, false, false, 4, 3),
+        Edit,
+        "near the bottom: edited"
+    );
+    assert_eq!(
+        summary_step(true, false, true, 4, 3),
+        Post,
+        "stale and more waits"
+    );
+    assert_eq!(
+        summary_step(true, false, true, 3, 3),
+        Edit,
+        "one left, one came"
+    );
+    assert_eq!(summary_step(true, false, true, 2, 3), Edit, "fewer wait");
+    assert_eq!(
+        summary_step(true, false, true, 0, 3),
+        Edit,
+        "all caught up, where it is"
+    );
+}
+
+/// An app with working buttons gets the link as a button; an older app gets it as text. With
+/// nothing waiting, or no origin, there is no link.
+#[test]
+fn an_older_app_gets_the_summary_link_as_text() {
+    let origin = "https://studio.example";
+    assert_eq!(
+        summary_link("2 wait".into(), origin, 2, true),
+        ("2 wait".into(), true)
+    );
+    assert_eq!(
+        summary_link("2 wait".into(), origin, 2, false),
+        (
+            "2 wait\n[Open in Supabuild](https://studio.example)".into(),
+            false
+        )
+    );
+    assert_eq!(
+        summary_link(CAUGHT_UP.into(), origin, 0, false),
+        (CAUGHT_UP.into(), false)
+    );
+    assert_eq!(
+        summary_link("2 wait".into(), "", 2, true),
+        ("2 wait".into(), false)
+    );
+}
+
+/// A member who answers in Supabuild gets no event. A posted summary that lists something is
+/// read again after five minutes, and a posted message card closes once its message no longer
+/// waits, so the card is edited in place.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_answers_in_supabuild_reach_the_summary_and_the_message_card() -> anyhow::Result<()>
+{
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_prompt_reread", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let mut sent = Vec::new();
+        for n in 0..2 {
+            let message = worker::run(&state, &ana, "messages.send",
+                json!({"operationId": format!("m{n}"), "body": "hello", "memberId": bob.actor_id})).await?;
+            sent.push(Uuid::parse_str(message["messageId"].as_str().unwrap())?);
+        }
+        // Both have a card in Bob's DM.
+        for (n, message) in sent.iter().enumerate() {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','message',$3,'{\"from\":\"Ana\"}','D1',$4)")
+                .bind(Uuid::new_v4()).bind(install).bind(message).bind(format!("10.{n}")).execute(&pool).await?;
+        }
+        let cards = || async {
+            sqlx::query_as::<_, (Uuid, String, Value)>("SELECT target_id,state,detail FROM chat_prompts WHERE kind='message' ORDER BY message_ts")
+                .fetch_all(&pool).await
+        };
+        // Both still wait: the check runs, closes nothing, and is not due again at once.
+        assert!(settle_messages_next(&state).await?);
+        assert!(cards().await?.iter().all(|c| c.1 == "open"));
+        assert!(!settle_messages_next(&state).await?, "checked a moment ago");
+        // Bob marks the first as seen in Supabuild. Five minutes later its card closes.
+        worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[0]})).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail||jsonb_build_object('checked',extract(epoch from now())::bigint-301) WHERE kind='message'")
+            .execute(&pool).await?;
+        assert!(settle_messages_next(&state).await?);
+        let after = cards().await?;
+        assert_eq!((after[0].0, after[0].1.as_str()), (sent[0], "closed"));
+        assert_eq!(after[0].2["outcome"]["elsewhere"], true, "{}", after[0].2);
+        assert_eq!((after[1].0, after[1].1.as_str()), (sent[1], "open"), "the other still waits");
+
+        // A posted summary that lists something is due again after five minutes, not before;
+        // one that says all caught up is left alone.
+        let summary = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','overflow',$3,$4,'{\"summary\":true,\"total\":2}','D1','11.0')")
+            .bind(summary).bind(install).bind(Uuid::nil()).bind(SUMMARY).execute(&pool).await?;
+        assert!(!summary_next(&state).await?, "rendered a moment ago");
+        sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        assert!(summary_next(&state).await?, "read again after five minutes");
+        sqlx::query("UPDATE chat_prompts SET detail='{\"summary\":true,\"total\":0}',attempts=0,updated_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        assert!(!summary_next(&state).await?, "nothing waits: not read again");
+        Ok(())
+    })
+    .await
+}
+
+/// A member who chose Slack for all their updates gets one short line per event that asks
+/// nothing of them, with its link, and never one for a webhook test.
+#[test]
+fn an_update_that_asks_nothing_is_one_short_line() {
+    let thread = Uuid::new_v4();
+    let event = json!({
+        "eventId": "evt_1",
+        "name": "thread.updated",
+        "data": {"change": "completed", "threadId": thread, "summary": "Checkout totals finished.", "studioUrl": "https://acme.example/#thread=1"},
+    });
+    let item = notice(&event).unwrap();
+    assert_eq!(item.kind, "notice");
+    assert_eq!(item.target, thread);
+    assert_eq!(item.request, "evt_1");
+    assert_eq!(
+        text(&item.detail, None),
+        "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}}))
+            .is_none()
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_3", "name": "thread.updated", "data": {"summary": " "}}))
+            .is_none()
+    );
+    let no_link = json!({"text": TEST_TEXT, "link": "", "notice": true});
+    assert_eq!(text(&no_link, None), TEST_TEXT);
+}
+
+/// A member who chose Slack for their updates gets direct messages with the app's switch off,
+/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
+/// offer is gone. A teammate who did not choose gets nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_updates_choice", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let cara = events::member(&state, "Cara").await?;
+        let install = app(&pool, &bob).await?;
+        set_enabled(&pool, install, false).await?;
+        link(&pool, install, "U1", &bob).await?;
+        link(&pool, install, "U2", &cara).await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &bob).await?, 0, "the switch is off");
+        assert!(updates::open(&pool, bob.org_id, bob.actor_id).await?);
+
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &bob).await?, 4, "Bob's own opt-in");
+        assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
+        let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
+        assert_eq!(shown["setUp"], true, "{shown}");
+        assert_eq!(shown["destinations"][0]["kind"], "slack", "{shown}");
+        assert!(!updates::open(&pool, bob.org_id, bob.actor_id).await?);
+
+        let subscription = Subscription {
+            id: "sub_1".into(),
+            grant_id: bob.id,
+            event: "thread.updated".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+        };
+        let done = json!({"eventId": "evt_done", "name": "thread.updated",
+            "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        record(&state, &subscription, &done.to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
+
+        // A decline is recorded only while the step is open; a choice replaces it.
+        updates::choose(&pool, cara.org_id, cara.actor_id, "declined").await?;
+        assert!(!updates::open(&pool, cara.org_id, cara.actor_id).await?);
+        let declined = updates::state(&pool, cara.org_id, cara.actor_id).await?;
+        assert_eq!(declined["declined"], true, "{declined}");
+        Ok(())
+    })
+    .await
+}
+
+/// A long summary becomes a compact card: a short title and a preview of the rest, never the
+/// whole text, and the notice's fallback text is a preview too.
+#[test]
+fn a_notice_is_a_compact_card() {
+    let long = format!(
+        "Checkout totals finished, and {}",
+        "the rest of it ".repeat(40)
+    );
+    let event = json!({"eventId": "evt_9", "name": "thread.updated", "timestamp": "2026-11-26T09:00:00Z",
+        "data": {"summary": long, "title": "Checkout", "studioUrl": "https://acme.example/#thread=1"}});
+    let item = notice(&event).unwrap();
+    let card = &item.detail["card"];
+    assert_eq!(card["kind"], "notice");
+    assert_eq!(card["context"], "Update · on “Checkout”");
+    assert!(
+        card["title"].as_str().unwrap().chars().count() <= 90,
+        "{card}"
+    );
+    let body = card["body"].as_str().unwrap();
+    assert!(body.chars().count() <= 281 && body.ends_with('…'), "{body}");
+    assert!(item.detail["text"].as_str().unwrap().chars().count() <= 281);
+    let short =
+        json!({"eventId": "evt_11", "name": "thread.updated", "data": {"summary": "Done."}});
+    let short = notice(&short).unwrap();
+    assert_eq!(short.detail["card"]["title"], "Done.");
+    assert!(short.detail["card"]["body"].is_null());
 }

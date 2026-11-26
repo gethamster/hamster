@@ -535,7 +535,10 @@ mod tests {
             "(new) Andrew Somervell: what do I need to focus on next?"
         );
         assert!(AUDIENCE_NOTE.contains("answer fully") && AUDIENCE_NOTE.contains("direct message"));
-        assert!(shared_note("Andrew Somervell").starts_with("Start your answer with \"Andrew Somervell — \"."));
+        assert!(
+            shared_note("Andrew Somervell")
+                .starts_with("Start your answer with \"Andrew Somervell — \".")
+        );
         assert!(
             state(&named_transcript(&turns, &names)).contains("(new) Andrew Somervell"),
             "Tier 1 reads the same lines"

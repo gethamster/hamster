@@ -1133,6 +1133,17 @@
           }
         },
         {
+          "id": "E34",
+          "label": "The scrollbar runs along the pane's edge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-scrollbar-runs-along-the-edge"
+          }
+        },
+        {
           "id": "E32",
           "label": "Read whole thread titles at any width",
           "actor": "you",

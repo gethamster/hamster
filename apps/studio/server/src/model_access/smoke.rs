@@ -2451,3 +2451,45 @@ async fn postgres_admission_answers_while_the_shared_pool_is_full() -> anyhow::R
     scratch.drop().await?;
     outcome
 }
+
+/// A claim within its reservation does not wait for the instance's aggregate window, which
+/// every reservation locks; a claim that tops up still waits for it (Foundry, 2026-11-25:
+/// claims gave up behind slow reservations).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_claim_within_its_reservation_never_waits_for_the_windows() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("claim_unlocked", 6).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 16_384);
+        let within = permits::reserve(&state, &cfg, &request(&scope, "a", 800)).await?;
+        let above = permits::reserve(&state, &cfg, &request(&scope, "b", 800)).await?;
+        // A reservation in progress elsewhere holds the instance's window.
+        let mut holder = pool.begin().await?;
+        sqlx::query("SELECT id FROM model_aggregate_budgets FOR UPDATE")
+            .execute(&mut *holder)
+            .await?;
+        let lease = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            claimed(&state, &cfg, &within, 700),
+        )
+        .await
+        .expect("a claim within its reservation does not wait for the window")?;
+        assert_eq!(lease["max_input_bytes"], 800);
+        let topping_up = tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            claimed(&state, &cfg, &above, 900),
+        )
+        .await;
+        assert!(topping_up.is_err(), "a top-up waits for the window");
+        holder.rollback().await?;
+        let lease = claimed(&state, &cfg, &above, 900).await?;
+        assert_eq!(lease["max_input_bytes"], 900);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}

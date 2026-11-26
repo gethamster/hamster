@@ -15,6 +15,7 @@ import { ClaudeGlyph, GrokGlyph, OpenAIGlyph } from './components/brand-glyphs';
 import { LoadingPulse } from './components/LoadingPulse';
 import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
+import { AgentUpdates } from './AgentUpdates';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
   createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess, setAgentConnectionProjects,
@@ -266,6 +267,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       </div>}
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
+      {!adding && data.mcpUrl && <AgentUpdates orgId={orgId} />}
       {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}
   </section>;

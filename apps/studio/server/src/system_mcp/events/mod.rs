@@ -26,11 +26,12 @@ use uuid::Uuid;
 
 mod activity;
 pub(crate) mod chat;
-mod message;
+pub(crate) mod message;
 pub mod observe;
 pub mod settings;
 pub(crate) mod store;
 mod sweep;
+pub mod updates;
 
 pub use sweep::{INTERVAL, run};
 

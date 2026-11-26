@@ -28,25 +28,32 @@ const EVENTS: [&str; 4] = [
 /// The column is required and shaped like a webhook's; nothing signs with it.
 const SECRET: &str = "whsec_unused-chat-direct-message-prompts";
 
-/// The connections that should hold chat subscriptions: a live link of an app with prompts on,
-/// a member who did not opt out, and a live connection.
-const ELIGIBLE: &str = "SELECT l.connection_id FROM chat_links l \
-    JOIN chat_installs i ON i.id=l.install_id \
-    JOIN agent_connections c ON c.id=l.connection_id \
-    WHERE l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled \
-    AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL";
+/// The connections that should hold chat subscriptions: a live link that direct messages reach
+/// (the app's prompts on, or the member chose Slack for their updates; the member did not opt
+/// out), and a live connection.
+fn eligible() -> String {
+    format!(
+        "SELECT l.connection_id FROM chat_links l \
+         JOIN chat_installs i ON i.id=l.install_id \
+         JOIN agent_connections c ON c.id=l.connection_id \
+         WHERE l.revoked_at IS NULL AND {} \
+         AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL",
+        crate::chat::prompts::REACHES
+    )
+}
 
 /// Makes the chat subscriptions match the links. A link whose connection ended is ended first
 /// (and gets one "link again" message), so it counts as gone here.
 pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
     crate::chat::prompts::lapse(&state.pool).await?;
+    let eligible = eligible();
     sqlx::query(&format!(
-        "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({ELIGIBLE})"
+        "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({eligible})"
     ))
     .execute(&state.pool)
     .await?;
     let missing: Vec<(Uuid, String)> = sqlx::query_as(&format!(
-        "SELECT e.connection_id,ev FROM ({ELIGIBLE}) e CROSS JOIN unnest($1::text[]) AS ev \
+        "SELECT e.connection_id,ev FROM ({eligible}) e CROSS JOIN unnest($1::text[]) AS ev \
          WHERE NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions s WHERE s.grant_id=e.connection_id AND s.origin='{ORIGIN}' AND s.event=ev)"
     ))
     .bind(EVENTS.map(str::to_owned).to_vec())

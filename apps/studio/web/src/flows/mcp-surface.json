@@ -11786,6 +11786,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E34": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "The conversation scrolls in an area that reaches the pane's edge, so its scrollbar runs along that edge, beside the side panel or at the page's edge, while the messages keep the comment box's column.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-scrollbar-runs-along-the-edge"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E33": {
         "moves": [
           {

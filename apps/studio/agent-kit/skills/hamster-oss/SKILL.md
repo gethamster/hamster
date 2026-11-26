@@ -115,15 +115,20 @@ when a design choice the hooks point out was already settled.
    first time in the conversation. Tell the developer how many teammate messages are
    waiting, including none, and how long ago the oldest was sent. Offer to read them;
    do not open or answer them unasked.
-3. The instance root says when this sign-in ends (`connection.expiresAt`; a
+3. **Updates.** While the developer has nowhere for updates (teammates' messages,
+   questions, decisions, progress and results) and has not declined, the instance root
+   carries a suggestion: "Where should updates reach you?". Ask it once, with only the
+   choices this client can do, and follow it to its test round trip. A no is recorded on
+   the instance, so no session asks again.
+4. The instance root says when this sign-in ends (`connection.expiresAt`; a
    connection lasts 30 days and does not renew). When it warns that the end is near
    (`connection.detail`), tell the developer once and offer to reconnect. A refused
    call with `unauthorized` or `forbidden` on a path that worked before means the
    sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
    continue.
-4. When the session-start context asks for it, `read source` and save the repository
+5. When the session-start context asks for it, `read source` and save the repository
    list (see "When this skill is on").
-5. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
+6. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
    what changed since, join it again if this is a new session on another branch, and
    pick up any unsaved lessons. With a claim instead, follow
    [claims](references/claims.md#refresh).

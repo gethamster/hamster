@@ -1,0 +1,27 @@
+// Send for review opens a dialog; a change with no description shows a placeholder that is never sent.
+import assert from "node:assert/strict";
+import { fileURLToPath } from "node:url";
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:"127.0.0.1",port:0}}); await server.listen();
+const b=await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true}); const page=await b.newPage({viewport:{width:1280,height:700}});
+const reply=(r,v)=>r.fulfill({status:200,contentType:"application/json",body:JSON.stringify(v)}).catch(()=>{});
+const ORG="org-1",PROJ="project-1",T="thread-1";
+const status={key:"done",label:"Done",detail:"Commits on this thread's branch were not sent for review",waitingOn:null,action:{kind:"send_for_review",repositoryId:"repo-1",head:"a".repeat(40)},overridden:null};
+const row={id:T,orgId:ORG,projectId:PROJ,project:"Studio",version:2,runId:null,title:"A finished thread",brief:"b",summary:"",phase:"discovery",revision:0,stage:"Working",state:"Working",pinned:false,viewerId:"me",teamWork:{attention:{stage:"Working",state:"Working",waitingFor:null,status}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]},updatedAt:new Date().toISOString()};
+const posts=[];
+await page.route("**/api/**",r=>reply(r,[]));
+await page.route("**/auth/session",r=>reply(r,{user:{id:"me",name:"Me"},csrfToken:"x",organizations:[{id:ORG,name:"Org"}],projects:[{id:PROJ,orgId:ORG,name:"Studio"}]}));
+await page.route(u=>u.pathname==="/api/v1/threads",r=>reply(r,{threads:[row],nextCursor:null}));
+await page.route(u=>u.pathname.includes("/releases/changes/"),r=>{if(r.request().method()==="POST"){posts.push(JSON.parse(r.request().postData()));return reply(r,{});}return reply(r,{title:"A finished thread",description:null});});
+await page.goto(server.resolvedUrls.local[0]+"#threads");
+await page.getByRole("button",{name:"Send for review",exact:true}).click();
+const d=page.getByRole("dialog"); const desc=d.getByRole("textbox",{name:"Description"});
+await desc.waitFor();
+assert.equal(await desc.inputValue(),"");
+assert.equal(await desc.getAttribute("placeholder"),"What changed, why, and how you checked it (2–4 lines).");
+await d.getByRole("button",{name:"Send for review"}).click();
+await page.waitForTimeout(800);
+assert.equal(posts[0].description,"","the placeholder is never sent");
+console.log("ok",JSON.stringify(posts[0]));
+await b.close(); await server.close();
