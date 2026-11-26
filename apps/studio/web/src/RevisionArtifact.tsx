@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
-import { splitFrontmatter } from "./markdown.mjs";
+import { splitFrontmatter, titledBody } from "./markdown.mjs";
 import { MarkdownView } from "./MarkdownView";
 import { VersionDiff } from "./KnowledgeVersions";
 import { PageContent } from "./components/PageContent";
@@ -52,7 +52,7 @@ export function RevisionArtifact({ projectId, entry, onOpenCurrent, onClose }: {
         : !versions.previousRevision ? <p className={meta}>The first version. Nothing to compare.</p>
         : before.error ? <p role="alert">{userMessage(before.error, "The earlier version is unavailable. Try again.")}</p>
         : !before.data ? <p className={meta}>Loading…</p>
-        : <VersionDiff before={body(before.data)} after={body(at.data)} />}
+        : <VersionDiff before={titledBody(before.data)} after={titledBody(at.data)} />}
     </div>
   </PageContent>;
 }

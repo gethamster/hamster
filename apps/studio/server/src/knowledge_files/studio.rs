@@ -346,10 +346,28 @@ async fn document(
             .iter()
             .find(|link| link["rel"] == okf::REVISES && link["document"]["standing"] == "proposed")
     });
-    if let Some(id) = pending.and_then(|link| link["document"]["id"].as_str()) {
+    let pending = pending
+        .and_then(|link| link["document"]["id"].as_str())
+        .map(str::to_owned);
+    if let Some(id) = pending.as_deref() {
         // One the viewer may not read is left out, not an error for the whole page.
         if let Ok(read) = run(&state, &user, project, "knowledge.get", json!({"id":id})).await {
-            found["pending"] = json!({"id":id,"revision":read["revision"],"content":read["document"]["content"],"rationale":read["document"]["rationale"]});
+            let current = found["document"]["content"].as_str().unwrap_or_default();
+            let content = read["document"]["content"].as_str().unwrap_or_default();
+            found["pending"] = json!({
+                "id":id,"revision":read["revision"],"content":content,
+                "rationale":read["document"]["rationale"],
+                "changes":crate::thread_conversation::what_changed(current, content),
+                "reason":pending_reason(current, content),
+            });
+            if let Ok(pending) = id.parse::<Uuid>() {
+                let written = history(&state, project, pending, &Storage::configured()?).await?;
+                // The newest entry: who published the pending version's current text.
+                if let Some(first) = written.as_array().and_then(|h| h.first()) {
+                    found["pending"]["proposedBy"] =
+                        json!({"actor":first["actor"],"actorId":first["actorId"],"at":first["at"]});
+                }
+            }
         }
     }
     let org = authority(&state, &user, project).await?;
@@ -448,6 +466,24 @@ async fn share(
     Ok(Json(share_document(&state, sharer, &read, input).await?))
 }
 
+/// Why a pending version changes the accepted text: its change note, or for one written before
+/// versions had notes, what its rationale added to the accepted one's (one "Amended: …" run
+/// per reason, as `okf::amendment_runs` splits them).
+fn pending_reason(current: &str, pending: &str) -> Option<String> {
+    if let Some(note) = okf::change_note(pending) {
+        return Some(note);
+    }
+    let rationale = |text: &str| {
+        okf::parse(text)
+            .ok()
+            .and_then(|c| c.rationale)
+            .unwrap_or_default()
+    };
+    let (was, now) = (rationale(current), rationale(pending));
+    let added = now.strip_prefix(was.trim()).unwrap_or(&now).trim();
+    (!added.is_empty() && added != was.trim()).then(|| added.to_owned())
+}
+
 /// How many of the project's latest publications `history` reads.
 const HISTORY_WINDOW: usize = 100;
 /// How many of those publications' manifests `history` reads from storage at once.
@@ -489,8 +525,12 @@ async fn versions(
         .buffered(MANIFEST_READS)
         .try_collect()
         .await?;
-    for (entry, text) in history.iter_mut().zip(texts) {
-        let status = std::str::from_utf8(&text)
+    let notes: Vec<Option<String>> = texts
+        .iter()
+        .map(|text| std::str::from_utf8(text).ok().and_then(okf::change_note))
+        .collect();
+    for (index, (entry, text)) in history.iter_mut().zip(&texts).enumerate() {
+        let status = std::str::from_utf8(text)
             .ok()
             .and_then(|text| okf::parse(text).ok())
             .and_then(|concept| concept.status)
@@ -498,6 +538,12 @@ async fn versions(
         let object = entry.as_object_mut().expect("history entries are objects");
         object.remove("object");
         object.insert("status".into(), json!(status));
+        // A version's change note says why it changed; a later decision that only rewrote the
+        // frontmatter carries the same note, so only the version that wrote it shows it.
+        let note = &notes[index];
+        if note.is_some() && notes.get(index + 1) != Some(note) {
+            object.insert("reason".into(), json!(note));
+        }
     }
     Ok(json!(history))
 }
@@ -638,6 +684,25 @@ async fn decide(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pending_reason_is_its_note_or_what_its_rationale_added() {
+        let doc = |rationale: &str, extra: &str| {
+            format!(
+                "---\ntype: decision\ntitle: T\nsupabuild:\n  rationale: \"{rationale}\"\n{extra}---\nBody\n"
+            )
+        };
+        let current = doc("Why.", "");
+        assert_eq!(
+            pending_reason(&current, &doc("Why.", "  change_note: Title says 8 s.\n")).as_deref(),
+            Some("Title says 8 s.")
+        );
+        assert_eq!(
+            pending_reason(&current, &doc("Why.\\n\\nAmended: Longer wait.", "")).as_deref(),
+            Some("Amended: Longer wait.")
+        );
+        assert_eq!(pending_reason(&current, &doc("Why.", "")), None);
+    }
     use super::*;
 
     fn input(content: &str) -> CreateDocument {

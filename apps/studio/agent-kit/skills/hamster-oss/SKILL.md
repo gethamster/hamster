@@ -254,6 +254,12 @@ lists documents in `published`, put each on the thread with
   and what is only suspected, linked to related decisions and code. A lesson applies as
   soon as it is published: later threads it matches, in delivery sandboxes and local
   sessions, get it with its text. Then mark it saved.
+- **Fixing a published document.** A typo, a number the body already says or the title,
+  when the meaning stays the same, is a wording fix: send it as an amendment
+  (`create knowledge/<documentId>/amendments`), which applies at once on accepted guidance
+  when the developer may approve. Anything that changes the meaning is a revision and waits
+  for a decision. Give each change its own reason, never appended to the rationale
+  ([notes](references/notes.md#revising-a-document)).
 - **Real design choices** (two reasonable options, and the choice changes how others
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)), published with the thread. When the planned work
