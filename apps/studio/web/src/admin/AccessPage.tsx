@@ -9,10 +9,9 @@ import { PanelAddAction } from '@/components/PanelAddAction';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
-import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
+import { SettingsActions, SettingsNote, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { Choice, Field, FormActions, formClass, formValue, ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
-import { EvidenceDisclosure } from '@/components/EvidenceDisclosure';
 import { useAdminForm } from './useAdminForm';
 import { kindLabels, personLabel, permissions, type Access, type AccessPageProps, type Resource } from './admin-types';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
@@ -128,7 +127,7 @@ export function AccessView({ data, busy, base, mutate, canManageOrganization = f
     {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive"><p>{error}</p>{retryable && <Button size="sm" variant="secondary" onClick={() => void reload()}>Try again</Button>}</div>}
     {current && <>
       <SettingsSection>
-        <EvidenceDisclosure label="Your permissions"><p>{`Your permissions: ${permissions(current.effectiveActions) || 'None'}`}</p></EvidenceDisclosure>
+        <SettingsNote>{`Your permissions: ${permissions(current.effectiveActions) || 'None'}`}</SettingsNote>
         <DividedList as="div" card><SettingsRow label="Inheritance" description={current.resource.private ? 'Only direct access and participants' : 'Inherits access from its parent'} control={current.canChangeInheritance && <Button size="sm" variant="secondary" disabled={busy} aria-label="Change inheritance" aria-expanded={inheritance} onClick={() => { setInheritance(!inheritance); setAdding(false); }}>Change</Button>} />
           {canManageOrganization && chosen && chosen.kind !== 'organization' && <SettingsRow label="Parent" description={resources.find(resource => resource.id === current.resource.parentId)?.name || 'Parent resource'} control={<Button size="sm" variant="secondary" disabled={busy} aria-label="Change parent" aria-expanded={moving} onClick={() => { setMoving(!moving); setAdding(false); setInheritance(false); form.clear(); }}>Change</Button>} />}</DividedList>
         {current.canChangeInheritance && inheritance && <ConfirmInline label="Change inheritance"
