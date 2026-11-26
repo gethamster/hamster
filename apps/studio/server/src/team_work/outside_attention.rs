@@ -23,6 +23,8 @@ pub(super) struct Outside {
     pub(super) active: bool,
     /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined it since.
     pub(super) finished: bool,
+    /// Who this thread's waits ask, filled in after the stored signals are read.
+    pub(super) asked: Asked,
 }
 
 /// How long after its last entry a thread with no delegated work still reads as in progress.
@@ -114,11 +116,15 @@ pub(super) fn changes_from(value: &Value) -> Vec<OutsideChange> {
 
 /// What a change still open on a thread waits for, or none when every change is merged or ended:
 /// a held change (its raiser merges the base), then one merging, then one awaiting approval.
-pub(super) fn open_change(changes: &[OutsideChange], viewer: Uuid) -> Option<Value> {
+pub(super) fn open_change(
+    changes: &[OutsideChange],
+    viewer: Uuid,
+    reviewers: &[Uuid],
+) -> Option<Value> {
     if let Some(held) = changes.iter().find(|c| c.state == "held") {
         return Some(action(
             viewer,
-            Some(held.requested_by),
+            &[held.requested_by],
             "Resolve the conflicts in your change",
             "Change held",
             json!({"kind":"change_held","message":"The change conflicts with its base branch. Who raised it merges the base, resolves the conflicts, pushes and raises it again."}),
@@ -133,7 +139,7 @@ pub(super) fn open_change(changes: &[OutsideChange], viewer: Uuid) -> Option<Val
     changes.iter().any(|c| c.state == "pending").then(|| {
         action(
             viewer,
-            None,
+            reviewers,
             "Review the change",
             "Review the change",
             json!({"kind":"change_review","message":"A change raised on this thread waits for a person with Merge Git to approve and merge it."}),
@@ -149,18 +155,20 @@ pub(super) fn open_change(changes: &[OutsideChange], viewer: Uuid) -> Option<Val
 /// closes it out or sets its status). Otherwise a thread someone works on reads as in progress, waiting
 /// for nobody; a quiet one has none, and `workspace::lifecycle` gives it its neutral state.
 pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
+    let mut asks = Vec::new();
     if !outside.proposals.is_empty() {
         let count = outside.proposals.len();
-        return Some(action(
+        asks.push(action(
             viewer,
-            None,
+            &outside.asked.proposals,
             "Review needed",
             "Review needed",
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":outside.proposals}),
         ));
     }
-    if let Some(open) = open_change(&outside.changes, viewer) {
-        return Some(open);
+    asks.extend(open_change(&outside.changes, viewer, &outside.asked.thread));
+    if let Some(reason) = pick(asks) {
+        return Some(reason);
     }
     // No change is open. Only the session's finish ends the thread; a merge alone does not: the
     // session may still be building.
@@ -348,5 +356,70 @@ mod tests {
             derive_outside(&pending, viewer).unwrap()["state"],
             "Needs you"
         );
+    }
+
+    fn asked(proposals: Vec<Uuid>, thread: Vec<Uuid>) -> Asked {
+        Asked { proposals, thread }
+    }
+
+    /// Max, 26 November 2026: a pending proposal made the thread "Needs you" for every possible
+    /// decider, including people not on the thread.
+    #[test]
+    fn needs_you_shows_only_to_the_people_asked() {
+        let (decider, owner, member, outsider) =
+            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let state = |o: &Outside, who| derive_outside(o, who).unwrap()["state"].clone();
+        // A named decider is asked; a participant who is not named waits on the decider.
+        let named = Outside {
+            proposals: vec![Uuid::new_v4()],
+            asked: asked(vec![decider], vec![owner, member]),
+            ..Default::default()
+        };
+        assert_eq!(state(&named, decider), "Needs you");
+        let waiting = derive_outside(&named, member).unwrap();
+        assert_eq!(waiting["state"], "Working");
+        assert_eq!(waiting["waitingFor"]["actorIds"], json!([decider]));
+        assert_eq!(state(&named, outsider), "Working");
+        // With no named decider the owner and participants are asked, and nobody else.
+        let unnamed = Outside {
+            proposals: vec![Uuid::new_v4()],
+            asked: asked(vec![owner, member], vec![owner, member]),
+            ..Default::default()
+        };
+        assert_eq!(state(&unnamed, owner), "Needs you");
+        assert_eq!(state(&unnamed, member), "Needs you");
+        assert_eq!(state(&unnamed, outsider), "Working");
+        // A thread with no people recorded asks anyone, as before.
+        let nobody = Outside {
+            proposals: vec![Uuid::new_v4()],
+            ..Default::default()
+        };
+        assert_eq!(state(&nobody, outsider), "Needs you");
+    }
+
+    #[test]
+    fn a_change_review_asks_the_owner_and_participants_and_a_wait_does_not_hide_one_for_you() {
+        let (decider, owner, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let review = Outside {
+            changes: vec![change("pending", owner)],
+            asked: asked(vec![], vec![owner]),
+            ..Default::default()
+        };
+        assert_eq!(derive_outside(&review, owner).unwrap()["state"], "Needs you");
+        let other = derive_outside(&review, outsider).unwrap();
+        assert_eq!(other["state"], "Working");
+        assert_eq!(other["stage"], "Review the change");
+        // A proposal naming someone else must not hide the change review that asks the owner.
+        let both = Outside {
+            changes: vec![change("pending", owner)],
+            proposals: vec![Uuid::new_v4()],
+            asked: asked(vec![decider], vec![owner]),
+            ..Default::default()
+        };
+        let read = derive_outside(&both, owner).unwrap();
+        assert_eq!(read["state"], "Needs you");
+        assert_eq!(read["waitingFor"]["kind"], "change_review");
+        assert_eq!(derive_outside(&both, decider).unwrap()["waitingFor"]["kind"], "knowledge_acceptance");
+        assert_eq!(derive_outside(&both, outsider).unwrap()["waitingFor"]["kind"], "knowledge_acceptance");
     }
 }
