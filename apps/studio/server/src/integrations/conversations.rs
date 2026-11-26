@@ -344,6 +344,8 @@ async fn list(
             waiting: query.waiting == Some(true),
             limit: 100,
         };
+        crate::intelligence::presentation::end_stale_questions(&state, user.user_id, query.org_id)
+            .await;
         let items = summary::list(
             &state.pool,
             query.org_id,

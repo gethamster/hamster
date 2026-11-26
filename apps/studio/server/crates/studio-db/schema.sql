@@ -1267,6 +1267,19 @@ CREATE TABLE public.conversation_question_dismissals (
 );
 
 --
+-- Name: conversation_question_endings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.conversation_question_endings (
+    conversation_id uuid NOT NULL,
+    input_request_id text NOT NULL,
+    reason text NOT NULL,
+    ended_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT conversation_question_endings_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
+    CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text])))
+);
+
+--
 -- Name: conversation_sessions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4329,7 +4342,7 @@ ALTER TABLE public.agent_conversations
 --
 
 ALTER TABLE public.agent_conversations
-    ADD CONSTRAINT agent_conversations_title_source_check CHECK (((title_source IS NULL) OR (title_source = ANY (ARRAY['person'::text, 'thread'::text, 'document'::text, 'question'::text, 'message'::text])))) NOT VALID;
+    ADD CONSTRAINT agent_conversations_title_source_check CHECK (((title_source IS NULL) OR (title_source = ANY (ARRAY['person'::text, 'thread'::text, 'document'::text, 'question'::text, 'message'::text, 'ask'::text, 'fallback'::text])))) NOT VALID;
 
 --
 -- Name: agent_oauth_registrations agent_oauth_registrations_client_id_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4757,6 +4770,13 @@ ALTER TABLE ONLY public.conversation_events
 
 ALTER TABLE ONLY public.conversation_question_dismissals
     ADD CONSTRAINT conversation_question_dismissals_pkey PRIMARY KEY (conversation_id, input_request_id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_pkey PRIMARY KEY (conversation_id, input_request_id);
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -7986,6 +8006,13 @@ ALTER TABLE ONLY public.conversation_events
 
 ALTER TABLE ONLY public.conversation_question_dismissals
     ADD CONSTRAINT conversation_question_dismissals_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
 
 --
 -- Name: conversation_sessions conversation_sessions_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

@@ -110,7 +110,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         (
             410,
             &json!("agent_session_ended"),
-            &json!("The session that asked this question ended. Send your answer as a message.")
+            &json!(
+                "This question ended, so your answer was not sent. Send it as a message to carry on."
+            )
         ),
         "{body}"
     );

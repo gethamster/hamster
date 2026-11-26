@@ -176,17 +176,22 @@ Discovery asks go to Chief, your team's agent. Chief researches across the works
 publishes knowledge (decisions as proposals) as the person who asked, and starts threads. Each ask is a conversation you
 own, named by its `invocationId`.
 
+Never use an ask to reach your own person. A coding session asks its person in the session, shares progress and
+screenshots as a comment on the thread (`create threads/<threadId>/comments`), and reports to its coordinator when
+one runs it. Chief answers an ask that only relays a question, a request for feedback or a report to the person who
+asked with that advice, and asks no question.
+
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | create | `discovery?key=<key>` | required: what you want done or answered, with the context it needs | Starts an ask and waits for it, usually returning its answer. Use it for new research, a knowledge change the person's edit permission allows or new delivery the person asked for, not to look something up. |
 | message | `discovery/<invocationId>?key=<key>` | required: the follow-up | Follows up a finished ask in the same conversation, so the agent keeps its context. |
-| read | `discovery[?q=<words>][&startedBy=studio\|own_agent\|teammate_agent\|automation][&waiting=true][&limit=1-100]` | none | Your conversations with Chief in this project, newest first, as Studio's search shows them: each `conversations` item has `invocationId`, `title`, `startedBy`, `client` (your agent connection's name), `createdAt`, `firstAsk`, `produced` (threads and documents with `studioUrl`), `waiting`, `endedQuestions` and `state` (`waiting`, `ended` or `active`). `q` matches the title, first ask and what it produced. Asks made over MCP carry `readWith`. |
+| read | `discovery[?q=<words>][&startedBy=studio\|own_agent\|teammate_agent\|automation][&waiting=true][&limit=1-100]` | none | Your conversations with Chief in this project, newest first, as Studio's search shows them: each `conversations` item has `invocationId`, `title`, `startedBy`, `client` (your agent connection's name), `createdAt`, `firstAsk`, `produced` (threads and documents with `studioUrl`), `waiting`, `endedQuestions`, `state` (`waiting`, `ended` or `active`) and, while one waits, `question` (its one-line `question`, `options`, collapsed `details` and `links`). `q` matches the title, first ask and what it produced. Asks made over MCP carry `readWith`. |
 | read | `discovery/<invocationId>` | none | The ask's state. While your ask is working, the read waits up to about 50 seconds and returns as soon as it completes, fails or asks a question. |
 | read | `discovery/<invocationId>/requests` | none | Only the ask's open `inputRequests`. |
 | read | `discovery/requests` | none | Teammates' asks waiting for your answer in this project, newest first: each `asks` item is the ask as `read discovery/<invocationId>` shows it to you, with only your questions. Use it, with `read messages?state=pending`, when the person asks what waits for them. |
 | read | `discovery/<invocationId>/requests/<requestId>` | none | A routed teammate reads only their own shared question and its committed answer, with respondent attribution and delivery state, under current route/source permissions. Works after that question closes without exposing the private ask. |
 | update | `discovery/<invocationId>/requests/<requestId>[?option=<optionId>]` | your answer, unless you pass `?option` | Answers one question the agent asked; the ask then continues. For routed teammate questions, the first recorded answer wins. A competing answer returns `alreadyAnswered` with the committed `answeredRequests`, without replacing it or resuming work again. Exact retries recover the original result. |
-| update | `discovery/<invocationId>/requests/<requestId>/dismissal` | none | Dismisses a question whose session ended (listed in `endedQuestions`). It can no longer be answered; a question that still can is refused (`conflict`). |
+| update | `discovery/<invocationId>/requests/<requestId>/dismissal` | none | Dismisses a question that ended (listed in `endedQuestions`). It can no longer be answered; a question that still can is refused (`conflict`). |
 | update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
 An ask is a Supabuild record, returned as the tool result's content:
@@ -206,7 +211,8 @@ and you continue with another call. The ask's `status` is one of:
   shows where it stands, including whether it still needs a decision. Do not ask again with a new key:
   read them, tell the person, and offer to continue.
 - `input_required`: `inputRequests` holds the agent's questions by `requestId`, each with any
-  `options`. Questions routed to a teammate also give the asker `outreach` with
+  `options`. Chief's question is one line (`prompt`, at most 140 characters) with two to four
+  options; its `action.input` may add `context` and `links` (the thread or screenshots). Questions routed to a teammate also give the asker `outreach` with
   `respondentId`, `routeId`, `routeAvailable`, `notificationConfigured`, and `guidance`.
   Show that guidance: a saved question or configured subscription does not establish
   callback delivery, that the teammate saw it, or an answer. Without notifications,
@@ -233,8 +239,11 @@ you: never the teammate's messages, progress or result. Answer with `update` as 
 nothing waits for your answer, the read returns `not_found`.
 
 When Chief's session for a conversation ends (a restart or a replaced workspace), its unanswered
-questions end with it: `read discovery/<invocationId>` lists them in `endedQuestions` (with
-`dismissWith`), `read decisions` lists them with `state: ended`, and answering one returns `gone`.
+questions end with it. A question also ends once its work moves on: a change was raised or merged
+on the thread it is about, that thread was closed out or stopped, or what it asked about changed or
+is gone. `read discovery/<invocationId>` lists ended questions in `endedQuestions` (with
+`dismissWith`), `read decisions` lists them with `state: ended`, the reason as `summary` and the
+next `step`, and answering one returns `gone`.
 Tell the person it can no longer be answered; to continue, send their answer as a follow-up
 (`message discovery/<invocationId>`), which keeps the conversation's context and clears it, or
 dismiss it. An ended question never becomes answerable again.
@@ -779,6 +788,7 @@ references needed for the next call. Fetch relevant records, then act on one use
 | Find teammates | `read teammates` |
 | Choose among covered projects | `read projects`; otherwise use this connection's home project |
 | Say you acted on a teammate's comment or message | `create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=<agent>`; its author hears of it |
+| Ask your own person, or show them progress | Ask in your own session, or `create threads/<threadId>/comments?key=<key>`; never through a Discovery ask |
 
 Read another `ontology/<section>` only for an unfamiliar operation or the contract of a
 write you are about to make. For example, read `ontology/knowledge` before publishing a
