@@ -2764,7 +2764,9 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         (
             Some(410),
             Some("gone"),
-            &json!("The session that asked this question ended. Send your answer as a message."),
+            &json!(
+                "This question ended, so your answer was not sent. Send it as a message to carry on."
+            ),
             &json!(
                 "Do not retry the answer. Send it as a follow-up in the same conversation, which keeps its context: message discovery/<invocationId>?key=<key> with the question and your answer in body. Or dismiss the question: update discovery/<invocationId>/requests/<requestId>/dismissal."
             )
