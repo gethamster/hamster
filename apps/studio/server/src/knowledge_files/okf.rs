@@ -144,6 +144,22 @@ pub fn is_term(kind: &str) -> bool {
 /// document, not a document of its own (`acceptance` folds it in on accept).
 pub const REVISES: &str = "revises";
 
+/// `supabuild.change_note`: why this version changed, in a line or a few. Each change writes its
+/// own and replaces the one before, so `rationale` keeps saying why the document exists and the
+/// version history says why each version changed (decision 8712dcff).
+pub const CHANGE_NOTE: &str = "change_note";
+
+/// The version's own change note, if it has one.
+pub fn change_note(content: &str) -> Option<String> {
+    let (meta, _) = split(content).ok()?;
+    meta.get(EXTENSION)?
+        .get(CHANGE_NOTE)?
+        .as_str()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(str::to_owned)
+}
+
 #[derive(Clone, Debug)]
 pub struct Concept {
     pub kind: String,
