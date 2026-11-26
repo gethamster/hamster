@@ -275,6 +275,13 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)).
+- **Reach your developer yourself, never through Chief.** To ask the developer something, get
+  their feedback or show them where the work stands, ask them in this session, and put progress
+  and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
+  Orca), report to it. Never send a Discovery ask whose purpose is "ask the developer", "get
+  their feedback" or "bring back an answer": Chief does not relay it, and a question it would
+  ask piles up in their list long after you have gone. The session hooks point it out after
+  such an ask.
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its
