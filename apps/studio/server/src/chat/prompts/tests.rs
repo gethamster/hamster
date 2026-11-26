@@ -1454,3 +1454,135 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         "{all}"
     );
 }
+
+/// A summary is kept when nothing changed, edited in place when the total fell or stayed, and
+/// posted again only when its post is stale and more waits than before.
+#[test]
+fn a_summary_is_posted_again_only_when_more_waits() {
+    use SummaryStep::{Edit, Keep, Post};
+    // (posted, unchanged, stale, total, before)
+    assert_eq!(
+        summary_step(false, false, false, 3, 0),
+        Post,
+        "the first post"
+    );
+    assert_eq!(
+        summary_step(false, false, false, 0, 0),
+        Keep,
+        "nothing waits: no post"
+    );
+    assert_eq!(summary_step(true, true, false, 3, 3), Keep);
+    assert_eq!(
+        summary_step(true, true, true, 3, 3),
+        Keep,
+        "stale but the same"
+    );
+    assert_eq!(
+        summary_step(true, false, false, 4, 3),
+        Edit,
+        "near the bottom: edited"
+    );
+    assert_eq!(
+        summary_step(true, false, true, 4, 3),
+        Post,
+        "stale and more waits"
+    );
+    assert_eq!(
+        summary_step(true, false, true, 3, 3),
+        Edit,
+        "one left, one came"
+    );
+    assert_eq!(summary_step(true, false, true, 2, 3), Edit, "fewer wait");
+    assert_eq!(
+        summary_step(true, false, true, 0, 3),
+        Edit,
+        "all caught up, where it is"
+    );
+}
+
+/// An app with working buttons gets the link as a button; an older app gets it as text. With
+/// nothing waiting, or no origin, there is no link.
+#[test]
+fn an_older_app_gets_the_summary_link_as_text() {
+    let origin = "https://studio.example";
+    assert_eq!(
+        summary_link("2 wait".into(), origin, 2, true),
+        ("2 wait".into(), true)
+    );
+    assert_eq!(
+        summary_link("2 wait".into(), origin, 2, false),
+        (
+            "2 wait\n[Open in Supabuild](https://studio.example)".into(),
+            false
+        )
+    );
+    assert_eq!(
+        summary_link(CAUGHT_UP.into(), origin, 0, false),
+        (CAUGHT_UP.into(), false)
+    );
+    assert_eq!(
+        summary_link("2 wait".into(), "", 2, true),
+        ("2 wait".into(), false)
+    );
+}
+
+/// A member who answers in Supabuild gets no event. A posted summary that lists something is
+/// read again after five minutes, and a posted message card closes once its message no longer
+/// waits, so the card is edited in place.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_answers_in_supabuild_reach_the_summary_and_the_message_card() -> anyhow::Result<()>
+{
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_prompt_reread", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let mut sent = Vec::new();
+        for n in 0..2 {
+            let message = worker::run(&state, &ana, "messages.send",
+                json!({"operationId": format!("m{n}"), "body": "hello", "memberId": bob.actor_id})).await?;
+            sent.push(Uuid::parse_str(message["messageId"].as_str().unwrap())?);
+        }
+        // Both have a card in Bob's DM.
+        for (n, message) in sent.iter().enumerate() {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','message',$3,'{\"from\":\"Ana\"}','D1',$4)")
+                .bind(Uuid::new_v4()).bind(install).bind(message).bind(format!("10.{n}")).execute(&pool).await?;
+        }
+        let cards = || async {
+            sqlx::query_as::<_, (Uuid, String, Value)>("SELECT target_id,state,detail FROM chat_prompts WHERE kind='message' ORDER BY message_ts")
+                .fetch_all(&pool).await
+        };
+        // Both still wait: the check runs, closes nothing, and is not due again at once.
+        assert!(settle_messages_next(&state).await?);
+        assert!(cards().await?.iter().all(|c| c.1 == "open"));
+        assert!(!settle_messages_next(&state).await?, "checked a moment ago");
+        // Bob marks the first as seen in Supabuild. Five minutes later its card closes.
+        worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[0]})).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail||jsonb_build_object('checked',extract(epoch from now())::bigint-301) WHERE kind='message'")
+            .execute(&pool).await?;
+        assert!(settle_messages_next(&state).await?);
+        let after = cards().await?;
+        assert_eq!((after[0].0, after[0].1.as_str()), (sent[0], "closed"));
+        assert_eq!(after[0].2["outcome"]["elsewhere"], true, "{}", after[0].2);
+        assert_eq!((after[1].0, after[1].1.as_str()), (sent[1], "open"), "the other still waits");
+
+        // A posted summary that lists something is due again after five minutes, not before;
+        // one that says all caught up is left alone.
+        let summary = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','overflow',$3,$4,'{\"summary\":true,\"total\":2}','D1','11.0')")
+            .bind(summary).bind(install).bind(Uuid::nil()).bind(SUMMARY).execute(&pool).await?;
+        assert!(!summary_next(&state).await?, "rendered a moment ago");
+        sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        assert!(summary_next(&state).await?, "read again after five minutes");
+        sqlx::query("UPDATE chat_prompts SET detail='{\"summary\":true,\"total\":0}',attempts=0,updated_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        assert!(!summary_next(&state).await?, "nothing waits: not read again");
+        Ok(())
+    })
+    .await
+}
