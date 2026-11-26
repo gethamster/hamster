@@ -444,7 +444,7 @@
         },
         {
           "id": "D55",
-          "label": "Artifacts are what the thread produced",
+          "label": "One list: work and its most relevant guidance",
           "actor": "system",
           "built": true,
           "proof": "local",

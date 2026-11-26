@@ -1,16 +1,15 @@
-// What a thread follows, as the side panel shows it apart from what the thread produced: grouped by
-// kind (decisions, scopes, terms, lessons, then everything else), the most relevant first in each
-// group, and one line that counts them while the section is closed. Pure: it orders the thread's own
+// What a thread follows, ordered by kind (decisions, scopes, terms, lessons, then everything else)
+// and relevance, and the few most relevant the side panel lists. Pure: it orders the thread's own
 // guidance (`acceptedKnowledge`, the records of `guidance`: a delivery's binding, or a selection
 // seeded from the thread).
 
-/** Group order, label, and the words each group is counted with. */
+/** Kind order and labels used when ordering followed documents. */
 const KINDS = [
-  ['decision', 'Decisions', 'decision', 'decisions'],
-  ['scope', 'Scopes', 'scope', 'scopes'],
-  ['term', 'Terms', 'term', 'terms'],
-  ['lesson', 'Lessons', 'lesson', 'lessons'],
-  ['other', 'Other', 'document', 'documents'],
+  ['decision', 'Decisions'],
+  ['scope', 'Scopes'],
+  ['term', 'Terms'],
+  ['lesson', 'Lessons'],
+  ['other', 'Other'],
 ];
 const FOLDERS = [['vocabulary/', 'term'], ['terms/', 'term'], ['notes/lessons/', 'lesson'], ['decisions/', 'decision'], ['scopes/', 'scope']];
 
@@ -50,21 +49,21 @@ export function followGroups(records, context) {
   }).filter(group => group.items.length > 0);
 }
 
-/** "7 decisions and scopes", "1 term", "4 decisions, 2 scopes and 3 terms": the closed section's one line. */
-export function followSummary(records) {
-  const groups = followGroups(records, null);
-  const total = groups.reduce((sum, group) => sum + group.items.length, 0);
-  if (!total) return '';
-  const names = groups.map(group => {
-    const [, , one, many] = KINDS.find(([kind]) => kind === group.kind);
-    return total === 1 ? one : many;
-  });
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `${total} ${list}`;
-}
-
-/** How many of a group show before Show all. */
+/** How many followed documents the side panel lists at most. */
 export const FOLLOWS_SHOWN = 3;
+
+/**
+ * The few followed documents most relevant to the thread, for its one list: only those that share an area with the
+ * thread's own documents or words with its title, most relevant first, then in kind order (decisions first); at most
+ * `limit`. Guidance that relates to nothing the thread did is left out.
+ */
+export function relevantFollows(records, context, limit = FOLLOWS_SHOWN) {
+  return followGroups(records, context).flatMap((group, order) => group.items.map(record => ({ record, order, score: relevance(record, context) })))
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score || a.order - b.order)
+    .slice(0, limit)
+    .map(item => item.record);
+}
 
 /** The areas the thread's own documents apply to (`applies_to: [a, b]` in their front matter). */
 export function threadAreas(contents) {

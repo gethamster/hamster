@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { followGroups, followKind, followSummary, relevance } from './follows.mjs';
+import { followGroups, followKind, relevance, relevantFollows } from './follows.mjs';
 
 const doc = (path, type, title, appliesTo = []) => ({ path, type, title, appliesTo, fileId: path });
 
@@ -30,10 +30,19 @@ test('the thread\'s areas come from its documents\' front matter', async () => {
   assert.deepEqual(threadAreas(['---\nsupabuild:\n  applies_to: [slack-bots, "media"]\n---\n', 'no front matter', null]), ['slack-bots', 'media']);
 });
 
-test('the closed section counts what the thread follows in one phrase', () => {
-  assert.equal(followSummary([]), '');
-  assert.equal(followSummary([doc('vocabulary/plan.md', null, 'Plan')]), '1 term');
-  assert.equal(followSummary([doc('decisions/a.md', 'decision', 'A'), doc('decisions/b.md', 'decision', 'B')]), '2 decisions');
-  assert.equal(followSummary([doc('decisions/a.md', 'decision', 'A'), doc('scopes/s.md', 'scope', 'S'), doc('notes/lessons/l.md', 'note', 'L'), doc('features/f.md', 'feature', 'F')]),
-    '4 decisions, scopes, lessons and documents');
+test('the panel lists only the few followed documents that relate to the thread', () => {
+  const context = { title: 'Chief failures say what went wrong', areas: ['chief'] };
+  const records = [
+    doc('decisions/a-git.md', 'decision', 'Members get Git access to Our Git', ['our-git']),
+    doc('decisions/b-composer.md', 'decision', 'The composer is a comment box', ['thread-page']),
+    doc('decisions/c-retry.md', 'decision', 'A failed turn can be retried', ['chief']),
+    doc('scopes/d-chief.md', 'scope', 'Chief failures', ['chief']),
+    doc('decisions/e-stream.md', 'decision', 'Turns stream progress', ['chief']),
+    doc('notes/lessons/f.md', 'note', 'Chief went silent', []),
+    doc('decisions/g-title.md', 'decision', 'Errors say what went wrong', []),
+  ];
+  assert.deepEqual(relevantFollows(records, context).map(record => record.path), ['scopes/d-chief.md', 'decisions/c-retry.md', 'decisions/e-stream.md']);
+  assert.deepEqual(relevantFollows(records, context, 10).map(record => record.path),
+    ['scopes/d-chief.md', 'decisions/c-retry.md', 'decisions/e-stream.md', 'decisions/g-title.md', 'notes/lessons/f.md']);
+  assert.deepEqual(relevantFollows(records.slice(0, 2), context), [], 'Guidance that relates to nothing the thread did is left out');
 });
