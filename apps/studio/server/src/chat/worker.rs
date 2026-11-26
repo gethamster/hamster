@@ -1503,7 +1503,7 @@ pub(in crate::chat) mod tests {
         let slack = crate::chat::Provider::Slack;
         assert_eq!(
             super::intro(slack),
-            "Hi, I am your team's agent. Message me, or mention me in a channel, and I answer with your own Supabuild access."
+            concat!("Hi, I am your team's agent. Message me, or mention me in a channel, and I answer with your own ", studio_core::product_name!(), " access.")
         );
         let first = super::link_text(slack, true, true);
         assert!(first.starts_with("Hi, I am your team's agent.") && first.ends_with("Link your Slack account once, then I answer this message. The button works for 15 minutes."), "{first}");
@@ -1680,7 +1680,7 @@ pub(in crate::chat) mod tests {
         );
         assert_eq!(
             text,
-            "Done.\n• Delivery started: [open it in Supabuild](https://x/t/1). Its status card follows in this thread."
+            concat!("Done.\n• Delivery started: [open it in ", studio_core::product_name!(), "](https://x/t/1). Its status card follows in this thread.")
         );
         let linked = super::answer(&json!({
             "result": {"text": "Done."},

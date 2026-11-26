@@ -1162,10 +1162,13 @@ mod tests {
         ))["manifest"]
             .clone();
         // Named after its instance, so several instances' apps in one workspace are told apart.
-        assert_eq!(m["display_information"]["name"], "Supabuild Edwin-org");
+        assert_eq!(
+            m["display_information"]["name"],
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
         assert_eq!(
             m["features"]["bot_user"]["display_name"],
-            "Supabuild Edwin-org"
+            concat!(studio_core::product_name!(), " Edwin-org")
         );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],

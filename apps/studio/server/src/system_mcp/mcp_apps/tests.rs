@@ -81,7 +81,7 @@ fn card_tools_are_complete_and_explicit() {
         "Decisions",
         "Find decisions",
         "Open decision",
-        "Capture to Supabuild",
+        concat!("Capture to ", studio_core::product_name!()),
         "Show threads",
         "Get guidance",
         "Open message",
@@ -889,9 +889,11 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             pull_request["structuredContent"]["error"]["recovery"],
             match action {
                 ChangeAction::Approve => {
-                    json!(
-                        "Approving a pull request here needs an admin of this instance in Supabuild."
-                    )
+                    json!(concat!(
+                        "Approving a pull request here needs an admin of this instance in ",
+                        studio_core::product_name!(),
+                        "."
+                    ))
                 }
                 _ => json!(forbidden),
             }
@@ -919,14 +921,22 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
             recovery(AppError::Unavailable("storage".into())),
             (
                 json!(true),
-                json!("Supabuild couldn't confirm this. Check the change before trying again.")
+                json!(concat!(
+                    studio_core::product_name!(),
+                    " couldn't confirm this. Check the change before trying again."
+                ))
             )
         );
         assert_eq!(
             recovery(AppError::Invalid("No.".into())),
             (
                 json!(false),
-                json!("Supabuild couldn't do that. Review it in Supabuild.")
+                json!(concat!(
+                    studio_core::product_name!(),
+                    " couldn't do that. Review it in ",
+                    studio_core::product_name!(),
+                    "."
+                ))
             )
         );
         let invalid = action.request(&json!({"extra": 1})).err().unwrap();

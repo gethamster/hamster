@@ -286,7 +286,11 @@ mod tests {
         assert_eq!(body["events"], json!(events));
         assert_eq!(
             body["data"]["summary"],
-            "2 updates from Supabuild:\n1. Ana merged the change “A”.\n2. The change “A” is live."
+            concat!(
+                "2 updates from ",
+                studio_core::product_name!(),
+                ":\n1. Ana merged the change “A”.\n2. The change “A” is live."
+            )
         );
         assert_eq!(body["data"]["count"], 2);
         assert_eq!(body["data"]["studioUrl"], "s/#thread=t");

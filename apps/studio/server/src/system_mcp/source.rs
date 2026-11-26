@@ -1016,7 +1016,7 @@ mod tests {
         );
         let refused = resolve(&[("acme/missing".into(), None)], &[], false, &[]).err();
         assert!(
-            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message.starts_with("acme/missing is not shared with Supabuild. Supabuild sees no repositories for you yet. Nothing was saved. Do not save another repository in its place.") && message.contains("install the App on acme, or add missing to the App's repositories there."))
+            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message.starts_with(concat!("acme/missing is not shared with ", studio_core::product_name!(), ". ", studio_core::product_name!(), " sees no repositories for you yet. Nothing was saved. Do not save another repository in its place.")) && message.contains("install the App on acme, or add missing to the App's repositories there."))
         );
         let result = selection_refusal(Err(refused.unwrap()));
         let advice = result["error"]["message"].as_str().unwrap();
@@ -1052,7 +1052,13 @@ mod tests {
         };
         assert_eq!(
             other,
-            "accountB/repoA is not shared with Supabuild. Supabuild sees repositories only on accountA. Nothing was saved. Do not save another repository in its place. Tell the person in one message: On GitHub, install the App on accountB, or add repoA to the App's repositories there. Then authorize GitHub again:"
+            concat!(
+                "accountB/repoA is not shared with ",
+                studio_core::product_name!(),
+                ". ",
+                studio_core::product_name!(),
+                " sees repositories only on accountA. Nothing was saved. Do not save another repository in its place. Tell the person in one message: On GitHub, install the App on accountB, or add repoA to the App's repositories there. Then authorize GitHub again:"
+            )
         );
         let Err(AppError::SourceGitHubReach(same)) =
             resolve(&[("accounta/repoA".into(), None)], &available, false, &[])
@@ -1281,7 +1287,7 @@ mod tests {
         .err()
         .unwrap();
         assert!(
-            matches!(&error, AppError::SourceGitHubReach(message) if message.starts_with("acme/two is not shared with Supabuild.")),
+            matches!(&error, AppError::SourceGitHubReach(message) if message.starts_with(concat!("acme/two is not shared with ", studio_core::product_name!(), "."))),
             "{error:?}"
         );
         let stale = selection_refusal(Err(error));

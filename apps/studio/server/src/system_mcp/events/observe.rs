@@ -2808,7 +2808,11 @@ mod tests {
         finish_summary(&mut proposal);
         assert_eq!(
             proposal["summary"],
-            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Supabuild: https://studio.example/doc"
+            concat!(
+                "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/doc"
+            )
         );
         assert!(
             proposal["untrusted"]
@@ -2827,7 +2831,11 @@ mod tests {
         finish_summary(&mut asked);
         assert_eq!(
             asked["summary"],
-            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
+            concat!(
+                "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/thread"
+            )
         );
         assert!(asked.get("answerWith").is_some());
 
@@ -2841,7 +2849,11 @@ mod tests {
         finish_summary(&mut teammate);
         assert_eq!(
             teammate["summary"],
-            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
+            concat!(
+                "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/thread"
+            )
         );
         assert!(teammate.get("answerWith").is_none());
 
@@ -2862,7 +2874,11 @@ mod tests {
         finish_summary(&mut approval);
         assert_eq!(
             approval["summary"],
-            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Supabuild: https://studio.example/change"
+            concat!(
+                "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/change"
+            )
         );
 
         let mut ask = json!({

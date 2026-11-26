@@ -394,7 +394,7 @@ mod tests {
         let off = dm_on_reply(false);
         assert_eq!(
             off,
-            "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+            concat!("Your direct messages are on. Questions still stay in ", studio_core::product_name!(), " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off.")
         );
         assert!(!off.contains("here, in a direct message"));
         println!("install on:  {}\ninstall off: {off}", dm_on_reply(true));
