@@ -3,11 +3,11 @@
 //! `read knowledge/<documentId>`) to a comparable key, derives the changes between two keys,
 //! and shapes the delivered payload. Agent-written text is untrusted content: it is marked as
 //! such and truncated.
-use studio_core::PRODUCT_NAME;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use studio_core::PRODUCT_NAME;
 
 use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
 
@@ -595,6 +595,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
+        }
+        if change["forReviewer"] == true {
+            carried_change["forReviewer"] = json!(true);
         }
         if !spanning_changes(status).is_empty() && change["repository"].is_string() {
             carried_change["repository"] = change["repository"].clone();

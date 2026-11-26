@@ -146,10 +146,13 @@ pub(super) async fn execute(
 }
 
 /// What the agent tells the person when the result carries a join link: no email went out.
-const JOIN_LINK_GUIDANCE: &str = concat!(studio_core::product_name!(), " sent no email. Give the person joinUrl. \
+const JOIN_LINK_GUIDANCE: &str = concat!(
+    studio_core::product_name!(),
+    " sent no email. Give the person joinUrl. \
     Tell them to send it privately to the teammate. \
     It works once, only for the teammate's existing account, for 7 days. \
-    Do not open the link.");
+    Do not open the link."
+);
 
 /// `create invitations?email=`: People's invitation by email (`invite_by_email_as`), with the
 /// teammate's name if given (`member_name`). Only an invitation that needs the person's own
@@ -214,7 +217,12 @@ async fn identity_admin(state: &AppState, grant: &Grant) -> AppResult<()> {
 fn identity_service() -> AppResult<()> {
     if crate::auth::identity::IdentityConfig::from_env()?.is_none() {
         return Err(AppError::NotConfigured(
-            concat!("This installation has no identity service, so ", studio_core::product_name!(), " holds no invitations. Members sign in with the installation's own sign-in.").into(),
+            concat!(
+                "This installation has no identity service, so ",
+                studio_core::product_name!(),
+                " holds no invitations. Members sign in with the installation's own sign-in."
+            )
+            .into(),
         ));
     }
     Ok(())

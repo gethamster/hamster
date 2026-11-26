@@ -7,11 +7,11 @@
 //! against that operation's own strict schema. Tool names, paths and the ontology are the
 //! public contract; keep them stable. A new capability is a new route on a noun path, never a new
 //! tool or verb (`.agents/skills/system-mcp-routes`).
-use studio_core::PRODUCT_NAME;
 use crate::error::AppError;
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
 use std::sync::LazyLock;
+use studio_core::PRODUCT_NAME;
 
 /// The contract an agent reads: every path, what each verb does on it, and the rules. An
 /// installation the account site does not manage serves it without `SCOPE` (`whole`).
@@ -86,23 +86,53 @@ impl Verb {
     fn description(self) -> &'static str {
         match self {
             Verb::Search => {
-                concat!("Search ", studio_core::product_name!(), " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON.")
+                concat!(
+                    "Search ",
+                    studio_core::product_name!(),
+                    " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
+                )
             }
             Verb::Read => {
-                concat!(r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#, studio_core::product_name!(), r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#, studio_core::product_name!(), r#" link where the item has one."#)
+                concat!(
+                    r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
+                    studio_core::product_name!(),
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    studio_core::product_name!(),
+                    r#" link where the item has one."#
+                )
             }
             Verb::Create => {
-                concat!("Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in ", studio_core::product_name!(), " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy (knowledge/<documentId>/revisions?key=<key>&revision=<revision>, with its full new OKF Markdown as body), fix the wording of an accepted or proposed document with targeted edits (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ", studio_core::product_name!(), " itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it.")
+                concat!(
+                    "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in ",
+                    studio_core::product_name!(),
+                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy (knowledge/<documentId>/revisions?key=<key>&revision=<revision>, with its full new OKF Markdown as body), fix the wording of an accepted or proposed document with targeted edits (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
+                    studio_core::product_name!(),
+                    " itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it."
+                )
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
-                concat!("Change something that exists in ", studio_core::product_name!(), " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ", studio_core::product_name!(), ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). "),
+                concat!(
+                    "Change something that exists in ",
+                    studio_core::product_name!(),
+                    " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
+                    studio_core::product_name!(),
+                    ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). "
+                ),
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
-                concat!(". Returns the result as JSON, with a ", studio_core::product_name!(), " link where the item has one.")
+                concat!(
+                    ". Returns the result as JSON, with a ",
+                    studio_core::product_name!(),
+                    " link where the item has one."
+                )
             ),
             Verb::Delete => {
-                concat!("Cancel or remove something in ", studio_core::product_name!(), " by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet.")
+                concat!(
+                    "Cancel or remove something in ",
+                    studio_core::product_name!(),
+                    " by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                )
             }
             Verb::Message => {
                 "Send a message by path, with the message as body: send exact words to a teammate (teammates/<memberId>, with consent before an access request), steer a thread's delivery sandbox (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so the work continues with the context it has. Use this when the person wants to message a teammate, guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -498,7 +528,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "threads.list",
             object(
-                json!({"q":{"type":"string","maxLength":200},"state":{"type":"string","enum":["working","needsYou","open","done"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
+                json!({"q":{"type":"string","maxLength":200},"state":{"type":"string","enum":["working","needsYou","open","done","closed"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0}}),
                 &[],
             ),
         ),
@@ -575,6 +605,27 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         (
+            "threads.close",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"reason":{"type":"string","enum":["finished","replaced","dropped"]},"replacedBy":uuid(),"note":{"type":"string","minLength":1,"maxLength":500}}),
+                &["threadId", "operationId", "reason"],
+            ),
+        ),
+        (
+            "threads.reopen",
+            object(
+                json!({"threadId":uuid(),"operationId":key(),"reason":{"type":"string","minLength":1,"maxLength":500}}),
+                &["threadId", "operationId", "reason"],
+            ),
+        ),
+        (
+            "threads.follow",
+            object(
+                json!({"threadId":uuid(),"followsFrom":uuid()}),
+                &["threadId", "followsFrom"],
+            ),
+        ),
+        (
             "threads.participants.remove",
             object(
                 json!({"threadId":uuid(),"memberId":uuid(),"operationId":key()}),
@@ -592,6 +643,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "changes.reviewers.add",
             object(
                 json!({"changeId":change(),"operationId":key(),"memberId":uuid(),"note":{"type":"string","maxLength":crate::thread_conversation::BODY_MAX}}),
+                &["changeId", "operationId", "memberId"],
+            ),
+        ),
+        (
+            "changes.reviewers.remove",
+            object(
+                json!({"changeId":change(),"operationId":key(),"memberId":uuid()}),
                 &["changeId", "operationId", "memberId"],
             ),
         ),
@@ -1307,7 +1365,11 @@ pub(super) fn failure(error: AppError) -> (u16, String) {
     let status = error.into_response().status().as_u16();
     let message = match status {
         501 | 503 => message,
-        500.. => concat!(studio_core::product_name!(), " could not complete this request.").into(),
+        500.. => concat!(
+            studio_core::product_name!(),
+            " could not complete this request."
+        )
+        .into(),
         _ => message,
     };
     (status, message)
@@ -1988,7 +2050,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         }
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
-        "changes.reviewers.add" => &["reviewers"],
+        "changes.reviewers.add" | "changes.reviewers.remove" => &["reviewers"],
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
         CHANGES_RAISE => &["branch", "blockers"],

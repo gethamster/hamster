@@ -1119,14 +1119,16 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
-async fn postgres_a_record_only_raise_asks_each_approver_once_and_not_its_author()
+async fn postgres_a_named_reviewer_gets_one_approval_card_and_an_approver_gets_none()
 -> anyhow::Result<()> {
     studio_db::test_util::isolated("changes_raise_approval_dm", approval_dm).await
 }
 
-/// A raise on a thread with no delivery: the thread summary and the change read agree, and
-/// one sweep asks each member who can approve, not the author. A second sweep adds nothing.
-/// Merging closes the card. A raise that conflicts sends no card.
+/// A raise sends an approval card only to a reviewer named on the change. An approver who
+/// was not named gets none, and so does the author. Naming someone before the sweep uses the
+/// submitted event; naming someone after uses the review request. Taking a reviewer off
+/// closes their card, and merging closes the rest. A delivery thread follows the same rule.
+/// A conflicting raise sends no card.
 async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
         "STUDIO_OUR_GIT_MERGE_TOKEN",
@@ -1162,18 +1164,37 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(approver).bind(role).execute(&pool).await?;
+    let (reviewer, late) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reviewer'),($2,'Late')")
+        .bind(reviewer).bind(late).execute(&pool).await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2),($1,$3)")
+        .bind(org).bind(reviewer).bind(late).execute(&pool).await?;
+    let (reader, comment) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Read Git',ARRAY['read','git_read']),($3,$2,'Comment',ARRAY['comment'])")
+        .bind(reader).bind(org).bind(comment).execute(&pool).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow'),($6,$2,$3,'user',$7,$5,'allow'),($8,$2,$3,'user',$9,$10,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(reviewer).bind(reader)
+        .bind(Uuid::new_v4()).bind(late)
+        .bind(Uuid::new_v4()).bind(author).bind(comment)
+        .execute(&pool).await?;
     let author_grant = Uuid::new_v4();
     let approver_grant = Uuid::new_v4();
-    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Author',$5,now()+interval '1 hour'),($6,$7,$3,$4,'other','Approver',$8,now()+interval '1 hour')")
+    let reviewer_grant = Uuid::new_v4();
+    let late_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Author',$5,now()+interval '1 hour'),($6,$7,$3,$4,'other','Approver',$8,now()+interval '1 hour'),($9,$10,$3,$4,'other','Reviewer',$11,now()+interval '1 hour'),($12,$13,$3,$4,'other','Late',$14,now()+interval '1 hour')")
         .bind(author_grant).bind(author).bind(org).bind(project).bind(Uuid::new_v4().to_string())
         .bind(approver_grant).bind(approver).bind(Uuid::new_v4().to_string())
+        .bind(reviewer_grant).bind(reviewer).bind(Uuid::new_v4().to_string())
+        .bind(late_grant).bind(late).bind(Uuid::new_v4().to_string())
         .execute(&pool).await?;
     let install = Uuid::new_v4();
     sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
         .bind(install).bind(org).bind(project).execute(&pool).await?;
-    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UAUTHOR',$3,$4),($5,$2,'UAPPROVER',$6,$7)")
+    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UAUTHOR',$3,$4),($5,$2,'UAPPROVER',$6,$7),($8,$2,'UREVIEWER',$9,$10),($11,$2,'ULATE',$12,$13)")
         .bind(Uuid::new_v4()).bind(install).bind(author).bind(author_grant)
         .bind(Uuid::new_v4()).bind(approver).bind(approver_grant)
+        .bind(Uuid::new_v4()).bind(reviewer).bind(reviewer_grant)
+        .bind(Uuid::new_v4()).bind(late).bind(late_grant)
         .execute(&pool).await?;
     crate::system_mcp::events::chat::ensure(&state).await?;
 
@@ -1224,29 +1245,81 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
     );
 
     let sender = crate::webhooks::Sender::loopback();
+    let change_id = format!("submission:{id}");
+    // Named before this sweep, and older than the subscription cursor, so the card comes
+    // from the submitted event rather than the review-request activity.
+    {
+        let mut tx = pool.begin().await?;
+        crate::thread_conversation::record(
+            &mut tx,
+            crate::thread_conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(thread),
+                actor: Some(author),
+                kind: "review_requested",
+                subject: Some(crate::thread_conversation::Subject::Change(&change_id)),
+                addressed: vec![reviewer],
+                body: None,
+                data: json!({"state": "pending"}),
+                operation: "review:backdated".into(),
+            },
+        )
+        .await?;
+        sqlx::query("UPDATE thread_activity SET created_at=now()-interval '2 days' WHERE org_id=$1 AND operation_id=$2")
+            .bind(org).bind("review:backdated").execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
     crate::system_mcp::events::sweep(&state, &sender).await?;
-    let open = || async {
-        sqlx::query_as::<_, (String, String, String)>(
-            "SELECT external_user_id,kind,state FROM chat_prompts WHERE kind='approval' ORDER BY external_user_id",
+    let cards = || async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT external_user_id,state FROM chat_prompts WHERE kind='approval' ORDER BY external_user_id,state",
         )
         .fetch_all(&pool)
         .await
     };
-    let subs: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(subs, 10, "both members subscribe to each event");
+    let row = |user: &str, state: &str| (user.to_owned(), state.to_owned());
     assert_eq!(
-        open().await?,
-        vec![(
-            "UAPPROVER".to_owned(),
-            "approval".to_owned(),
-            "open".to_owned()
-        )],
-        "one card for the approver and none for the author"
+        cards().await?,
+        vec![row("UREVIEWER", "open")],
+        "a named reviewer gets one card; the approver and the author get none"
     );
     crate::system_mcp::events::sweep(&state, &sender).await?;
-    assert_eq!(open().await?.len(), 1, "a second sweep adds no card");
+    assert_eq!(cards().await?.len(), 1, "a second sweep adds no card");
+
+    let grant = crate::agent_access::Grant {
+        id: author_grant,
+        actor_id: author,
+        org_id: org,
+        project_id: project,
+        client_id: "other".into(),
+    };
+    crate::thread_conversation::operations::execute(
+        &state,
+        &grant,
+        "changes.reviewers.add",
+        &json!({"changeId": change_id, "operationId": "name-late", "memberId": late}),
+    )
+    .await?;
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    assert_eq!(
+        cards().await?,
+        vec![row("ULATE", "open"), row("UREVIEWER", "open")],
+        "a reviewer named later gets a card"
+    );
+    crate::thread_conversation::operations::execute(
+        &state,
+        &grant,
+        "changes.reviewers.remove",
+        &json!({"changeId": change_id, "operationId": "drop-late", "memberId": late}),
+    )
+    .await?;
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    assert_eq!(
+        cards().await?,
+        vec![row("ULATE", "closed"), row("UREVIEWER", "open")],
+        "taking a reviewer off closes their card"
+    );
 
     approve_as(
         &state,
@@ -1266,13 +1339,9 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(merged, "merged");
     crate::system_mcp::events::sweep(&state, &sender).await?;
     assert_eq!(
-        open().await?,
-        vec![(
-            "UAPPROVER".to_owned(),
-            "approval".to_owned(),
-            "closed".to_owned()
-        )],
-        "merging closes the card"
+        cards().await?,
+        vec![row("ULATE", "closed"), row("UREVIEWER", "closed")],
+        "merging closes every card"
     );
 
     let other = Uuid::new_v4();
@@ -1306,13 +1375,77 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(!detail.can_approve && !summary.can_approve);
     crate::system_mcp::events::sweep(&state, &sender).await?;
     assert_eq!(
-        open().await?,
-        vec![(
-            "UAPPROVER".to_owned(),
-            "approval".to_owned(),
-            "closed".to_owned()
-        )],
-        "a conflicting raise sends no card"
+        cards().await?,
+        vec![row("ULATE", "closed"), row("UREVIEWER", "closed")],
+        "a conflicting raise with no reviewer sends no card"
+    );
+
+    let sandbox = Uuid::new_v4();
+    let conversation = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,$5),($6,$2,$3,$1,'conversation',$4,'{}')")
+        .bind(sandbox).bind(org).bind(project).bind(author).bind(json!({"title":"With a delivery"})).bind(conversation).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'With a delivery','A delivery')")
+        .bind(sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+        .bind(conversation).bind(org).bind(sandbox).bind(project).bind(author).bind(sandbox.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
+        .bind(sandbox).bind(org).bind(project).bind(conversation).bind(author).bind(author_grant)
+        .execute(&pool).await?;
+    // From current main, so the raise stays pending. A branch from the old scratch commit
+    // conflicts with main and is held, which is not the submitted card.
+    let sandbox_branch = "max/sandbox";
+    git(&repo, &["checkout", "-q", "main"])?;
+    git(&repo, &["checkout", "-q", "-b", sandbox_branch])?;
+    let sandbox_head = commit(&repo, "sandbox edit")?;
+    git(&repo, &["checkout", "-q", "scratch"])?;
+    let sandbox_id = raise_as(
+        &state,
+        author,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v5(&Uuid::NAMESPACE_OID, b"approval-dm-sandbox"),
+            thread_id: sandbox,
+            repository_id: repository,
+            branch: sandbox_branch.into(),
+            head_sha: sandbox_head,
+            title: Some("Sandbox change".into()),
+            description: None,
+        },
+    )
+    .await?;
+    {
+        let sandbox_change = format!("submission:{sandbox_id}");
+        let mut tx = pool.begin().await?;
+        crate::thread_conversation::record(
+            &mut tx,
+            crate::thread_conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(sandbox),
+                actor: Some(author),
+                kind: "review_requested",
+                subject: Some(crate::thread_conversation::Subject::Change(&sandbox_change)),
+                addressed: vec![reviewer],
+                body: None,
+                data: json!({"state": "pending"}),
+                operation: "review:sandbox".into(),
+            },
+        )
+        .await?;
+        sqlx::query("UPDATE thread_activity SET created_at=now()-interval '2 days' WHERE org_id=$1 AND operation_id=$2")
+            .bind(org).bind("review:sandbox").execute(&mut *tx).await?;
+        tx.commit().await?;
+    }
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    assert_eq!(
+        cards().await?,
+        vec![
+            row("ULATE", "closed"),
+            row("UREVIEWER", "closed"),
+            row("UREVIEWER", "open")
+        ],
+        "a delivery thread cards its named reviewer and not the approver"
     );
     server.abort();
     Ok(())

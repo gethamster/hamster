@@ -136,8 +136,15 @@ pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Ur
 /// host name must have a domain. A host name's addresses are checked by `vetted` when the
 /// access token is saved.
 pub(super) fn public_host(url: &url::Url, development: bool) -> AppResult<()> {
-    let refused =
-        || AppError::Invalid(concat!(studio_core::product_name!(), " cannot reach this address. Use a public Git host.").into());
+    let refused = || {
+        AppError::Invalid(
+            concat!(
+                studio_core::product_name!(),
+                " cannot reach this address. Use a public Git host."
+            )
+            .into(),
+        )
+    };
     let public = match url.host().ok_or_else(refused)? {
         url::Host::Domain(host) => {
             development || (!host.eq_ignore_ascii_case("localhost") && host.contains('.'))

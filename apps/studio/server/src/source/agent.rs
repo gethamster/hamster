@@ -48,7 +48,12 @@ pub(crate) async fn create_repository(
     state.authz.check(actor, org, project, "git_merge").await?;
     if !create::available() {
         return Err(AppError::NotConfigured(
-            concat!("Our Git is not available on this installation, so ", studio_core::product_name!(), " cannot create a repository there. Ask an installation administrator to set it up.").into(),
+            concat!(
+                "Our Git is not available on this installation, so ",
+                studio_core::product_name!(),
+                " cannot create a repository there. Ask an installation administrator to set it up."
+            )
+            .into(),
         ));
     }
     // Selecting an Our Git repository would switch a GitHub project off its repositories.
@@ -62,7 +67,12 @@ pub(crate) async fn create_repository(
     .await?;
     if uses_github {
         return Err(AppError::Conflict(
-            concat!("This project uses GitHub. Switching it to Our Git is done in ", studio_core::product_name!(), " Settings, not here.").into(),
+            concat!(
+                "This project uses GitHub. Switching it to Our Git is done in ",
+                studio_core::product_name!(),
+                " Settings, not here."
+            )
+            .into(),
         ));
     }
     let user = user(actor);

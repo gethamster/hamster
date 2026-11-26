@@ -18,11 +18,11 @@ use crate::{
     agent_access::Grant,
     error::{AppError, AppResult},
 };
-use studio_core::PRODUCT_NAME;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 mod seal;
