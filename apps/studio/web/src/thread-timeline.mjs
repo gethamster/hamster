@@ -275,7 +275,8 @@ function conversation(thread) {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
         // A line that carries its two versions opens on its changes in the side panel.
         const artifactId = thread.projectId && revisionVersions(entry) ? revisionRecordId(entry.entryId) : null;
-        return [{ ...base, artifactId, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+        // Its change note, the writer's reason, is quoted under the line.
+        return [{ ...base, artifactId, quote: entry.body ?? null, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
       case 'decision':
         return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];

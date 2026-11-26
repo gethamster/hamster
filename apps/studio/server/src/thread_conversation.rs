@@ -411,7 +411,14 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
         counts
     }
-    let (before, after) = (count(old), count(new));
+    // Lines and sections of the body: the frontmatter changes with every decision and note.
+    let body = |text: &str| {
+        crate::knowledge_files::okf::split(text)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| text.to_owned())
+    };
+    let (old_body, new_body) = (body(old), body(new));
+    let (before, after) = (count(&old_body), count(&new_body));
     let added: i64 = after
         .iter()
         .map(|(line, n)| (n - before.get(line).copied().unwrap_or(0)).max(0))
@@ -420,7 +427,7 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         .iter()
         .map(|(line, n)| (n - after.get(line).copied().unwrap_or(0)).max(0))
         .sum();
-    let (old_sections, new_sections) = (sections(old), sections(new));
+    let (old_sections, new_sections) = (sections(&old_body), sections(&new_body));
     let mut changed: Vec<String> = Vec::new();
     for (heading, text) in &new_sections {
         let was = old_sections
@@ -438,19 +445,38 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
     }
     changed.truncate(12);
+    // The title the frontmatter names, else the level-one heading.
     let title = |text: &str| {
-        text.lines()
-            .find(|l| l.starts_with("# "))
-            .map(|l| l[2..].trim().to_owned())
+        crate::knowledge_files::okf::parse(text)
+            .ok()
+            .map(|c| c.title)
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                text.lines()
+                    .find(|l| l.starts_with("# "))
+                    .map(|l| l[2..].trim().to_owned())
+            })
     };
-    if title(old) != title(new) {
+    let (title_before, title_after) = (title(old), title(new));
+    let retitled = title_before != title_after;
+    if retitled {
         changed.insert(0, "title".to_owned());
     }
-    let mut said = format!("{added} lines added, {removed} removed");
-    if !changed.is_empty() {
+    let mut said = if added + removed == 0 && retitled {
+        "title changed".to_owned()
+    } else {
+        format!("{added} lines added, {removed} removed")
+    };
+    if !changed.is_empty() && !(added + removed == 0 && changed.len() == 1) {
         said.push_str(&format!("; changed: {}", changed.join(", ")));
     }
-    json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said})
+    let mut out =
+        json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said});
+    if retitled {
+        out["titleBefore"] = json!(title_before);
+        out["titleAfter"] = json!(title_after);
+    }
+    out
 }
 
 /// The exchange a revision answers, as `actor` may cite it: a teammate message they sent or
@@ -875,6 +901,8 @@ pub fn summary(entry: &Value) -> String {
             };
             if data["pending"] == true {
                 format!("{by} proposed changes to{title}{times}{asked}")
+            } else if data["amended"] == true {
+                format!("{by} fixed the wording of{title}{times}{asked}")
             } else {
                 format!("{by} revised the proposal{title}{times}: v{from} → v{to}{asked}")
             }
