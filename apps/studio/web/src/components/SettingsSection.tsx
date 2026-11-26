@@ -16,13 +16,18 @@ export function SettingsSection({ label, description, actions, className, childr
   const id = useId();
   return <section {...props} data-slot="settings-section" aria-labelledby={label ? id : undefined}
     className={cn("grid min-w-0 gap-2", className)}>
-    {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset) max-sm:px-1">
+    {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
       {label && <h3 id={id} className="m-0 min-w-0 text-sm font-medium text-muted-foreground">{label}</h3>}
       {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{actions}</div>}
     </div>}
-    {description && <p className="m-0 mb-1 px-(--card-inset) text-xs text-muted-foreground max-sm:px-1">{description}</p>}
+    {description && <SettingsNote className="mb-1 text-xs">{description}</SettingsNote>}
     {children}
   </section>;
+}
+
+/** Supporting text outside a Settings card, aligned with its row content and section heading. */
+export function SettingsNote({ className, ...props }: ComponentPropsWithoutRef<"p">) {
+  return <p {...props} data-slot="settings-note" className={cn("m-0 px-(--card-inset) text-sm text-muted-foreground", className)} />;
 }
 
 /** One setting inside a card: label and optional description on the left, its control at the end. The control drops

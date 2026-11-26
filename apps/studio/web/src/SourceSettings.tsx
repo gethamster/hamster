@@ -11,7 +11,7 @@ import {PillPicker} from './components/PillPicker';
 import {ProjectSettings, type ProjectSettingsProps} from './components/ProjectSettings';
 import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
-import {SettingsActions,SettingsRow,SettingsSection,SettingsStatus} from './components/SettingsSection';
+import {SettingsActions,SettingsNote,SettingsRow,SettingsSection,SettingsStatus} from './components/SettingsSection';
 import {CopyValue} from './components/CopyValue';
 import {PanelAddAction} from './components/PanelAddAction';
 import {LoadingPulse} from './components/LoadingPulse';
@@ -166,6 +166,6 @@ function CloneAddresses({repositories}:{repositories:Source['repositories']}) {
  if(!listed.length)return null;
  return <SettingsSection label="Clone address">
   <DividedList card>{listed.map(repo=><SettingsRow key={repo.repositoryId} label={repositoryLabel(repo.fullName)} control={<CopyValue value={repo.cloneUrl!} label="Clone address" toastId="source:copy-clone"/>}/>)}</DividedList>
-  <p className="text-sm text-muted-foreground">To clone or push, create an access token in <a className="underline underline-offset-2" href="#settings/personal-source">Settings → Personal → Source</a>. Use it as your Git password.</p>
+  <SettingsNote>To clone or push, create an access token in <a className="underline underline-offset-2" href="#settings/personal-source">Settings → Personal → Source</a>. Use it as your Git password.</SettingsNote>
  </SettingsSection>;
 }

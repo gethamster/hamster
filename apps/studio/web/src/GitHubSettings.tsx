@@ -9,7 +9,7 @@ import { PanelContentHeader } from './components/PanelContentHeader';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
-import { SettingsActions, SettingsStatus } from './components/SettingsSection';
+import { SettingsNote, SettingsActions, SettingsStatus } from './components/SettingsSection';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { cachedSettings, rememberSettings, settingsCache, settingsKey } from './settings-cache';
 import { RepositoryPicker, type PickedRepository } from './components/RepositoryPicker';
@@ -283,7 +283,7 @@ function GitHubAppSection({ data, created, returnError, onSwitched }: { data: Gi
           onConfirm={() => void run(async () => switched(await returnToHamsterGitHubApp(), switchedNotice), 'github-app:return')} />}
         </div>} />
     </DividedList>
-    {data.available && !expanded && blocked && <p className="text-sm text-muted-foreground">{stillConnected(data.connected)}</p>}
+    {data.available && !expanded && blocked && <SettingsNote>{stillConnected(data.connected)}</SettingsNote>}
     {data.available && expanded && blocked && <div className="grid gap-2">
       {mode === 'disconnect'
         ? <ConfirmInline label="Disconnect GitHub for everyone" message="This disconnects every installation and removes every project’s repository selections. Every member must connect GitHub again."
@@ -455,11 +455,11 @@ function GitHubSettings({ orgId, projectId, onSaved, canConnect = true }: { orgI
               onCancel={() => { setEditing(null); setFormError(''); }} />}
           </DetailRow></DividedList>;
         })()}
-        {data.installations.some(i => i.newRepositoryUrl) && <p className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        {data.installations.some(i => i.newRepositoryUrl) && <SettingsNote className="flex flex-wrap items-center gap-2 text-xs">
           Starting fresh?
           {data.installations.filter((i, n, all) => all.findIndex(j => j.account === i.account) === n).flatMap(i => i.newRepositoryUrl ? [<a key={i.id} className={buttonVariants({ size: 'sm', variant: 'outline' })} href={i.newRepositoryUrl} target="_blank" rel="noreferrer">New repository on {i.account}</a>] : [])}
           Then reconnect GitHub and choose it here. {PRODUCT_NAME} adds a first commit to an empty repository.
-        </p>}
+        </SettingsNote>}
       </div>
       </>}
     </>}
