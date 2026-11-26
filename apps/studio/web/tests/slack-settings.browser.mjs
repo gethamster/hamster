@@ -81,20 +81,27 @@ async function run(theme) {
     assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'the next step is to message the app');
     assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
     await shot('connected');
-    // Manage keeps the Request URL and manifest of an app Studio made under Advanced.
+    // Manage shows neither the Request URL nor the manifest for an app Studio made: Studio set them and keeps them current.
     await slack.getByRole('button', { name: 'Manage' }).click();
-    assert.equal(await slack.getByText('Request URL', { exact: true }).isVisible(), false, 'no Request URL step for an app Studio made');
+    await slack.getByRole('button', { name: 'Replace credentials' }).waitFor();
+    assert.equal(await slack.getByText(/^Advanced/).count(), 0, 'no Advanced block for an app Studio made');
+    assert.equal(await slack.getByText('Request URL').count(), 0, 'no Request URL for an app Studio made');
+    assert.equal(await slack.getByRole('button', { name: 'Copy manifest' }).count(), 0, 'no manifest for an app Studio made');
+    assert.equal(await slack.getByRole('link', { name: 'Open Slack' }).count(), 0, 'no Open Slack for an app Studio made');
     await shot('manage');
-    await slack.getByText(/^Advanced/).click();
-    await slack.getByText('Request URL', { exact: true }).waitFor();
-    assert.equal(await slack.getByRole('link', { name: 'Open Slack' }).getAttribute('href'), verifyUrl, 'Open Slack lands on the app\'s own manifest page');
 
     // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
     install = { ...installed, verifyUrl: null, verifiedAt: null };
     await open();
     await slack.getByText('Needs one step: verify in Slack').waitFor();
     await slack.getByRole('button', { name: 'Manage' }).click();
-    assert.equal(await slack.getByText('Request URL', { exact: true }).isVisible(), true, 'an app made by hand shows its Request URL without Advanced');
+    await slack.getByText(/^Advanced/).waitFor();
+    assert.equal(await slack.getByText('Request URL', { exact: true }).isVisible(), false, 'an app made by hand keeps its Request URL under Advanced, collapsed');
+    await shot('manage-by-hand');
+    await slack.getByText(/^Advanced/).click();
+    await slack.getByText('Request URL', { exact: true }).waitFor();
+    await slack.getByRole('button', { name: 'Copy manifest' }).waitFor();
+    await shot('manage-by-hand-open');
     await slack.getByRole('button', { name: 'Close' }).click();
     // The check happens in Slack: the page notices without a reload or a tab switch, even after a failed read.
     failNextRead = true;
