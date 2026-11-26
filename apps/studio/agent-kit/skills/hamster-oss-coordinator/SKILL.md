@@ -55,7 +55,7 @@ thread; do not merge". Every worker reads it there.
    when the person asks. It does not join the thread: post its pull request's link there.
 
 When a choice is not available, go to the next one and say which you used. When the
-person changes the order, save it with `create memory` as
+person changes the order, save it with `create memory?key=<key>` as
 `Coding runs: <their order in their words>`. The Cursor CLI is not a worker yet.
 
 ## 4. Start the worker on the person's computer

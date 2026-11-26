@@ -80,7 +80,7 @@ pub(super) fn result(kit: &Kit) -> Value {
     out["workers"] = json!(workers);
     out["order"] = json!({
         "default": DEFAULT_ORDER,
-        "remember": "create memory with the body Coding runs: <the person's order in their words>",
+        "remember": "create memory?key=<key> with the body Coding runs: <the person's order in their words>",
     });
     out["steps"] = steps(kit);
     out["guidance"] = json!(
@@ -116,7 +116,7 @@ fn steps(kit: &Kit) -> Value {
                 "Each command on the person's computer may raise an approval card, as their Grok Bot settings say. Do not change that setting. You may say once that \"always allow\" for Grok Bot's commands saves a card per command; it is optional and never required."
             ),
             step("Ask where coding runs", None,
-                "Ask the person once to put these in order of where coding should run: order.default. Save the order they give with create memory, its body Coding runs: <their order in their words>. When they skip it, use order.default and say they can change it any time by asking you."
+                "Ask the person once to put these in order of where coding should run: order.default. Save the order they give with create memory?key=<key>, its body Coding runs: <their order in their words>. When they skip it, use order.default and say they can change it any time by asking you."
             ),
             step("Offer updates", None,
                 "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. Thread updates are how you follow a coding agent's progress without polling."
