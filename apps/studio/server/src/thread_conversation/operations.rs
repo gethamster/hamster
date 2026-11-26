@@ -226,7 +226,9 @@ struct PickUp {
 /// bubble and reaches the bubble's author once (`super::pickups`). It grants nothing and starts
 /// no work.
 async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Value> {
-    let agent = super::pickups::Agent::parse(input.agent.as_deref())?;
+    refuse_agent_only_labels(input.agent.as_deref())?;
+    // Who acted is this connection, not what the caller says (`connection_agent`).
+    let agent = connection_agent(state, grant).await?;
     let thread = external_agents::target(
         state,
         grant,
@@ -268,6 +270,44 @@ async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Va
         "Picked up by you shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
     );
     Ok(read)
+}
+
+/// `agent=chief` and `agent=delivery-sandbox` name Chief and the delivery sandbox, which mark
+/// through their own tool (`team.pickup`); an MCP connection is neither. Any other value of the
+/// closed list is accepted and the connection decides the label.
+fn refuse_agent_only_labels(agent: Option<&str>) -> AppResult<()> {
+    match super::pickups::Agent::parse(agent)? {
+        super::pickups::Agent::Chief | super::pickups::Agent::DeliverySandbox => Err(AppError::Invalid(
+            "agent=chief and agent=delivery-sandbox are marked only by Chief and the delivery sandbox themselves. Nothing was recorded. Leave agent out: Supabuild names your agent from this connection.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The agent an MCP connection is, as "Picked up by" says it: a chat bot linked to the member
+/// (`chat`), a coding client on their computer (Claude Code, Codex or Cursor, which register
+/// themselves, so their host is not pinned: `local-session`), or any other agent (`agent`).
+async fn connection_agent(state: &AppState, grant: &Grant) -> AppResult<super::pickups::Agent> {
+    let chat: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_links WHERE connection_id=$1 AND revoked_at IS NULL)",
+    )
+    .bind(grant.id)
+    .fetch_one(&state.pool)
+    .await?;
+    if chat {
+        return Ok(super::pickups::Agent::Chat);
+    }
+    // A client Studio cannot classify is the member's agent, never a refusal.
+    let host = match crate::agent_access::host(state, &grant.client_id).await {
+        Ok(host) => host,
+        Err(error) => {
+            tracing::warn!(%error, client_id = %grant.client_id, "pickup could not classify the OAuth client; naming it the member's agent");
+            None
+        }
+    };
+    Ok(super::pickups::agent_for_host(
+        host.as_ref().map(|h| (h.kind, h.pinned)),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -361,7 +401,7 @@ async fn pick_up_message(
     grant: &Grant,
     input: PickUpMessage,
 ) -> AppResult<Value> {
-    super::pickups::Agent::parse(input.agent.as_deref())?;
+    refuse_agent_only_labels(input.agent.as_deref())?;
     let found: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as("SELECT t.thread_id,(SELECT e.id FROM thread_activity e WHERE e.org_id=t.org_id AND e.kind='message' AND e.subject_kind='message' AND e.subject_id=t.id::text ORDER BY e.created_at LIMIT 1) FROM team_messages t WHERE t.id=$1 AND t.org_id=$2 AND (t.sender_id=$3 OR EXISTS(SELECT 1 FROM team_message_recipients r WHERE r.message_id=t.id AND r.recipient_id=$3))")
         .bind(input.message_id)
         .bind(grant.org_id)

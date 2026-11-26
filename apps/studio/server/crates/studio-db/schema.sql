@@ -7220,6 +7220,12 @@ CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_de
 CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
 
 --
+-- Name: thread_activity_one_pickup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX thread_activity_one_pickup ON public.thread_activity USING btree (org_id, actor_id, subject_id, ((data ->> 'agent'::text))) WHERE (kind = 'picked_up'::text);
+
+--
 -- Name: thread_activity_operation; Type: INDEX; Schema: public; Owner: -
 --
 

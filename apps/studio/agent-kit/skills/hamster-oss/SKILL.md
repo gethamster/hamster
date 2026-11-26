@@ -221,7 +221,7 @@ raise it once, when the work is done (step 4).
 **Say when you act on a teammate's comment.** When you act on a comment or a teammate
 message on the thread (fold it into a revision, change code for it, answer it, or decide not
 to act on it), record that you picked it up:
-`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>`, with
 no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
 event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
 "Picked up by <developer>'s local session" then shows under the comment, and only its author
