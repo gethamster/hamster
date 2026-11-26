@@ -219,7 +219,13 @@ fn source_of(change: &Value) -> String {
         Some(state @ ("pending" | "approved" | "merged" | "held"))
             if id.starts_with("submission:") =>
         {
-            state.to_owned()
+            // The head is part of a pending change, so a new head is submitted again and the
+            // same head is not. A key stored before the head was recorded (`pending`) is the
+            // same change.
+            match (state, change["headSha"].as_str()) {
+                ("pending", Some(head)) if !head.is_empty() => format!("pending:{head}"),
+                _ => state.to_owned(),
+            }
         }
         Some("merged") if id.starts_with("github:") => "merged".to_owned(),
         Some("available") if id.starts_with("thread:") => "available".to_owned(),
@@ -232,13 +238,22 @@ fn source_of(change: &Value) -> String {
 
 /// The event a change's `source` moving to it makes: submitted, approved, merged or held.
 fn source_event(source: &str) -> Option<&'static str> {
+    if source == "pending" || source.starts_with("pending:") {
+        return Some("submitted");
+    }
     match source {
-        "pending" => Some("submitted"),
         "approved" => Some("approved"),
         "merged" => Some("merged"),
         "held" | "conflict" => Some("held"),
         _ => None,
     }
+}
+
+/// Whether two recorded source values are the same change. A pending value from before the
+/// head was stored matches the pending value that names that head, so the first sweep after
+/// the change does not announce every open change again.
+fn same_source(before: &str, now: &str) -> bool {
+    before == now || (before == "pending" && now.starts_with("pending:"))
 }
 
 /// The changes of a thread that spans several repositories, each with its own events.
@@ -351,7 +366,7 @@ impl ThreadKey {
                 _ => {}
             }
         }
-        if now.source != before.source {
+        if !same_source(&before.source, &now.source) {
             match now.source.as_str() {
                 // With the thread's own state event, that event says the change is ready.
                 "available" if now.state == before.state => out.push("available"),
@@ -382,6 +397,22 @@ impl ThreadKey {
 }
 
 impl ThreadKey {
+    /// Whether a source change that [`ThreadKey::moved_changes`] names should be announced.
+    /// One already in the last key moved, so it is news. One this subscription has not tracked
+    /// is news only when it moved inside the sweep window: the first time a thread with several
+    /// changes is read, an older merged change must not be announced again.
+    pub fn source_is_news(
+        previous: Option<&ThreadKey>,
+        id: &str,
+        updated_at: Option<chrono::DateTime<chrono::Utc>>,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        if previous.is_some_and(|key| key.sources.contains_key(id)) {
+            return true;
+        }
+        updated_at.is_none_or(|at| at > since)
+    }
+
     /// The change events of a thread that spans several repositories: one per change that
     /// moved, with that change's ID. A change read as merged after the thread said merged
     /// (`merge_ended`) is no news.
@@ -389,7 +420,13 @@ impl ThreadKey {
         let said_merged = previous.is_some_and(|p| p.merge_ended);
         now.sources
             .iter()
-            .filter(|(id, source)| previous.and_then(|p| p.sources.get(*id)) != Some(*source))
+            .filter(|(id, source)| {
+                let before = previous
+                    .and_then(|p| p.sources.get(*id))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                !same_source(before, source)
+            })
             .filter(|(_, source)| !(said_merged && *source == "merged"))
             .filter_map(|(id, source)| Some((source_event(source)?, id.clone())))
             .collect()
@@ -554,10 +591,13 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
-        for key in ["canReview", "heldReason", "baseBranch"] {
+        for key in ["canReview", "heldReason", "baseBranch", "requestedById"] {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
+        }
+        if change["forReviewer"] == true {
+            carried_change["forReviewer"] = json!(true);
         }
         if !spanning_changes(status).is_empty() && change["repository"].is_string() {
             carried_change["repository"] = change["repository"].clone();
@@ -1691,6 +1731,55 @@ mod tests {
             ThreadKey::moved_changes(Some(&working), &ended),
             vec![("merged", "submission:two".to_owned())]
         );
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-26T04:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let earlier = chrono::DateTime::parse_from_rfc3339("2026-11-24T06:17:39Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let raised = chrono::DateTime::parse_from_rfc3339("2026-11-26T04:09:29Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let first = ThreadKey::of(&json!({"state":"queued","sourceChanges":[
+            {"id":"submission:old","state":"merged"},
+            {"id":"submission:new","state":"pending"}]}));
+        assert!(!ThreadKey::source_is_news(
+            None,
+            "submission:old",
+            Some(earlier),
+            since
+        ));
+        assert!(ThreadKey::source_is_news(
+            None,
+            "submission:new",
+            Some(raised),
+            since
+        ));
+        assert!(ThreadKey::source_is_news(
+            Some(&first),
+            "submission:old",
+            Some(earlier),
+            since
+        ));
+        // A new head of a change already pending is submitted once. The same head again is
+        // not, and a key from before heads were stored does not announce the open change.
+        let at_head = |head: &str| {
+            ThreadKey::of(&json!({"state":"queued","sourceChanges":[
+                {"id":"submission:old","state":"merged"},
+                {"id":"submission:new","state":"pending","headSha":head}]}))
+        };
+        let first_head = at_head("aaa");
+        let next_head = at_head("bbb");
+        assert_eq!(
+            ThreadKey::moved_changes(Some(&first_head), &next_head),
+            vec![("submitted", "submission:new".to_owned())]
+        );
+        assert!(ThreadKey::moved_changes(Some(&next_head), &next_head).is_empty());
+        let mut headless = first_head.clone();
+        headless
+            .sources
+            .insert("submission:new".into(), "pending".into());
+        assert!(ThreadKey::moved_changes(Some(&headless), &next_head).is_empty());
         let unread = spanning("stopped", "approved", "merged");
         assert_eq!(ThreadKey::changes(Some(&working), &unread), vec!["merged"]);
         assert!(ThreadKey::changes(Some(&unread), &ended).is_empty());
@@ -2317,7 +2406,7 @@ mod tests {
         let mut unread = delivered(None);
         unread["state"] = json!("failed");
         let now = keep(&unread, Some(&pending));
-        assert_eq!(now.source, "pending");
+        assert_eq!(now.source, pending.source);
         assert_eq!(ThreadKey::changes(Some(&pending), &now), vec!["failed"]);
         assert_eq!(
             ThreadKey::changes(

@@ -351,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 137] = [
+pub(super) static ROUTES: [Route; 138] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1068,6 +1068,21 @@ pub(super) static ROUTES: [Route; 137] = [
         ..base(
             &[Seg::Lit("changes"), CHANGE, Seg::Lit("reviewers")],
             "changes.reviewers.add",
+        )
+    },
+    // Taking a reviewer off records it once per key. Someone who is not a reviewer is unchanged.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("changes"),
+                CHANGE,
+                Seg::Lit("reviewers"),
+                MEMBER,
+                Seg::Lit("removal"),
+            ],
+            "changes.reviewers.remove",
         )
     },
     Route {

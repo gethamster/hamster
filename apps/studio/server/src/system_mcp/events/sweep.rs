@@ -120,14 +120,23 @@ impl Observed for ThreadKey {
         // Each change of a thread that spans several repositories is the thread's change in
         // the payload of its own event.
         for (change, id) in ThreadKey::moved_changes(previous, now) {
-            let mut of_change = status.clone();
-            of_change["sourceChange"] = status["sourceChanges"]
+            let item = status["sourceChanges"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|c| c["id"] == id.as_str())
-                .cloned()
-                .unwrap_or(Value::Null);
+                .find(|c| c["id"] == id.as_str());
+            let updated_at = item.and_then(|c| {
+                c["updatedAt"].as_str().and_then(|at| {
+                    chrono::DateTime::parse_from_rfc3339(at)
+                        .ok()
+                        .map(|at| at.with_timezone(&Utc))
+                })
+            });
+            if !ThreadKey::source_is_news(previous, &id, updated_at, since) {
+                continue;
+            }
+            let mut of_change = status.clone();
+            of_change["sourceChange"] = item.cloned().unwrap_or(Value::Null);
             events.push((change, id, thread_payload(change, &of_change)));
         }
         events
@@ -205,7 +214,7 @@ pub async fn run(state: AppState) {
     }
 }
 
-pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
+pub(crate) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
     // Two Studios run while a release replaces one. Each observation is recorded under
     // its own lock, but a sweep reads a resource before it records it, so two sweeps
     // at once could record states out of order and send a stale event. One sweeps at a

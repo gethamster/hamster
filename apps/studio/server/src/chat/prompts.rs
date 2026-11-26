@@ -162,7 +162,8 @@ fn on_thread(title: &Value) -> String {
 }
 
 /// The items in one event that this member can act on: the payload says so with `answerWith`
-/// or `decideWith`, or, for a change waiting for approval, `sourceChange.canApprove`.
+/// or `decideWith`, or, for a change waiting for approval, `sourceChange.forReviewer` (this
+/// member was named to review it). Who can merge does not send a card.
 pub(crate) fn items(event: &Value) -> Vec<Item> {
     let data = &event["data"];
     let change = data["change"].as_str().unwrap_or_default();
@@ -307,34 +308,76 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                         "hint": "Reply with a comment"}}),
             }]
         }
-        // Link only: approval stays the person's own, in Studio or on a card.
-        ("thread.updated", "submitted") if data["sourceChange"]["canApprove"] == true => {
+        // Link only. A named reviewer gets the card even when they cannot merge. The button
+        // stays a review link, with no approve button.
+        ("thread.updated", "submitted") if data["sourceChange"]["forReviewer"] == true => {
+            match uuid(&data["threadId"]) {
+                Some(thread) => vec![approval_item(
+                    thread,
+                    &data["title"],
+                    &data["sourceChange"],
+                    link,
+                    summary,
+                    at(&event["timestamp"]),
+                )],
+                None => Vec::new(),
+            }
+        }
+        // Named after the change was already waiting: the request is addressed to them.
+        ("thread.activity", "review_requested")
+            if acts("reviewWith")
+                && data["about"]["kind"] == "change"
+                && data["data"]["state"] == "pending" =>
+        {
             match uuid(&data["threadId"]) {
                 Some(thread) => {
-                    let change = &data["sourceChange"];
-                    let named = change["title"].as_str().or(data["title"].as_str());
-                    let (title, body) = headline(named.unwrap_or("A change"));
-                    vec![Item {
-                        kind: "approval",
-                        target: thread,
-                        request: change["headSha"].as_str().unwrap_or_default().to_owned(),
-                        detail: json!({
-                            "text": summary,
-                            "link": change["studioUrl"].as_str().unwrap_or(link),
-                            "options": [],
-                            "freeform": false,
-                            // Link only: the card has no approve button.
-                            "card": {"kind": "approval",
-                                "context": format!("Change to approve{}", on_thread(&data["title"])),
-                                "at": at(&event["timestamp"]), "title": title, "body": body,
-                                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
-                        }),
-                    }]
+                    let facts = &data["data"];
+                    let title = facts["threadTitle"].as_str().map(|title| json!(title));
+                    vec![approval_item(
+                        thread,
+                        title.as_ref().unwrap_or(&Value::Null),
+                        facts,
+                        link,
+                        summary,
+                        at(&event["timestamp"]),
+                    )]
                 }
                 None => Vec::new(),
             }
         }
         _ => Vec::new(),
+    }
+}
+
+/// One link-only approval card. `change` carries the title, head, link and size.
+fn approval_item(
+    thread: Uuid,
+    thread_title: &Value,
+    change: &Value,
+    link: &str,
+    summary: &str,
+    at: Option<i64>,
+) -> Item {
+    let named = change["title"].as_str().filter(|title| !title.is_empty());
+    let (title, body) = headline(named.unwrap_or("A change"));
+    let open = change["studioUrl"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .unwrap_or(link);
+    Item {
+        kind: "approval",
+        target: thread,
+        request: change["headSha"].as_str().unwrap_or_default().to_owned(),
+        detail: json!({
+            "text": summary,
+            "link": open,
+            "options": [],
+            "freeform": false,
+            "card": {"kind": "approval",
+                "context": format!("Change to approve{}", on_thread(thread_title)),
+                "at": at, "title": title, "body": body,
+                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
+        }),
     }
 }
 
@@ -596,7 +639,25 @@ pub(crate) async fn record(
     let outcome = elsewhere(&event);
     // A change that merges after it was approved shows "merged" on the card that said "approved".
     let merged = event["data"]["change"] == "merged";
-    for (kind, target, open) in settles(&event) {
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(subscription.grant_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let mut closing = settles(&event);
+    // Taking a reviewer off closes only their card. Merge and rejection close every card.
+    if event["name"] == "thread.activity"
+        && event["data"]["change"] == "review_withdrawn"
+        && event["data"]["to"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| member["memberId"].as_str() == viewer.as_deref())
+        && let Some(thread) = uuid(&event["data"]["threadId"])
+    {
+        closing.push(("approval", thread, None));
+    }
+    for (kind, target, open) in closing {
         sqlx::query("UPDATE chat_prompts SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND (state='open' OR ($7 AND kind='approval' AND state='closed')) AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
             .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
             .execute(&state.pool).await?;
@@ -608,7 +669,14 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
+    // The member who raised a change never gets its card, even when they are named on it.
+    let own_change = event["data"]["sourceChange"]["requestedById"]
+        .as_str()
+        .or(event["data"]["data"]["requestedById"].as_str());
     for mut item in items {
+        if item.kind == "approval" && own_change.is_some() && own_change == viewer.as_deref() {
+            continue;
+        }
         if started_in_chat(&state.pool, install, &item).await?
             || decides(&state.pool, install, &user, &item).await?
         {

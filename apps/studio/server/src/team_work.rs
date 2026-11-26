@@ -508,6 +508,46 @@ pub(crate) async fn add_source_changes(
         Vec::new()
     });
     show_changes(status, changes, &addresses, &submissions);
+    let named = crate::thread_conversation::reviewer_ids(&state.pool, org, thread)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%thread, %error, "Thread change reviewers could not be read");
+            std::collections::HashMap::new()
+        });
+    mark_named_reviewer(status, actor, &named);
+}
+
+/// A named reviewer who did not raise the change is `forReviewer` on that change, as this
+/// member reads it. Approval cards use that, not who can merge.
+fn mark_named_reviewer(
+    status: &mut Value,
+    actor: Uuid,
+    named: &std::collections::HashMap<String, Vec<Uuid>>,
+) {
+    let actor_id = actor.to_string();
+    let mark = |change: &mut Value| {
+        let Some(id) = change["id"].as_str() else {
+            return;
+        };
+        let own = change["requestedById"].as_str() == Some(actor_id.as_str());
+        let asked = named
+            .get(id)
+            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        if asked && !own {
+            change["forReviewer"] = json!(true);
+        }
+    };
+    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+        mark(change);
+    }
+    if let Some(changes) = status
+        .get_mut("sourceChanges")
+        .and_then(Value::as_array_mut)
+    {
+        for change in changes {
+            mark(change);
+        }
+    }
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
@@ -543,6 +583,7 @@ fn show_changes(
 /// who approved it.
 struct Submitter {
     head: String,
+    requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
     approved_by: Option<String>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -558,7 +599,7 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -566,6 +607,7 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
         .into_iter()
         .map(|row| Submitter {
             head: row.get("head_sha"),
+            requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
@@ -596,6 +638,9 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         else {
             continue;
         };
+        if let Some(id) = submission.requested_by_id {
+            change["requestedById"] = json!(id);
+        }
         if let Some(name) = &submission.requested_by {
             change["requestedBy"] = json!(name);
         }
@@ -3281,6 +3326,7 @@ mod tests {
         let submissions = [
             Submitter {
                 head: "542a63f8".into(),
+                requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: None,
                 approved_at: None,
@@ -3293,6 +3339,7 @@ mod tests {
             },
             Submitter {
                 head: "6f795290".into(),
+                requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
@@ -3310,6 +3357,7 @@ mod tests {
         ];
         attribute(&mut changes, &submissions);
         assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["requestedById"], Uuid::nil().to_string());
         assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
         // The thread page's timeline places and names the change by these.

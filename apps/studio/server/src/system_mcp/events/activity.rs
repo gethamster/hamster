@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 14] = [
+pub const KINDS: [&str; 15] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -14,6 +14,7 @@ pub const KINDS: [&str; 14] = [
     "comment",
     "revision",
     "review_requested",
+    "review_withdrawn",
     "shared",
     "proposal",
     "decision",
