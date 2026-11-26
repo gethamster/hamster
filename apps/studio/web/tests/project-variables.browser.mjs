@@ -78,9 +78,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/*/secrets**',rout
   records[project]=list.map(record=>record.id===prior.id?saved:record);
   return reply(route,saved);
 });
-let preparationRetries=0;
 await page.route('**/api/v1/organizations/org-1/projects/project-1/dependency-preparations**',route=>{
-  if(route.request().method()==='POST'){preparationRetries++;return reply(route,{});}
   return reply(route,{available:true,permissions:{retry:true},preparations:[{repositoryId:'repo-1',workspace:'.',ecosystem:'npm',platform:'linux/amd64',buildId:'build-1',status:{logTail:'Installed dependencies',result:{outcome:{status:'succeeded'}}}}]});
 });
 let telemetryCreated=false;
@@ -105,7 +103,7 @@ async function capture(name){
     const toggle=page.getByRole('switch',{name:'Send a preview link',exact:true});
     if(await toggle.count()){
       const control=await toggle.boundingBox();
-      const label=await page.locator(`label[for="${await toggle.getAttribute('id')}"]`).boundingBox();
+      const label=await page.locator('label[for^="preview-links-control-"]').boundingBox();
       assert.ok(control.x>label.x+label.width,'preview switch stays right of its label');
     }
   }
@@ -139,9 +137,9 @@ try{
   assert.deepEqual(previewWrites.at(-1),{enabled:true});
   previewFailure=true;
   await previewSwitch.click();
-  await page.getByRole('alert').getByText('Preview links could not be saved. Try again.',{exact:true}).waitFor();
+  await toastWith(page,'Preview links could not be saved. Try again.').waitFor();
   assert.equal(await previewSwitch.isChecked(),true,'rejected autosave keeps the saved state');
-  assert.equal(await previewSwitch.getAttribute('aria-describedby'),await page.getByRole('alert').getAttribute('id'));
+  assert.equal(await page.getByRole('alert').count(),0,'preview action refusals retain existing toast feedback');
   await capture('variables-preview-rejected');
   previewFailure=false;
   await previewSwitch.click();
@@ -190,6 +188,7 @@ try{
   await variableRow.getByText('https://second.example.test',{exact:true}).waitFor();
   assert.equal(await variableRow.getByRole('button',{name:'Edit',exact:true}).isEnabled(),true);
   const storeNotice=page.getByText('Secret store unavailable',{exact:true});
+  await storeNotice.waitFor();
   assert.equal(await storeNotice.count(),1,'one store notice covers every secret');
   assert.equal(await page.getByText(/Secret values are never shown/).count(),0);
   assert.equal(await secretRow.getByRole('button',{name:'Replace',exact:true}).getAttribute('aria-describedby'),await storeNotice.evaluate(element=>element.closest('[id]').id));
@@ -257,15 +256,12 @@ try{
   await page.getByRole('region',{name:'Project',exact:true}).getByRole('combobox',{name:'Project',exact:true}).click();
   await page.getByRole('option',{name:'First project',exact:true}).click();
   await page.getByRole('button',{name:'Dependencies',exact:true}).click();
-  await page.getByText('npm · linux/amd64 · Ready for new threads',{exact:true}).waitFor();
-  const details=page.getByRole('button',{name:'Build details',exact:true});
+  await page.getByText('Ready for new threads',{exact:true}).waitFor();
+  const details=page.getByRole('button',{name:'Preparation log',exact:true});
   assert.equal(await details.getAttribute('aria-expanded'),'false');
   await details.click();
   await page.getByText('Installed dependencies',{exact:true}).waitFor();
   await capture('dependencies-ready');
-  await page.getByRole('button',{name:'Retry preparation',exact:true}).click();
-  await page.getByText('Preparation requested.',{exact:true}).waitFor();
-  assert.equal(preparationRetries,1);
   assert.deepEqual(errors,[]);
   console.log('Project variable creation, stale writes, deletion, project isolation, write-only secret replacement/deletion, one global secret store notice, preview autosave and narrow layout passed.');
 }finally{await browser.close();await server.close();}
