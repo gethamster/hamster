@@ -1144,6 +1144,17 @@
           }
         },
         {
+          "id": "E35",
+          "label": "Revisions in a row read as one line",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "revisions-in-a-row-are-one-line"
+          }
+        },
+        {
           "id": "E32",
           "label": "Read whole thread titles at any width",
           "actor": "you",
