@@ -127,7 +127,7 @@ async fn create_with_source(
         )
     {
         return Err(AppError::Conflict(
-            "Supabuild already used this request for a different change. Reload the page and try again.".into(),
+            concat!(studio_core::product_name!(), " already used this request for a different change. Reload the page and try again.").into(),
         ));
     }
     let new = row.get::<String, _>("state") != "active";
@@ -514,7 +514,7 @@ async fn delete_drained(state: &AppState, user: &CurrentUser, draining: &PgRow) 
             }
             let access = crate::sandbox_access::SandboxAccess::from_env().ok_or_else(|| {
                 AppError::Unavailable(
-                    "Supabuild cannot reach the sandbox service. Try again in a few minutes."
+                    concat!(studio_core::product_name!(), " cannot reach the sandbox service. Try again in a few minutes.")
                         .into(),
                 )
             })?;

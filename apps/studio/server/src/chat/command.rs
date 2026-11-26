@@ -24,6 +24,7 @@ use super::{
     Provider,
     channels::{self, Mode},
 };
+use studio_core::PRODUCT_NAME;
 use crate::{AppState, error::AppResult};
 use chrono::{Duration, Utc};
 use sqlx::Row;
@@ -32,14 +33,14 @@ use uuid::Uuid;
 const DEFAULT_MUTE: Duration = Duration::days(1);
 const LONGEST_MUTE: Duration = Duration::days(365);
 
-pub(crate) const USAGE: &str = "Commands:\n\
+pub(crate) const USAGE: &str = concat!("Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
     • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
     • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.
     • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
     • `/hamster pending` shows what waits for you.\n\
-    • `/hamster updates` sends all your Supabuild updates to you here, in direct messages.";
+    • `/hamster updates` sends all your ", studio_core::product_name!(), " updates to you here, in direct messages.");
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -195,7 +196,7 @@ pub(crate) async fn run(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
                 Some(()) if on => dm_on_reply(super::prompts::dm_enabled(&state.pool, install).await?).into(),
-                Some(()) => "I will not send you questions in a direct message. Find them in Supabuild. Run `/hamster dm on` to start again.".into(),
+                Some(()) => concat!("I will not send you questions in a direct message. Find them in ", studio_core::product_name!(), ". Run `/hamster dm on` to start again.").into(),
             },
         );
     }
@@ -359,9 +360,9 @@ async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppR
     let Some(member) = linked_member(state, install, user).await? else {
         return Ok(match super::link::offer(state, install, user, None).await? {
             Some(url) => format!(
-                "First link your Slack account to Supabuild: open this link while signed in to Supabuild. It works once, for 15 minutes: {url}\nThen run `/hamster updates` again."
+                "First link your Slack account to {PRODUCT_NAME}: open this link while signed in to {PRODUCT_NAME}. It works once, for 15 minutes: {url}\nThen run `/hamster updates` again."
             ),
-            None => "I sent you a link a moment ago. Open it while signed in to Supabuild, then run `/hamster updates` again.".into(),
+            None => concat!("I sent you a link a moment ago. Open it while signed in to ", studio_core::product_name!(), ", then run `/hamster updates` again.").into(),
         });
     };
     crate::system_mcp::events::updates::choose(&state.pool, org, member, "slack").await?;
@@ -370,13 +371,13 @@ async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppR
 }
 
 /// What `/hamster updates` says once the member's updates come here.
-pub(crate) const UPDATES_ON: &str = "Your Supabuild updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop.";
+pub(crate) const UPDATES_ON: &str = concat!("Your ", studio_core::product_name!(), " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop.");
 
 fn dm_on_reply(install_enabled: bool) -> &'static str {
     if install_enabled {
         "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
     } else {
-        "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+        concat!("Your direct messages are on. Questions still stay in ", studio_core::product_name!(), " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off.")
     }
 }
 
@@ -393,7 +394,7 @@ mod tests {
         let off = dm_on_reply(false);
         assert_eq!(
             off,
-            "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+            concat!("Your direct messages are on. Questions still stay in ", studio_core::product_name!(), " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off.")
         );
         assert!(!off.contains("here, in a direct message"));
         println!("install on:  {}\ninstall off: {off}", dm_on_reply(true));

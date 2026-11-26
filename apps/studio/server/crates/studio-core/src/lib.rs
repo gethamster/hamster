@@ -13,3 +13,15 @@ pub mod model_access_vertex_config;
 pub mod operation_ids;
 pub mod project_bindings;
 pub mod turn_failure;
+
+/// The product name people and agents read, as a literal for `concat!`. Rename the product
+/// here only: identifiers, paths, wire keys and stored data keep their own names.
+#[macro_export]
+macro_rules! product_name {
+    () => {
+        "Hamster"
+    };
+}
+
+/// The product name people and agents read; see [`product_name!`].
+pub const PRODUCT_NAME: &str = product_name!();

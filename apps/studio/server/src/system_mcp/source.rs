@@ -15,6 +15,7 @@ use crate::{
     },
     source::github::{MAX_PROJECT_REPOSITORIES, Selected, save},
 };
+use studio_core::PRODUCT_NAME;
 use serde_json::{Value, json};
 
 pub const READINESS_OPERATION: &str = "source.get";
@@ -166,7 +167,7 @@ async fn execute_with(
         let current = readiness_as(state, grant, admin, manages, &app, Some(&reached)).await?;
         if current["provider"] == "our_git" {
             return Err(AppError::Conflict(format!(
-                "This project uses Our Git. Switching it to GitHub is done in Supabuild at {}, not here.",
+                "This project uses Our Git. Switching it to GitHub is done in {PRODUCT_NAME} at {}, not here.",
                 current["studioUrl"].as_str().unwrap_or_default()
             )));
         }
@@ -508,7 +509,7 @@ fn waiting_line(full_name: &str, why: crate::github::repositories::Waiting) -> S
     let reason = match why {
         Waiting::InstallationNotConnected => "this GitHub installation is not connected.",
         Waiting::InstallationGone => "GitHub no longer has the App installed on this account.",
-        Waiting::BinderGone => "the member who chose it is no longer in Supabuild.",
+        Waiting::BinderGone => concat!("the member who chose it is no longer in ", studio_core::product_name!(), "."),
         Waiting::BinderNotLinked => "the member who chose it has not linked GitHub.",
         Waiting::BinderMustReconnect => {
             "the member who chose it is not authorized where the GitHub key is held."
@@ -680,9 +681,9 @@ fn not_shared(name: &str, owner: &str, available: &[(i64, String, Repository)]) 
     accounts.sort_unstable_by_key(|account| account.to_ascii_lowercase());
     accounts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let seen = match accounts.as_slice() {
-        [] => "Supabuild sees no repositories for you yet.".to_owned(),
+        [] => concat!(studio_core::product_name!(), " sees no repositories for you yet.").to_owned(),
         accounts => format!(
-            "Supabuild sees repositories only on {}.",
+            "{PRODUCT_NAME} sees repositories only on {}.",
             accounts.join(", ")
         ),
     };
@@ -698,7 +699,7 @@ fn not_shared(name: &str, owner: &str, available: &[(i64, String, Repository)]) 
         ),
     };
     format!(
-        "{name} is not shared with Supabuild. {seen} Nothing was saved. Do not save another repository in its place. Tell the person in one message: {step} Then authorize GitHub again:"
+        "{name} is not shared with {PRODUCT_NAME}. {seen} Nothing was saved. Do not save another repository in its place. Tell the person in one message: {step} Then authorize GitHub again:"
     )
 }
 
@@ -1015,7 +1016,7 @@ mod tests {
         );
         let refused = resolve(&[("acme/missing".into(), None)], &[], false, &[]).err();
         assert!(
-            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message.starts_with("acme/missing is not shared with Supabuild. Supabuild sees no repositories for you yet. Nothing was saved. Do not save another repository in its place.") && message.contains("install the App on acme, or add missing to the App's repositories there."))
+            matches!(&refused, Some(AppError::SourceGitHubReach(message)) if message.starts_with(concat!("acme/missing is not shared with ", studio_core::product_name!(), ". ", studio_core::product_name!(), " sees no repositories for you yet. Nothing was saved. Do not save another repository in its place.")) && message.contains("install the App on acme, or add missing to the App's repositories there."))
         );
         let result = selection_refusal(Err(refused.unwrap()));
         let advice = result["error"]["message"].as_str().unwrap();
@@ -1051,7 +1052,13 @@ mod tests {
         };
         assert_eq!(
             other,
-            "accountB/repoA is not shared with Supabuild. Supabuild sees repositories only on accountA. Nothing was saved. Do not save another repository in its place. Tell the person in one message: On GitHub, install the App on accountB, or add repoA to the App's repositories there. Then authorize GitHub again:"
+            concat!(
+                "accountB/repoA is not shared with ",
+                studio_core::product_name!(),
+                ". ",
+                studio_core::product_name!(),
+                " sees repositories only on accountA. Nothing was saved. Do not save another repository in its place. Tell the person in one message: On GitHub, install the App on accountB, or add repoA to the App's repositories there. Then authorize GitHub again:"
+            )
         );
         let Err(AppError::SourceGitHubReach(same)) =
             resolve(&[("accounta/repoA".into(), None)], &available, false, &[])
@@ -1280,7 +1287,7 @@ mod tests {
         .err()
         .unwrap();
         assert!(
-            matches!(&error, AppError::SourceGitHubReach(message) if message.starts_with("acme/two is not shared with Supabuild.")),
+            matches!(&error, AppError::SourceGitHubReach(message) if message.starts_with(concat!("acme/two is not shared with ", studio_core::product_name!(), "."))),
             "{error:?}"
         );
         let stale = selection_refusal(Err(error));

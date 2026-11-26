@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PRODUCT_NAME } from './product-name.mjs';
 import { testable, testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
 
 const time = () => '8:24 PM';
@@ -31,6 +32,6 @@ test('send test reports each destination', () => {
 test('a Slack choice waiting for its link says how to link and takes no test', () => {
   const state = { destinations: [{ kind: 'slack', pending: 'link' }], lastDeliveredAt: null };
   assert.equal(testable(state), false);
-  assert.equal(updatesLast(state, time), 'In Slack, send /hamster updates to the Supabuild app to link your account.');
+  assert.equal(updatesLast(state, time), `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`);
   assert.equal(testable({ destinations: [{ kind: 'webhook', host: 'h' }, { kind: 'slack', pending: 'link' }] }), true);
 });
