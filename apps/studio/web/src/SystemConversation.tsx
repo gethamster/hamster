@@ -27,6 +27,7 @@ import { Button } from "./components/ui/button";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
+import { useScrollbarSize } from "./components/useScrollbarSize";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
@@ -62,6 +63,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const [accessError,setAccessError]=useState("");const [turnError,setTurnError]=useState("");const [stalled,setStalled]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
+  useScrollbarSize(container);
   const delivery=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
   const streamCursor=useRef<AgentStreamCursor|null>(null);

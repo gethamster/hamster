@@ -136,7 +136,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
       return <div role="alert" className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title">Capture failed</h2>
         {card.errorMessage && <p className="mcp-apps-prose" dir="auto">{card.errorMessage}</p>}
-        <p className="mcp-apps-muted">Change the wording to capture again.</p>
+        {!card.errorTyped && <p className="mcp-apps-muted">Change the wording to capture again.</p>}
       </div>;
   }
 }

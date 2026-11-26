@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { BookMarked, Image, Play, Rocket, UserMinus } from "lucide-react";
-import { followGroups, threadAreas } from "./follows.mjs";
+import { relevantFollows, threadAreas } from "./follows.mjs";
 import { Button } from "@/components/ui/button";
 import { ThreadArtifactList } from "./ThreadArtifactList";
 import { AddPersonAction } from "./components/AddPersonAction";
@@ -26,10 +26,10 @@ export type PeopleAdding = {
 };
 
 /**
- * Everything the thread has in one compact list: its changes, documents, releases, media and followed guidance.
- * People have their own tab in the work panel. The thread page
- * shows it in its side panel or mobile drawer, apart from the conversation. Compact previews may omit Media
- * and Follows. A group with nothing in it is left out.
+ * The thread's work in one compact list: what it produced (its changes, own documents, releases and media), then only
+ * the few followed documents most relevant to it, not everything it follows. People have their own tab in the work
+ * panel. The thread page shows it in its side panel or mobile drawer, apart from the conversation. Compact previews
+ * may omit Media and followed documents.
  */
 export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelease, onStartDelivery, adding, panel = false, drawMedia, view = "all" }: {
   thread: WorkThread;
@@ -49,7 +49,7 @@ export function ThreadWork({ thread, onOpenArtifact, onOpenGuidance, onOpenRelea
   const own = new Set([...(thread.records?.artifacts ?? []).map(artifact => artifact.fileId), ...(thread.knowledgeProposals ?? []).map(proposal => proposal.fileId)]);
   const guidance = panel && onOpenGuidance && thread.projectId ? (thread.acceptedKnowledge ?? []).filter(record => !own.has(record.fileId)) : [];
   const context = { title: thread.title, areas: threadAreas((thread.records?.artifacts ?? []).map(artifact => artifact.content)) };
-  const followed = followGroups(guidance, context).flatMap(group => group.items);
+  const followed = relevantFollows(guidance, context);
   const releases = [...(thread.records?.releases ?? [])].sort((a, b) => b.revision - a.revision);
   const media = panel ? (thread.media ?? []).map(item => mediaTile(item)?.image).filter((tile): tile is MediaTileImage => !!tile).map(drawMedia ?? (tile => tile)) : [];
   return <div className="thread-work grid min-w-0 grid-cols-1 gap-4">

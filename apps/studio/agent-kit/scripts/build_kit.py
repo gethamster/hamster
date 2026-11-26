@@ -28,6 +28,7 @@ SCRIPTS = ("hooks.py", "kit.py", "git_credential.py", "design.py")
 # The clients and their minimum versions: shared with Studio, which serves the kit.
 _SETTINGS = json.loads((ROOT / "kit.json").read_text())
 CLIENTS = _SETTINGS["clients"]
+COORDINATORS = _SETTINGS["coordinators"]
 MINIMUM_CLIENT = _SETTINGS["minimumClient"]
 
 
@@ -69,14 +70,16 @@ def bundle(files, version, own):
     market = json.loads(files["claude/.claude-plugin/marketplace.json"])
     market["plugins"] = [{**p, "version": version} for p in market["plugins"]]
     out["claude/.claude-plugin/marketplace.json"] = _json(market)
+    # The Claude Code plugin carries the coder skill only; the coordinator skill is for Grok Bot.
     for name, data in files.items():
-        if name.startswith(("skills/", "scripts/")):
+        if name.startswith(("skills/hamster-oss/", "scripts/")):
             out[f"claude/plugin/{name}"] = data
     out["instance.json"] = _json(own)
     manifest = {
         "version": version,
         "instance": own,
         "clients": CLIENTS,
+        "coordinators": COORDINATORS,
         "minimumClient": MINIMUM_CLIENT,
         "files": {n: hashlib.sha256(d).hexdigest() for n, d in sorted(out.items())},
     }

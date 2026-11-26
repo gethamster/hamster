@@ -113,6 +113,9 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         files["scripts/hooks.py"]
     );
     assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
+    // The coordinator skill ships in the kit for Grok Bot, not in the Claude Code plugin.
+    assert!(files.contains_key("skills/hamster-oss-coordinator/SKILL.md"));
+    assert!(!files.contains_key("claude/plugin/skills/hamster-oss-coordinator/SKILL.md"));
     // No secret: the only instance value is the public address.
     let text: String = files
         .values()
@@ -126,6 +129,7 @@ fn the_bundle_is_the_built_kit_for_this_instance() {
         json!({"url": format!("https://acme.tryhamster.dev/agent-kit/{}/agent-kit.tar.gz", kit.version), "sha256": kit.sha256, "bytes": kit.bundle.len()})
     );
     assert_eq!(served["clients"], json!(["claude-code", "codex"]));
+    assert_eq!(served["coordinators"], json!(["grok-bot"]));
     assert!(served["minimumClient"]["claudeCode"].is_string());
 }
 
@@ -171,4 +175,80 @@ fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
         "{text}"
     );
     assert!(!text.to_lowercase().contains("minion"), "{text}");
+}
+
+/// Grok Bot desktop coordinates and never codes (decision
+/// `grok-bots-coordinate-local-coding-agents`): it gets the coordinator skill's text to save in
+/// its own library, and steps that set up a coding agent on the person's computer through its
+/// access to it, never its own computer.
+#[test]
+fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_computer() {
+    let kit = Kit::build(
+        "dev",
+        Instance::from_mcp_url("https://acme.tryhamster.dev/mcp"),
+    );
+    let grok = coordinator::result(&kit);
+    assert_eq!(grok["client"], "grok-bot");
+    assert_eq!(grok["role"], "coordinator");
+    assert_eq!(grok["version"], kit.version.as_str());
+    let text = grok["skill"]["text"].as_str().expect("skill text");
+    assert_eq!(
+        text.as_bytes(),
+        std::fs::read(kit_dir().join(coordinator::SKILL_PATH)).expect("skill file")
+    );
+    assert_eq!(grok["skill"]["name"], coordinator::SKILL_NAME);
+    assert_eq!(
+        grok["skill"]["sha256"],
+        hex::encode(Sha256::digest(text.as_bytes()))
+    );
+    let description = grok["skill"]["description"].as_str().expect("description");
+    assert!(
+        description.starts_with("For Grok Bot desktop"),
+        "{description}"
+    );
+    assert!(!description.contains('\n'), "{description}");
+    // Grok Bot injects up to 8,000 characters of a skill's body.
+    assert!(text.len() < 8_000, "{}", text.len());
+    // The skill teaches the plan's loop and its fallbacks in the decision's order.
+    for words in [
+        "never code",
+        "Write the brief on the thread first",
+        "ExternalShell",
+        "Review before anything is raised",
+        "Never merge",
+        "not a worker yet",
+    ] {
+        assert!(text.contains(words), "{words}");
+    }
+    let order = [
+        "My computer",
+        "A delivery sandbox",
+        "Your own computer",
+        "A Cursor cloud agent",
+    ]
+    .map(|choice| text.find(choice).unwrap_or_else(|| panic!("{choice}")));
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+
+    let workers: Vec<&str> = grok["workers"]
+        .as_array()
+        .expect("workers")
+        .iter()
+        .map(|worker| worker["client"].as_str().expect("client"))
+        .collect();
+    assert_eq!(workers, ["claude-code", "codex"]);
+    assert_eq!(grok["order"]["default"].as_array().map(Vec::len), Some(4));
+    for flow in ["install", "update", "uninstall", "doctor"] {
+        assert!(!grok["steps"][flow].as_array().expect(flow).is_empty());
+    }
+    let install = grok["steps"]["install"].to_string();
+    assert!(install.contains("never your own"), "{install}");
+    // "Always allow" is optional, never required.
+    assert!(install.contains("optional and never required"), "{install}");
+    assert!(install.contains("read updates"), "{install}");
+    let all = grok.to_string().to_lowercase();
+    assert!(!all.contains("minion"));
+    assert!(
+        !all.replace("supabuild-acme", "").contains("supabuild"),
+        "{all}"
+    );
 }

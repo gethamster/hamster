@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 128] = [
+pub(super) static ROUTES: [Route; 134] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -501,6 +501,23 @@ pub(super) static ROUTES: [Route; 128] = [
         &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation"), ENTRY],
         "threads.entry",
     ),
+    // An agent says it acted on a comment or a thread message (`thread_conversation::pickups`):
+    // "Picked up by …" sits under the bubble and reaches the bubble's author once.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[Query::Text("agent", "agent")],
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("conversation"),
+                ENTRY,
+                Seg::Lit("pickups"),
+            ],
+            "threads.pickup",
+        )
+    },
     // A person's comment on a thread, as Studio's comment box posts it; it starts no work.
     Route {
         verb: Verb::Create,
@@ -1228,7 +1245,11 @@ pub(super) static ROUTES: [Route; 128] = [
     Route {
         verb: Verb::Update,
         body: Body::Optional("authorization"),
-        query: &[Query::Text("url", "url"), Query::List("events", "events")],
+        query: &[
+            Query::Text("url", "url"),
+            Query::List("events", "events"),
+            Query::Text("batch", "batch"),
+        ],
         requires: Some("url"),
         ..base(&[Seg::Lit("webhook")], "webhook.save")
     },
@@ -1238,6 +1259,26 @@ pub(super) static ROUTES: [Route; 128] = [
             &[Seg::Lit("webhook"), Seg::Lit("removal")],
             "webhook.remove",
         )
+    },
+    // Where the member's updates reach them, across their connections, and the setup step.
+    base(&[Seg::Lit("updates")], "updates.get"),
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("to", "to")],
+        requires: Some("to"),
+        ..base(&[Seg::Lit("updates")], "updates.choose")
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("updates"), Seg::Lit("declination")],
+            "updates.decline",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(&[Seg::Lit("updates"), Seg::Lit("tests")], "updates.test")
     },
     // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
     Route {
@@ -1336,6 +1377,15 @@ pub(super) static ROUTES: [Route; 128] = [
         key: Some("operationId"),
         body: Body::Optional("body"),
         ..base(&[Seg::Lit("messages"), MESSAGE], "messages.respond")
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[Query::Text("agent", "agent")],
+        ..base(
+            &[Seg::Lit("messages"), MESSAGE, Seg::Lit("pickups")],
+            "messages.pickup",
+        )
     },
     // What the Signals page shows, under the member's own project permissions
     // (`signals.rs`). Every telemetry read takes the page's time window.

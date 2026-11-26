@@ -167,20 +167,24 @@ try {
     console.log('PASS outside change: status and linked title stay compact; People preserves the local session details.');
   }
 
-  // One presentation: changes, documents, releases, media and Follows share contiguous rows.
+  // One presentation: changes, documents, releases, media and the few most relevant followed documents share
+  // contiguous rows; followed guidance that relates to nothing the thread did is left out.
   // People remains its own tab, and the timeline does not repeat the work.
   {
-    const followed = [{ id: 'g-1', fileId: 'guide-1', path: 'decisions/payments.md', revision: 'rev-9', type: 'decision', title: 'Payments retry at most once', status: 'accepted', appliesTo: ['checkout'] },
-      ...Array.from({ length: 4 }, (_, index) => ({ id: `g-${index + 2}`, fileId: `guide-${index + 2}`, path: `decisions/followed-${index + 2}.md`, revision: 'rev-9', type: 'decision', title: `Followed payment decision ${index + 2}`, status: 'accepted', appliesTo: [] }))];
-    await page.evaluate(() => localStorage.setItem('studio-thread-follows-open', 'closed'));
+    const record = (n, title, appliesTo) => ({ id: `g-${n}`, fileId: `guide-${n}`, path: `decisions/followed-${n}.md`, revision: 'rev-9', type: 'decision', title, status: 'accepted', appliesTo });
+    // Three apply to the thread's own area, one only shares a title word, three relate to nothing it did.
+    const followed = [record(1, 'Payments retry at most once', ['checkout']), record(2, 'Checkout keeps the cart', ['checkout']),
+      record(3, 'Checkout shows the total', ['checkout'])];
+    const passedOver = [record(4, 'Activity shows every observation', []),
+      ...[5, 6, 7].map(n => record(n, `Unrelated rule ${n}`, ['billing']))];
     await open(thread({ delegated: false, stage: 'Idea', state: null }, {
       revision: 1,
-      records: { artifacts: [{ ...artifact, content: decision('accepted') }], prototypes: [], approvals: [],
+      records: { artifacts: [{ ...artifact, content: decision('accepted').replace('supabuild:\n', 'supabuild:\n  applies_to: [checkout]\n') }], prototypes: [], approvals: [],
         releases: [{ id: 'release-1', threadId, title: 'Version 1', revision: 1, prototypeId: 'p-1', artifactIds: [], artifactVersions: null, at: '2026-11-12T13:00:00.000Z' }] },
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:3', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'merged', sourceBranch: 'grace/retry-payments', raisedBy: 'Grace Hopper', approvedBy: 'Owner', subject: 'feat(checkout): retry a failed payment once' }] },
       media: [{ id: '00000000-0000-4000-8000-000000000001', attachmentId: 'a-1', kind: 'image', mediaType: 'image/png', caption: 'Checkout retries once', source: 'upload', byId: 'grace', by: 'Grace Hopper', at: '2026-11-12T12:30:00.000Z' },
         { id: '00000000-0000-4000-8000-000000000002', attachmentId: 'a-2', kind: 'video', mediaType: 'video/mp4', caption: 'Checkout retry walkthrough', source: 'upload', byId: 'grace', by: 'Grace Hopper', at: '2026-11-12T12:31:00.000Z' }],
-      acceptedKnowledge: [...followed, { ...followed[0], id: 'own-guidance', fileId: artifact.fileId, title: 'Already listed as an artifact' }],
+      acceptedKnowledge: [...passedOver, ...followed, { ...followed[0], id: 'own-guidance', fileId: artifact.fileId, title: 'Already listed as an artifact' }],
     }));
     await changes.getByRole('link', { name: /retry a failed payment once/ }).waitFor();
     const panel = page.locator('[data-panel-id="page"]');
@@ -189,7 +193,8 @@ try {
     await panel.getByRole('tab', { name: 'Artifacts', exact: true }).click();
     await panel.getByRole('button', { name: 'Version 1', exact: true }).waitFor();
     const follows = panel.getByRole('list', { name: 'Artifacts', exact: true });
-    assert.equal(await follows.getByRole('button', { name: /^(Payments retry|Followed payment)/ }).count(), followed.length, 'Every followed document is immediately available, including beyond the old three-row limit');
+    for (const record of passedOver) assert.equal(await follows.getByRole('button', { name: record.title, exact: true }).count(), 0, `${record.title} relates to nothing the thread did, or is past the three most relevant`);
+    assert.equal(await follows.getByRole('button', { name: 'Already listed as an artifact', exact: true }).count(), 0, 'What the thread produced is not listed again as followed');
     assert.equal(await follows.getByRole('heading').count(), 0, 'The shared list adds no repeated section or type headings');
     assert.equal(await follows.locator('.list-row-subtitle, [aria-expanded]').count(), 0, 'Followed rows have no filenames or collapsible controls');
     for (const record of followed) {
@@ -212,7 +217,7 @@ try {
     assert.ok(tabGeometry.active.left >= tabGeometry.left && tabGeometry.active.right <= tabGeometry.right, 'The selected tab stays visible after returning from a document');
     const rowGeometry = await follows.evaluate(list => [...list.children].map(row => { const rect = row.getBoundingClientRect(); return { y: rect.y, height: rect.height }; }));
     assert.ok(rowGeometry.every((row, i) => row.height <= 48 && (!i || row.y - rowGeometry[i - 1].y - rowGeometry[i - 1].height <= 1)), `Contiguous compact rows: ${JSON.stringify(rowGeometry)}`);
-    assert.equal(await follows.getByRole('listitem').count(), 10, 'Change, document, release, two media and five distinct followed documents are retained');
+    assert.equal(await follows.getByRole('listitem').count(), 8, 'Change, document, release, two media and the three most relevant followed documents');
     assert.equal(await follows.getByRole('link', { name: 'Checkout retry walkthrough', exact: true }).getAttribute('href'), '/api/v1/media/00000000-0000-4000-8000-000000000002', 'Video opens the authorized original media route');
     await capture('side-panel');
     await panel.getByRole('button', { name: 'Version 1', exact: true }).focus();

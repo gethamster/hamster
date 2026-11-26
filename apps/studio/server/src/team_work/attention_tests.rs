@@ -594,6 +594,7 @@ fn ended_work_does_not_ask_for_an_answer_it_would_refuse() {
         serving: false,
         continuation: false,
         last_turn: None,
+        asked: Default::default(),
     };
     let kind = |state: &str| derive(&signals(state), respondent)["waitingFor"]["kind"].clone();
     assert_eq!(kind("waiting"), "question");
@@ -624,6 +625,7 @@ fn failed(change_merged: bool, can_code: bool) -> Signals {
         serving: false,
         continuation: false,
         last_turn: None,
+        asked: Default::default(),
     }
 }
 

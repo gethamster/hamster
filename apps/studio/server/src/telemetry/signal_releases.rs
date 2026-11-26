@@ -13,6 +13,7 @@ use uuid::Uuid;
 #[cfg(test)]
 #[path = "signal_releases_tests.rs"]
 mod tests;
+pub mod watch;
 
 #[derive(sqlx::FromRow)]
 struct SourceRevision {

@@ -888,9 +888,10 @@ try {
       { type: 'turn.started', meta: { id: 'turn-1-start' }, data: { turnId: 'turn-1' } },
       { type: 'turn.failed', meta: { id: 'turn-1-failed' }, data: { turnId: 'turn-1', code: 'MODEL_CALL_FAILED', message: upstream } },
     ];
-    // No known reason: the fixed line, and the agent's message (a provider's upstream text) nowhere.
+    // No typed failure: a failed model call with its error id, and the agent's message (a
+    // provider's upstream text) nowhere.
     const failedRows = t.tab.locator('.detail-pane .messages p.failed-turn[role="alert"]');
-    const row = failedRows.filter({ hasText: 'The agent stopped before it finished. Send your message again.' });
+    const row = failedRows.filter({ hasText: 'A model call failed. The work before it stands. Send a message to continue. (Error turn-1-failed)' });
     await row.waitFor();
     assert.equal(await failedRows.count(), 1, 'One failed-turn row');
     assert.equal((await t.tab.locator('body').innerText()).includes('org-7f3a'), false, 'The upstream text is nowhere on the page');
