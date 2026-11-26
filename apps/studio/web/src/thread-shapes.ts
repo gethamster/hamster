@@ -54,7 +54,7 @@ export interface ThreadStatus {
   label: string;
   /** The reason line; a warning for finished work whose commits were not sent for review. */
   detail: string | null;
-  waitingOn: { id: string; name?: string | null } | null;
+  waitingOn: { id: string; name?: string | null; members?: { id: string; name?: string | null }[] } | null;
   /** What the list offers: nudge the person it waits on, or send the thread's commits for review. */
   action: { kind: "nudge"; recipientId: string; recipientName?: string | null } | { kind: "send_for_review"; repositoryId: string; head: string } | null;
 }
