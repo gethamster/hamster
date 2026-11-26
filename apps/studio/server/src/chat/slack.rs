@@ -1108,6 +1108,19 @@ mod tests {
             command(slack).unwrap().later.as_deref(),
             Some("https://hooks.slack.com/commands/T1/1/x")
         );
+        // Another host, a look-alike host, plain HTTP or a userinfo trick is never called back.
+        for other in [
+            "https%3A%2F%2Fhooks.slack.com.evil.example%2Fcommands",
+            "https%3A%2F%2Fevil.example%2Fhooks.slack.com%2F",
+            "http%3A%2F%2Fhooks.slack.com%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%40evil.example%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%3A8443%2Fcommands",
+        ] {
+            let body = format!(
+                "team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url={other}"
+            );
+            assert_eq!(command(body.as_bytes()).unwrap().later, None, "{other}");
+        }
         assert_eq!(command(br#"{"type":"event_callback"}"#), None);
         assert_eq!(command(b"command=%2Fhamster&text=x"), None);
     }
