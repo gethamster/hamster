@@ -11826,6 +11826,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E35": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Back-to-back revisions of one document by one person, with nothing else on the thread between them and each within 30 minutes of the last, read as one line that says how many revisions it covers, with their lines summed and View changes opening the changes from the first version to the last; the thread read and conversation read over MCP group them the same way, keeping each revision's id.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "revisions-in-a-row-are-one-line"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E33": {
         "moves": [
           {
