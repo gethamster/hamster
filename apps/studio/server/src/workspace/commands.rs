@@ -395,6 +395,9 @@ fn permission(action: &str) -> AppResult<&'static str> {
         "pin" | "unpin" | "request_review" | "review" | "withdraw_review" | "join" => "read",
         // Marking a record thread finished is a word on the thread, like a comment.
         "finish" => "comment",
+        // Close and Reopen also need the thread's owner or a project admin (`lifecycle.rs`).
+        "close" | "reopen" => "comment",
+        "follow" => "edit",
         "metadata" | "create_artifact" | "create_discussion" | "assign_question"
         | "propose_knowledge" => "edit",
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
@@ -641,6 +644,13 @@ async fn mutate(
             super::join::finish_in_tx(tx, org, actor, id, &c.operation_id, p["reason"].as_str())
                 .await?
         }
+        "close" => {
+            super::lifecycle::close_in_tx(state, tx, org, actor, id, &c.operation_id, p).await?
+        }
+        "reopen" => {
+            super::lifecycle::reopen_in_tx(state, tx, org, actor, id, &c.operation_id, p).await?
+        }
+        "follow" => super::lifecycle::follow_in_tx(state, tx, org, actor, id, p).await?,
         // A person's comment on the thread: words and media for the people on it. It starts
         // and steers no agent work; followers hear of it through `thread.activity`.
         "comment" => comment(state, tx, actor, org, id, &c.operation_id, p).await?,

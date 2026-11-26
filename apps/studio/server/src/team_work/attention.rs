@@ -540,7 +540,7 @@ mod outside_attention;
 #[path = "asked.rs"]
 mod asked;
 /// The timeline entries that show work on a thread.
-pub(crate) use outside_attention::WORK_KINDS;
+pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

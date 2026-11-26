@@ -134,7 +134,10 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
-  likely match. Its `involved` lists the members and the local sessions on it.
+  likely match. Its `involved` lists the members and the local sessions on it. Done
+  threads are normal matches: work within a Done thread's brief (a fix, polish, a
+  follow-up) joins it, and joining reopens it. Each listed thread says what new work
+  does with it in `newWork`.
 - **Open changes:** `read changes?state=available,pending,held`.
 - **Open proposals:** `read decisions` and `search knowledge?q=<words>` (proposed
   standing).
@@ -149,6 +152,11 @@ Then:
   with one line on what this session works on as body. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
+- **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not
+  join it. Offer to ask Chief for a new thread, as below, and name the Closed thread
+  (its title and link) in the ask so the new thread follows from it. Its owner or a
+  project admin can reopen it instead, with a reason. After joining the new thread,
+  record what it follows from: `update threads/<newThreadId>/origin?thread=<closedThreadId>`.
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local

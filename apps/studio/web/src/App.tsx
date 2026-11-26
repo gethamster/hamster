@@ -428,14 +428,6 @@ function WorkspaceApp() {
       setListAttempt(attempt=>attempt+1);
     }catch(error){setRowNotice({message:error instanceof Error?error.message:"The action did not go through.",failed:true});}
   }
-  /** A member's own status for a thread; `null` hands it back to the thread. */
-  async function rowStatus(row:ThreadTableRow,status:string|null){
-    try{
-      await request(`/api/v1/threads/${encodeURIComponent(row.id)}/status`,{method:"PUT",body:JSON.stringify({status})});
-      setRowNotice({message:status?`"${row.title}" set by hand.`:`"${row.title}" reads from the thread again.`,failed:false});
-      setListAttempt(attempt=>attempt+1);
-    }catch(error){setRowNotice({message:error instanceof Error?error.message:"The status was not changed.",failed:true});}
-  }
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
   // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
   const [searchOpen,setSearchOpen]=useState(false);
@@ -514,10 +506,10 @@ function WorkspaceApp() {
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
               {rowNotice && <p role={rowNotice.failed?"alert":"status"} className={rowNotice.failed?"px-2 pb-2 text-sm text-destructive":"px-2 pb-2 text-sm text-muted-foreground"}>{rowNotice.message}</p>}
-              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} onSetStatus={rowStatus}
+              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction}
                 groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
-                  // A successful end reads as the list status (Done, Stopped…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
+                  // A successful end reads as the list status (Done, Closed…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
                   const activity=owner?.teamWork?.activity&&(!t.statusKey||t.statusKey==="in_progress")&&!["completed","stopped","merged"].includes(owner.teamWork.activity.reason)?threadActivity.listStatus({row:t,node:conversations.find(node=>node.id===t.id)!,owner}):null;
                   return {id:t.id,title:t.title,status:t.status,statusKey:t.statusKey,detail:t.detail,action:t.action,state:t.state,creator:t.creator,updatedAt:t.updatedAt,activity:activity?.label?<ThreadActivityIndicator surface="list" {...activity}/>:undefined};
                 }) }))} />}

@@ -894,6 +894,12 @@ pub fn summary(entry: &Value) -> String {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
                 (Some("finished"), true) => format!("{by} marked the thread finished"),
                 (Some("finished"), false) => "Thread marked finished".to_owned(),
+                (Some("closed"), _) => match data["closedAs"].as_str() {
+                    Some("replaced") => format!("{by} closed the thread as replaced"),
+                    Some("finished") => format!("{by} closed the thread as finished"),
+                    _ => format!("{by} closed the thread as dropped"),
+                },
+                (Some("reopened"), _) => format!("{by} reopened the thread"),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),

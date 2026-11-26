@@ -388,6 +388,8 @@ fn effect(operation: &str) -> Effect {
         "chief.dismiss" => Effect::Records,
         // Lists the member on a thread they can read and records their local session.
         "threads.join" | "threads.finish" => Effect::Records,
+        // Close, Reopen and follows-from: records on the thread; they start and stop no agent work.
+        "threads.close" | "threads.reopen" | "threads.follow" => Effect::Records,
         // Adds a media item, shows it on another target, or removes it from one.
         "media.create" | "media.attach" | "media.detach" => Effect::Records,
         // Puts a published document on a thread the member can read; it changes no document.
@@ -568,6 +570,9 @@ fn search_and_read_split_queries_from_lookups() {
             "threads.participants.remove",
             "team.answer",
             "threads.finish",
+            "threads.close",
+            "threads.reopen",
+            "threads.follow",
             "team.stop",
             "chief.update",
             "chief.cancel",
@@ -1304,6 +1309,27 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "threads.finish",
             json!({"threadId":D,"operationId":"k1"}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/closure?key=k1&reason=replaced&replacedBy={D}"),
+            Some("Merged into the new plan."),
+            "threads.close",
+            json!({"threadId":D,"operationId":"k1","reason":"replaced","replacedBy":D,"note":"Merged into the new plan."}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/reopening?key=k1"),
+            Some("A follow-up fix."),
+            "threads.reopen",
+            json!({"threadId":D,"operationId":"k1","reason":"A follow-up fix."}),
+        ),
+        (
+            Verb::Update,
+            format!("threads/{D}/origin?thread={D}"),
+            None,
+            "threads.follow",
+            json!({"threadId":D,"followsFrom":D}),
         ),
         (
             Verb::Update,

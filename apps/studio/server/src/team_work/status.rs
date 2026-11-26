@@ -2,13 +2,18 @@
 //!
 //! Attention (`attention.rs`, `outside_attention.rs`) is derived from stored state and stays
 //! Git-free. This module words it as one of: needs_you, waiting, idle, not_started, in_progress,
-//! failed, done, stopped. It adds the reason line (`detail`), who a wait is on, and the action the
+//! failed, done, closed. It adds the reason line (`detail`), who a wait is on, and the action the
 //! list offers. Done completed work whose branch holds commits nobody sent for review (Our Git is
 //! asked about those threads only, after the database read; a Git failure leaves plain Done)
 //! carries a warning detail and the Send for review action.
 //!
 //! The Done rule lives in `is_done` alone: change it there. A close-out of "more coming" keeps a
-//! thread out of Done; a member's own status holds until the thread sees new activity.
+//! thread out of Done, and so does a session joining (or a Reopen) after the work settled: Done
+//! reopens on real work only, and returns when that work closes out (decision 3b0dca1d).
+//!
+//! Closed is the one end state and the only status set by hand (`team_work::lifecycle`), always
+//! with a reason. A thread whose delivery was stopped reads Closed (dropped) by mapping, not by a
+//! stored row, so every way a delivery stops reads the same; a Reopen after the stop lifts it.
 use crate::AppState;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::{Value, json};
@@ -30,10 +35,15 @@ fn candidate(attention: &Value) -> bool {
     attention["key"] == "done_no_change"
 }
 
-/// A status a member set by hand.
-pub(crate) struct Override {
-    pub status: String,
-    pub by: Uuid,
+/// The latest Close or Reopen of a thread (`thread_closures`).
+pub(crate) struct Closure {
+    /// Closed; false is a Reopen.
+    pub closed: bool,
+    /// `finished`, `replaced` or `dropped`, when closed.
+    pub reason: Option<String>,
+    pub replaced_by: Option<Uuid>,
+    pub note: Option<String>,
+    pub by: Option<Uuid>,
     pub at: DateTime<Utc>,
 }
 
@@ -51,7 +61,13 @@ pub(crate) struct Facts<'a> {
     pub unraised: Option<&'a Unraised>,
     /// The agent's close-out: `more_coming` with its reason keeps the thread out of Done.
     pub more_coming: Option<&'a str>,
-    pub manual: Option<&'a Override>,
+    pub closure: Option<&'a Closure>,
+    /// When the thread's delivery was stopped, and by whom.
+    pub stopped: Option<(DateTime<Utc>, Option<Uuid>)>,
+    /// A session joined, or someone reopened the thread, after its work last settled.
+    pub rejoined: bool,
+    /// The titles of the threads the viewer may read, for "Replaced by".
+    pub titles: &'a HashMap<Uuid, String>,
     /// The newest nudge of someone about this thread: who sent it and when.
     pub nudged: Option<(Uuid, DateTime<Utc>)>,
     /// The creator was told this thread went idle, after its last activity.
@@ -117,13 +133,44 @@ fn label(key: &str) -> &'static str {
         "not_started" => "Not started",
         "failed" => "Failed",
         "done" => "Done",
-        "stopped" => "Stopped",
+        "closed" => "Closed",
         _ => "In progress",
     }
 }
 
 fn status(key: &str, detail: Option<String>, action: Value) -> Value {
-    json!({"key":key,"label":label(key),"detail":detail,"waitingOn":Value::Null,"action":action,"overridden":Value::Null})
+    json!({"key":key,"label":label(key),"detail":detail,"waitingOn":Value::Null,"action":action,"closed":Value::Null})
+}
+
+/// Closed, with its reason as the detail and who closed it, when.
+fn closed(
+    reason: &str,
+    replaced_by: Option<Uuid>,
+    note: Option<&str>,
+    by: Option<Uuid>,
+    at: Option<DateTime<Utc>>,
+    facts: &Facts,
+) -> Value {
+    let title = replaced_by.and_then(|id| facts.titles.get(&id));
+    let mut line = match (reason, title) {
+        ("finished", _) => "Finished".to_owned(),
+        ("replaced", Some(title)) => format!("Replaced by “{title}”"),
+        ("replaced", None) => "Replaced by another thread".to_owned(),
+        _ => "Dropped".to_owned(),
+    };
+    if let Some(note) = note {
+        line.push_str(&format!(": {note}"));
+    }
+    let mut value = status("closed", Some(line), Value::Null);
+    value["closed"] = json!({
+        "reason": reason,
+        "note": note,
+        "by": by,
+        "byName": by.and_then(|b| facts.names.get(&b)),
+        "at": at,
+        "replacedBy": title.map(|title| json!({"id": replaced_by, "title": title})),
+    });
+    value
 }
 
 /// Whether the attention reads as finished work, and the close-out does not say more is coming.
@@ -136,28 +183,33 @@ fn is_done(key: &str, facts: &Facts) -> bool {
 /// The status of one thread from its attention (`key`, `stage`, `state`, `waitingFor`).
 pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     let wf = &attention["waitingFor"];
-    let key = attention["key"].as_str().unwrap_or_default();
-    // A member's own word holds until the thread sees new activity.
-    if let Some(manual) = facts.manual.filter(|m| m.at >= facts.last_activity) {
-        let who = facts
-            .names
-            .get(&manual.by)
-            .map_or("a member", String::as_str);
-        let mut held = status(
-            &manual.status,
-            Some(format!(
-                "Set to {} by {who} on {}",
-                label(&manual.status),
-                manual.at.format("%-d %b %Y")
-            )),
-            Value::Null,
+    let mut key = attention["key"].as_str().unwrap_or_default();
+    // Closed wins over every fact: it is the one end state, and only a Reopen lifts it.
+    if let Some(c) = facts.closure.filter(|c| c.closed) {
+        return closed(
+            c.reason.as_deref().unwrap_or("dropped"),
+            c.replaced_by,
+            c.note.as_deref(),
+            c.by,
+            Some(c.at),
+            facts,
         );
-        held["overridden"] =
-            json!({"by":manual.by,"byName":facts.names.get(&manual.by),"at":manual.at});
-        return held;
     }
+    // A stopped delivery reads Closed (dropped) until a Reopen after the stop.
     if key == "stopped" {
-        return status("stopped", None, Value::Null);
+        let (stopped_at, by) = facts.stopped.unwrap_or((facts.last_activity, None));
+        if !facts.closure.is_some_and(|c| c.at >= stopped_at) {
+            return closed(
+                "dropped",
+                None,
+                Some("the delivery was stopped"),
+                by,
+                Some(stopped_at),
+                facts,
+            );
+        }
+        // Reopened: the thread reads from its activity, as one with no delivery does.
+        key = "open";
     }
     if matches!(key, "done" | "done_no_change")
         && let Some(reason) = facts.more_coming
@@ -165,6 +217,13 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
         return status(
             "in_progress",
             Some(format!("More coming: {reason}")),
+            Value::Null,
+        );
+    }
+    if is_done(key, facts) && facts.rejoined {
+        return status(
+            "in_progress",
+            Some("Reopened: new work joined the thread".into()),
             Value::Null,
         );
     }
@@ -237,7 +296,9 @@ struct Stored {
     last_activity: DateTime<Utc>,
     has_activity: bool,
     more_coming: Option<String>,
-    manual: Option<Override>,
+    closure: Option<Closure>,
+    stopped: Option<(DateTime<Utc>, Option<Uuid>)>,
+    rejoined: bool,
     nudged: Option<(Uuid, DateTime<Utc>)>,
     idle_notified: bool,
 }
@@ -246,11 +307,16 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
     let rows = sqlx::query(&format!(
         "SELECT r.id,COALESCE(w.actor_id,r.creator_id) AS starter,GREATEST(r.updated_at,COALESCE(w.updated_at,r.updated_at),COALESCE((SELECT max(e.created_at) FROM thread_activity e WHERE e.thread_id=r.id AND e.kind IN ({})),r.updated_at)) AS last_activity, \
          (w.thread_id IS NOT NULL OR EXISTS(SELECT 1 FROM workspace_messages m WHERE m.thread_id=r.id) OR EXISTS(SELECT 1 FROM workspace_artifacts a WHERE a.thread_id=r.id) OR EXISTS(SELECT 1 FROM workspace_discussions d WHERE d.thread_id=r.id)) AS has_activity, \
-         CASE WHEN c.kind='more_coming' THEN c.reason END AS more_coming,o.status AS override_status,o.set_by AS override_by,o.set_at AS override_at,\
+         CASE WHEN c.kind='more_coming' THEN c.reason END AS more_coming,\
+         k.state AS closure_state,k.reason AS closure_reason,k.replaced_by,k.note AS closure_note,k.set_by AS closure_by,k.set_at AS closure_at,\
+         CASE WHEN w.state='stopped' THEN w.updated_at END AS stopped_at,\
+         CASE WHEN w.state='stopped' THEN (SELECT e.actor_id FROM thread_activity e WHERE e.thread_id=r.id AND e.kind='outcome' AND e.data->>'state'='stopped' ORDER BY e.created_at DESC LIMIT 1) END AS stopped_by,\
+         EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,c.set_at)) AS rejoined,\
          (SELECT n.sender_id FROM thread_nudges n WHERE n.thread_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS nudge_by,(SELECT max(n.created_at) FROM thread_nudges n WHERE n.thread_id=r.id) AS nudge_at,\
          i.notified_at AS idle_notified_at \
-         FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_status_overrides o ON o.thread_id=r.id LEFT JOIN thread_idle_notices i ON i.thread_id=r.id WHERE r.id=ANY($1)",
-        super::attention::WORK_KINDS
+         FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_closures k ON k.thread_id=r.id LEFT JOIN thread_idle_notices i ON i.thread_id=r.id WHERE r.id=ANY($1)",
+        super::attention::WORK_KINDS,
+        live = super::attention::LIVE_JOIN,
     ))
     .bind(ids)
     .fetch_all(&state.pool)
@@ -260,12 +326,18 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
     rows.into_iter()
         .map(|row| {
             let last_activity: DateTime<Utc> = row.get("last_activity");
-            let manual = match (
-                row.get::<Option<String>, _>("override_status"),
-                row.get::<Option<Uuid>, _>("override_by"),
-                row.get::<Option<DateTime<Utc>>, _>("override_at"),
+            let closure = match (
+                row.get::<Option<String>, _>("closure_state"),
+                row.get::<Option<DateTime<Utc>>, _>("closure_at"),
             ) {
-                (Some(status), Some(by), Some(at)) => Some(Override { status, by, at }),
+                (Some(state), Some(at)) => Some(Closure {
+                    closed: state == "closed",
+                    reason: row.get("closure_reason"),
+                    replaced_by: row.get("replaced_by"),
+                    note: row.get("closure_note"),
+                    by: row.get("closure_by"),
+                    at,
+                }),
                 _ => None,
             };
             (
@@ -275,7 +347,11 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
                     last_activity,
                     has_activity: row.get("has_activity"),
                     more_coming: row.get("more_coming"),
-                    manual,
+                    closure,
+                    stopped: row
+                        .get::<Option<DateTime<Utc>>, _>("stopped_at")
+                        .map(|at| (at, row.get("stopped_by"))),
+                    rejoined: row.get("rejoined"),
                     nudged: match (
                         row.get::<Option<Uuid>, _>("nudge_by"),
                         row.get::<Option<DateTime<Utc>>, _>("nudge_at"),
@@ -292,10 +368,36 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
         .collect()
 }
 
-/// Who a status names: the people of waits, starters and overrides, looked up once.
+/// Who a status names: the people of waits, starters and closes, looked up once.
 async fn names(state: &AppState, ids: Vec<Uuid>) -> HashMap<Uuid, String> {
     sqlx::query_as::<_, (Uuid, String)>("SELECT id,name FROM users WHERE id=ANY($1)")
         .bind(ids)
+        .fetch_all(&state.pool)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .collect()
+}
+
+/// The titles of the threads (organization, thread) the viewer may read: a closed thread names the
+/// thread that replaced it only to someone who can read that one. Few threads are replaced, so one
+/// check each.
+async fn titles(
+    state: &AppState,
+    actor: Uuid,
+    threads: Vec<(Uuid, Uuid)>,
+) -> HashMap<Uuid, String> {
+    let mut visible = Vec::new();
+    for (org, thread) in threads {
+        if state.authz.check(actor, org, thread, "read").await.is_ok() {
+            visible.push(thread);
+        }
+    }
+    if visible.is_empty() {
+        return HashMap::new();
+    }
+    sqlx::query_as::<_, (Uuid, String)>("SELECT id,title FROM workspace_threads WHERE id=ANY($1)")
+        .bind(visible)
         .fetch_all(&state.pool)
         .await
         .unwrap_or_default()
@@ -364,7 +466,8 @@ pub(crate) async fn add_one(
     let ids = [
         Some(actor),
         stored.starter,
-        stored.manual.as_ref().map(|m| m.by),
+        stored.closure.as_ref().and_then(|c| c.by),
+        stored.stopped.and_then(|s| s.1),
         stored.nudged.map(|n| n.0),
     ]
     .into_iter()
@@ -372,6 +475,13 @@ pub(crate) async fn add_one(
     .chain(actors(&attention["waitingFor"]))
     .collect();
     let names = names(state, ids).await;
+    let replaced = stored.closure.as_ref().and_then(|c| c.replaced_by);
+    let titles = titles(
+        state,
+        actor,
+        replaced.map(|r| (org, r)).into_iter().collect(),
+    )
+    .await;
     let facts = Facts {
         viewer: actor,
         starter: stored.starter,
@@ -383,7 +493,10 @@ pub(crate) async fn add_one(
         more_coming: stored.more_coming.as_deref(),
         nudged: stored.nudged,
         idle_notified: stored.idle_notified,
-        manual: stored.manual.as_ref(),
+        closure: stored.closure.as_ref(),
+        stopped: stored.stopped,
+        rejoined: stored.rejoined,
+        titles: &titles,
     };
     attention["status"] = derive(attention, &facts);
 }
@@ -394,6 +507,7 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
     let ids: Vec<Uuid> = summaries.iter().filter_map(|s| uuid(&s["id"])).collect();
     let stored = load(state, &ids).await;
     let mut candidates = Vec::new();
+    let mut replaced = Vec::new();
     let mut people = HashSet::from([actor]);
     for summary in summaries.iter() {
         let attention = &summary["teamWork"]["attention"];
@@ -401,8 +515,15 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
         if let Some(thread) = uuid(&summary["id"]) {
             if let Some(s) = stored.get(&thread) {
                 people.extend(s.starter);
-                people.extend(s.manual.as_ref().map(|m| m.by));
+                people.extend(s.closure.as_ref().and_then(|c| c.by));
+                people.extend(s.stopped.and_then(|s| s.1));
                 people.extend(s.nudged.map(|n| n.0));
+                if let (Some(org), Some(by)) = (
+                    uuid(&summary["orgId"]),
+                    s.closure.as_ref().and_then(|c| c.replaced_by),
+                ) {
+                    replaced.push((org, by));
+                }
             }
             if candidate(attention)
                 && let (Some(org), Some(project)) =
@@ -414,6 +535,7 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
     }
     let unraised = unraised_for(state, actor, &candidates).await;
     let names = names(state, people.into_iter().collect()).await;
+    let titles = titles(state, actor, replaced).await;
     let now = Utc::now();
     for summary in summaries.iter_mut() {
         let Some(thread) = uuid(&summary["id"]) else {
@@ -433,7 +555,10 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
             more_coming: s.more_coming.as_deref(),
             nudged: s.nudged,
             idle_notified: s.idle_notified,
-            manual: s.manual.as_ref(),
+            closure: s.closure.as_ref(),
+            stopped: s.stopped,
+            rejoined: s.rejoined,
+            titles: &titles,
         };
         let status = derive(&summary["teamWork"]["attention"], &facts);
         summary["teamWork"]["attention"]["status"] = status;
@@ -450,7 +575,11 @@ mod tests {
         idle: bool,
         active: bool,
         more_coming: Option<&'a str>,
-        manual: Option<(&'a str, i64)>,
+        /// Closed (true) or reopened (false), this many minutes after the last activity, with a reason.
+        closure: Option<(bool, i64, Option<&'a str>)>,
+        /// The delivery stopped this many minutes after the last activity.
+        stopped: Option<i64>,
+        rejoined: bool,
         notified: bool,
     }
     const BASE: Case = Case {
@@ -459,7 +588,9 @@ mod tests {
         idle: false,
         active: true,
         more_coming: None,
-        manual: None,
+        closure: None,
+        stopped: None,
+        rejoined: false,
         notified: false,
     };
 
@@ -476,11 +607,15 @@ mod tests {
         } else {
             now - Duration::minutes(5)
         };
-        let manual = case.manual.map(|(status, minutes_after)| Override {
-            status: status.into(),
-            by: other,
+        let closure = case.closure.map(|(closed, minutes_after, reason)| Closure {
+            closed,
+            reason: reason.map(Into::into),
+            replaced_by: (reason == Some("replaced")).then_some(Uuid::from_u128(7)),
+            note: None,
+            by: Some(other),
             at: last + Duration::minutes(minutes_after),
         });
+        let titles = HashMap::from([(Uuid::from_u128(7), "Next thread".to_owned())]);
         derive(
             &attention,
             &Facts {
@@ -494,7 +629,12 @@ mod tests {
                 more_coming: case.more_coming,
                 nudged: None,
                 idle_notified: case.notified,
-                manual: manual.as_ref(),
+                closure: closure.as_ref(),
+                stopped: case
+                    .stopped
+                    .map(|m| (last + Duration::minutes(m), Some(starter))),
+                rejoined: case.rejoined,
+                titles: &titles,
             },
         )
     }
@@ -548,7 +688,7 @@ mod tests {
         );
         assert_eq!(
             key(json!({"key":"stopped","state":"Done","waitingFor":null})),
-            "stopped"
+            "closed"
         );
         assert_eq!(
             key(json!({"key":"in_progress","state":"Working","waitingFor":null})),
@@ -632,33 +772,90 @@ mod tests {
     }
 
     #[test]
-    fn a_members_own_status_holds_until_the_thread_sees_new_activity() {
-        let working = json!({"key":"in_progress","state":"Working","waitingFor":null});
-        let held = read_with(
-            working.clone(),
+    fn closed_is_the_one_end_state_and_wins_over_every_fact() {
+        let waiting =
+            json!({"key":"needs_you","state":"Needs you","waitingFor":{"kind":"change_review"}});
+        let closed = read_with(
+            waiting.clone(),
             Case {
-                manual: Some(("done", 1)),
+                closure: Some((true, 1, Some("finished"))),
                 ..BASE
             },
         );
-        assert_eq!(held["key"], "done");
-        assert_eq!(held["overridden"]["byName"], "Bo");
-        assert!(
-            held["detail"]
-                .as_str()
-                .unwrap()
-                .starts_with("Set to Done by Bo on ")
-        );
-        // Activity after the member's word clears it: the status reads from the thread again.
-        let cleared = read_with(
-            working,
+        assert_eq!(closed["key"], "closed");
+        assert_eq!(closed["label"], "Closed");
+        assert_eq!(closed["detail"], "Finished");
+        assert_eq!(closed["closed"]["byName"], "Bo");
+        let replaced = read_with(
+            waiting.clone(),
             Case {
-                manual: Some(("done", -1)),
+                closure: Some((true, 1, Some("replaced"))),
                 ..BASE
             },
         );
-        assert_eq!(cleared["key"], "in_progress");
-        assert_eq!(cleared["overridden"], Value::Null);
+        assert_eq!(replaced["detail"], "Replaced by “Next thread”");
+        assert_eq!(replaced["closed"]["replacedBy"]["title"], "Next thread");
+        // A Reopen hands the thread back to its facts.
+        let reopened = read_with(
+            waiting,
+            Case {
+                closure: Some((false, 1, None)),
+                ..BASE
+            },
+        );
+        assert_eq!(reopened["key"], "needs_you");
+    }
+
+    #[test]
+    fn a_stopped_delivery_reads_closed_dropped_until_reopened_after_the_stop() {
+        let stopped = json!({"key":"stopped","state":"Done","waitingFor":null});
+        let dropped = read_with(
+            stopped.clone(),
+            Case {
+                stopped: Some(0),
+                ..BASE
+            },
+        );
+        assert_eq!(dropped["key"], "closed");
+        assert_eq!(dropped["closed"]["reason"], "dropped");
+        assert_eq!(dropped["detail"], "Dropped: the delivery was stopped");
+        assert_eq!(dropped["closed"]["byName"], "Ada");
+        // Reopened after the stop: reads from its activity.
+        let reopened = read_with(
+            stopped.clone(),
+            Case {
+                stopped: Some(0),
+                closure: Some((false, 1, None)),
+                ..BASE
+            },
+        );
+        assert_eq!(reopened["key"], "in_progress");
+        // A Reopen before a later stop does not lift the new stop.
+        let stopped_again = read_with(
+            stopped,
+            Case {
+                stopped: Some(2),
+                closure: Some((false, 1, None)),
+                ..BASE
+            },
+        );
+        assert_eq!(stopped_again["key"], "closed");
+    }
+
+    #[test]
+    fn done_reopens_when_a_session_joins_and_returns_when_it_settles() {
+        let done = json!({"key":"done","state":"Done","waitingFor":null});
+        let joined = read_with(
+            done.clone(),
+            Case {
+                rejoined: true,
+                ..BASE
+            },
+        );
+        assert_eq!(joined["key"], "in_progress");
+        assert_eq!(joined["detail"], "Reopened: new work joined the thread");
+        // A later close-out clears `rejoined` (the SQL compares with it): Done again.
+        assert_eq!(read_with(done, BASE)["key"], "done");
     }
 
     #[test]

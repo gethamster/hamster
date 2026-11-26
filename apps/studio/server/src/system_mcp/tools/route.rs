@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 128] = [
+pub(super) static ROUTES: [Route; 131] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -630,6 +630,41 @@ pub(super) static ROUTES: [Route; 128] = [
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("completion")],
             "threads.finish",
+        )
+    },
+    // Close and Reopen: the only statuses set by hand, by the thread's owner or a project admin,
+    // with a reason (decision 3b0dca1d; `workspace::lifecycle`).
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("reason", "reason"),
+            Query::Text("replacedBy", "replacedBy"),
+        ],
+        requires: Some("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("closure")],
+            "threads.close",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("reopening")],
+            "threads.reopen",
+        )
+    },
+    // The thread this one follows from. Setting it again to the same thread changes nothing.
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("thread", "followsFrom")],
+        requires: Some("thread"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("origin")],
+            "threads.follow",
         )
     },
     // Ending a thread's work: it takes no more messages and its owner retires the environment.

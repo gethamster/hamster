@@ -1,7 +1,6 @@
 import { ChevronDown, ChevronRight, MessageCircle, UserRound } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import type { ThreadStatus } from "./thread-shapes";
 import { PersonAvatar } from "./components/PersonAvatar";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
@@ -17,31 +16,12 @@ export type ThreadTableRow = {
   statusKey?: string; detail?: string; action?: ThreadStatus["action"];
 };
 
-const TONES: Record<string, StatusTone> = { needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", stopped: "ended" };
+const TONES: Record<string, StatusTone> = { needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", closed: "ended", stopped: "ended" };
 /** A group of this many rows or more shows only its latest few until "Show all". */
 const COLLAPSED_ROWS: Record<string, number> = { Done: 5 };
 const ACTION_LABEL: Record<string, string> = { nudge: "Nudge", send_for_review: "Send for review" };
 
 export type ThreadTableGroup = { label: string; rows: ThreadTableRow[] };
-
-const MANUAL_STATUSES: [string, string][] = [["in_progress", "In progress"], ["idle", "Idle"], ["done", "Done"], ["stopped", "Stopped"]];
-
-/** The status pill; pressing it lets a member who can act on the thread set the status by hand. */
-function StatusMenu({ row, onSetStatus }: { row: ThreadTableRow; onSetStatus: (row: ThreadTableRow, status: string | null) => void }) {
-  const [open, setOpen] = useState(false);
-  const choose = (status: string | null) => { setOpen(false); onSetStatus(row, status); };
-  return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger aria-label={`Status of ${row.title}: ${row.status}. Change it`} onClick={event => event.stopPropagation()}
-      render={<button type="button" className="rounded-full focus-visible:outline-2" />}>
-      {row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
-    </PopoverTrigger>
-    <PopoverContent side="bottom" align="start" className="w-48 gap-1 p-2" onClick={event => event.stopPropagation()}>
-      <p className="px-1 pb-1 text-xs text-muted-foreground">Set the status by hand. It holds until the thread has new activity.</p>
-      {MANUAL_STATUSES.map(([value, label]) => <Button key={value} type="button" size="xs" variant={value === row.statusKey ? "secondary" : "ghost"} className="justify-start" onClick={() => choose(value)}>{label}</Button>)}
-      <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => choose(null)}>Automatic</Button>
-    </PopoverContent>
-  </Popover>;
-}
 
 /* Column widths follow the table's own width (`@…/table`), so the title keeps the room beside the side nav or a pane:
    Detail narrows then hides, Owner becomes its avatar, and below 36rem each row stacks: the title, then status, detail
@@ -55,12 +35,10 @@ const COLUMN = {
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
-export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatus }: {
+export function ThreadTable({ groups, sort, onSort, onOpen, onAction }: {
   groups: ThreadTableGroup[]; sort: ThreadSort; onSort: (key: ThreadSort["key"]) => void; onOpen: (id: string) => void;
   /** A row's action button was pressed. */
   onAction?: (row: ThreadTableRow) => void;
-  /** A member chose a status for a row by hand; `null` hands it back to the thread. */
-  onSetStatus?: (row: ThreadTableRow, status: string | null) => void;
 }) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -102,7 +80,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
               </TableTitle>
             </TableCell>
             <TableCell className="list-row-trailing">
-              {onSetStatus && row.statusKey ? <StatusMenu row={row} onSetStatus={onSetStatus} /> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
+              {row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
             </TableCell>
             {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:flex-1 @max-xl/table:empty:hidden">
               {row.detail ? <span className={row.action?.kind === "send_for_review" || (row.statusKey === "done") ? "block truncate text-warning-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}

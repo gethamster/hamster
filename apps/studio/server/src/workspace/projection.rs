@@ -321,6 +321,21 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
             result["signalIncidentId"] = json!(incident);
         }
     }
+    // Close and Reopen (`lifecycle.rs`): who may, and the thread this one follows from.
+    let owner = result["members"].as_array().is_some_and(|m| {
+        m.iter()
+            .any(|m| m["role"] == "owner" && m["id"] == json!(actor))
+    });
+    let admin = match row.get::<Option<Uuid>, _>("project_id") {
+        Some(project) if !owner => state
+            .authz
+            .check(actor, org, project, "manage_access")
+            .await
+            .is_ok(),
+        _ => false,
+    };
+    result["closure"] = json!({"canClose": owner || admin});
+    result["followsFrom"] = super::lifecycle::follows_from(state, actor, id).await?;
     Ok(result)
 }
 
