@@ -13,6 +13,7 @@
 //! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
 //!   wait. `/hamster dm off` stops them, and the app's setting is off until an admin turns it on.
 //!   An unlinked chat user gets nothing.
+use studio_core::PRODUCT_NAME;
 use super::{Install, Message, install, worker};
 use crate::{
     AppState, agent_access,
@@ -317,7 +318,7 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                             "card": {"kind": "approval",
                                 "context": format!("Change to approve{}", on_thread(&data["title"])),
                                 "at": at(&event["timestamp"]), "title": title, "body": body,
-                                "source": size(change), "open": "Review in Supabuild"},
+                                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
                         }),
                     }]
                 }
@@ -505,7 +506,7 @@ pub(crate) fn notice(event: &Value) -> Option<Item> {
 
 /// What a Send test direct message says.
 pub(crate) const TEST_TEXT: &str =
-    "Supabuild test: your Supabuild updates arrive here as direct messages. Nothing else happened.";
+    concat!(studio_core::product_name!(), " test: your ", studio_core::product_name!(), " updates arrive here as direct messages. Nothing else happened.");
 
 /// Send test: one direct message to the member's linked Slack account in this organization,
 /// posted now so the caller learns whether Slack took it. `None` when Slack does not reach them.
@@ -531,7 +532,7 @@ pub(crate) async fn send_test(
         "options": [],
         "freeform": false,
         "notice": true,
-        "card": {"kind": "notice", "context": "Supabuild test", "title": TEST_TEXT},
+        "card": {"kind": "notice", "context": concat!(studio_core::product_name!(), " test"), "title": TEST_TEXT},
     });
     let prompt = Prompt {
         id: Uuid::new_v4(),
@@ -603,7 +604,7 @@ pub(crate) async fn record(
             item.detail["options"] = json!([]);
             item.detail["freeform"] = json!(false);
             item.detail["card"]["hint"] = json!("");
-            item.detail["card"]["open"] = json!("Answer in Supabuild");
+            item.detail["card"]["open"] = json!(concat!("Answer in ", studio_core::product_name!()));
         }
         insert(&state.pool, install, &user, &item).await?;
     }
@@ -746,9 +747,9 @@ pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
 /// posts no empty link.
 pub(crate) fn in_supabuild(lead: &str, link: &str) -> String {
     if link.is_empty() {
-        format!("{lead} in Supabuild.")
+        format!("{lead} in {PRODUCT_NAME}.")
     } else {
-        format!("{lead} in [Supabuild]({link}).")
+        format!("{lead} in [{PRODUCT_NAME}]({link}).")
     }
 }
 
@@ -783,7 +784,7 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
         return if link.is_empty() {
             text
         } else {
-            format!("{text}\n[Open in Supabuild]({link})")
+            format!("{text}\n[Open in {PRODUCT_NAME}]({link})")
         };
     }
     let options = detail["options"].as_array().cloned().unwrap_or_default();
@@ -805,7 +806,7 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
         let open = if link.is_empty() {
             String::new()
         } else {
-            format!("[Open in Supabuild]({link})")
+            format!("[Open in {PRODUCT_NAME}]({link})")
         };
         return format!("{text}\n{}", [reply, open.as_str()].join(" ").trim());
     }
@@ -828,7 +829,7 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
     if link.is_empty() {
         format!("{text}\n{reply}.")
     } else {
-        format!("{text}\n{reply}, or [open it in Supabuild]({link}).")
+        format!("{text}\n{reply}, or [open it in {PRODUCT_NAME}]({link}).")
     }
 }
 
@@ -922,7 +923,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             return Ok(());
         };
         let text = format!(
-            "Your link between {} and Supabuild ended, so I stopped sending you questions here. Open this link while signed in to Supabuild to link again. It works once, for 15 minutes: {url}",
+            "Your link between {} and {PRODUCT_NAME} ended, so I stopped sending you questions here. Open this link while signed in to {PRODUCT_NAME} to link again. It works once, for 15 minutes: {url}",
             install.provider.label()
         );
         (text.clone(), text, Vec::new())
@@ -1318,7 +1319,7 @@ fn summary_step(
 fn summary_link(text: String, origin: &str, total: usize, actions: bool) -> (String, bool) {
     let open = !origin.is_empty() && total > 0;
     if open && !actions {
-        (format!("{text}\n[Open in Supabuild]({origin})"), false)
+        (format!("{text}\n[Open in {PRODUCT_NAME}]({origin})"), false)
     } else {
         (text, open && actions)
     }
@@ -1404,7 +1405,7 @@ async fn render_summary(
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
     let (text, button) = summary_link(text, &origin, total, actions);
     let hash = hashed(&text);
-    let button = button.then_some(("Open in Supabuild", origin.as_str()));
+    let button = button.then_some((concat!("Open in ", studio_core::product_name!()), origin.as_str()));
     let step = summary_step(
         at.is_some(),
         prompt.detail["hash"] == hash.as_str(),
@@ -1472,6 +1473,17 @@ const SEEN: [&str; 8] = [
     "👍",
     ":+1:",
 ];
+
+/// Whether `text` only acknowledges a message.
+fn is_seen(text: &str) -> bool {
+    SEEN.contains(
+        &text
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase()
+            .as_str(),
+    )
+}
 
 /// The option a typed reply names: its number, or its label.
 fn chosen(options: &[Value], text: &str) -> Option<String> {
@@ -1556,22 +1568,21 @@ pub(crate) async fn answer(
             )
             .await
         }
+        // A typed reply that is more than "seen" goes to Chief (`reply`), never word for word.
         "message" => {
             let Given::Text(text) = given else {
                 return Ok("Reply in this thread to answer.".into());
             };
-            let ack = SEEN.contains(
-                &text
-                    .trim()
-                    .trim_end_matches(['.', '!'])
-                    .to_lowercase()
-                    .as_str(),
-            );
-            let mut args = json!({"operationId": operation, "messageId": prompt.target});
-            if !ack {
-                args["body"] = json!(text);
+            if !is_seen(&text) {
+                return Ok("Reply in this thread and I will pass it to Chief.".into());
             }
-            worker::run(state, grant, "messages.respond", args).await
+            worker::run(
+                state,
+                grant,
+                "messages.respond",
+                json!({"operationId": operation, "messageId": prompt.target}),
+            )
+            .await
         }
         "proposal" => {
             let picked = match &given {
@@ -1611,7 +1622,11 @@ pub(crate) async fn answer(
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
             settle(&state.pool, prompt.id, "answered", answered).await?;
             touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
-            Ok(RECORDED.into())
+            Ok(if prompt.kind == "message" {
+                "Marked as seen.".into()
+            } else {
+                RECORDED.into()
+            })
         }
         Err(AppError::Conflict(_)) => {
             settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
@@ -1659,7 +1674,7 @@ async fn decide(
 ) -> AppResult<Value> {
     let Ok(asked) = Uuid::parse_str(&prompt.request) else {
         return Err(AppError::Invalid(
-            "Open the proposal in Supabuild to decide it.".into(),
+            concat!("Open the proposal in ", studio_core::product_name!(), " to decide it.").into(),
         ));
     };
     // A decision names the project's current knowledge revision, which moves with every other
@@ -1714,7 +1729,7 @@ async fn decide(
 
 /// Why a proposal is not decided from a message that shows an older text of it.
 const CHANGED: &str =
-    "This proposal changed after this message was sent. Open it in Supabuild to decide it.";
+    concat!("This proposal changed after this message was sent. Open it in ", studio_core::product_name!(), " to decide it.");
 
 /// Closes an open prompt and records what settled it, for [`show_next`] to show on its
 /// message. Returns whether this call closed it.
@@ -1808,6 +1823,11 @@ pub(crate) async fn reply(
         Correlated::NotYours => "This question is for someone else.".to_owned(),
         Correlated::Open(_) => {
             let prompt = prompt.expect("an open prompt was found");
+            // A reply under a teammate's message is for Chief, as the replier: it decides who
+            // gets what (`message_context`). Only "seen" marks the message seen here.
+            if prompt.kind == "message" && !is_seen(&message.text) {
+                return Ok(None);
+            }
             let sentence = answer(
                 state,
                 grant,
@@ -1821,6 +1841,78 @@ pub(crate) async fn reply(
         }
     };
     Ok(Some(outcome))
+}
+
+/// What Chief needs to act on a reply under a teammate's message prompt: the message's id,
+/// sender, recipients and words, read as the replier. `None` when the reply is not under an open
+/// message prompt, or the replier cannot read the message.
+pub(crate) async fn message_context(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+) -> AppResult<Option<String>> {
+    if !message.in_thread {
+        return Ok(None);
+    }
+    let Some(prompt) = in_thread(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if prompt.kind != "message"
+        || correlate(Some(&prompt), &message.user) != Correlated::Open(prompt.id)
+    {
+        return Ok(None);
+    }
+    let read = match worker::run(
+        state,
+        grant,
+        "messages.get",
+        json!({"messageId": prompt.target}),
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(AppError::NotFound | AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(Some(context_text(&prompt.target.to_string(), &read)))
+}
+
+/// The context text for Chief, from a `messages.get` result.
+fn context_text(id: &str, read: &Value) -> String {
+    let who = |p: &Value| {
+        format!(
+            "{} ({})",
+            p["name"].as_str().unwrap_or("someone"),
+            p["memberId"].as_str().unwrap_or_default()
+        )
+    };
+    let recipients = read["to"]
+        .as_array()
+        .map(|to| to.iter().map(who).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+    format!(
+        "Context: the person is replying in chat to a teammate message waiting for them.\n\
+         Message id: {id}\nFrom: {}\nTo: {recipients}\nMessage:\n> {}\n\n\
+         Decide from the person's words: reply to the message (its sender and the other recipients \
+         get the reply), send a message to a named teammate, or do what they ask. When a word such \
+         as \"him\" or \"them\" could mean more than one person, ask who is meant before you send \
+         anything. Do not repeat the message back as the reply.\n\nThe person's reply:",
+        who(&read["from"]),
+        read["body"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('\n', "\n> "),
+    )
 }
 
 /// An ask that started in a chat thread goes on once its question there is answered: the

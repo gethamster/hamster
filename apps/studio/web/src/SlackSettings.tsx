@@ -217,7 +217,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestControls}</div>
   </>;
   const manage = <div className="grid gap-4">
-    {!install.verifyUrl && appSetup}
     {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
       <form className={formClass} aria-label="Update the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={update}>{tokenField}{formError}
         <SettingsActions busy={busy} busyLabel="Updating…" submitLabel="Update" onCancel={() => open('manage')} />
@@ -229,8 +228,8 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
       </div>}
-    {/* An app Studio made needs neither the Request URL nor the manifest: they wait under Advanced. */}
-    {install.verifyUrl && <EvidenceDisclosure label="Advanced: Request URL and manifest">{appSetup}</EvidenceDisclosure>}
+    {/* An app Studio made needs neither the Request URL nor the manifest: Studio set them and keeps them current. An app made by hand keeps them, collapsed. */}
+    {!install.verifyUrl && <EvidenceDisclosure label="Advanced: Request URL and manifest">{appSetup}</EvidenceDisclosure>}
   </div>;
 
   // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.

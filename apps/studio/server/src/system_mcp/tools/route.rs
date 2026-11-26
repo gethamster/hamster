@@ -108,7 +108,7 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
         Verb::Create,
         &[Seg::Lit("source"), Seg::Lit("export")],
         None,
-        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild, or pastes it in chat for the body",
+        concat!("update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in ", studio_core::product_name!(), ", or pastes it in chat for the body"),
     ),
     (
         Verb::Delete,
@@ -137,7 +137,7 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
         Verb::Create,
         &[Seg::Lit("secrets")],
         None,
-        "read with path variables, then give the person its connectUrl to add the secret in Supabuild",
+        concat!("read with path variables, then give the person its connectUrl to add the secret in ", studio_core::product_name!()),
     ),
     (
         Verb::Update,

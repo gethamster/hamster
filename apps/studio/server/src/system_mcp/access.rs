@@ -80,7 +80,7 @@ const ADMIN_ONLY: [AdminOnly; 5] = [
 ];
 
 const PULL_REQUESTS: &str =
-    "Only an admin of this instance can see, approve and merge GitHub pull requests in Supabuild.";
+    concat!("Only an admin of this instance can see, approve and merge GitHub pull requests in ", studio_core::product_name!(), ".");
 
 /// The person's name, role on this instance, the instance's other admins and their GitHub
 /// link state, and `blocked`: one `{what, next}` per thing they cannot do here, `next` in the
