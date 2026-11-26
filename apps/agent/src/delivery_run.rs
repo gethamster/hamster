@@ -1690,23 +1690,15 @@ async fn handoff<E: Effects>(effects: &E, input: &Input, progress: &mut Progress
 async fn raise<E: Effects>(
     effects: &E,
     report: &Report,
+    offered: Result<Vec<Repository>, String>,
     description: &str,
     evidence: &[String],
 ) -> Result<Vec<Value>, String> {
-    let ours: Vec<&Delivered> = report
-        .repositories
-        .iter()
-        .filter(|delivered| {
-            delivered.pull_request.is_none() && Path::new(&delivered.path).starts_with(REPOSITORIES)
-        })
-        .collect();
+    let ours = ours(report);
     if ours.is_empty() {
         return Ok(Vec::new());
     }
-    let offered = effects
-        .repositories()
-        .await
-        .map_err(|error| format!("the project's repositories could not be listed: {error:#}"))?;
+    let offered = offered?;
     let mut raised = Vec::new();
     let mut problems = Vec::new();
     for delivered in ours {
@@ -1746,6 +1738,30 @@ async fn raise<E: Effects>(
         true => Ok(raised),
         false => Err(problems.join("; ")),
     }
+}
+
+/// The repositories of System's own Git the session pushed: the ones the delivery raises.
+fn ours(report: &Report) -> Vec<&Delivered> {
+    report
+        .repositories
+        .iter()
+        .filter(|delivered| {
+            delivered.pull_request.is_none() && Path::new(&delivered.path).starts_with(REPOSITORIES)
+        })
+        .collect()
+}
+
+/// The project's repositories, listed before completion: Studio lists them only to running
+/// work. Local stack, 27 November 2026: listed after completion, `team.source.list` answered
+/// 403 and the change stayed unraised.
+async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, String> {
+    if ours(report).is_empty() {
+        return Ok(Vec::new());
+    }
+    effects
+        .repositories()
+        .await
+        .map_err(|error| format!("the project's repositories could not be listed: {error:#}"))
 }
 
 /// What follows a turn of the session that stopped in `state`.
@@ -1869,10 +1885,11 @@ async fn after<E: Effects>(
     if let Some(reason) = &more_coming {
         arguments["moreComing"] = json!(reason);
     }
+    let offered = offered(effects, &report).await;
     let completion = effects.complete(arguments).await;
     Ok(Step::Done(match completion {
         Ok(_) => {
-            let raised = raise(effects, &report, &description, &progress.evidence).await;
+            let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
             let mut done =
                 json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
             if !report.not_checked.is_empty() {

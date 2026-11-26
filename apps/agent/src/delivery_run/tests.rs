@@ -183,6 +183,12 @@ impl Effects for Fake {
         if let Some(error) = self.unlisted {
             anyhow::bail!(error);
         }
+        // Studio lists a thread's repositories only while its work runs.
+        if self.count("complete:") > 0 && self.refusal.is_none() {
+            anyhow::bail!(
+                "Studio team.source.list 403 Forbidden: You do not have access to this action."
+            );
+        }
         Ok(self.offered.clone())
     }
 
