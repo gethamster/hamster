@@ -601,5 +601,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(linked, Some(thread));
+    // A second new thread can follow from the same thread: each link is its own request.
+    let again = delegate_as(&state, &approver, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
+    assert_eq!(again["followsFrom"]["id"], json!(thread), "{again}");
     Ok(())
 }

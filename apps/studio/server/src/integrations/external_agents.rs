@@ -631,7 +631,7 @@ async fn execute_observed(
                 grant.actor_id,
                 thread,
                 workspace::Command {
-                    operation_id: format!("follow:{from}"),
+                    operation_id: format!("follow:{thread}:{from}"),
                     expected_version: None,
                     action: "follow".into(),
                     payload: json!({"threadId": from}),

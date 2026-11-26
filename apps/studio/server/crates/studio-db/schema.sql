@@ -3934,7 +3934,7 @@ CREATE TABLE public.thread_status_overrides (
     status text NOT NULL,
     set_by uuid NOT NULL,
     set_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT thread_status_overrides_status_check CHECK ((status = ANY (ARRAY['in_progress'::text, 'idle'::text, 'done'::text, 'stopped'::text])))
+    CONSTRAINT thread_status_overrides_status_check CHECK ((status = 'closed'::text))
 );
 
 --

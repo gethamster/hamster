@@ -23,10 +23,15 @@ CREATE TABLE thread_closures (
 -- when a thread is closed as replaced by this one.
 ALTER TABLE workspace_threads ADD COLUMN follows_from uuid REFERENCES resources(id) ON DELETE SET NULL;
 
--- Hand-set statuses end. A thread a member set to Stopped by hand reads Closed (dropped); the other
--- hand statuses (Done, In progress, Idle) held only until new activity and lapse.
--- thread_status_overrides is no longer read and is dropped in a later release, so a Studio still
--- running the previous release keeps working during the rollout.
+-- Hand-set statuses end: Close and Reopen are the only statuses a person sets. A thread a member
+-- set to Stopped by hand reads Closed (dropped); the other hand statuses (Done, In progress, Idle)
+-- held only until new activity, so they go. thread_status_overrides is no longer read, and it now
+-- accepts only `closed`, so no hand status can be written to it. It is dropped in a later
+-- release; until then a Studio still running the previous release can read it.
 INSERT INTO thread_closures (thread_id, state, reason, set_by, set_at)
 SELECT thread_id, 'closed', 'dropped', set_by, set_at FROM thread_status_overrides WHERE status = 'stopped'
 ON CONFLICT (thread_id) DO NOTHING;
+DELETE FROM thread_status_overrides WHERE status <> 'stopped';
+ALTER TABLE thread_status_overrides DROP CONSTRAINT thread_status_overrides_status_check;
+UPDATE thread_status_overrides SET status = 'closed';
+ALTER TABLE thread_status_overrides ADD CONSTRAINT thread_status_overrides_status_check CHECK (status = 'closed');

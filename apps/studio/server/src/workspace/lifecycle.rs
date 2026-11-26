@@ -142,7 +142,8 @@ async fn entry(
 
 /// Closes a thread with a reason: `finished`, `replaced` (with `replacedBy`, the thread that
 /// replaces it, which then follows from this one unless it already follows from another) or
-/// `dropped`, and an optional `note`.
+/// `dropped`, and an optional `note`. A delivery still running stops as cancellation stops it; an
+/// open change is left for its own merge or reject.
 pub(crate) async fn close_in_tx(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -193,6 +194,8 @@ pub(crate) async fn close_in_tx(
     .bind(actor)
     .execute(&mut **tx)
     .await?;
+    // A delivery still running stops, as cancellation stops it; an open change stays for review.
+    crate::team_work::stop_for_close_in_tx(tx, actor, thread).await?;
     if let Some(replacement) = replaced_by {
         sqlx::query(
             "UPDATE workspace_threads SET follows_from=$2 WHERE id=$1 AND follows_from IS NULL",

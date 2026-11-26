@@ -366,7 +366,12 @@ async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> Ap
     let mut visible = Vec::new();
     for thread in ids {
         match projected_thread(state, context, thread).await {
-            Ok(value) => visible.push(thread_summary(&value)),
+            Ok(value) => {
+                // Chief names each thread with its real link, never one it composes.
+                let mut summary = thread_summary(&value);
+                summary["studioUrl"] = json!(crate::team_work::actions::thread_link(state, thread));
+                visible.push(summary);
+            }
             Err(AppError::Forbidden | AppError::NotFound) => {}
             Err(error) => return Err(error),
         }

@@ -804,6 +804,24 @@ mod tests {
             },
         );
         assert_eq!(reopened["key"], "needs_you");
+        // A failed delivery reads Closed while closed and Failed again once reopened.
+        let failed = json!({"key":"needs_you","stage":"Execution failed","state":"Needs you","waitingFor":{"kind":"failed"}});
+        let closed_failed = read_with(
+            failed.clone(),
+            Case {
+                closure: Some((true, 1, Some("dropped"))),
+                ..BASE
+            },
+        );
+        assert_eq!(closed_failed["key"], "closed");
+        let reopened_failed = read_with(
+            failed,
+            Case {
+                closure: Some((false, 1, None)),
+                ..BASE
+            },
+        );
+        assert_eq!(reopened_failed["key"], "failed");
     }
 
     #[test]

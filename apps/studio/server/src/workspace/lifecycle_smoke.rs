@@ -265,8 +265,18 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // A joined session stops counting once the change it raised after joining merges: Done again
     // with no close-out (thread 87f0cfe2 read In progress for a join after both changes merged).
-    run(&state, other, record, "join", json!({"branch":"other/polish"})).await?;
-    assert_eq!(statuses(&state, other, org, project).await?[&record.to_string()]["key"], "in_progress");
+    run(
+        &state,
+        other,
+        record,
+        "join",
+        json!({"branch":"other/polish"}),
+    )
+    .await?;
+    assert_eq!(
+        statuses(&state, other, org, project).await?[&record.to_string()]["key"],
+        "in_progress"
+    );
     let (change, repository) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'lifecycle','our-git','token','lifecycle','organization',$2,'lifecycle','lifecycle','lifecycle','active')")
         .bind(repository).bind(org).execute(&pool).await?;
@@ -274,8 +284,14 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(repository).bind(project).execute(&pool).await?;
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state,created_at) VALUES($1,$2,$3,$4,'a','b','c',$5,'other/polish','pending',now()+interval '1 second')")
         .bind(change).bind(project).bind(record).bind(repository).bind(other).execute(&pool).await?;
-    assert_ne!(statuses(&state, other, org, project).await?[&record.to_string()]["key"], "done");
-    sqlx::query("UPDATE source_submissions SET state='merged' WHERE id=$1").bind(change).execute(&pool).await?;
+    assert_ne!(
+        statuses(&state, other, org, project).await?[&record.to_string()]["key"],
+        "done"
+    );
+    sqlx::query("UPDATE source_submissions SET state='merged' WHERE id=$1")
+        .bind(change)
+        .execute(&pool)
+        .await?;
     let settled = statuses(&state, other, org, project).await?;
     assert_eq!(settled[&record.to_string()]["key"], "done", "{settled:?}");
 
@@ -317,6 +333,34 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         super::project_thread(&state, other, stopped).await?["followsFrom"]["id"],
         json!(record)
+    );
+
+    // Closing a thread whose delivery still runs stops that delivery, as cancellation does.
+    sqlx::query("UPDATE team_work SET state='running',ended_by=NULL WHERE thread_id=$1")
+        .bind(stopped)
+        .execute(&pool)
+        .await?;
+    run(&state, owner, stopped, "close", json!({"reason":"dropped"})).await?;
+    let (work, ended_by): (String, Option<String>) =
+        sqlx::query_as("SELECT state,ended_by FROM team_work WHERE thread_id=$1")
+            .bind(stopped)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        (work.as_str(), ended_by.as_deref()),
+        ("stopped", Some("stopped"))
+    );
+    let stop_entry: Option<String> = sqlx::query_scalar(
+        "SELECT data->>'reason' FROM thread_activity WHERE thread_id=$1 AND kind='outcome' AND data->>'state'='stopped' ORDER BY created_at DESC LIMIT 1",
+    )
+    .bind(stopped)
+    .fetch_optional(&pool)
+    .await?
+    .flatten();
+    assert_eq!(stop_entry.as_deref(), Some("The thread was closed"));
+    assert_eq!(
+        statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
+        "closed"
     );
     Ok(())
 }

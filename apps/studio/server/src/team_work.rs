@@ -1175,6 +1175,26 @@ async fn stop_in_tx(
     end_in_tx(tx, thread, &lead, ending).await
 }
 
+/// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
+/// still runs. An open change stays for its own review: merging or rejecting it is not a Close.
+pub(crate) async fn stop_for_close_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let lifecycle: Option<String> =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match lifecycle {
+        Some(state) if !ended(&state) => {
+            stop_in_tx(tx, actor, thread, Some("The thread was closed")).await
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Why delivery work ended for good.
 #[derive(Clone, Copy)]
 enum Ending<'a> {
@@ -2085,7 +2105,7 @@ pub(crate) async fn delegate(
             creator,
             thread,
             crate::workspace::Command {
-                operation_id: format!("follow:{from}"),
+                operation_id: format!("follow:{thread}:{from}"),
                 expected_version: None,
                 action: "follow".into(),
                 payload: json!({"threadId": from}),
