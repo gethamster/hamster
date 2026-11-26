@@ -17,9 +17,10 @@ import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { AgentUpdates } from './AgentUpdates';
 import { SlackDirectMessages } from './SlackDirectMessages';
+import { NOTIFICATION_COPY, NotificationLevel, type NotificationProfile } from './NotificationLevel';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
-  createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess, setAgentConnectionProjects,
+  createAgentAccess, loadAgentConnections, loadAgentWebhook, reconnectAgentAccess, renameAgentConnection, revokeAgentAccess, saveNotificationProfile, setAgentConnectionProjects,
   type AgentAccess, type AgentConnection, type AgentWebhook as AgentWebhookData, type AgentConnectionsData, type AgentProvider,
 } from './agent-connections';
 import { singleFlight } from './single-flight.mjs';
@@ -167,7 +168,16 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   function rowActions(connection: AgentConnection) {
     const button = (mode: RowMode, text: string, prefetch?: () => void) => <Button onPointerEnter={prefetch} onFocus={prefetch} variant="secondary" size="sm" disabled={busy} aria-expanded={open?.id === connection.id && open.mode === mode} onClick={() => toggle(connection, mode)}>{text}</Button>;
     const editable = connection.status !== 'expired' && connection.clientId !== 'incident-handoff';
+    const profile = connection.profile ?? 'balanced';
     return <>
+      <span title={NOTIFICATION_COPY[profile]}>
+        <NotificationLevel id={`connection-notifications-${connection.id}`} value={profile} disabled={busy || connection.status === 'revoked'}
+          onChange={(next: NotificationProfile) => void act(async () => {
+            await saveNotificationProfile(orgId, connection.id, next);
+            if (mounted.current) show({ ...connection, profile: next });
+            await reload();
+          })} />
+      </span>
       {editable && button('webhook', 'Webhook', () => void prefetchWebhook(connection.id).catch(() => undefined))}
       {editable && projects.some(item => item.id !== connection.projectId) && button('projects', 'Projects')}
       <DropdownMenu>

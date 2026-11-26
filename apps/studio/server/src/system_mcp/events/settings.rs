@@ -603,7 +603,10 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         let mut offer = if failing {
             repair_suggestion(&held)
         } else if provider == "openai" {
-            watch_suggestion()
+            let profile = updates::connection_profile(&state.pool, grant.id)
+                .await?
+                .unwrap_or_else(|| "balanced".into());
+            watch_suggestion(&profile)
         } else {
             where_updates_go(provider, receiver, &agents, slack)
         };
@@ -820,11 +823,11 @@ const WATCH_INSTRUCTIONS: &str = concat!(
 );
 
 /// The once-per-conversation ChatGPT offer when this connection is not receiving messages.
-fn watch_suggestion() -> Value {
+fn watch_suggestion(profile: &str) -> Value {
     json!({
         "ask": format!("Updates already work in this ChatGPT chat, with nothing for you to set up. Do you want me to watch {PRODUCT} for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. {WATCH_INSTRUCTIONS}"),
         "onYes": [
-            "Only a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot can subscribe. In another chat, explain this once and offer to read pending messages on request; do not invent another delivery route. In a supported chat, subscribe with events/subscribe to message.updated for teammates' messages, decision.requested for decisions, thread.updated for threads, discovery.updated for Discovery asks, and setup.updated for browser setup steps, unless the person chose a narrower watch. Message delivery needs message.updated.",
+            format!("Only a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot can subscribe. In another chat, explain this once and offer to read pending messages on request; do not invent another delivery route. In a supported chat, subscribe with events/subscribe to message.updated for teammates' messages, decision.requested for decisions, thread.updated for threads, discovery.updated for Discovery asks, and setup.updated for browser setup steps, unless the person chose a narrower watch. Message delivery needs message.updated. This connection's stored notification profile is {profile}. The server sends only what that profile allows."),
             format!("Keep, as the watch's instructions for each event, what the person approved: {WATCH_INSTRUCTIONS} Use their words wherever they changed it. The decision card is show_decision with document_id set to the event's documentId."),
         ],
         "onNo": format!("Tell the person that teammates' messages wait until the next time they use this bot. Do not ask again in this conversation. The person can ask you to watch {PRODUCT} at any time."),
@@ -1288,7 +1291,7 @@ mod receiver_tests {
     /// Everything a kind is told about getting updates: its offer, fallback and help steps.
     fn told(provider: &str) -> String {
         if provider == "openai" {
-            return watch_suggestion().to_string();
+            return watch_suggestion("balanced").to_string();
         }
         let mut text = suggestion(provider, receiver(provider), AGENTS).to_string();
         for step in webhook_steps(provider, receiver(provider), AGENTS) {

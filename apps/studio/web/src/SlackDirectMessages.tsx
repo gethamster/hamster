@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Switch } from './components/ui/switch';
 import { SettingsRow } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { StatusRegion } from './components/StatusRegion';
 import { chooseSlackDirectMessages, loadSlackDirectMessages, type SlackDirectMessages as State } from './chat';
 import { directMessagesHelp } from './slack-direct-messages.mjs';
+import { NOTIFICATION_COPY, NotificationLevel, type NotificationProfile } from './NotificationLevel';
 import { userMessage } from './api-errors.mjs';
 
-/** The member's own switch for Slack direct messages: the setting `/hamster dm off|on` writes. Hidden when the organization has no Slack app that sends direct messages. */
+/** The member's own Slack notification profile: the setting `/hamster dm off|on` writes. Hidden when the organization has no Slack app that sends direct messages. */
 export function SlackDirectMessages({ orgId }: { orgId: string }) {
   const [state, setState] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
@@ -21,10 +21,10 @@ export function SlackDirectMessages({ orgId }: { orgId: string }) {
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId]);
 
-  async function choose(enabled: boolean) {
+  async function choose(profile: NotificationProfile) {
     setBusy(true); setFailure('');
     try {
-      const next = await chooseSlackDirectMessages(orgId, enabled);
+      const next = await chooseSlackDirectMessages(orgId, profile);
       if (mounted.current) setState(next);
     } catch (error) {
       if (mounted.current) setFailure(userMessage(error));
@@ -32,10 +32,11 @@ export function SlackDirectMessages({ orgId }: { orgId: string }) {
   }
 
   if (!state?.installed) return null;
+  const profile = state.profile ?? 'balanced';
+  const description = state.linked && state.adminEnabled ? NOTIFICATION_COPY[profile] : directMessagesHelp(state);
   return <DividedList card>
-    <SettingsRow label="Slack direct messages" description={directMessagesHelp(state)} controlLayout="inline" htmlFor={`slack-direct-messages-${orgId}`}
-      control={<Switch id={`slack-direct-messages-${orgId}`} checked={state.enabled} disabled={busy || !state.linked} aria-label="Slack direct messages"
-        onCheckedChange={enabled => void choose(enabled)} />}>
+    <SettingsRow label="Slack direct messages" description={description} htmlFor={`slack-direct-messages-${orgId}`}
+      control={<NotificationLevel id={`slack-direct-messages-${orgId}`} value={profile} disabled={busy || !state.linked} onChange={next => void choose(next)} />}>
       {failure && <StatusRegion className="text-destructive">{failure}</StatusRegion>}
     </SettingsRow>
   </DividedList>;

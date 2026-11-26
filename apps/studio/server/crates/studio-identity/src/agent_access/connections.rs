@@ -19,8 +19,10 @@ pub(super) struct Connection {
     expires_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
     status: String,
+    /// `all`, `balanced`, or `none`. A missing row is balanced.
+    profile: String,
 }
-const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status FROM agent_connections c JOIN projects p ON p.id=c.project_id";
+const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status,COALESCE(n.profile,'balanced') AS profile FROM agent_connections c JOIN projects p ON p.id=c.project_id LEFT JOIN member_notification_profiles n ON n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text";
 pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppResult<Connection> {
     sqlx::query_as(&format!("{PROJECTION} WHERE c.id=$1 AND c.actor_id=$2"))
         .bind(id)
@@ -285,6 +287,23 @@ pub(super) async fn set_projects(
         json!({"connection":projection(&state,id,user.user_id).await?}),
     ))
 }
+async fn delete_profile(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    member: Uuid,
+    connection: Uuid,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2 AND target=$3",
+    )
+    .bind(org)
+    .bind(member)
+    .bind(connection.to_string())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 pub(super) async fn revoke(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -297,6 +316,7 @@ pub(super) async fn revoke(
     let grant=sqlx::query_as::<_,Grant>("UPDATE agent_connections SET revoked_at=COALESCE(revoked_at,now()),token_hash=NULL WHERE id=$1 AND actor_id=$2 RETURNING id,actor_id,org_id,project_id,client_id")
         .bind(id).bind(user.user_id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     audit(&mut tx, &grant, "agent_connection.revoke").await?;
+    delete_profile(&mut tx, grant.org_id, grant.actor_id, id).await?;
     tx.commit().await?;
     drain_revoked(&state, id).await;
     Ok(StatusCode::NO_CONTENT)
@@ -351,6 +371,7 @@ pub(super) async fn reconnect(
         "agent_connection.revoke",
     )
     .await?;
+    delete_profile(&mut tx, grant.org_id, grant.actor_id, id).await?;
     tx.commit().await?;
     // Like revoke: the old token already fails, so only wait a bounded time for its calls.
     drain_revoked(&state, id).await;
@@ -398,6 +419,70 @@ pub async fn end_internal(
         .bind(id).bind(client_id).fetch_optional(&mut *conn).await?;
     if let Some(grant) = ended {
         audit(conn, &grant, "agent_connection.revoke").await?;
+        delete_profile(conn, grant.org_id, grant.actor_id, grant.id).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::extract::{Path, State};
+
+    /// Revoke deletes the profile row whose target is that connection.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_revoke_leaves_no_profile_row_for_that_connection() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("connection_notification_profile", |pool| async move {
+            let state = crate::auth::identity_tests::state(pool.clone()).await?;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Notify','notify')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let grant = Grant {
+                id: Uuid::new_v4(),
+                actor_id: owner,
+                org_id: org,
+                project_id: project,
+                client_id: "claude".into(),
+            };
+            let mut tx = pool.begin().await?;
+            insert(&mut tx, &grant, "Claude", Some("token")).await?;
+            sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,$3,'all')")
+                .bind(org)
+                .bind(owner)
+                .bind(grant.id.to_string())
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            let listed = projection(&state, grant.id, owner).await?;
+            assert_eq!(listed.profile, "all");
+            let user = crate::auth::CurrentUser { user_id: owner, session_id: Uuid::new_v4() };
+            revoke(State(state), user, Path(grant.id)).await?;
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM member_notification_profiles WHERE target=$1",
+            )
+            .bind(grant.id.to_string())
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(left, 0);
+            Ok(())
+        })
+        .await
+    }
 }

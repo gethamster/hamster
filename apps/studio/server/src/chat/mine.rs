@@ -26,7 +26,10 @@ pub fn router() -> Router<AppState> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Choice {
-    enabled: bool,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 /// The member's Slack link in the organization's app: (install, chat user, own setting, admin setting).
@@ -54,10 +57,14 @@ async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
     let installed = crate::system_mcp::events::updates::slack_available(&state.pool, org).await?;
     Ok(match own_link(state, org, member).await? {
         Some((_, _, enabled, admin_enabled)) => {
-            json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled})
+            let profile = crate::system_mcp::events::updates::effective_slack(
+                &state.pool, org, member, enabled,
+            )
+            .await?;
+            json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled, "profile": profile})
         }
         None => {
-            json!({"installed": installed, "linked": false, "enabled": false, "adminEnabled": false})
+            json!({"installed": installed, "linked": false, "enabled": false, "adminEnabled": false, "profile": "none"})
         }
     })
 }
@@ -78,11 +85,22 @@ async fn choose(
     Json(input): Json<Choice>,
 ) -> AppResult<Json<Value>> {
     let member = member(&state, &user, org).await?;
-    set(&state, org, member, input.enabled).await.map(Json)
+    apply(&state, org, member, input.enabled, input.profile.as_deref()).await.map(Json)
 }
 
 /// Turns `member`'s own direct messages on or off, as `/hamster dm` does.
 async fn set(state: &AppState, org: Uuid, member: Uuid, enabled: bool) -> AppResult<Value> {
+    apply(state, org, member, Some(enabled), None).await
+}
+
+/// Stores `{enabled}` or `{profile}` through the same Slack write as `/hamster dm`.
+async fn apply(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    enabled: Option<bool>,
+    profile: Option<&str>,
+) -> AppResult<Value> {
     let Some((install, chat_user, _, _)) = own_link(state, org, member).await? else {
         return Err(AppError::Invalid(
             concat!(
@@ -93,7 +111,16 @@ async fn set(state: &AppState, org: Uuid, member: Uuid, enabled: bool) -> AppRes
             .into(),
         ));
     };
-    super::prompts::set_dm(&state.pool, install, &chat_user, enabled).await?;
+    if let Some(profile) = profile {
+        if !matches!(profile, "all" | "balanced" | "none") {
+            return Err(AppError::Invalid("Choose all, balanced, or none.".into()));
+        }
+        super::prompts::set_slack_profile(&state.pool, install, &chat_user, profile).await?;
+    } else if let Some(enabled) = enabled {
+        super::prompts::set_dm(&state.pool, install, &chat_user, enabled).await?;
+    } else {
+        return Err(AppError::Invalid("Choose enabled or a profile.".into()));
+    }
     view(state, org, member).await
 }
 
