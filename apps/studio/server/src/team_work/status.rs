@@ -84,6 +84,24 @@ fn detail(wf: &Value) -> Option<String> {
     }
 }
 
+/// The people a wait asks: `actorIds`, else the one `actorId` (waits recorded before the list).
+fn actors(wf: &Value) -> Vec<Uuid> {
+    match wf["actorIds"].as_array() {
+        Some(ids) => ids.iter().filter_map(uuid).collect(),
+        None => uuid(&wf["actorId"]).into_iter().collect(),
+    }
+}
+
+/// "Ada", "Ada and Bo", "Ada, Bo and 2 others".
+fn list(names: &[&str]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} others", rest.len()),
+    }
+}
+
 fn nudge(recipient: Uuid, facts: &Facts) -> Value {
     if recipient == facts.viewer {
         return Value::Null;
@@ -168,17 +186,20 @@ pub(crate) fn derive(attention: &Value, facts: &Facts) -> Value {
     if attention["state"] == "Needs you" {
         return status("needs_you", detail(wf), Value::Null);
     }
-    let actor = wf["actorId"].as_str().and_then(|v| v.parse::<Uuid>().ok());
+    let actors = actors(wf);
     if wf["actionRequired"] == true
-        && let Some(actor) = actor
+        && let Some(&first) = actors.first()
     {
-        let name = facts.names.get(&actor);
-        let mut waiting = status("waiting", detail(wf), nudge(actor, facts));
-        waiting["label"] = json!(format!(
-            "Waiting on {}",
-            name.map_or("a teammate", String::as_str)
-        ));
-        waiting["waitingOn"] = json!({"id":actor,"name":name});
+        let named: Vec<&str> = actors
+            .iter()
+            .map(|a| facts.names.get(a).map_or("a teammate", String::as_str))
+            .collect();
+        let mut waiting = status("waiting", detail(wf), nudge(first, facts));
+        waiting["label"] = json!(format!("Waiting on {}", list(&named)));
+        waiting["waitingOn"] = json!({
+            "id":first,"name":facts.names.get(&first),
+            "members":actors.iter().map(|a| json!({"id":a,"name":facts.names.get(a)})).collect::<Vec<_>>(),
+        });
         return waiting;
     }
     let quiet = facts.now - facts.last_activity > IDLE_AFTER;
@@ -345,10 +366,10 @@ pub(crate) async fn add_one(
         stored.starter,
         stored.manual.as_ref().map(|m| m.by),
         stored.nudged.map(|n| n.0),
-        uuid(&attention["waitingFor"]["actorId"]),
     ]
     .into_iter()
     .flatten()
+    .chain(actors(&attention["waitingFor"]))
     .collect();
     let names = names(state, ids).await;
     let facts = Facts {
@@ -376,7 +397,7 @@ pub(crate) async fn add_to_summaries(state: &AppState, actor: Uuid, summaries: &
     let mut people = HashSet::from([actor]);
     for summary in summaries.iter() {
         let attention = &summary["teamWork"]["attention"];
-        people.extend(uuid(&attention["waitingFor"]["actorId"]));
+        people.extend(actors(&attention["waitingFor"]));
         if let Some(thread) = uuid(&summary["id"]) {
             if let Some(s) = stored.get(&thread) {
                 people.extend(s.starter);
@@ -638,5 +659,16 @@ mod tests {
         );
         assert_eq!(cleared["key"], "in_progress");
         assert_eq!(cleared["overridden"], Value::Null);
+    }
+
+    #[test]
+    fn a_wait_on_several_people_names_them() {
+        let (ada, bo) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        let waiting = json!({"key":"in_progress","state":"Working","waitingFor":{"kind":"knowledge_acceptance","actionRequired":true,"actorId":ada,"actorIds":[ada,bo]}});
+        let status = read(waiting, None, false, false, true);
+        assert_eq!(status["label"], "Waiting on Ada and Bo");
+        assert_eq!(status["waitingOn"]["members"].as_array().unwrap().len(), 2);
+        assert_eq!(status["action"]["recipientId"], json!(ada));
+        assert_eq!(list(&["A", "B", "C", "D"]), "A, B and 2 others");
     }
 }

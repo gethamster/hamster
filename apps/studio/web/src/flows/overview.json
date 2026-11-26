@@ -443,6 +443,17 @@
           }
         },
         {
+          "id": "D55",
+          "label": "One list: work and its most relevant guidance",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "artifacts-are-what-the-thread-produced"
+          }
+        },
+        {
           "id": "D53",
           "label": "List pages keep their headers in place",
           "actor": "system",
@@ -1197,6 +1208,17 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "the-scrollbar-runs-along-the-edge"
+          }
+        },
+        {
+          "id": "E35",
+          "label": "Revisions in a row read as one line",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "revisions-in-a-row-are-one-line"
           }
         },
         {
