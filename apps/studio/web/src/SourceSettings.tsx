@@ -52,7 +52,7 @@ function ProjectSource({orgId,projectId}:{orgId:string;projectId:string}) {
  const active=source.provider;
  return <div className="grid gap-5">
   {/* An installation without Our Git has one provider, so it offers no choice. */}
-  {(source.ourGitAvailable||active==='our_git')&&<div className={formClass}><Field label="Provider"><PillPicker variant="field" ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} /></Field></div>}
+  {(source.ourGitAvailable||active==='our_git')&&<DividedList as="div" card><SettingsRow label="Provider" control={<PillPicker ariaLabel="Source provider settings" value={view} onChange={value=>setView(value as Provider)} options={(['github','our_git'] as const).map(value=>({value,label:providerLabel[value]}))} />} /></DividedList>}
   {view!==active&&source.repositories.length>0&&<p role="note" className="text-sm">Saving {providerLabel[view]} repositories switches the project’s source provider from {providerLabel[active]}.</p>}
   {/* One warning per save: the source's only when the GitHub reload did not already warn. */}
   {view==='github'?<GitHubProject orgId={orgId} projectId={projectId} canConnect={canAdminister} onSaved={github=>refresh(async failure=>{if(await github)reloadWarning('source settings','source:reload',failure)})}/>:<OurGit org={orgId} project={projectId} source={canAdminister?source:{...source,exportAvailable:false,exports:[]}} canAdminister={canAdminister} refresh={refresh}/>}
@@ -115,6 +115,7 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
   await choose(repositoryId);setToken('');setRemote('');setForm(null);setOperation(crypto.randomUUID());setNotice('Repository imported.');
   if(exportError)setError(exportError);
  }
+ function closeForm(){setForm(null);setError('');setToken('')}
  function openForm(next:'create'|'import'){setForm(next);setHostKind('github');setRemote('');setKeepUpdated(true);setEditing(false);setName('');setBranch('main');setToken('');setOperation(crypto.randomUUID());}
  if(!data.ourGitAvailable)return <SettingsStatus label="Built-in Git" description="Not configured" />;
  const current=data.provider==='our_git'?data.repositories:[];
@@ -124,22 +125,22 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
  const loading=enrollment&&available===null&&!listError;
  return <div className="grid gap-4" aria-busy={busy}>{error&&!form&&<p role="alert" className="text-sm text-destructive">{error}</p>}{notice&&<p role="status" className="text-sm">{notice}</p>}
   {listError&&<div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{listError}</p><Button size="sm" variant="secondary" className="justify-self-start" onClick={()=>{setListError('');void request<Available>(path(org,project)+'/our-git/available').then(result=>setAvailable(result.repositories.map(item=>item.fullName))).catch(failure=>setListError(userMessage(failure)))}}>Try again</Button></div>}
-  <DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title="Repositories"
-   meta={current.length?current.map(repo=>`${repositoryLabel(repo.fullName)}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'}
-   actions={!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="ghost" size="sm" disabled={busy} onClick={()=>{setError('');setForm(null);setEditing(true)}}>Choose</Button>}>
+  <SettingsSection label="Repositories" className="[&>div:first-child]:flex-wrap" actions={<>
+   {!form&&!editing&&!loading&&(choices.length>0||current.length>0)&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>{setError('');setEditing(true)}}>Select repositories</Button>}
+   {!editing&&data.ourGitCreationAvailable&&<>
+    {(!form||form==='create')&&<PanelAddAction label="Create repository" open={form==='create'} disabled={busy} onToggle={()=>form?closeForm():openForm('create')}/>}
+    {(!form||form==='import')&&<PanelAddAction label="Import repository" open={form==='import'} disabled={busy} onToggle={()=>form?closeForm():openForm('import')}/>}
+   </>}
+  </>}>
+   {!editing&&!form&&<DividedList card><DetailRow icon={<FolderGit2 size={16}/>} title={current.length?current.map(repo=>`${repositoryLabel(repo.fullName)}: ${repo.defaultBranch}`).join(', '):loading?'Loading repositories…':choices.length?'No repositories selected':'No repositories available'} /></DividedList>}
    {editing&&<RepositoryPicker legend="Built-in Git repositories" busy={busy} repositories={choices}
     initial={current.filter(repo=>names.includes(repo.fullName)).map(repo=>({key:repo.fullName,branch:repo.defaultBranch}))}
     onSave={chosen=>void act(()=>save(chosen))} onCancel={()=>{setEditing(false);setError('')}}/>}
-  </DetailRow></DividedList>
-  {!editing&&<CloneAddresses repositories={current}/>}
-  {!!data.ourGitCreations?.length&&<SettingsSection label="Finish creating a repository"><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></SettingsSection>}
-  {canAdminister&&data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
-  {data.ourGitCreationAvailable&&<div className="flex flex-wrap gap-2">{(!form||form==='create')&&<PanelAddAction label="Create repository" open={form==='create'} disabled={busy} onToggle={()=>form?setForm(null):openForm('create')}/>}{(!form||form==='import')&&<PanelAddAction label="Import repository" open={form==='import'} disabled={busy} onToggle={()=>{if(form){setForm(null);setToken('')}else openForm('import')}}/>}</div>}
   {form==='create'&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void act(()=>createRepository({operationId:operation,name,baseBranch:branch}))}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    <Field label="Base branch"><Input required value={branch} onChange={e=>{setBranch(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-   <SettingsActions busy={busy} submitLabel="Create and use repository" busyLabel="Creating…" onCancel={()=>{setForm(null);setError('')}} />
+   <SettingsActions busy={busy} submitLabel="Create and use repository" busyLabel="Creating…" />
   </form>}
   {form==='import'&&<form className={formClass} aria-describedby={error?errorId:undefined} onSubmit={e=>{e.preventDefault();void act(importRepository)}}>
    <Field label="Repository name"><Input required autoFocus placeholder="my-project" maxLength={64} pattern={"[a-zA-Z0-9][a-zA-Z0-9_\\-]*"} value={name} onChange={e=>{setName(e.target.value);setOperation(crypto.randomUUID())}} disabled={busy}/></Field>
@@ -150,8 +151,12 @@ function OurGit({org,project,source:data,canAdminister,refresh}:{org:string;proj
    <p className="text-sm text-muted-foreground">Studio copies this branch into a new repository hosted on this instance. The token needs read access. Studio keeps it only if you connect the remote repository below.</p>
    {data.exportAvailable&&<div className="grid gap-1"><label className="flex items-center gap-2 text-sm"><Checkbox checked={keepUpdated} onCheckedChange={setKeepUpdated} disabled={busy} aria-describedby="import-keep-hint"/>Keep the remote repository connected</label><p id="import-keep-hint" className="text-sm text-muted-foreground">Studio opens a remote pull request when a thread submits a change for review. Merges here update its base branch. Changes on the remote are not read back. The token must write repository contents and pull requests.</p></div>}
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-   <SettingsActions busy={busy} submitLabel="Import" busyLabel="Importing…" onCancel={()=>{setForm(null);setToken('');setError('')}} />
+   <SettingsActions busy={busy} submitLabel="Import" busyLabel="Importing…" />
   </form>}
+  </SettingsSection>
+  {!editing&&<CloneAddresses repositories={current}/>}
+  {!!data.ourGitCreations?.length&&<SettingsSection label="Finish creating a repository"><DividedList card>{data.ourGitCreations.map(item=><DetailRow key={item.operationId} icon={<GitBranch size={16}/>} title={item.name} meta={item.baseBranch} actions={<Button variant="outline" size="sm" disabled={busy||!data.ourGitCreationAvailable} onClick={()=>void act(()=>createRepository(item),'source:resume')}>Resume creation</Button>}/>)}</DividedList></SettingsSection>}
+  {canAdminister&&data.provider==='our_git'&&<SourceExports base={path(org,project)} repositories={current} available={!!data.exportAvailable} exports={data.exports??[]} refresh={refresh}/>}
  </div>;
 }
 

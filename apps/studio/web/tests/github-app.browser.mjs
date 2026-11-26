@@ -306,7 +306,7 @@ async function run(theme) {
     projectRepositories = [];
     await page.goto(`${base}#settings/projects/project-1/source`);
     await page.reload();
-    await projectSource.getByRole('button', { name: 'Choose', exact: true }).click();
+    await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).click();
     await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).check();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });
@@ -324,9 +324,9 @@ async function run(theme) {
     projectRepositories = [{ ...repositorySelection, baseBranch: 'release', binder: null, waiting: 'binder_gone' }];
     await page.goto(`${base}#settings/projects/project-1/source`);
     await page.reload();
-    await projectSource.getByText('To bind a repository to yourself, select Choose, keep it selected, then Save;', { exact: false }).waitFor();
+    await projectSource.getByText('To bind a repository to yourself, use Select repositories and save with that repository selected;', { exact: false }).waitFor();
     assert.equal(await projectSource.getByText('remove it, save, then choose it again', { exact: false }).count(), 0);
-    await projectSource.getByRole('button', { name: 'Choose', exact: true }).click();
+    await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).click();
     assert.ok(await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).isChecked());
     const writesBeforeBinderClaim = writes.length;
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
