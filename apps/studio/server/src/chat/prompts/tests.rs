@@ -62,10 +62,11 @@ fn only_items_the_member_can_act_on_become_prompts() {
     let approval = items(&submitted(true));
     assert_eq!(approval[0].kind, "approval");
     assert_eq!(approval[0].detail["link"], "https://s/#releases");
-    assert!(
-        text(&approval[0].detail, None)
-            .ends_with("Decide this in [Supabuild](https://s/#releases).")
-    );
+    assert!(text(&approval[0].detail, None).ends_with(concat!(
+        "Decide this in [",
+        studio_core::product_name!(),
+        "](https://s/#releases)."
+    )));
     // Progress and other changes are never prompts.
     assert!(items(&json!({"name": "thread.updated", "data": {"change": "progress", "threadId": thread, "answerWith": {}}})).is_empty());
 }
@@ -77,9 +78,11 @@ fn a_prompt_reads_with_numbered_options_and_how_to_answer() {
     let shown = text(&detail, None);
     assert!(shown.contains("\n1. Alpha\n2. Beta"), "{shown}");
     assert!(
-        shown.ends_with(
-            "\nReply in this thread with the number of your choice, or [open it in Supabuild](https://s/x)."
-        ),
+        shown.ends_with(concat!(
+            "\nReply in this thread with the number of your choice, or [open it in ",
+            studio_core::product_name!(),
+            "](https://s/x)."
+        )),
         "{shown}"
     );
     let options = detail["options"].as_array().unwrap();
@@ -100,15 +103,20 @@ fn a_prompt_reads_with_numbered_options_and_how_to_answer() {
 /// A prompt hides the Studio URL behind link text, also when the event's sentence carried it.
 #[test]
 fn a_prompt_links_supabuild_without_showing_the_url() {
+    use studio_core::PRODUCT_NAME;
     let link = "http://s/#thread=1";
     let question = text(
-        &json!({"text": format!("“T” needs your answer: “Go?” Open in Supabuild: {link}"),
+        &json!({"text": format!("“T” needs your answer: “Go?” Open in {PRODUCT_NAME}: {link}"),
             "link": link, "options": [], "freeform": true}),
         None,
     );
     assert_eq!(
         question,
-        "“T” needs your answer: “Go?”\nReply in this thread to answer, or [open it in Supabuild](http://s/#thread=1)."
+        concat!(
+            "“T” needs your answer: “Go?”\nReply in this thread to answer, or [open it in ",
+            studio_core::product_name!(),
+            "](http://s/#thread=1)."
+        )
     );
     let proposal = text(
         &json!({"text": "Ana proposes X.", "link": link, "options": [], "freeform": false}),
@@ -116,16 +124,22 @@ fn a_prompt_links_supabuild_without_showing_the_url() {
     );
     assert_eq!(
         proposal,
-        "Ana proposes X.\nDecide this in [Supabuild](http://s/#thread=1)."
+        concat!(
+            "Ana proposes X.\nDecide this in [",
+            studio_core::product_name!(),
+            "](http://s/#thread=1)."
+        )
     );
     let free = text(
         &json!({"text": "Pick", "link": link, "options": [{"id": "a", "label": "A"}], "freeform": true}),
         None,
     );
     assert!(
-        free.ends_with(
-            "with a number or your own answer, or [open it in Supabuild](http://s/#thread=1)."
-        ),
+        free.ends_with(concat!(
+            "with a number or your own answer, or [open it in ",
+            studio_core::product_name!(),
+            "](http://s/#thread=1)."
+        )),
         "{free}"
     );
     let unlinked = text(
@@ -136,7 +150,11 @@ fn a_prompt_links_supabuild_without_showing_the_url() {
     // What Slack shows in a notification, and beside blocks: the labels, never the URL.
     assert_eq!(
         crate::chat::slack::api::plain(&question),
-        "“T” needs your answer: “Go?”\nReply in this thread to answer, or open it in Supabuild."
+        concat!(
+            "“T” needs your answer: “Go?”\nReply in this thread to answer, or open it in ",
+            studio_core::product_name!(),
+            "."
+        )
     );
 }
 
@@ -145,12 +163,23 @@ fn a_prompt_links_supabuild_without_showing_the_url() {
 fn a_reply_without_a_studio_link_leaves_the_link_out() {
     assert_eq!(
         in_supabuild("Decide this", "https://s/x"),
-        "Decide this in [Supabuild](https://s/x)."
+        concat!(
+            "Decide this in [",
+            studio_core::product_name!(),
+            "](https://s/x)."
+        )
     );
-    assert_eq!(in_supabuild("Decide this", ""), "Decide this in Supabuild.");
+    assert_eq!(
+        in_supabuild("Decide this", ""),
+        concat!("Decide this in ", studio_core::product_name!(), ".")
+    );
     assert_eq!(
         in_supabuild("More items wait for you. Open them", ""),
-        "More items wait for you. Open them in Supabuild."
+        concat!(
+            "More items wait for you. Open them in ",
+            studio_core::product_name!(),
+            "."
+        )
     );
 }
 
@@ -889,7 +918,11 @@ fn a_proposal_asks_accept_or_reject_and_the_recommended_option_stays_primary() {
     assert_eq!(asked[0].detail["options"][1]["style"], "danger");
     let shown = text(&asked[0].detail, None);
     assert!(
-        shown.ends_with("Reply in this thread with accept or reject and your reason, or [open it in Supabuild](https://s/#doc)."),
+        shown.ends_with(concat!(
+            "Reply in this thread with accept or reject and your reason, or [open it in ",
+            studio_core::product_name!(),
+            "](https://s/#doc)."
+        )),
         "{shown}"
     );
     // A Discovery option keeps primary and danger; Slack knows no "default" style.
@@ -990,7 +1023,11 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
         .unwrap()
         .to_owned();
     assert!(
-        line.contains("*Accepted* by Max in <https://s/#doc|Supabuild>"),
+        line.contains(concat!(
+            "*Accepted* by Max in <https://s/#doc|",
+            studio_core::product_name!(),
+            ">"
+        )),
         "{line}"
     );
     assert_eq!(already(&detail), "This was already decided by Max.");
@@ -1001,7 +1038,11 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
         .unwrap()
         .to_owned();
     assert!(
-        line.starts_with(":white_check_mark: Answered in <https://s/#doc|Supabuild>"),
+        line.starts_with(concat!(
+            ":white_check_mark: Answered in <https://s/#doc|",
+            studio_core::product_name!(),
+            ">"
+        )),
         "{line}"
     );
 }
@@ -1084,7 +1125,11 @@ fn with_buttons_the_text_drops_the_numbered_list_and_says_how_else_to_answer() {
     detail["buttons"] = json!(true);
     assert_eq!(
         text(&detail, None),
-        "Ana proposes: one queue.\nOr reply in this thread with accept or reject and a reason. [Open in Supabuild](https://s/#doc)"
+        concat!(
+            "Ana proposes: one queue.\nOr reply in this thread with accept or reject and a reason. [Open in ",
+            studio_core::product_name!(),
+            "](https://s/#doc)"
+        )
     );
     // Without buttons (an old app, or the notification text) the options stay numbered.
     detail["buttons"] = json!(false);
@@ -1106,7 +1151,11 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     let section = text(&detail, None);
     assert_eq!(
         section,
-        "Which region?\nOr reply in this thread with your own answer. [Open in Supabuild](https://s/#t)"
+        concat!(
+            "Which region?\nOr reply in this thread with your own answer. [Open in ",
+            studio_core::product_name!(),
+            "](https://s/#t)"
+        )
     );
     let blocks = super::super::slack::prompt_blocks(&section, Uuid::nil(), &options);
     assert_eq!(blocks[1]["elements"][0]["type"], "static_select");
@@ -1304,7 +1353,8 @@ fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
-        all.contains("Open in Supabuild") && all.contains("https://s/#m"),
+        all.contains(concat!("Open in ", studio_core::product_name!()))
+            && all.contains("https://s/#m"),
         "{all}"
     );
     assert!(
@@ -1355,7 +1405,7 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
     for label in [
         "Accept",
         "Reject",
-        "Open in Supabuild",
+        concat!("Open in ", studio_core::product_name!()),
         "Why: Quiet DMs matter.",
     ] {
         assert!(all.contains(label), "{label}: {all}");
@@ -1406,11 +1456,13 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         super::super::slack::prompt_card_blocks(card, Uuid::nil(), &[], "https://s/#releases");
     let all = texts(&blocks);
     assert!(
-        all.contains("Review in Supabuild") && all.contains("https://s/#releases"),
+        all.contains(concat!("Review in ", studio_core::product_name!()))
+            && all.contains("https://s/#releases"),
         "{all}"
     );
     assert!(
-        !all.contains("Approve") && !all.contains("Decide this in Supabuild"),
+        !all.contains("Approve")
+            && !all.contains(concat!("Decide this in ", studio_core::product_name!())),
         "{all}"
     );
     assert!(blocks.iter().any(|b| b["type"] == "actions"));
@@ -1519,7 +1571,12 @@ fn an_older_app_gets_the_summary_link_as_text() {
     assert_eq!(
         summary_link("2 wait".into(), origin, 2, false),
         (
-            "2 wait\n[Open in Supabuild](https://studio.example)".into(),
+            concat!(
+                "2 wait\n[Open in ",
+                studio_core::product_name!(),
+                "](https://studio.example)"
+            )
+            .into(),
             false
         )
     );
@@ -1610,7 +1667,11 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(item.request, "evt_1");
     assert_eq!(
         text(&item.detail, None),
-        "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
+        concat!(
+            "Checkout totals finished.\n[Open in ",
+            studio_core::product_name!(),
+            "](https://acme.example/#thread=1)"
+        )
     );
     assert!(
         notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}}))
@@ -1940,7 +2001,7 @@ fn a_closed_message_card_links_to_supabuild() {
         json!([
             {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text":
-                ":white_check_mark: Answered in <https://s/#thread=1|Supabuild> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>"}]},
+                concat!(":white_check_mark: Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
         ])
     );
     assert!(text.starts_with("Ana sent you a message.\n"), "{text}");

@@ -1,6 +1,6 @@
-# Supabuild ontology
+# {productName} ontology
 
-Your team's Supabuild. Every project path acts in one project: this connection's home project, or
+Your team's {productName}. Every project path acts in one project: this connection's home project, or
 another project it covers when the path starts with `projects/<project>/` (see `projects`).
 People, invitations and instance-wide role grants here are for this instance, not the organization that owns your instances and billing. If it is unclear which one the person means, ask before inviting someone or changing their access.
 You have five tools: `read`, `search`, `create`,
@@ -13,7 +13,7 @@ When one of these tools errors, misleads you or lacks what the task needs, repor
 problem with `create feedback/tools` (see `feedback`). A refusal whose `recovery` you can
 follow, or `not_configured`, is not such a problem. Use `create feedback` when the
 person asks to share feedback with this project, and `create feedback/supabuild` for their
-words about Supabuild itself.
+words about {productName} itself.
 
 - `create` makes something new; each tool's description lists what.
 - `read` reads one thing or lists a collection; `search` finds by words or by a request. Neither changes anything.
@@ -82,7 +82,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
   Coding subscriptions are per member.
   Recommend connecting code so Hamster can inspect the project and make suitable changes.
   First inspect this chat's repository connections, project context and configured source.
-  Reuse known choices and obtain required Supabuild authorization. Ask for the code host only
+  Reuse known choices and obtain required {productName} authorization. Ask for the code host only
   when unclear, and only when the person asked to use a host other than Our Git.
   Read `ontology/source` before describing support.
   Recommend inviting teammates to this instance to share knowledge, decisions and progress. Ask who to invite.
@@ -107,7 +107,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 - **Move a change only as the person asks.** With the person's Write Git you can submit or
   reject a thread's change, and with their Merge Git you can approve one, which merges it
   into the base branch: `update changes/<changeId>/approval` needs no card and no trip to
-  Supabuild, and nothing stops you approving a change your own work produced. Read the change
+  {productName}, and nothing stops you approving a change your own work produced. Read the change
   first and pass the exact `headSha` you read. A merge cannot be undone here.
 - **Do not route around a missing edit right.** Chief changes knowledge as the person, so without their edit
   permission do not ask Chief: say they cannot edit knowledge here; in an active project a Contributor or an Admin can.
@@ -134,7 +134,7 @@ as in `signals/traces`, stays on `read`; `search` is for finding by words across
 A connection has a home project and can cover more projects of this instance. The
 person chooses them when they connect: the consent page asks them to choose a project from
 the ones they can use, or, when none exists and they are an admin of this instance, to name their
-first project. They change the covered projects in Supabuild at Settings > Agents.
+first project. They change the covered projects in {productName} at Settings > Agents.
 Every path in this file acts in the home project. To act in another covered project, put
 `projects/<project>/` before the path, where `<project>` is the project's `slug` or `id`:
 `read projects/<project>/threads`, `create projects/<project>/discovery?key=<key>`.
@@ -154,8 +154,8 @@ Every path in this file acts in the home project. To act in another covered proj
 - Carry text from one project into another only when the person asks you to. Each project
   has its own members, and what one project's members may read another's may not.
 - A project the connection does not cover is `not_found`, even when the person can open it in
-  Supabuild. Tell the person to add it to this connection at Settings > Agents: the refusal's
-  `recovery` has the link. Only the person can add a project that already exists, in Supabuild
+  {productName}. Tell the person to add it to this connection at Settings > Agents: the refusal's
+  `recovery` has the link. Only the person can add a project that already exists, in {productName}
   with their own sign-in, because they choose what their agent reaches. A project this
   connection creates with `create source/project` is covered at once.
 - Your private memory is yours, not a project's: `memory` paths give the same facts under
@@ -189,7 +189,7 @@ own, named by its `invocationId`.
 | update | `discovery/<invocationId>/requests/<requestId>/dismissal` | none | Dismisses a question whose session ended (listed in `endedQuestions`). It can no longer be answered; a question that still can is refused (`conflict`). |
 | update | `discovery/<invocationId>/cancellation` | none | The cancel call for the ask. Today it stops nothing: a finished ask comes back unchanged, and an ask still working or waiting for input is refused (`conflict`), because a running ask can't be cancelled yet. |
 
-An ask is a Supabuild record, returned as the tool result's content:
+An ask is a {productName} record, returned as the tool result's content:
 `{invocationId, createdAt, status, result?, published?, error?, inputRequests?, progress?, pollAfterMs?, follow?}`;
 `createdAt` is when its latest message was delivered.
 These are fields of the ask, not MCP protocol states: the tool call itself always completes,
@@ -218,7 +218,7 @@ and you continue with another call. The ask's `status` is one of:
   submit the person's choice through the same request update. This renews or stops
   the session budget; it does not approve product changes or broaden permissions.
 - `working`: the turn outlasted the call (about 50 seconds, whether or not your client shows
-  progress), or Chief's workspace is still starting and Supabuild sends the ask when it is up:
+  progress), or Chief's workspace is still starting and {productName} sends the ask when it is up:
   do not ask again. Tell the person `follow.progress` in plain words: what Chief is doing,
   what it published so far and roughly how long is left. Follow it with
   `read discovery/<invocationId>` (`follow.read`): each read waits up to about 50 seconds for
@@ -243,7 +243,7 @@ For structured output, say so in `body`, for example "Answer as JSON matching: �
 
 ## feedback
 
-Feedback on the person's work, Supabuild itself or these tools. A person's words about Supabuild itself (broken, clunky, a wish) use `create feedback/supabuild`, also when they ask to tell Hamster, the Supabuild team or support about it. They do not have to ask for a report: when they say Supabuild is not working for them, for example "help, it won't let me sign in", report it in their words, then tell them what the receipt says and keep helping. Never ask for a password, code or token. Use `create feedback` only for feedback they ask to share with this project about their own work, and `create feedback/tools` only for your own trouble with these tools. The `category` on project feedback does not send anything to the people who run this Supabuild installation. A report never starts work by itself. A tool or Supabuild report gets no reply. A charge or a security problem needs an answer, so it is not a report: the person contacts the people who run this Supabuild installation directly.
+Feedback on the person's work, {productName} itself or these tools. A person's words about {productName} itself (broken, clunky, a wish) use `create feedback/supabuild`, also when they ask to tell Hamster, its team or support about it. They do not have to ask for a report: when they say {productName} is not working for them, for example "help, it won't let me sign in", report it in their words, then tell them what the receipt says and keep helping. Never ask for a password, code or token. Use `create feedback` only for feedback they ask to share with this project about their own work, and `create feedback/tools` only for your own trouble with these tools. The `category` on project feedback does not send anything to the people who run this {productName} installation. A report never starts work by itself. A tool or {productName} report gets no reply. A charge or a security problem needs an answer, so it is not a report: the person contacts the people who run this {productName} installation directly.
 
 When the person asks to share feedback with this project, describe what happened,
 what they expected, and how it affected their work. Include a trace ID if they have
@@ -251,14 +251,14 @@ one for the operation in question.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| create | `feedback/supabuild?kind=broken\|confusing\|missing\|idea` | required, up to 2,500 characters and 5,000 bytes as a JSON string | Reports the person's words about Supabuild itself to the people who run this Supabuild installation. `broken`: something failed; `confusing`: something is clunky or hard to follow; `missing`: Supabuild lacks what they need; `idea`: a wish. There is no `tool` field and no image: say in the body which part of Supabuild it is about, in the person's words, for example "search misses documents". Leave out credentials, customer data and private conversation. The words are sent as written: the byte count includes quotes and escapes, line feeds (LF) and tabs are the only control characters allowed (not CR), and a body past either limit is refused, never cut, so ask the person for a shorter report. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from tool reports, then `rate_limited`. |
-| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this Supabuild installation, not to this project. Use this only for your own trouble with these tools. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from Supabuild reports, then `rate_limited`. |
+| create | `feedback/supabuild?kind=broken\|confusing\|missing\|idea` | required, up to 2,500 characters and 5,000 bytes as a JSON string | Reports the person's words about {productName} itself to the people who run this {productName} installation. `broken`: something failed; `confusing`: something is clunky or hard to follow; `missing`: {productName} lacks what they need; `idea`: a wish. There is no `tool` field and no image: say in the body which part of {productName} it is about, in the person's words, for example "search misses documents". Leave out credentials, customer data and private conversation. The words are sent as written: the byte count includes quotes and escapes, line feeds (LF) and tabs are the only control characters allowed (not CR), and a body past either limit is refused, never cut, so ask the person for a shorter report. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from tool reports, then `rate_limited`. |
+| create | `feedback/tools?kind=broken\|confusing\|missing\|idea[&tool=<tool and path>]` | required, up to 4,000 characters | Reports a problem with these tools to the people who run this {productName} installation, not to this project. Use this only for your own trouble with these tools. `broken`: a call failed or returned something wrong; `confusing`: a result or description misled you; `missing`: the task needs something the tools lack; `idea`: anything else. `tool` names the call, for example `read threads/<threadId>`. Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details. The same report within a day is recorded once, so a retry is safe. Twenty reports an hour per person, counted apart from {productName} reports, then `rate_limited`. |
 | read | `feedback` | none | Lists your project feedback newest first, with groups by category and priority and a Studio link. |
 | read | `feedback/<feedbackId>` | none | Reads your report, dated entries, status, duplicate links and any Signals suggestion or started thread. Other members' reports return `not_found`. |
 | create | `feedback/<feedbackId>/entries?key=<key>&type=<type>[&category=<category>&priority=<priority>&status=<status>&duplicateOf=<feedbackId>]` | optional | Appends an entry without changing the original report. Types: `evidence`, `revision`, `status change`, `resolution`, `withdrawal`, `regroup`, `duplicate`. A regroup requires category and priority; a status change requires `new`, `triaged`, `in thread`, `resolved` or `withdrawn`; a duplicate links another of your reports. Evidence and revision entries require a body. |
-| create | `feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Use this only when the person asks to share feedback about their own work. Category is `studio`, `delivery`, `agents`, `docs` or `other`; priority is `low`, `normal`, `high` or `urgent`. Defaults are `unclassified` and `normal`. The category does not send the report to the people who run this Supabuild installation. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
+| create | `feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` | required, up to 4,000 characters | Records the report in this connector's project and returns `feedbackId` and `replayed`. Use this only when the person asks to share feedback about their own work. Category is `studio`, `delivery`, `agents`, `docs` or `other`; priority is `low`, `normal`, `high` or `urgent`. Defaults are `unclassified` and `normal`. The category does not send the report to the people who run this {productName} installation. Discovery can suggest a Thread for the report. A 32-digit hexadecimal OpenTelemetry trace ID can link the report to telemetry in the same project. |
 
-For a tool report or a Supabuild report, `read feedback/<feedbackId>` returns where it was recorded
+For a tool report or a {productName} report, `read feedback/<feedbackId>` returns where it was recorded
 and its status, without the report text.
 
 ## threads
@@ -289,7 +289,7 @@ in a delivery sandbox, which oversees the coding sessions (Claude or Codex) that
 | create | `threads/<threadId>/knowledge?key=<key>&document=<documentId>` | none | Puts a published knowledge document on the thread, as one of what it produced: it shows in the thread's artifacts and on its timeline with its type and standing, and `read threads/<threadId>` lists it in `knowledge`. Needs read on the thread and on the document; it adds no authority and changes neither the document nor who can read it. A proposal also waits on the thread for a person's decision. A document is on one thread: putting it on the same thread again changes nothing (`attached: false`), and another thread is refused (`conflict`). A local session that joined a thread publishes its lessons, results and proposals onto it with `create knowledge/<document path>?key=<key>&thread=<threadId>`. |
 | create | `threads/<threadId>/deliveries/<deliveryId>/retries?key=<key>` | none | Retries a delivery that exhausted its attempts or was blocked on authority or on its starting member's access, or a failed execution, which continues in a new session. The member who started the thread must still have a live connection, an active account and access to the thread. A thread whose starting connection ended cannot be retried: start new work. |
 | update | `threads/<threadId>/cancellation?key=<key>` | optional: why, in at most 500 characters | Stops the thread's work for good, as the person asks: messages not yet sent are withdrawn, it takes no more messages, answers or retries, and its delivery sandbox is scheduled for deletion (work not pushed is lost). Its history and last progress stay. The thread's timeline records who stopped it and why. Stopping a stopped thread changes nothing; a completed one is refused. Needs `execute` on the thread. |
-| create | `threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>` | optional: the change's description | Raises a branch the member pushed to one of the project's Our Git repositories (`repositoryId` from `read source`) as a change on the thread, frozen at that exact `head`. Always pass `title`: one line of up to 200 characters that names this change, not the thread, on the thread, in review and in Releases. Without it, the change is named by its first own commit's subject read as a title (without a type such as `feat(studio): `, starting with a capital): not a merge, and not a commit of another change raised on the thread that this branch was built on or copied. A delivery sandbox's change is named by its delivery's own title first. Always give the body too: a short Markdown description of 2 to 4 lines, up to 1,000 characters, that says what changed, why, and how it was checked. Raising again with a body replaces the description; without one the change keeps it. Needs read access to the thread and Write Git; no delivery sandbox is involved. Returns `changeId` (`submission:<id>`), `state` (`pending`, or `held` when the branch conflicts with its base), `headSha`, `branch` and `studioUrl`. Raising the same branch on the same thread again with a new head freezes the same open change at that head and drops an earlier approval. Supabuild never writes to or deletes the branch. A branch behind its base needs no merge first: approving it merges that exact head into the base as it is then, with a merge commit. Only a conflict holds it: `blockers` name the files, and the member merges the base, resolves them, pushes and raises it again. A branch named `threads/…`, a branch that is missing, has no commits beyond its base or moved since `head` is refused (`conflict`) with `recovery` naming the next step. |
+| create | `threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>` | optional: the change's description | Raises a branch the member pushed to one of the project's Our Git repositories (`repositoryId` from `read source`) as a change on the thread, frozen at that exact `head`. Always pass `title`: one line of up to 200 characters that names this change, not the thread, on the thread, in review and in Releases. Without it, the change is named by its first own commit's subject read as a title (without a type such as `feat(studio): `, starting with a capital): not a merge, and not a commit of another change raised on the thread that this branch was built on or copied. A delivery sandbox's change is named by its delivery's own title first. Always give the body too: a short Markdown description of 2 to 4 lines, up to 1,000 characters, that says what changed, why, and how it was checked. Raising again with a body replaces the description; without one the change keeps it. Needs read access to the thread and Write Git; no delivery sandbox is involved. Returns `changeId` (`submission:<id>`), `state` (`pending`, or `held` when the branch conflicts with its base), `headSha`, `branch` and `studioUrl`. Raising the same branch on the same thread again with a new head freezes the same open change at that head and drops an earlier approval. {productName} never writes to or deletes the branch. A branch behind its base needs no merge first: approving it merges that exact head into the base as it is then, with a merge commit. Only a conflict holds it: `blockers` name the files, and the member merges the base, resolves them, pushes and raises it again. A branch named `threads/…`, a branch that is missing, has no commits beyond its base or moved since `head` is refused (`conflict`) with `recovery` naming the next step. |
 
 To start a thread, `create discovery` with the delivery request in the body. A local session
 looks for its idea with `read threads?q=<words>` first and joins a matching thread. It shares
@@ -305,7 +305,7 @@ branch, not yet submitted), `submission:<id>` (one exact commit frozen for appro
 `state` is `available` (ready to submit), `pending` (submitted, awaiting approval), `held`
 (conflicts with the base: `blockers` say what happens next), `approved` (merging now), `merged` or
 `rejected`. A base that moves with no conflict holds nothing: an approved change merges
-into the base as it is then. Supabuild brings a thread's held change up to date by itself:
+into the base as it is then. {productName} brings a thread's held change up to date by itself:
 it merges the base into the thread, or, once the change is submitted, asks the thread to
 resolve a conflict and starts a completed thread again to do it. The change then returns
 for approval.
@@ -314,7 +314,7 @@ Every call here acts as the member this connection signed in as, with their own 
 permissions in this project and on the change's repository, checked again on each call:
 Read Git to read, Write Git to submit or reject, Merge Git to approve (admin of this instance
 for a GitHub pull request). `canReview`, `canApprove` and `canReject` say what the member
-may do now. No card, Supabuild visit or further consent is needed, and a connection may approve
+may do now. No card, {productName} visit or further consent is needed, and a connection may approve
 a change its own agent wrote: an agent holding a member's Merge Git can merge into the base
 branch. Each step names the exact `headSha` it acts on, so a change that moved since you
 read it is refused (`conflict`) and nothing changes.
@@ -325,8 +325,8 @@ read it is refused (`conflict`) and nothing changes.
 | read | `changes/<changeId>` | none | One change, with its `files` and `diff` as well; while it can still merge, `merge` says whether its head merges with the base as it is now (`clean`, else the `conflicts` files); and `media`: its evidence, as a thread's `media` lists it, each with the `headSha` it was taken at. `discussion` lists its comments and review requests as the thread's conversation gives them, and `reviewers` who was asked to review it, by whom. |
 | create | `changes/<changeId>/comments?key=<key>` | required: the comment | Comments on a change on a thread: it shows on the change and on the thread's conversation, and whoever raised it hears of it. Needs `comment` on the thread. It grants nothing. |
 | create | `changes/<changeId>/reviewers?key=<key>&member=<memberId>` | optional: a note | Asks a named teammate who can read the thread to review the change: they hear of it (`thread.activity`), follow the thread and show in `reviewers`. It adds no merge authority: approving still needs Merge Git. |
-| update | `changes/<changeId>/submission?key=<key>&head=<headSha>` | none | Submits a thread's `available` change for approval, as Accept does in Supabuild: Source freezes that exact commit, and the receipt's `changeId` is the new `submission:<id>` to approve. A `held` thread change (the base moved past it) is submitted the same way: its submission stays `held` while Supabuild brings the thread up to date, then becomes `pending`. Needs Write Git. A retry with the same key returns the same submission. |
-| update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (admin of this instance for a pull request). A live `thread:` change is refused: submit it first. A base that moved since the submission is no reason to merge it first: Source merges the approved head into the base as it is then, as long as they do not conflict. A `held` submission (a conflict) is refused; approve it when it is `pending` again. Once Supabuild records the merge, a thread still working on that change stops as a cancellation stops it, and reads `Merged`. |
+| update | `changes/<changeId>/submission?key=<key>&head=<headSha>` | none | Submits a thread's `available` change for approval, as Accept does in {productName}: Source freezes that exact commit, and the receipt's `changeId` is the new `submission:<id>` to approve. A `held` thread change (the base moved past it) is submitted the same way: its submission stays `held` while {productName} brings the thread up to date, then becomes `pending`. Needs Write Git. A retry with the same key returns the same submission. |
+| update | `changes/<changeId>/approval?key=<key>&head=<headSha>[&base=<baseSha>][&method=squash\|merge\|rebase]` | none | Approves a `pending` submission at its exact head, and Source then merges it into the base branch; or approves and merges a GitHub pull request, which also needs `base` (the `baseSha` you read) and takes `method`, by default the first the repository allows. Needs Merge Git (admin of this instance for a pull request). A live `thread:` change is refused: submit it first. A base that moved since the submission is no reason to merge it first: Source merges the approved head into the base as it is then, as long as they do not conflict. A `held` submission (a conflict) is refused; approve it when it is `pending` again. Once {productName} records the merge, a thread still working on that change stops as a cancellation stops it, and reads `Merged`. |
 | update | `changes/<changeId>/rejection?key=<key>&head=<headSha>` | none | Rejects a thread's change that is available, held or awaiting approval, and deletes its thread branch while it still points at that head. Needs Write Git. An approved or merged change is refused, and nothing merged is deleted. |
 
 A change a member raised from their own branch (`create threads/<threadId>/changes`) is a
@@ -373,23 +373,23 @@ The project's connected repositories and their base branches. Chief can research
 with the conversation's permissions, and threads can check them out as needed. An
 admin of this instance connects the requested source (GitHub installations, exports). A member who can merge Git changes in the project (a Contributor or an Admin) chooses and creates its repositories. Reuse selected
 repositories. Accept a host the person names without listing every provider; an empty project's
-`provider: github` is a default, not a request to connect GitHub. When none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. Our Git is Supabuild's own Git server: a
+`provider: github` is a default, not a request to connect GitHub. When none are selected and the person asks for a code change, do not establish a host and do not start GitHub authorization. Our Git is {productName}'s own Git server: a
 project needs no GitHub connection or account to use it, and a person can deliver on it without connecting GitHub or any other git provider. When no repository is selected, do not start a delivery that needs one, including a README edit. Creating the Our Git repository is an admin's step, already expected to be done: read `teammates?grantors=git_merge`, offer to message an admin or a member who can merge Git changes in the project (a Contributor or an Admin), and send it with `message teammates/<memberId>` only after the person agrees to the words. A reply arrives as a message on this connection. Do not ask them to set up a webhook to hear it. They create it on the project's Source page (`studioUrl`), or, when `ourGitCreationAvailable` is
 true, with `create source/our-git/repositories?key=<key>`. A name is required. The base branch is main unless they name another (`&branch=<branch>`). Do not invent a name, do not create it as part of the delivery, and do not send the person to connect GitHub or describe this as connecting an external git provider. Work that needs no repository starts without one; a README edit needs a repository. GitHub can be connected through the paths below when the person asks for GitHub. Do not ask which repository: on GitHub, the person picks it on GitHub's install page. Importing a repository from GitLab, Bitbucket, Gitea
 or another Git host stays in the project's Source settings at the returned `studioUrl`,
 with its HTTPS address and an access token. An Our Git repository can also have an export:
 a copy of its base branch on GitHub, GitLab, Bitbucket or Gitea, where each submitted
-change appears as a pull request. Review and merge stay in Supabuild. When `exportAvailable`
+change appears as a pull request. Review and merge stay in {productName}. When `exportAvailable`
 is true, connect one with `update source/export`, then wait with
 `read source?wait=export&remote=<address>`. Without a body the call returns `connectUrl`,
-where the person enters the access token in Supabuild: offer that first. A person who
+where the person enters the access token in {productName}: offer that first. A person who
 prefers to paste the token in chat can: call again with the token as body. Tell them it
 then stays in the chat's history, so a token for that one repository with a short expiry
 is best. Never put a token in a path or an address, and never repeat it.
 Read the available settings before describing other hosts as supported or unavailable. A missing MCP path does not establish what the
 installation's browser settings support.
 A member can connect their own coding subscription to run coding sessions; an admin's does
-not cover a teammate. It is required only when `hostedCoding` is false. An admin of this instance connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this Supabuild); see github. A reply of done is not proof: read source again. Any other member links their own GitHub account from this chat when `githubNextStep` calls for `update github/account`; see github. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in Supabuild Settings instead, Supabuild posts `setup.updated` (`step` `repositories`) to their webhook.
+not cover a teammate. It is required only when `hostedCoding` is false. An admin of this instance connects GitHub from this chat by following `githubNextStep`: when it calls for `update github/installations`, send `installUrl` when installation is needed, and `userCode` with `verificationUri` (or, without `userCode`, `redirectUrl` in the browser already signed in to this {productName} instance); see github. A reply of done is not proof: read source again. Any other member links their own GitHub account from this chat when `githubNextStep` calls for `update github/account`; see github. App ownership requires an installation administrator and a browser, as `githubNextStep` describes. When an admin chooses repositories in {productName} Settings instead, {productName} posts `setup.updated` (`step` `repositories`) to their webhook.
 
 Follow the returned `githubNextStep`, `connectStep`, `refreshStep` and per-repository or
 per-account `nextStep`, including their actor and action. While an authorization is
@@ -414,9 +414,9 @@ cannot be distinguished as the latest outcome. An in-flight request is not recal
 
 If `appConfigured` is false, follow `githubNextStep`.
 `githubAppMissing: false` means the existing App is unusable: an operator repairs
-its callback or this Supabuild's public address, rather than creating another App.
+its callback or this {productName} instance's public address, rather than creating another App.
 For a missing App with `githubAppManagement: operator`, an operator configures it.
-With `browser_check`, an installation administrator signs in to Supabuild and checks
+With `browser_check`, an installation administrator signs in to {productName} and checks
 Integrations > GitHub App. When offered, Create your own App or Use an existing App
 can configure it there. Missing controls do not prove support; ask the operator to check
 App configuration and sandbox access capability, and update older sandbox access when needed.
@@ -427,17 +427,17 @@ If `githubUnavailable` is true, GitHub cannot be checked now; this does not prov
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `source[?wait=github\|export&remote=<address>]` | none | `wait=export` with `remote` (the export's HTTPS address) holds the read up to 45 seconds until the project's export to that address has finished its first push, failed or diverged, and then returns the normal result; a `pending` export, or an export to another address, keeps waiting, and at the cap the read returns the current state, not an error. Read the export's `state` in `exports` (`current`, `pending`, `failed`, `diverged`, with a `detail` sentence). An admin of this instance can read `exports`; `exportAvailable` says whether this installation can keep an export's access token, and `ourGitCreationAvailable` whether it can create a repository in Our Git. `wait=github` holds the read up to 45 seconds while this member's GitHub code in this instance waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` is true, `mustConnectGitHub` is not true and the coding session is covered: `hostedCoding` (this instance runs coding sessions on the hosted model) or the member's `codingSubscription` is true. `sourceMissing` describes missing repository setup. `githubConnected` means this instance has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubLogin` is the GitHub account this member linked (null when none); after `wait=github`, `githubPreviousLogin` is the account the new link replaced, when it replaced one. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt; for an admin of this instance it reports the install code only, so a waiting personal link code reads `none`. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`; an Our Git one adds `repositoryId` and `cloneUrl` (`<origin>/git/<owner>/<name>.git`), where the member clones and pushes it with their own Git credential (the Hamster agent kit signs Git in, or create one in Supabuild Settings > Agents). Never put a credential in `cloneUrl`. `codingSubscription` is whether this member has connected their own coding subscription; `hostedCoding` is true when this instance runs coding sessions on the hosted model, so none is needed. `studioUrl` is the fallback Source page; `canConfigure` is true for a member who can merge Git changes in the project (Contributors and admins). |
+| read | `source[?wait=github\|export&remote=<address>]` | none | `wait=export` with `remote` (the export's HTTPS address) holds the read up to 45 seconds until the project's export to that address has finished its first push, failed or diverged, and then returns the normal result; a `pending` export, or an export to another address, keeps waiting, and at the cap the read returns the current state, not an error. Read the export's `state` in `exports` (`current`, `pending`, `failed`, `diverged`, with a `detail` sentence). An admin of this instance can read `exports`; `exportAvailable` says whether this installation can keep an export's access token, and `ourGitCreationAvailable` whether it can create a repository in Our Git. `wait=github` holds the read up to 45 seconds while this member's GitHub code in this instance waits for approval, and returns as soon as it is approved, expires or fails. `ready` stays true: a thread can be created before setup. Setup is finished when `sourceReady` is true, `mustConnectGitHub` is not true and the coding session is covered: `hostedCoding` (this instance runs coding sessions on the hosted model) or the member's `codingSubscription` is true. `sourceMissing` describes missing repository setup. `githubConnected` means this instance has a recorded installation, not that this member has authorized GitHub. `githubMemberAuthorized` independently reports the member's authorization/repository reach snapshot (null if the holder cannot confirm it); `mustConnectGitHub` is computed even with no installations. `githubLogin` is the GitHub account this member linked (null when none); after `wait=github`, `githubPreviousLogin` is the account the new link replaced, when it replaced one. `githubNextStep` gives the required `actor`, callable `tool` and `path`, or a browser `action`/`page` with `toolAvailable: false`, and `readAfter`. Reads never mint authorization links. `githubAppManagement` distinguishes `operator` from `browser_check`, which does not promise own-App support or installation-admin authority. `appConfigured` is null while `githubUnavailable`. `githubConnectLink` describes an admin's pending link (`unopened`, `expired`, or `none`). `githubDeviceCode` independently reports this member's current attempt (`waiting`, `expired`, `failed` with `githubDeviceDetail`, or `none`), with absolute `codeExpiresAt` for a stored attempt; for an admin of this instance it reports the install code only, so a waiting personal link code reads `none`. The original `userCode` and `verificationUri` are returned only once at authorization start, not persisted or redisplayed by reads, another process or after a restart. Missing code/URI metadata never authorizes replacing a valid waiting attempt. `repositories` contains readable `fullName` and `baseBranch`; an Our Git one adds `repositoryId` and `cloneUrl` (`<origin>/git/<owner>/<name>.git`), where the member clones and pushes it with their own Git credential (the Hamster agent kit signs Git in, or create one in {productName} Settings > Agents). Never put a credential in `cloneUrl`. `codingSubscription` is whether this member has connected their own coding subscription; `hostedCoding` is true when this instance runs coding sessions on the hosted model, so none is needed. `studioUrl` is the fallback Source page; `canConfigure` is true for a member who can merge Git changes in the project (Contributors and admins). |
 | create | `source/project` | the project name | An admin of this instance creates a project in this instance, and this connection covers it at once: the result has `id`, `slug`, `name`, `created`, `covered` and `path`, the prefix that reaches it. The same name returns the existing project (`created` false), covered only if the person added it; when `covered` is false, send the person `addProjectUrl` (Settings > Agents), where they add it, then read projects. |
-| create | `source/our-git/repositories?key=<key>[&branch=<branch>]` | the repository name: 1 to 64 letters, digits, hyphens or underscores | A member who can merge Git changes in the project creates a repository in Our Git with a first commit, enrolls it and selects it for the project, in one call. Omit `branch` for `main`; set it only when the person names another base branch. The key names the creation, so a retry with the same key applies once. The result has `repository` (its full name), `repositoryId`, `baseBranch` and `sourceReady`. Refused: `not_configured` when Our Git is not available on this installation, `conflict` when the repository name is taken or the project uses GitHub (switching is a Supabuild Settings step). |
+| create | `source/our-git/repositories?key=<key>[&branch=<branch>]` | the repository name: 1 to 64 letters, digits, hyphens or underscores | A member who can merge Git changes in the project creates a repository in Our Git with a first commit, enrolls it and selects it for the project, in one call. Omit `branch` for `main`; set it only when the person names another base branch. The key names the creation, so a retry with the same key applies once. The result has `repository` (its full name), `repositoryId`, `baseBranch` and `sourceReady`. Refused: `not_configured` when Our Git is not available on this installation, `conflict` when the repository name is taken or the project uses GitHub (switching is a {productName} Settings step). |
 | update | `source/export?kind=<github\|gitlab\|bitbucket\|gitea>&remote=<HTTPS address>` | none, or the access token | Exports the project's selected Our Git repository to an empty repository on another Git host (no README). Both forms check the host kind and the address (HTTPS, no user name or password in it, a public host), and need an Our Git repository and `exportAvailable`. Without a body it stores nothing and does not contact the other host: it returns `state` `waiting_for_token`, `kind`, `remote`, `host`, `connectUrl` and `guidance`. Send the person `connectUrl` first: they check the host, paste an access token that can write repository contents and pull requests, and save. Repeating that call changes nothing. Say once that they can paste the token in chat instead and that it then stays in the chat's history, so a token for this one repository with a short expiry is best. With the token as body, the call reads the repository on the other host with it, stores it and starts the first push; the result is the export with `state` `pending`. A token for the address already connected replaces the stored one; another address is refused with `conflict` until `update source/export/removal`. After either form, `read source?wait=export&remote=<same address>`. Never put the token in a path or an address, and never repeat it. |
 | update | `source/export/removal` | none | Removes the selected repository's export and revokes its stored access token. The repository on the other host is not changed. The result says with `removed` whether there was an export. Repeating it changes nothing more. |
 | read | `source/repositories` | none | Only members who can merge Git changes in the project (Contributors and admins). `available` includes the member's push-access snapshot with `fullName`, `account`, `defaultBranch`, `private`, `selected` and `baseBranch`. Follow the returned authorization guidance before refreshing the snapshot, then read again. `mustConnectGitHub`, `connectStep` and `githubNextStep` describe missing member authorization. `waiting` gives each selected repository's `fullName`, stable `reason` and structured `nextStep`; a surviving binder repairs their own authorization. If that binder was deleted, an authorized member names the repository again in one `update source/repositories` call. `unreachableAccounts` contains sanitized per-account `installationId`, `account`, `reason`, `retryable` and structured `nextStep`. `repositoriesComplete: false` means a lookup failed: an empty `available` is not proof there are no repositories. Follow recovery before treating an empty list as empty. `newRepository` gives each connected account's `account`, `installationId`, `createUrl` (GitHub's new-repository page for that account) and `shareWithAppUrl` (where the person adds a repository to the GitHub App). Once GitHub connects and the person named no repository, ask once whether the project uses an existing repository or a new one, offering `createUrl` for the new one. After they create it, read again: a repository added to a connected installation appears when GitHub confirms the member can push to it. If it is still missing, give `shareWithAppUrl`, read again, and only then follow `newRepositoryRefresh` (a new GitHub authorization). Saving an empty repository adds its first commit. Reads expose no raw upstream errors and never mint authorization links. |
-| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after Supabuild verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub, or one added to a connected installation since that GitHub confirms you can push to. When one is not, nothing is saved, and the refusal names its owner account, the accounts Supabuild sees and the one step on GitHub; do not save other repositories in its place. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in Supabuild. |
+| update | `source/repositories` | required: one repository per line, `owner/name` or `owner/name@branch` (the default branch for a new selection when none is given) | Sets the project's selected GitHub repositories, from one account, at most 10, each branch checked to exist. A listed repository keeps its surviving binder; only its base branch may change. If its binder was deleted, naming it again in one call binds it to you after {productName} verifies your current GitHub access, preserving its base branch unless you name another. A newly listed repository binds to you and must be one you could push to when you last connected GitHub, or one added to a connected installation since that GitHub confirms you can push to. When one is not, nothing is saved, and the refusal names its owner account, the accounts {productName} sees and the one step on GitHub; do not save other repositories in its place. One left out is removed; an empty list is not accepted here. Any thread in the project can discover and check out the repositories it can access. Switch an Our Git project to GitHub in {productName}. |
 
-A known disconnected installation keeps its per-account recovery without blocking healthy repositories in Supabuild's picker.
+A known disconnected installation keeps its per-account recovery without blocking healthy repositories in {productName}'s picker.
 Other lookup failures keep the picker's existing unavailable behavior. `sandbox_contract_mismatch` requires an operator
-to check Supabuild and sandbox access compatibility; a GitHub access refusal still requires an installation administrator.
+to check {productName} and sandbox access compatibility; a GitHub access refusal still requires an installation administrator.
 
 ## decisions
 
@@ -486,7 +486,7 @@ needs judgment (research, reconciling other guidance, a rewrite), with `create d
 | read | `knowledge[?type=<type>,<type>][&standing=<standing>][&proposed=any][&path=<path prefix>][&limit=1-500][&revision=<revision>]` | none | Lists documents, each with its `type`, a one-line `snippet` and its `rationale`; a proposal also names who published its current content as `proposedBy`, as one document's read does. To list one kind, filter by its type instead of listing everything: a team that writes `decision` documents lists its accepted decisions with `knowledge?type=decision&standing=accepted`. `proposed=any` also lists every proposed document, whatever its type, so `knowledge?type=decision&proposed=any` is the team's decisions and everything awaiting a person. `path` keeps only documents whose path starts with that prefix, whatever else lists them, before the limit: `knowledge?path=notes/claims/&type=note&standing=reference` lists the live reference notes under `notes/claims/`. `read /` lists the types your team uses. An empty list with `revision` null means nothing is published yet. |
 | read | `knowledge/<documentId>[?revision=<revision>]` | none | One document: Markdown content, standing, rationale, links, backlinks and `studioUrl`, and who decided it: `receipts`, the people's decisions on this document, newest first, each with `action`, the person's name as `actor`, `at`, their `rationale` and the `channel` it was made through (`studio`, `mcp-app` from an MCP App, or `system`), whatever `revision` you read. A proposal also names who published its current content as `proposedBy` (`actor`, `actorId`, `at`), or null when that can't be told. Receipts name people by name only, with no actor id. `discussion` lists its comments, revisions and decisions as a thread's conversation gives them; a proposal also has `waitingOn`: `members`, its named deciders and the people asked to review it, and `everyApprover`, true while it names no deciders. |
 | read | `knowledge/<document path>[?revision=<revision>]` | none | The same, by path, for example `knowledge/notes/checkout.md`. |
-| create | `knowledge/<document path>?key=<key>[&thread=<threadId>]` | required: the document's full OKF Markdown, frontmatter first, for example `---\ntype: scope\ntitle: …\nsupabuild:\n  status: proposed\n  applies_to: [key]\n---` (lifecycle fields go under `supabuild:`; `deciders: [<userId>, …]` there asks only those members to decide, instead of every approver; Supabuild moves misplaced ones there and infers a missing `type` from the folder) | Publishes one new document at that path without an agent turn and returns its `documentId`, `revision` and `studioUrl`. Refused when the path already exists; a retry with the same key returns the same document. With `thread`, a thread you can read, the document also goes on that thread as `create threads/<threadId>/knowledge` does, and `thread` in the result says where it stands; a thread you cannot read is refused before anything is published. |
+| create | `knowledge/<document path>?key=<key>[&thread=<threadId>]` | required: the document's full OKF Markdown, frontmatter first, for example `---\ntype: scope\ntitle: …\nsupabuild:\n  status: proposed\n  applies_to: [key]\n---` (lifecycle fields go under `supabuild:`; `deciders: [<userId>, …]` there asks only those members to decide, instead of every approver; {productName} moves misplaced ones there and infers a missing `type` from the folder) | Publishes one new document at that path without an agent turn and returns its `documentId`, `revision` and `studioUrl`. Refused when the path already exists; a retry with the same key returns the same document. With `thread`, a thread you can read, the document also goes on that thread as `create threads/<threadId>/knowledge` does, and `thread` in the result says where it stands; a thread you cannot read is refused before anything is published. |
 | update | `knowledge/<documentId>?key=<key>&revision=<revision>[&respondsTo=<messageId or entryId>]` | required: the document's full new OKF Markdown, frontmatter first | Replaces the content of a document whose current text the person wrote, keeping its id and path, under their edit permission and without an agent turn: reference text (no `status`), or a proposal, which stays `proposed`. Returns its `documentId`, new `revision` and `studioUrl`. Read the document first and pass its `revision`; a stale revision returns `conflict`. A decision taken at the earlier revision is then refused as stale, so deciders read it again. On a proposal on a thread, the thread shows the revision as v<n> → v<n+1> with what changed; `respondsTo`, a teammate message or conversation entry you can read, records the exchange it answers. Reference text someone else wrote is refused with `forbidden`. Anyone who may edit a proposal revises it; this works as `create knowledge/<documentId>/revisions`, which also takes rejected and accepted documents. A retry with the same key returns the same revision. |
 | create | `knowledge/<documentId>/revisions?key=<key>&revision=<revision>[&respondsTo=<messageId or entryId>]` | required: the document's full new OKF Markdown, frontmatter first | Revises a document as a new version under the same id, under the person's edit permission and without an agent turn. Use it instead of publishing a copy at a new path. A proposal gets the new text and stays `proposed`; a rejected proposal reopens as `proposed`, and its rejection stays in its history. An accepted document keeps its text: the new text becomes its pending version, a proposal marked `revises` that a person accepts (writing it into the same document) or rejects. Reference text works only for its writer, as `update knowledge/<documentId>`. Whatever status the new text names, it is published as a proposal. Returns `documentId`, `path`, new `revision`, `studioUrl` and, for a pending version, `revises`. When the document is on a thread, the thread records the revision and whoever wrote the earlier text hears of it. Read the document first and pass its `revision`; a stale revision returns `conflict`. Retired and superseded documents are refused with `conflict`. |
 | create | `knowledge/<documentId>/amendments?key=<key>&revision=<revision>` | required: JSON `{"rationale":"why the text changes","edits":[…]}`. Each edit is `{"old":"exact text","new":"new text"}`, or `{"section":"## 3.4 Cooldown","new":"## 3.4 Cooldown\n\nnew section"}` to replace a whole section: its heading line to the next heading of the same or a higher level. | Applies the edits to the document's body at that exact revision, under the person's own edit permission and without an agent turn. Use it for wording fixes; ask Chief for changes that need judgment. All edits apply or none: an `old` text or heading that is missing or matches more than once, or two edits that overlap, is refused with `invalid_request` naming the edit. An accepted document amended by a person who may approve it gets the fix as a new version under the same id and stays accepted. Anyone else's fix becomes its pending version: a proposal with your `rationale`, marked `revises`, that a person accepts or rejects; the accepted text stays guidance until then, and accepting writes it into the same document. A proposal is amended in place and stays `proposed`; your rationale is added to its own. Reference and historical documents are refused with `conflict`. Returns `documentId`, `path`, `revision`, `studioUrl` and, for a pending version, `revises`. Read the document first and pass its `revision`; a stale revision returns `conflict`. A retry with the same key and body returns the same result. |
@@ -512,9 +512,9 @@ merely to record a concern.
 
 Your team's own names for its product's concepts. Each term has its preferred name, other
 names it answers to, names to avoid, a short definition and where it lives in code. Use
-a term's preferred name and never an avoided one when you write for this team. Supabuild
+a term's preferred name and never an avoided one when you write for this team. {productName}
 learns and reviews the vocabulary from the team's conversations and code; people undo or
-correct changes in Supabuild. It can't be changed here.
+correct changes in {productName}. It can't be changed here.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
@@ -556,11 +556,11 @@ gives them. `notified: true` means only that the teammate's update receiver acce
 message: `receiver` says which (`claude_routine`: it opens as a run in their Claude routines, not
 in their chat; `grok_automation`; `client_events`; `webhook`), and `tellSender` says where they see
 it. Nothing reaches a teammate without a receiver until they next use their agent. Show `guidance`: a saved message does not show that the teammate read it, and
-for each teammate whose agent did not get it, it says when they see it. To point at Supabuild work, put its path in the
+for each teammate whose agent did not get it, it says when they see it. To point at {productName} work, put its path in the
 message, for example `threads/<threadId>`: the teammate reads it with their own permissions.
 
 An exact retry with the same key returns the original receipt with `replayed: true`, even
-for a message sent before a Supabuild upgrade. Whitespace in the body counts, so a retry
+for a message sent before a {productName} upgrade. Whitespace in the body counts, so a retry
 must repeat it; the `to` members are compared sorted and deduplicated. A reply's retry
 (`update messages/<messageId>`) must answer the same message; its recipients follow from it.
 
@@ -617,7 +617,7 @@ times within the last 30 days, and optionally one `scope` and `environment` from
 `read signals`. An `end` after now reads up to now. A result with `next_cursor` has more:
 send it again as `cursor` with the same filters. A project has Signals when its repository
 connection has them or, with no connection, when this instance has Signals of its own; a
-person still adds each application, and gets its token, in Supabuild Settings > Telemetry.
+person still adds each application, and gets its token, in {productName} Settings > Telemetry.
 A project without Signals refuses every path here and under `incidents` with
 `not_configured`, except `signals/suggestions`.
 
@@ -632,10 +632,10 @@ A project without Signals refuses every path here and under `incidents` with
 | read | `signals/inference` | none | Model inference calls from the last 30 minutes as `items`, newest first, each with `model`, `provider`, `outcome` and its timings. |
 | read | `signals/issues` | none | Issues Signals found in the project's telemetry as `items`, each with its `id`, `kind`, `service`, `scope`, `environment` and `last_seen_at`, and the `model` and `provider` for an inference issue. |
 | read | `signals/issues/<issueId>` | none | One issue: `issue`, its `finding`, `occurrences`, `incidents`, `investigations` and `resolutions`. An incident names its issue as `issue_id`. |
-| read | `signals/credentials` | none | Where applications send telemetry, as `endpoint` (OTLP HTTP) and `grpc_endpoint` (OTLP gRPC), and the project's application credentials as `items`, each with `id`, `name`, `environment`, `revoked_at` and `last_received_at` (null until the first batch arrives). Never a token: a person adds an application in Supabuild Settings > Telemetry, which shows its token once. |
-| update | `signals/credentials/<credentialId>/revocation?key=<key>` | none | Revokes the credential, as Revoke does in Supabuild: its token stops working at once, and this cannot be undone. Confirm with the person first. Needs the member's manage access. A project that gets telemetry from a platform source is refused (`conflict`). A retry with the same key applies once. |
+| read | `signals/credentials` | none | Where applications send telemetry, as `endpoint` (OTLP HTTP) and `grpc_endpoint` (OTLP gRPC), and the project's application credentials as `items`, each with `id`, `name`, `environment`, `revoked_at` and `last_received_at` (null until the first batch arrives). Never a token: a person adds an application in {productName} Settings > Telemetry, which shows its token once. |
+| update | `signals/credentials/<credentialId>/revocation?key=<key>` | none | Revokes the credential, as Revoke does in {productName}: its token stops working at once, and this cannot be undone. Confirm with the person first. Needs the member's manage access. A project that gets telemetry from a platform source is refused (`conflict`). A retry with the same key applies once. |
 | read | `signals/suggestions` | none | Threads Discovery suggests from the project's Signals, newest first, as `items`, each with `id`, `kind`, `title`, `summary`, `status` and `thread_id` once started. |
-| create | `signals/suggestions/<suggestionId>/thread` | none | Starts the suggested thread as the member, as Start does in Supabuild. Needs the member's create permission. A started suggestion returns unchanged, so a retry is safe. Refused (`conflict`) until Discovery has suggested a thread. |
+| create | `signals/suggestions/<suggestionId>/thread` | none | Starts the suggested thread as the member, as Start does in {productName}. Needs the member's create permission. A started suggestion returns unchanged, so a retry is safe. Refused (`conflict`) until Discovery has suggested a thread. |
 
 ## incidents
 
@@ -647,11 +647,11 @@ needs their manage access.
 |---|---|---|---|
 | read | `incidents[?status=open\|recovered\|closed]` | none | The project's incidents as `items`, each with `id`, `issue_id`, `kind`, `service`, `scope`, `environment`, `status`, `opened_at`, `last_failure_at`, `recovered_at`, `closed_at` and `closure_reason`. |
 | read | `incidents/<incidentId>` | none | One `incident`, and its `work`: the `thread_id` of the later analysis thread, if any, the `releases` verified for that thread in the incident's environment, and `analysis_outcome` (`suggested`, `insufficient_evidence`, `failed`, or `unknown` when none is saved). `shipping` is separate. `verified` names the thread recorded on an approved Our Git merge matching a source revision on the incident. `rationale` is that thread's brief, not proof of authorship, intent, or incident cause. Otherwise `shipping.status` is `unknown`. A nearby change or this analysis thread is not used in its place. `status` `unavailable` means release evidence could not be read just now. Joining a later incident does not rewrite the thread's opening text. |
-| update | `incidents/<incidentId>/closure?key=<key>` | required: why the incident is closed, at most 2048 characters | Closes the incident as Close does in Supabuild. A retry with the same key applies once. |
+| update | `incidents/<incidentId>/closure?key=<key>` | required: why the incident is closed, at most 2048 characters | Closes the incident as Close does in {productName}. A retry with the same key applies once. |
 
 ## memory
 
-Your own private memory: facts about you and how you like to work, which Supabuild uses in
+Your own private memory: facts about you and how you like to work, which {productName} uses in
 your private conversations. Only you see or change them; no teammate, project or agent
 working for someone else does. Each fact has a `factId` and a `version`.
 
@@ -661,10 +661,10 @@ working for someone else does. Each fact has a `factId` and a `version`.
 | search | `memory?q=<words>[&limit=1-50][&offset=<n>]` | none | Your facts matching the words, with `nextOffset` while more remain. |
 | create | `memory?key=<key>` | required: the fact, in the person's words | Remembers a fact the person told you. Only remember what they asked you to, or a request waiting for setup (`Waiting for setup: …`). |
 | update | `memory/<factId>?key=<key>&version=<n>` | required: the corrected fact | Corrects a fact at its current `version`; a stale version is a `conflict`, so read it again. |
-| update | `memory/<factId>/removal?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and Supabuild will not learn it again on its own; only the person can remember it again. |
+| update | `memory/<factId>/removal?key=<key>&version=<n>` | none | Forgets the fact. It leaves recall and search, and {productName} will not learn it again on its own; only the person can remember it again. |
 
 Each change returns a receipt: `factId`, `version`, `outcome` (`created`, `updated`,
-`restored`, `forgotten`, …) and a `citation`. Supabuild also consolidates what the person says in
+`restored`, `forgotten`, …) and a `citation`. {productName} also consolidates what the person says in
 their private conversations in the background; that needs nothing from you.
 
 ## invitations
@@ -676,13 +676,13 @@ invitation, change membership, or start a Discovery ask.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `invitations` | none | Returns this instance's invitation guidance and the available invitation handoff. Nothing is sent or changed. |
-| create | `invitations[?email=<address>]` | optional: the teammate's name | Admin of this instance, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. Supabuild shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
+| create | `invitations[?email=<address>]` | optional: the teammate's name | Admin of this instance, on an installation with its own identity service. Invites the teammate's email address. Returns `invitationId`, `sent` and `email`. When the address already has an account that can sign in, the result also has `existingAccount` true, and that account joins only with a join link. Where the installation sends email, the email has the link and `sent` is true. Where it sends no email, `sent` is false and `joinUrl` is the link: give it to the person to send privately, with `guidance`. {productName} shows it only in this result. A join link expires after seven days and works once, only for that account. Create the invitation again for a new link; the earlier link then stops. Read invitations for the steps. |
 | update | `invitations/<invitationId>/revocation` | none | Admin of this instance. Revokes a pending invitation to this instance from `read members`; it cannot be undone. Confirm with the person first. |
 
 `create invitations` is refused with `forbidden` and the `handoff` of `read invitations`
 when it needs a step only the person can take. Follow the refusal's `recovery`.
 
-Read invitations for the steps. `{studioOrigin}` is this installation's public Supabuild origin.
+Read invitations for the steps. `{studioOrigin}` is this installation's public {productName} origin.
 
 The steps below require the identity provider to allow local password
 authentication and the installation to send email. Otherwise the handoff gives
@@ -695,7 +695,7 @@ one-time join link in the result, and a new account needs the person's private l
 4. If the address already has an account, the email has a join link instead. The teammate opens it within seven days and signs in with that account.
 5. Do not use Create an account on the login page to join this instance.
 
-> Say an invitation was sent only when its result says sent. Do not sign in to Supabuild for the person. Do not ask for a password. Do not open a join link.
+> Say an invitation was sent only when its result says sent. Do not sign in to {productName} for the person. Do not ask for a password. Do not open a join link.
 
 Other verbs on `invitations` are refused with `method_not_allowed`; follow the recovery to
 `read invitations`.
@@ -747,7 +747,7 @@ environment.
 
 ## secrets
 
-Project secrets. A secret's value stays in Supabuild's credential service and never passes
+Project secrets. A secret's value stays in {productName}'s credential service and never passes
 through this connection. `read variables` lists secrets without values.
 
 | Verb | Path | Body | What it does |
@@ -869,7 +869,7 @@ GitHub, repositories or a coding subscription, and does not block other requests
 A client that supports MCP Events, such as ChatGPT in a Work chat (web, or desktop with
 Cloud selected) or a dot, subscribes itself (`events/subscribe`) once the person says yes to the
 offer or asks it to watch something; subscribe to `setup.updated` while the person finishes a browser setup step, so you hear when it is done. `setup.updated` carries `step` (`github`, `codingSubscription`, `repositories`, or `signalsHandoff` when an incident on the person's Signals hand-off started no work or opened its issue's next thread), `ok`, `detail` (on failure, the next step) and `summary`: tell the person the summary, `read source` (`read incidents` for `signalsHandoff`), and go on to what remains, without asking them to confirm. Any other client, such as a Grok routine or a Cursor automation, gets events
-through a webhook: set it with `update webhook`, or the person adds it in Supabuild settings.
+through a webhook: set it with `update webhook`, or the person adds it in {productName} settings.
 
 If the host supports neither, explain once that background updates are unavailable.
 Do not repeat the offer or invent a webhook, schedule or monitoring capability.
@@ -895,16 +895,16 @@ and references first; open an available decision card only on request.
 
 Connecting the GitHub App is a step for an admin of this instance. Follow the returned authorization guidance; call `update github/installations` only when it asks you to start or restart authorization.
 When it returns `userCode`, send one short message, two or three sentences: why, in a few
-words (Supabuild works on their code in GitHub, so it needs access to their repositories);
+words ({productName} works on their code in GitHub, so it needs access to their repositories);
 install the App with `installUrl` on the account that owns the code and pick the repositories there (leave this out when the person says it
 is already installed), then enter `userCode` at `verificationUri` and click Authorize, and
-you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later
+you will continue once they approve. Do not mention the expiry, {productName} sign-in or later
 setup steps, and do not ask them to tell you when they are done. If you can run commands
 on the person's own machine, also copy `userCode` to their clipboard and open
 `verificationUri` (on macOS `printf %s CODE | pbcopy; open URL`); still show the code.
 Never click or approve on GitHub for them.
 
-Supabuild connects GitHub by itself once they approve, and posts `setup.updated` (`step`
+{productName} connects GitHub by itself once they approve, and posts `setup.updated` (`step`
 `github`) to this connection's webhook or events subscription. Without either, right after
 sending the code, call `read source?wait=github`: it holds up to 45 seconds and returns as
 soon as the code is approved, expires or fails. Call it again while `githubDeviceCode` is
@@ -933,7 +933,7 @@ restart loses its secrets, which SQL metadata cannot restore. Starting a new att
 replaces the previous attempt. Successful connection removes the code attempt, and
 normal cleanup removes old attempts.
 
-Before each GitHub failure notification send and retry, Supabuild checks the stored
+Before each GitHub failure notification send and retry, {productName} checks the stored
 handle, effective progress and absolute expiry against the failure being delivered.
 A replaced attempt is dropped while the row shows its replacement; currency can only
 be checked while a matching row exists. Success is emitted at handle-matched settlement
@@ -944,11 +944,11 @@ A request already in flight when its attempt changes is not recalled. On receivi
 event, still read Source for current guidance.
 
 When starting authorization returns no `userCode` (the App's device flow is off), send `installUrl` first. It does not call
-Supabuild back. Then open `redirectUrl` in the same browser already signed in to this Supabuild.
-Supabuild posts `setup.updated` when that finishes. The page itself opens Supabuild Settings,
+{productName} back. Then open `redirectUrl` in the same browser already signed in to this {productName} instance.
+{productName} posts `setup.updated` when that finishes. The page itself opens {productName} Settings,
 not the chat: without a webhook, the person returns to the chat and says what it showed.
-If that page is a sign-in wall instead of Supabuild Settings, the browser was not signed in to
-this instance: they sign in to this Supabuild in that browser, and you call
+If that page is a sign-in wall instead of {productName} Settings, the browser was not signed in to
+this instance: they sign in to this {productName} instance in that browser, and you call
 `update github/installations` again for a new link, as the returned guidance directs.
 Installing the App on GitHub alone does not connect it. In this browser flow, when the
 person says it is already installed, send only `redirectUrl`.
@@ -961,10 +961,10 @@ failure context. Expired and failed attempts can be restarted when that guidance
 Any member links their own GitHub account with `update github/account` when
 `githubNextStep` calls for it and the person agrees. It links the account only and never
 connects an installation. Send `redirectUrl` for the browser already signed in to this
-Supabuild; it finishes only in a browser signed in to Studio as the member. An admin of this
+{productName}; it finishes only in a browser signed in to Studio as the member. An admin of this
 instance also gets `userCode`, sent with `verificationUri` as above; `githubDeviceCode`
 reports only an install code, never this personal one, so after the admin approves it,
-Supabuild posts `setup.updated` when it links, and without a subscription you read `source`
+{productName} posts `setup.updated` when it links, and without a subscription you read `source`
 and check `githubLogin`. Once it
 is linked, the `detail` and `summary` of `setup.updated` name the linked account in words, and `read source` gives it as `githubLogin` (and
 `githubPreviousLogin` when it replaced another during `read source?wait=github`): name it to the person, so they can check it
@@ -993,12 +993,12 @@ code to submit it. When `codeEntry` is false, do not ask for a code and do not c
 `providers/subscription/code`: read the attempt after they sign in. Send the Settings →
 Providers link in `read source`'s `nextStep` only when the sign-in cannot start in this chat.
 A reply of done is not proof: read the attempt. A URL or a sentence is not a
-code. When the sign-in finishes, here or in Supabuild Settings → Providers, Supabuild posts
+code. When the sign-in finishes, here or in {productName} Settings → Providers, {productName} posts
 `setup.updated` (`step` `codingSubscription`) to this connection's webhook, so the person
 need not tell you; `read webhook` shows it as the latest delivery. An API key does not count.
 When an attempt ends in `error` or `cancelled`, tell the person its message and start a new
 one, offering another of `claude`, `codex` or `cursor` if that one failed. A code belongs to
-its own attempt: after `retry`, or one copied from Supabuild Settings, it does not finish this
+its own attempt: after `retry`, or one copied from {productName} Settings, it does not finish this
 attempt.
 
 | Verb | Path | Body | What it does |
@@ -1062,7 +1062,7 @@ only your own connection's webhook.
 The body here is the Authorization value, sent with every event as given (for example
 `Bearer <key>`); it is not Markdown. Percent-encode `&`, `#` and `%` in the URL.
 
-Events that come within a few seconds of each other arrive together: Supabuild waits until no
+Events that come within a few seconds of each other arrive together: {productName} waits until no
 new event has come for 8 seconds, or at most 20 seconds after the first. One event alone is
 sent as itself. Several are one call named `events.batch` (`version` 2): `data.summary` tells
 them all, numbered, and `events` holds each event whole, oldest first, as it would arrive alone.
@@ -1071,11 +1071,11 @@ Tell the person `data.summary`, then handle each of `events` as its own event.
 An event can arrive more than once, and events can arrive out of order. A retry keeps the
 same `webhook-id` (a batch's is made from the ids it holds), so a receiver drops an id it has
 already handled, an inner event's `eventId` included. Read the current state
-before acting on an event. Supabuild does not follow redirects: give the final address.
+before acting on an event. {productName} does not follow redirects: give the final address.
 
 ## updates
 
-Where the person's Supabuild updates reach them, across all their connections, and the step that sets it up.
+Where the person's {productName} updates reach them, across all their connections, and the step that sets it up.
 
 Updates are teammates' messages, questions and decisions waiting for the person, and progress,
 completion and failures of their work. A destination is a connection's webhook (a Claude
@@ -1087,7 +1087,7 @@ client can use. Once it is set up or declined, no client offers it again.
 | Verb | Path | Body | What it does |
 |---|---|---|---|
 | read | `updates` | none | `setUp`, `declined`, each destination (its kind, the webhook's host only, `lastDeliveryAt`, `failing`), `lastDeliveredAt`, the Slack app's state (`workspace`, `linked`, `chosen`) and, while the step is open, `suggestion`. |
-| update | `updates?to=slack` | none | Updates go to the person as Slack direct messages from the Supabuild app, their own opt-in. `linked: false` means they first send `/hamster updates` to the app in Slack and confirm the link it sends. `not_configured` when the instance has no Slack app. |
+| update | `updates?to=slack` | none | Updates go to the person as Slack direct messages from the {productName} app, their own opt-in. `linked: false` means they first send `/hamster updates` to the app in Slack and confirm the link it sends. `not_configured` when the instance has no Slack app. |
 | update | `updates/declination` | none | The person does not want updates: no client offers the step again. Choosing a destination later replaces it. |
 | create | `updates/tests?key=<key>` | none | Sends a visible test to each webhook and to Slack, and returns `tests` (each `kind`, `delivered`). Ask the person to confirm it arrived; if it did not, say so plainly and offer to try again. |
 
@@ -1104,4 +1104,4 @@ client can use. Once it is set up or declined, no client offers it again.
 | `workspace_start_failed` | Chief's workspace could not start; this synchronous request was not queued | Do not retry the call. Tell the person what it says: an operator must restore it, or they can ask again. |
 | `rate_limited` | Too many `create feedback/tools` reports in the last hour | Carry on without sending more for now. |
 | `forbidden` / `unauthorized` | Not yours to do, or the sign-in expired | Sign in again. This connection reaches only the projects `read projects` lists. A connection lasts 30 days and does not renew; `read /` gives `connection.expiresAt`. |
-| `unavailable` / `internal` | Supabuild couldn't complete the call | Retry with the same path, key and body. |
+| `unavailable` / `internal` | {productName} couldn't complete the call | Retry with the same path, key and body. |

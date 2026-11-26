@@ -33,7 +33,7 @@ With the Hamster OSS agent kit installed, its Git helper signs Git in on the fir
 `git fetch` or `git push`: it opens the browser once and keeps the credential in
 your keychain. On a machine with no browser it prints a code to enter at
 <https://foundry.tryhamster.dev/device> from any other device. Without the kit,
-create a Git credential in Supabuild under Settings → Agents → Git connections and
+create a Git credential in Hamster under Settings → Agents → Git connections and
 store it with your system's credential helper:
 
 ```sh
