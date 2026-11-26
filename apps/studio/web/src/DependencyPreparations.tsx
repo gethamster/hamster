@@ -7,7 +7,7 @@ import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 import { runAction } from "./run-action";
 import { DividedList } from "./components/DividedList";
 import { DetailRow } from "./components/DetailRow";
-import { EvidenceDisclosure } from "./components/EvidenceDisclosure";
+import { EvidenceDialog } from "./components/EvidenceDialog";
 import { SettingsStatus } from "./components/SettingsSection";
 import { Package } from "lucide-react";
 
@@ -80,10 +80,10 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
       return <DetailRow key={`${item.repositoryId}/${item.workspace}/${item.ecosystem}/${item.platform}`} icon={<Package size={16} />} title={`${ecosystems[item.ecosystem] ?? item.ecosystem} dependencies`} meta={`Folder: ${item.workspace === "." ? "Repository root" : item.workspace} · ${platforms[item.platform] ?? item.platform}`}>
         <p className="text-sm">{label}</p>
         {outcome?.reason && <p className="text-sm">{outcome.reason}</p>}
-        {(item.status.logTail || outcome?.code) && <EvidenceDisclosure label={item.status.logTail ? "Preparation log" : "Preparation details"}>
+        {(item.status.logTail || outcome?.code) && <EvidenceDialog label={item.status.logTail ? "Preparation log" : "Preparation details"}>
           {outcome?.code && <p>Build stopped: {outcome.code.replaceAll("_", " ")}.</p>}
-          {item.status.logTail && <pre className="max-h-64 overflow-auto whitespace-pre-wrap text-xs">{item.status.logTail}</pre>}
-        </EvidenceDisclosure>}
+          {item.status.logTail && <pre className="whitespace-pre-wrap break-all text-xs">{item.status.logTail}</pre>}
+        </EvidenceDialog>}
       </DetailRow>;
     })}</DividedList>}
     {uncertain && <p className="uncertain-line text-sm text-destructive" role="alert">{uncertain.message}</p>}

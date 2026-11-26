@@ -13,7 +13,7 @@ import { cachedSettings, rememberSettings, settingsKey } from './settings-cache'
 import { ProjectPicker } from './components/ProjectPicker';
 import { StatusPill } from './components/StatusPill';
 import { CopyValue } from './components/CopyValue';
-import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { EvidenceDialog } from './components/EvidenceDialog';
 import { Textarea } from './components/ui/textarea';
 import { Switch } from './components/ui/switch';
 import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs';
@@ -200,14 +200,14 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <SettingsActions busy={busy} disabled={!settings.available} busyLabel="Checking with Slack…" submitLabel={install ? 'Replace' : 'Connect'} onCancel={() => open(install ? 'manage' : null)} />
   </form>;
 
-  const manifestControls = <div className="grid gap-2">
-    <div className="flex flex-wrap gap-2">
+  const manifestContent = <Textarea aria-label="App manifest" readOnly rows={10} value={manifest} className="font-mono text-xs" onFocus={event => event.currentTarget.select()} />;
+  const manifestActions = <div className="flex flex-wrap gap-2">
       <CopyValue value={manifest} label="Manifest" displayValue="Copy manifest" toastId="slack:copy:Manifest" />
       {external(install?.verifyUrl ?? `${SLACK_APPS}?new_app=1`, 'Open Slack', 'ghost')}
-    </div>
-    <EvidenceDisclosure label="Show the manifest">
-      <Textarea aria-label="App manifest" readOnly rows={10} value={manifest} className="font-mono text-xs" onFocus={event => event.currentTarget.select()} />
-    </EvidenceDisclosure>
+  </div>;
+  const manifestControls = <div className="grid gap-2">
+    {manifestActions}
+    <EvidenceDialog label="Show the manifest">{manifestContent}</EvidenceDialog>
   </div>;
 
   const requestUrl = <CopyCode text={settings.requestUrl} what="Request URL" />;
@@ -254,7 +254,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const linked = install.linkedPeople === 0 ? 'No one linked yet' : install.linkedPeople === 1 ? '1 person linked' : `${install.linkedPeople} people linked`;
   const appSetup = <>
     <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-xs text-muted-foreground">Under Event Subscriptions in your Slack app.</span>{requestUrl}</div>
-    <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestControls}</div>
+    <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestActions}{manifestContent}</div>
   </>;
   const manage = <div className="grid gap-4">
     {mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
@@ -268,8 +268,8 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
         <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
       </div>}
-    {/* An app Studio made needs neither the Request URL nor the manifest: Studio set them and keeps them current. An app made by hand keeps them, collapsed. */}
-    {!install.verifyUrl && <EvidenceDisclosure label="Advanced: Request URL and manifest">{appSetup}</EvidenceDisclosure>}
+    {/* An app Studio made needs neither the Request URL nor the manifest. An app made by hand keeps them in its advanced viewer. */}
+    {!install.verifyUrl && <EvidenceDialog label="Advanced: Request URL and manifest">{appSetup}</EvidenceDialog>}
   </div>;
 
   // ponytail: verifyUrl is set only for an app Studio made; Slack sends it events without a Verify step.

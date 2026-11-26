@@ -16,7 +16,7 @@ const reply = (route, body, status = 200) => route.fulfill({ status, contentType
 const project = { id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true };
 const preparation = (ecosystem, workspace, platform, status) => ({ repositoryId: 'repo-1', ecosystem, workspace, platform, buildId: `${ecosystem}-${platform}`, status });
 const mixed = [
-  preparation('node', '.', 'linux/arm64', { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.', code: 'dependency_install_failed' } }, logTail: 'npm ci\nThe package lock does not match package.json.\nUpdate the lockfile and commit it.' }),
+  preparation('node', '.', 'linux/arm64', { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.', code: 'dependency_install_failed' } }, logTail: ['npm ci', 'The package lock does not match package.json.', 'Update the lockfile and commit it.', ...Array.from({ length: 180 }, (_, index) => `Dependency output line ${index + 1}`)].join('\n') }),
   preparation('rust', 'tools/worker', 'linux/amd64', { result: { outcome: { status: 'succeeded' } } }),
   preparation('python', 'services/api', 'linux/arm64', { build: { state: 'running' } }),
   preparation('go', 'services/gateway', 'linux/amd64', { result: { outcome: { status: 'unsupported', reason: 'Dependencies are not pinned to immutable versions.' } } }),
@@ -72,21 +72,31 @@ try {
   const disclosure = node().getByRole('button', { name: 'Preparation log', exact: true });
   assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
   await disclosure.focus(); await page.keyboard.press('Enter');
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
-  await node().getByText('Build stopped: dependency install failed.', { exact: true }).waitFor();
-  assert.equal(await node().locator('pre').isVisible(), true);
-  await dependencies.getByRole('heading', { name: 'Dependencies', exact: true }).click();
+  const viewer = page.getByRole('dialog', { name: 'Preparation log', exact: true });
+  const log = viewer.getByRole('region', { name: 'Preparation log content', exact: true });
+  await viewer.getByText('Build stopped: dependency install failed.', { exact: true }).waitFor();
+  assert.equal(await viewer.locator('pre').isVisible(), true);
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     for (const theme of ['light', 'dark']) {
       await page.evaluate(async theme => { const { setAppearance } = await import('/src/appearance.mjs'); setAppearance(theme, window, document); }, theme);
       await painted();
-      assert.equal(await dependencies.evaluate(element => element.scrollWidth <= element.clientWidth), true, `Dependencies must fit ${width}px ${theme}`);
+      await page.waitForFunction(() => document.getAnimations().every(animation => animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
+      assert.equal(await viewer.evaluate(element => element.scrollWidth <= element.clientWidth && element.getBoundingClientRect().height < innerHeight), true, `The log viewer must fit ${width}px ${theme}`);
+      assert.equal(await log.evaluate(element => element.scrollHeight > element.clientHeight), true, 'Long logs scroll inside the viewer');
+      const titleTop = await viewer.getByRole('heading', { name: 'Preparation log', exact: true }).evaluate(element => element.getBoundingClientRect().top);
+      await log.focus(); await page.keyboard.press('ControlOrMeta+End');
+      await log.evaluate(element => { element.scrollTop = element.scrollHeight; });
+      assert.ok(await log.evaluate(element => element.scrollTop > 0), 'The complete log is reachable');
+      assert.ok(Math.abs(await viewer.getByRole('heading', { name: 'Preparation log', exact: true }).evaluate(element => element.getBoundingClientRect().top) - titleTop) < 1, 'The viewer heading stays fixed while its log scrolls');
       await capture(`dependencies-${width}-${theme}`);
     }
   }
   await page.setViewportSize({ width: 1280, height: 1000 });
   await page.evaluate(async () => { const { setAppearance } = await import('/src/appearance.mjs'); setAppearance('light', window, document); });
+  await page.keyboard.press('Escape');
+  await viewer.waitFor({ state: 'hidden' });
+  assert.equal(await disclosure.evaluate(element => document.activeElement === element), true, 'Closing the log returns focus to its button');
   let releaseRetry;
   retryGate = new Promise(resolve => { releaseRetry = resolve; });
   await rebuild().click();
