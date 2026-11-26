@@ -320,7 +320,7 @@ try {
   assert.equal(await switcher.textContent(), 'Second project');
   // Choosing a project from another page opens that project's first page.
   await organization.getByRole('button', { name: 'Source', exact: true }).click();
-  await page.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Add source', exact: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Project repositories', exact: true }).count(), 0);
   await choose(switcher, 'First project');
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();

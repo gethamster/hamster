@@ -42,7 +42,7 @@ try {
     }
     return reply(route, state);
   });
-  const row = () => page.getByRole('checkbox', { name: 'Slack direct messages' });
+  const row = () => page.getByRole('switch', { name: 'Slack direct messages' });
   const open = async () => { await page.goto(`${server.resolvedUrls.local[0]}#settings/agents`); await page.reload(); await page.getByText('Slack direct messages', { exact: true }).waitFor(); };
 
   // Not linked: says so, and the switch cannot be turned.

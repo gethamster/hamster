@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { MessageSquare } from 'lucide-react';
-import { Checkbox } from './components/ui/checkbox';
-import { DetailRow } from './components/DetailRow';
+import { Switch } from './components/ui/switch';
+import { SettingsRow } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { StatusRegion } from './components/StatusRegion';
 import { chooseSlackDirectMessages, loadSlackDirectMessages, type SlackDirectMessages as State } from './chat';
@@ -34,10 +33,10 @@ export function SlackDirectMessages({ orgId }: { orgId: string }) {
 
   if (!state?.installed) return null;
   return <DividedList card>
-    <DetailRow icon={<MessageSquare size={16} />} title="Slack direct messages" meta={directMessagesHelp(state)}
-      actions={<label className="flex items-center gap-2 text-sm"><Checkbox checked={state.enabled} disabled={busy || !state.linked} aria-label="Slack direct messages"
-        onCheckedChange={enabled => void choose(enabled === true)} />On</label>}>
-      <StatusRegion className={failure ? 'text-destructive' : 'sr-only'}>{failure}</StatusRegion>
-    </DetailRow>
+    <SettingsRow label="Slack direct messages" description={directMessagesHelp(state)} controlLayout="inline" htmlFor={`slack-direct-messages-${orgId}`}
+      control={<Switch id={`slack-direct-messages-${orgId}`} checked={state.enabled} disabled={busy || !state.linked} aria-label="Slack direct messages"
+        onCheckedChange={enabled => void choose(enabled)} />}>
+      {failure && <StatusRegion className="text-destructive">{failure}</StatusRegion>}
+    </SettingsRow>
   </DividedList>;
 }
