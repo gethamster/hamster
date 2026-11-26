@@ -436,9 +436,9 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         let install = app(&pool, &bob).await?;
         link(&pool, install, "U1", &bob).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4, "one per event");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "one per event");
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4, "added once");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "added once");
         assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
         assert_eq!(
             subscriptions(&pool, &bob).await?,
@@ -475,7 +475,7 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         assert!(prompts(&pool).await?.is_empty());
         set_dm(&pool, install, "U1", true).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4);
+        assert_eq!(subscriptions(&pool, &bob).await?, 5);
         // An admin turns the app's setting off: every member's subscriptions end.
         set_enabled(&pool, install, false).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 0);
@@ -523,7 +523,7 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
         // Linked, then the connection expires: the link ends, one "link again" is recorded.
         link(&pool, install, "U1", &bob).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4);
+        assert_eq!(subscriptions(&pool, &bob).await?, 5);
         sqlx::query(
             "UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1",
         )
@@ -1646,7 +1646,7 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4, "Bob's own opt-in");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "Bob's own opt-in");
         assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
         let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
         assert_eq!(shown["setUp"], true, "{shown}");
