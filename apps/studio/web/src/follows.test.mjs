@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { followGroups, followKind, relevance } from './follows.mjs';
+import { followGroups, followKind, followSummary, relevance } from './follows.mjs';
 
 const doc = (path, type, title, appliesTo = []) => ({ path, type, title, appliesTo, fileId: path });
 
@@ -28,4 +28,12 @@ test('groups follow kind order and put the most relevant first', () => {
 test('the thread\'s areas come from its documents\' front matter', async () => {
   const { threadAreas } = await import('./follows.mjs');
   assert.deepEqual(threadAreas(['---\nsupabuild:\n  applies_to: [slack-bots, "media"]\n---\n', 'no front matter', null]), ['slack-bots', 'media']);
+});
+
+test('the closed section counts what the thread follows in one phrase', () => {
+  assert.equal(followSummary([]), '');
+  assert.equal(followSummary([doc('vocabulary/plan.md', null, 'Plan')]), '1 term');
+  assert.equal(followSummary([doc('decisions/a.md', 'decision', 'A'), doc('decisions/b.md', 'decision', 'B')]), '2 decisions');
+  assert.equal(followSummary([doc('decisions/a.md', 'decision', 'A'), doc('scopes/s.md', 'scope', 'S'), doc('notes/lessons/l.md', 'note', 'L'), doc('features/f.md', 'feature', 'F')]),
+    '4 decisions, scopes, lessons and documents');
 });

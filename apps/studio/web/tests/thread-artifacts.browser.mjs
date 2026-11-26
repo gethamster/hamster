@@ -167,7 +167,7 @@ try {
     console.log('PASS outside change: status and linked title stay compact; People preserves the local session details.');
   }
 
-  // One presentation: changes, documents, releases, media and Follows share contiguous rows.
+  // One presentation: changes, documents, releases and media share contiguous rows; Follows sits apart, collapsed.
   // People remains its own tab, and the timeline does not repeat the work.
   {
     const followed = [{ id: 'g-1', fileId: 'guide-1', path: 'decisions/payments.md', revision: 'rev-9', type: 'decision', title: 'Payments retry at most once', status: 'accepted', appliesTo: ['checkout'] },
@@ -175,7 +175,7 @@ try {
     await page.evaluate(() => localStorage.setItem('studio-thread-follows-open', 'closed'));
     await open(thread({ delegated: false, stage: 'Idea', state: null }, {
       revision: 1,
-      records: { artifacts: [{ ...artifact, content: decision('accepted') }], prototypes: [], approvals: [],
+      records: { artifacts: [{ ...artifact, content: decision('accepted').replace('supabuild:\n', 'supabuild:\n  applies_to: [checkout]\n') }], prototypes: [], approvals: [],
         releases: [{ id: 'release-1', threadId, title: 'Version 1', revision: 1, prototypeId: 'p-1', artifactIds: [], artifactVersions: null, at: '2026-11-12T13:00:00.000Z' }] },
       teamWork: { ...threadSnapshot({ delegated: false }).teamWork, sourceChanges: [{ id: 'submission:3', repository: 'system-0123456789abcdef0123456789abcdef/shop', state: 'merged', sourceBranch: 'grace/retry-payments', raisedBy: 'Grace Hopper', approvedBy: 'Owner', subject: 'feat(checkout): retry a failed payment once' }] },
       media: [{ id: '00000000-0000-4000-8000-000000000001', attachmentId: 'a-1', kind: 'image', mediaType: 'image/png', caption: 'Checkout retries once', source: 'upload', byId: 'grace', by: 'Grace Hopper', at: '2026-11-12T12:30:00.000Z' },
@@ -189,19 +189,26 @@ try {
     await panel.getByRole('tab', { name: 'Artifacts', exact: true }).click();
     await panel.getByRole('button', { name: 'Version 1', exact: true }).waitFor();
     const follows = panel.getByRole('list', { name: 'Artifacts', exact: true });
-    assert.equal(await follows.getByRole('button', { name: /^(Payments retry|Followed payment)/ }).count(), followed.length, 'Every followed document is immediately available, including beyond the old three-row limit');
-    assert.equal(await follows.getByRole('heading').count(), 0, 'The shared list adds no repeated section or type headings');
-    assert.equal(await follows.locator('.list-row-subtitle, [aria-expanded]').count(), 0, 'Followed rows have no filenames or collapsible controls');
-    for (const record of followed) {
-      const row = follows.getByRole('button', { name: record.title, exact: true });
-      assert.equal(await row.innerText(), record.title, 'A followed row shows only its title');
-      assert.equal(await row.locator('svg').count(), 1, 'A followed row keeps its document icon');
-    }
-    await follows.getByRole('button', { name: followed[0].title, exact: true }).click();
+    assert.equal(await follows.getByRole('button', { name: /^(Payments retry|Followed payment)/ }).count(), 0, 'Artifacts lists only what the thread produced, never the guidance it follows');
+    const followsSection = panel.getByRole('region', { name: 'Follows', exact: true });
+    const followsToggle = followsSection.getByRole('button', { name: /^Follows/ });
+    assert.equal(await followsToggle.innerText().then(text => text.replace(/\s+/g, ' ').trim()), 'Follows 5 decisions', 'Follows is one closed line with its count');
+    assert.equal(await followsToggle.getAttribute('aria-expanded'), 'false', 'Follows starts closed');
+    await followsToggle.click();
+    const decisions = followsSection.getByRole('list', { name: 'Follows: Decisions', exact: true });
+    await decisions.waitFor();
+    assert.equal(await decisions.getByRole('listitem').count(), 3, 'Each kind shows the three most relevant first');
+    assert.equal(await decisions.getByRole('listitem').first().innerText(), followed[0].title, 'The document sharing an area with the thread comes first');
+    assert.equal(await decisions.getByRole('button', { name: 'Already listed as an artifact' }).count(), 0, 'What the thread produced is not listed again');
+    await followsSection.getByRole('button', { name: 'Show all 5', exact: true }).click();
+    assert.equal(await decisions.getByRole('listitem').count(), followed.length, 'Show all lists every followed document of the kind');
+    assert.equal(await decisions.locator('.list-row-title').first().getAttribute('title'), `${followed[0].title}\n${followed[0].path}`, 'Hover shows the full title and path');
+    assert.equal(await page.evaluate(() => localStorage.getItem('studio-thread-follows-open')), 'open', 'Opening Follows is remembered');
+    await decisions.getByRole('button', { name: followed[0].title, exact: true }).click();
     await panel.getByText('Followed guidance opens in the shared document pane.', { exact: true }).waitFor();
     await panel.getByRole('button', { name: 'Close knowledge', exact: true }).click();
-    await follows.getByRole('button', { name: followed[0].title, exact: true }).waitFor();
-    await follows.getByRole('button', { name: followed[0].title, exact: true }).scrollIntoViewIfNeeded();
+    await decisions.getByRole('button', { name: followed[0].title, exact: true }).waitFor();
+    await decisions.getByRole('button', { name: followed[0].title, exact: true }).scrollIntoViewIfNeeded();
     await capture('followed-list');
     assert.equal(await panel.getByRole('heading').count(), 0, 'No redundant group headings');
     assert.equal(await panel.locator('img').count(), 0, 'Media are rows, not thumbnails');
@@ -212,7 +219,7 @@ try {
     assert.ok(tabGeometry.active.left >= tabGeometry.left && tabGeometry.active.right <= tabGeometry.right, 'The selected tab stays visible after returning from a document');
     const rowGeometry = await follows.evaluate(list => [...list.children].map(row => { const rect = row.getBoundingClientRect(); return { y: rect.y, height: rect.height }; }));
     assert.ok(rowGeometry.every((row, i) => row.height <= 48 && (!i || row.y - rowGeometry[i - 1].y - rowGeometry[i - 1].height <= 1)), `Contiguous compact rows: ${JSON.stringify(rowGeometry)}`);
-    assert.equal(await follows.getByRole('listitem').count(), 10, 'Change, document, release, two media and five distinct followed documents are retained');
+    assert.equal(await follows.getByRole('listitem').count(), 5, 'Artifacts: the change, the document, the release and two media');
     assert.equal(await follows.getByRole('link', { name: 'Checkout retry walkthrough', exact: true }).getAttribute('href'), '/api/v1/media/00000000-0000-4000-8000-000000000002', 'Video opens the authorized original media route');
     await capture('side-panel');
     await panel.getByRole('button', { name: 'Version 1', exact: true }).focus();

@@ -3,3 +3,5 @@ export function followKind(record: FollowedRecord): string;
 export function relevance(record: FollowedRecord, context: { title?: string; areas?: string[] } | null): number;
 export function followGroups<T extends FollowedRecord>(records: T[], context: { title?: string; areas?: string[] } | null): { kind: string; label: string; items: T[] }[];
 export function threadAreas(contents: (string | null | undefined)[]): string[];
+export function followSummary(records: FollowedRecord[]): string;
+export const FOLLOWS_SHOWN: number;
