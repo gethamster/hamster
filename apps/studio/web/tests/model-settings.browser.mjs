@@ -4,7 +4,7 @@ import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import refusals from '../src/model-refusals.json' with { type: 'json' };
 
-const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+const server = await createServer({ cacheDir: process.env.VITE_CACHE_DIR, root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const page = await browser.newPage();
@@ -27,6 +27,9 @@ let saveFailure = '';
 let settingsFailure = 0;
 let catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }];
 await page.route('**/api/**', route => reply(route, []));
+// Scope navigation opens Connections before Models, using the same provider contracts.
+await page.route('**/api/v1/provider-library', route => reply(route, { providers: [], canManageInstance: settings.canManageInstance }));
+await page.route('**/api/v1/providers', route => reply(route, { connections: [], canManageInstance: settings.canManageInstance }));
 const catalogRequests = [];
 await page.route('**/api/v1/models/settings', route => {
   if (route.request().method() === 'POST') {
@@ -62,6 +65,14 @@ await page.route('**/auth/session', route => reply(route, {
 }));
 
 try {
+  const modelScope = async scope => {
+    const dialog = page.getByRole('dialog', { name: 'Settings', exact: true });
+    const group = dialog.getByRole('region', { name: scope === 'instance' ? 'Instance settings' : 'Personal', exact: true });
+    await group.getByRole('button', { name: 'Inference', exact: true }).click();
+    await page.waitForURL(`**#settings/${scope}-inference`);
+    await dialog.getByRole('tab', { name: 'Models', exact: true }).click();
+    await dialog.getByRole('region', { name: 'Default model', exact: true }).waitFor();
+  };
   const open = async () => {
     await page.goto(`${server.resolvedUrls.local[0]}#settings/models`);
     await page.reload();
@@ -149,12 +160,12 @@ try {
   settings = { ...complete, connections: [connection], defaults: [personalDefault] };
   await open();
 
-  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  await modelScope('instance');
   await provider.filter({ hasText: 'Use installation default · Vertex AI' }).waitFor();
   await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
   assert.equal(await defaultModel.getByText('particle-ai/particle-1', { exact: true }).count(), 0);
 
-  await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+  await modelScope('personal');
   // A failed save shows at the page, not as a toast, and puts the saved choice back.
   saveFailure = 'Reload the changed model default.';
   await provider.click();
@@ -251,7 +262,7 @@ try {
   await manualSaved;
   assert.deepEqual(writes.at(-1), { scope: 'personal', role: 'system', connectionId: 'mine', modelId: 'example/manual-model' });
   catalogModels = [{ id: 'particle-ai/particle-1', name: 'Particle' }];
-  // An admin whose only provider is a personal Codex: the instance tab explains
+  // An admin whose only provider is a personal Codex: the instance Models view explains
   // that personal providers don't cover shared work, and names the fallback.
   const codex = { ...connection, id: 'codex', libraryId: 'codex', name: 'Codex' };
   const shots = process.env.MODEL_SETTINGS_SHOTS;
@@ -261,29 +272,29 @@ try {
   ]) {
     settings = { ...complete, canManageInstance: true, installationDefault: installation, connections: [codex] };
     await open();
-    await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+    await modelScope('instance');
     await dialog.getByText(label, { exact: true }).waitFor();
     await dialog.getByText(text, { exact: false }).waitFor();
     assert.equal(await dialog.getByText(label === 'No instance model providers' ? 'Using the installation default' : 'No instance model providers', { exact: true }).count(), 0);
     if (shots) await dialog.screenshot({ path: `${shots}/instance-${installation ? 'installation' : 'none'}.png` });
-    await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
-    assert.equal(await dialog.getByText(label, { exact: true }).count(), 0, 'personal tab has no instance notice');
+    await modelScope('personal');
+    assert.equal(await dialog.getByText(label, { exact: true }).count(), 0, 'personal Models has no instance notice');
     if (shots) await dialog.screenshot({ path: `${shots}/personal-${installation ? 'installation' : 'none'}.png` });
   }
   // Members who can't manage the instance get no admin notice.
   settings = { ...complete, installationDefault: null, connections: [codex] };
   await open();
-  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  await modelScope('instance');
   await dialog.getByText('Only an instance administrator can change these defaults.', { exact: true }).waitFor();
   assert.equal(await dialog.getByText('No instance model providers', { exact: true }).count(), 0);
 
-  // Decisions: instance-wide, so only the Instance tab shows it; nothing chosen is Automatic.
+  // Decisions: instance-wide, so only Instance Models shows it; nothing chosen is Automatic.
   const team = { ...connection, id: 'team', name: 'Team OpenRouter', scope: 'instance' };
   settings = { ...complete, canManageInstance: true, connections: [team],
     decisions: { ...complete.decisions, connections: [platform, team] } };
   await open();
   assert.equal(await dialog.getByRole('region', { name: 'Decisions model', exact: true }).count(), 0, 'Personal has no Decisions');
-  await dialog.getByRole('tab', { name: 'Instance', exact: true }).click();
+  await modelScope('instance');
   const decisions = dialog.getByRole('region', { name: 'Decisions model', exact: true });
   await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).filter({ hasText: 'Automatic' }).waitFor();
   await decisions.getByText('Jev 1.14 · jev-1.14.0', { exact: true }).waitFor();
@@ -304,7 +315,7 @@ try {
   await page.getByRole('option', { name: 'Automatic', exact: true }).click();
   await decisions.getByRole('combobox', { name: 'Decisions provider', exact: true }).filter({ hasText: 'Automatic' }).waitFor();
   assert.deepEqual(writes.at(-1), { scope: 'instance', role: 'decisions', connectionId: null, modelId: null });
-  await dialog.getByRole('tab', { name: 'Personal', exact: true }).click();
+  await modelScope('personal');
 
   settings = { ...complete, connections: [{ ...connection, id: 'shared', scope: 'instance' }],
     defaults: [{ ...personalDefault, scope: 'instance', connectionId: 'shared' }] };
