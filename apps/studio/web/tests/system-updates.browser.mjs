@@ -106,11 +106,17 @@ try {
   const disclosureStyle = await disclosure.evaluate(node => ({ background: getComputedStyle(node).backgroundColor, width: node.getBoundingClientRect().width, parent: node.parentElement.getBoundingClientRect().width }));
   assert.equal(disclosureStyle.background, 'rgba(0, 0, 0, 0)', 'Ordinary detail disclosure is unfilled');
   assert.ok(Math.abs(disclosureStyle.width - disclosureStyle.parent) < 1, 'The ordinary disclosure spans the content column');
+  const disclosureUrl = page.url();
+  assert.equal(await disclosure.locator('svg.lucide-chevron-down').count(), 1, 'A closed disclosure points down rather than toward another page');
   await disclosure.focus(); await page.keyboard.press('Enter');
   assert.equal(await disclosure.getAttribute('aria-expanded'), 'true', 'Enter expands the disclosure');
+  assert.equal(page.url(), disclosureUrl, 'Release details expands inline without navigation');
+  await page.waitForFunction(button => getComputedStyle(button.querySelector('svg')).rotate === '180deg', await disclosure.elementHandle());
   assert.equal(detailReads, 0, 'Disabled remote details are not fetched');
   const configuration = page.locator('[aria-label="Installed configuration"]');
   await configuration.getByText('a'.repeat(64), { exact: true }).waitFor();
+  const [triggerBox, detailsBox] = await Promise.all([disclosure.boundingBox(), configuration.boundingBox()]);
+  assert.ok(detailsBox.y >= triggerBox.y + triggerBox.height, 'Release details opens below its row');
   await configuration.getByText('studio.release-details', { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1);
   await chooseAndSave(track, 'Early release');

@@ -4,7 +4,7 @@ import { ApiError, request } from './api';
 import { Reauthenticate } from './auth/Reauthenticate';
 import { useAuth } from './auth/AuthBoundary';
 import { Field, formClass, reloadWarning } from './admin/AdminControls';
-import { SettingsStatus, SettingsActions } from './components/SettingsSection';
+import { SettingsNote, SettingsStatus, SettingsActions } from './components/SettingsSection';
 import { Button } from './components/ui/button';
 import { CopyValue } from './components/CopyValue';
 import { Input } from './components/ui/input';
@@ -215,7 +215,7 @@ export function AccountSecurity() {
         <Button size="sm" type="submit" disabled={busy || passkeys === null}>{passkeyPending ? 'Registering…' : 'Add a passkey'}</Button>
       </SettingsActions>
     </form>}
-    {tab === 'passkeys' && !!passkeys?.length && <p className="text-sm text-muted-foreground">To remove a passkey, contact your administrator.</p>}
+    {tab === 'passkeys' && !!passkeys?.length && <SettingsNote>To remove a passkey, contact your administrator.</SettingsNote>}
     {tab === 'authenticator' && <section className="grid gap-3" aria-label="Authenticator">
       {error && <p id={`${id}-operation-error`} role="alert" className="text-sm text-destructive">{error}</p>}
       {totpConfigured === null && <LoadStatus error={totpError}>Loading authenticator settings…</LoadStatus>}
@@ -241,7 +241,7 @@ export function AccountSecurity() {
         </fieldset>
       </form>}
     </section>}
-    {tab === 'authenticator' && totpConfigured && <p className="text-sm text-muted-foreground">To remove an authenticator, contact your administrator.</p>}
+    {tab === 'authenticator' && totpConfigured && <SettingsNote>To remove an authenticator, contact your administrator.</SettingsNote>}
     {tab === 'password' && passwordConfigured === null && <LoadStatus error={passwordError}>Loading password settings…</LoadStatus>}
     {tab === 'password' && passwordConfigured !== null && <form className={formClass} aria-label={passwordConfigured ? 'Change password' : 'Add password'} onSubmit={changePassword}>
       <fieldset disabled={busy} className="grid min-w-0 gap-3">

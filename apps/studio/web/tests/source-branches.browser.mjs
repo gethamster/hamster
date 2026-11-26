@@ -37,7 +37,7 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source'
   if(failSourceRead)return reply(route,{error:'Could not load the project source.'},400);
   const provider=ourGitSelection.length?'our_git':'github';
   const repositories=provider==='our_git'
-    ?ourGitRepositories.filter(r=>ourGitSelection.includes(r.repositoryId)).map(r=>({...r,defaultBranch:r.baseBranch}))
+    ?ourGitRepositories.filter(r=>ourGitSelection.includes(r.repositoryId)).map(r=>({...r,defaultBranch:r.baseBranch,cloneUrl:`https://git.example.test/${r.fullName}.git`}))
     :selections.map(r=>({repositoryId:String(r.id),fullName:r.fullName,defaultBranch:r.baseBranch}));
   return reply(route,{provider,ourGitAvailable:true,ourGitCreationAvailable:creationAvailable,ourGitRepositories,repositories,exportAvailable:true,exports:sourceExports});
 });
@@ -67,6 +67,17 @@ async function capture(name){
     await page.setViewportSize({width,height:1000});
     await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await page.waitForFunction(()=>!document.getAnimations().some(animation=>animation.playState==='running'&&animation.effect?.getComputedTiming().iterations!==Infinity));
+    const cloneSection=page.getByRole('region',{name:'Clone address',exact:true});
+    if(await cloneSection.count()){
+      const aligned=await cloneSection.evaluate(section=>{
+        const note=section.querySelector('[data-slot="settings-note"]'),range=document.createRange();
+        range.selectNodeContents(note);
+        const heading=section.querySelector('h3').getBoundingClientRect(),row=section.querySelector('[data-settings-row]');
+        return {note:range.getClientRects()[0].x,heading:heading.x,row:row.getBoundingClientRect().x+parseFloat(getComputedStyle(row).paddingLeft)};
+      });
+      assert.ok(Math.abs(aligned.note-aligned.heading)<=1&&Math.abs(aligned.note-aligned.row)<=1,`Clone help, section heading, and card text share the same inset: ${JSON.stringify(aligned)}`);
+    }
     await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
   }
