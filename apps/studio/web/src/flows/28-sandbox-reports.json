@@ -54,7 +54,7 @@
                 "entryId": "s1",
                 "kind": "comment",
                 "at": "2026-11-27T09:12:00Z",
-                "summary": "The delivery sandbox, for Lena commented on the thread",
+                "summary": "Lena's delivery sandbox commented on the thread",
                 "body": "Each todo now shows its due date under the title. Next I'm sorting overdue todos to the top.",
                 "by": {
                   "memberId": "lena",
@@ -70,7 +70,7 @@
                 "entryId": "s2",
                 "kind": "comment",
                 "at": "2026-11-27T09:24:00Z",
-                "summary": "The delivery sandbox, for Lena commented on the thread",
+                "summary": "Lena's delivery sandbox commented on the thread",
                 "body": "Overdue todos now come first, oldest at the top. Next I'm checking the empty state.",
                 "by": {
                   "memberId": "lena",
@@ -161,7 +161,7 @@
                 "entryId": "s1",
                 "kind": "comment",
                 "at": "2026-11-27T09:12:00Z",
-                "summary": "The delivery sandbox, for Lena commented on the thread",
+                "summary": "Lena's delivery sandbox commented on the thread",
                 "body": "Each todo now shows its due date under the title. Next I'm sorting overdue todos to the top.",
                 "by": {
                   "memberId": "lena",
@@ -194,7 +194,7 @@
                 "entryId": "s3",
                 "kind": "comment",
                 "at": "2026-11-27T09:18:30Z",
-                "summary": "The delivery sandbox, for Lena commented on the thread",
+                "summary": "Lena's delivery sandbox commented on the thread",
                 "body": "A design choice is up as a proposal on this thread: “Keep due dates as plain dates, not times”. The work carries on with the recommended option; steer the thread if you want another.",
                 "by": {
                   "memberId": "lena",
@@ -290,7 +290,7 @@
                 "entryId": "s2",
                 "kind": "comment",
                 "at": "2026-11-27T09:24:00Z",
-                "summary": "The delivery sandbox, for Lena commented on the thread",
+                "summary": "Lena's delivery sandbox commented on the thread",
                 "body": "Overdue todos now come first, oldest at the top. Next I'm checking the empty state.",
                 "by": {
                   "memberId": "lena",
@@ -306,7 +306,7 @@
                 "entryId": "s4",
                 "kind": "comment",
                 "at": "2026-11-27T09:40:00Z",
-                "summary": "The delivery sandbox, for Lena commented on the thread",
+                "summary": "Lena's delivery sandbox commented on the thread",
                 "body": "Not checked here, for a person or a local session to finish: The screenshots were not taken: the app does not run in this sandbox. Take them locally.",
                 "by": {
                   "memberId": "lena",

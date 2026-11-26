@@ -449,6 +449,10 @@ impl Effects for Fake {
     }
 
     async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
+        // Studio takes a thread's change only from running work.
+        if self.count("complete:") > 0 && self.refusal.is_none() {
+            anyhow::bail!("Studio team.source.submit 403 Forbidden");
+        }
         self.write("submit", arguments)
     }
 
@@ -533,7 +537,7 @@ async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {
         .collect();
     assert_eq!(
         kinds,
-        ["checkout", "start", "validate", "complete", "submit"],
+        ["checkout", "start", "validate", "submit", "complete"],
         "{calls:?}"
     );
     // The session finished inside the start's own wait, so nothing polled it.
@@ -3499,7 +3503,8 @@ async fn unchecked_work_is_handed_on_and_the_thread_stays_out_of_done() {
         .position(|c| c.starts_with("complete:"))
         .unwrap();
     let submit = calls.iter().position(|c| c.starts_with("submit:")).unwrap();
-    assert!(handoff < complete && complete < submit, "{calls:?}");
+    // Studio takes a thread's change only from running work: raised, then completed.
+    assert!(handoff < submit && submit < complete, "{calls:?}");
     let comment = &fake.writes("comment")[0];
     assert!(
         comment["body"]

@@ -1751,9 +1751,8 @@ fn ours(report: &Report) -> Vec<&Delivered> {
         .collect()
 }
 
-/// The project's repositories, listed before completion: Studio lists them only to running
-/// work. Local stack, 27 November 2026: listed after completion, `team.source.list` answered
-/// 403 and the change stayed unraised.
+/// The project's repositories the raised change needs, listed while the work still runs:
+/// Studio lists them only to running work.
 async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, String> {
     if ours(report).is_empty() {
         return Ok(Vec::new());
@@ -1885,11 +1884,14 @@ async fn after<E: Effects>(
     if let Some(reason) = &more_coming {
         arguments["moreComing"] = json!(reason);
     }
+    // The change is raised just before completion: Studio takes a thread's change only from
+    // running work (`source::bindings::require_live_generation`). Local stack, 27 November
+    // 2026: raised after completion, it was refused and the change stayed unraised.
     let offered = offered(effects, &report).await;
+    let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
     let completion = effects.complete(arguments).await;
     Ok(Step::Done(match completion {
         Ok(_) => {
-            let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
             let mut done =
                 json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
             if !report.not_checked.is_empty() {

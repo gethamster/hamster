@@ -739,7 +739,7 @@ async fn comments(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     );
     assert_eq!(
         shown,
-        "The delivery sandbox, for Result test commented on the thread"
+        "Result test's delivery sandbox commented on the thread"
     );
     // Too long, or after the thread closed: refused, nothing written.
     let long = json!({"operationId":"outbox-2","body":"x".repeat(601),"_minionBinding":binding});

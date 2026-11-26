@@ -863,10 +863,9 @@ pub fn summary(entry: &Value) -> String {
     let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
         && entry["kind"] == "comment")
         .then(|| {
-            format!(
-                "The delivery sandbox, for {}",
-                entry["by"]["name"].as_str().unwrap_or("a teammate")
-            )
+            let name = entry["by"]["name"].as_str().unwrap_or("A teammate");
+            let owner = if name.ends_with('s') { "'" } else { "'s" };
+            format!("{name}{owner} delivery sandbox")
         });
     let by = sandbox
         .as_deref()
@@ -1073,6 +1072,9 @@ pub fn summary(entry: &Value) -> String {
                     _ => format!("{by} closed the thread as dropped"),
                 },
                 (Some("reopened"), _) => format!("{by} reopened the thread"),
+                // "More coming, because ...": the work goes on, nobody stopped it.
+                (Some("more_coming"), true) => format!("{by} said more is coming"),
+                (Some("more_coming"), false) => "More is coming".to_owned(),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),
@@ -1237,6 +1239,24 @@ mod tests {
         assert_eq!(
             line("message", json!(null), json!([{"name": "Max"}]), json!({})),
             "Edwin messaged Max"
+        );
+        assert_eq!(
+            line(
+                "outcome",
+                json!(null),
+                json!([]),
+                json!({"state": "more_coming", "reason": "The mobile check is left to the team."})
+            ),
+            "Edwin said more is coming: The mobile check is left to the team"
+        );
+        assert_eq!(
+            line(
+                "comment",
+                json!(null),
+                json!([]),
+                json!({"agent": "delivery-sandbox"})
+            ),
+            "Edwin's delivery sandbox commented on the thread"
         );
         assert_eq!(
             line(
