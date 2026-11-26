@@ -1196,6 +1196,17 @@ pub struct ThreadMessage {
     pub operation_id: String,
     pub message: String,
 }
+/// A teammate's comment or thread message this agent acted on, marked "Picked up by" it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommentPickup {
+    /// The thread the comment is on. A delivery sandbox's own thread needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The comment's or message's entryId from the thread's conversation.
+    pub entry_id: String,
+    pub operation_id: String,
+}
 /// Stop existing delivery through its owning lifecycle, preserving its history.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
