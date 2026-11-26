@@ -19,7 +19,9 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod operations;
+pub(crate) mod pickups;
 pub(crate) mod quiet;
+pub(crate) mod runs;
 
 /// The event a member's connection subscribes to for the threads they follow.
 pub const EVENT: &str = "thread.activity";
@@ -35,6 +37,8 @@ pub enum Subject<'a> {
     Change(&'a str),
     Message(Uuid),
     Member(Uuid),
+    /// Another conversation entry: the comment or message a pickup is about.
+    Entry(Uuid),
 }
 
 impl Subject<'_> {
@@ -44,11 +48,14 @@ impl Subject<'_> {
             Self::Change(_) => "change",
             Self::Message(_) => "message",
             Self::Member(_) => "member",
+            Self::Entry(_) => "entry",
         }
     }
     fn id(self) -> String {
         match self {
-            Self::Document(id) | Self::Message(id) | Self::Member(id) => id.to_string(),
+            Self::Document(id) | Self::Message(id) | Self::Member(id) | Self::Entry(id) => {
+                id.to_string()
+            }
             Self::Change(id) => id.to_owned(),
         }
     }
@@ -236,12 +243,23 @@ pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResu
 }
 
 /// Records that a change of a thread was raised, merged or rejected by `actor`, once per
-/// submission, state and head. Its raiser follows the thread.
+/// submission, state and head. Its raiser and its merger follow the thread.
 pub async fn record_change(
     conn: &mut PgConnection,
     submission: Uuid,
     state: &'static str,
     actor: Option<Uuid>,
+) -> AppResult<()> {
+    record_change_with(conn, submission, state, actor, Value::Null).await
+}
+
+/// [`record_change`] with more facts in the entry's data, such as where a release went.
+pub async fn record_change_with(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    extra: Value,
 ) -> AppResult<()> {
     type Row = (
         Uuid,
@@ -277,13 +295,23 @@ pub async fn record_change(
             subject: Some(Subject::Change(&change)),
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": state, "title": title, "description": description, "headSha": head}),
+            data: {
+                let mut data = json!({"state": state, "title": title, "description": description, "headSha": head});
+                if let (Some(data), Value::Object(extra)) = (data.as_object_mut(), extra) {
+                    data.extend(extra);
+                }
+                data
+            },
             operation: format!("change:{state}:{submission}:{head}"),
         },
     )
     .await?;
-    if let (Some(actor), "raised") = (actor, state) {
-        subscribe(conn, org, thread, &[actor], Reason::Raised).await?;
+    // Its raiser follows the thread, and so does whoever merged it: in one transaction with the
+    // entry, so they hear this merge and then its release.
+    match (actor, state) {
+        (Some(actor), "raised") => subscribe(conn, org, thread, &[actor], Reason::Raised).await?,
+        (Some(actor), "merged") => subscribe(conn, org, thread, &[actor], Reason::Decided).await?,
+        _ => {}
     }
     Ok(())
 }
@@ -607,10 +635,13 @@ pub async fn thread_entries(
     before: Option<DateTime<Utc>>,
     limit: i64,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
+    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND e.kind<>'picked_up' AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
         .bind(thread).bind(before).bind(limit)
         .fetch_all(&mut *conn).await?;
-    render(conn, &rows).await
+    let mut entries = render(conn, &rows).await?;
+    // What agents did with each bubble, under the bubble (`pickups`).
+    pickups::attach(conn, &mut entries).await?;
+    Ok(entries)
 }
 
 /// The entries about one subject (a document's or a change's discussion), oldest first.
@@ -622,7 +653,9 @@ pub async fn subject_entries(
     let rows = sqlx::query(&format!("SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.subject_kind=$2 AND e.subject_id=$3 ORDER BY e.created_at,e.id LIMIT 200"))
         .bind(org).bind(subject.kind()).bind(subject.id())
         .fetch_all(&mut *conn).await?;
-    render(conn, &rows).await
+    let mut entries = render(conn, &rows).await?;
+    pickups::attach(conn, &mut entries).await?;
+    Ok(entries)
 }
 
 /// One entry, with the thread it is on (its own, or its document's).
@@ -638,6 +671,7 @@ pub async fn entry(
     let thread: Option<Uuid> = row.get("on_thread");
     let project: Option<Uuid> = row.get("project_id");
     let mut rendered = render(conn, std::slice::from_ref(&row)).await?;
+    pickups::attach(conn, &mut rendered).await?;
     let mut value = rendered.pop().unwrap_or(Value::Null);
     value["threadId"] = json!(thread);
     Ok(Some((value, thread, project)))
@@ -648,8 +682,13 @@ pub async fn entry(
 /// person's next action.
 pub const SETTLE_SECONDS: i64 = 300;
 
+/// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
+/// they reach every follower, the member who merged it included.
+pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
+
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
-/// recorded since they started following it, or addressed to them; never their own. A teammate
+/// recorded since they started following it, or addressed to them; never their own, except a
+/// change's [`OUTCOMES`]. A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -669,7 +708,7 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8))) \
         AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -678,10 +717,11 @@ pub async fn changed(
         AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
             AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$7))) \
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
+        AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64)
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
         .fetch_all(pool).await?)
 }
 
@@ -841,10 +881,15 @@ pub fn summary(entry: &Value) -> String {
                 .as_str()
                 .map(|who| format!(", answering {who}"))
                 .unwrap_or_default();
+            // A run of revisions told as one line (`runs`) says how many it covers.
+            let times = match entry["revisions"].as_array().map_or(1, Vec::len) {
+                1 => String::new(),
+                n => format!(" {n} times"),
+            };
             if data["pending"] == true {
-                format!("{by} proposed changes to{title}{asked}")
+                format!("{by} proposed changes to{title}{times}{asked}")
             } else {
-                format!("{by} revised the proposal{title}: v{from} → v{to}{asked}")
+                format!("{by} revised the proposal{title}{times}: v{from} → v{to}{asked}")
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
@@ -871,13 +916,38 @@ pub fn summary(entry: &Value) -> String {
             };
             format!("{by} {verb} the proposal{title}")
         }
-        "change" => {
-            let verb = match data["state"].as_str() {
-                Some("merged") => "merged",
-                Some("rejected") => "rejected",
-                _ => "raised",
+        "change" => match data["state"].as_str() {
+            // Releases shipped it: no one did this, so no one is named.
+            Some("published") => format!("The change{title} is published"),
+            Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
+                Some(environment) => format!("The change{title} is live in {environment}"),
+                None => format!("The change{title} is live"),
+            },
+            state => {
+                let verb = match state {
+                    Some("merged") => "merged",
+                    Some("rejected") => "rejected",
+                    _ => "raised",
+                };
+                format!("{by} {verb} the change{title}")
+            }
+        },
+        // A burst told as one entry (`runs`) counts its images and videos.
+        "media" if data["images"].is_number() => {
+            let count = |n: u64, one: &str, many: &str| match n {
+                0 => None,
+                1 => Some(one.to_owned()),
+                n => Some(format!("{n} {many}")),
             };
-            format!("{by} {verb} the change{title}")
+            let what = [
+                count(data["images"].as_u64().unwrap_or(0), "an image", "images"),
+                count(data["videos"].as_u64().unwrap_or(0), "a video", "videos"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" and ");
+            format!("{by} added {what} to the thread")
         }
         "media" => {
             let what = match data["kind"].as_str() {
@@ -889,6 +959,32 @@ pub fn summary(entry: &Value) -> String {
                 .map(|c| format!(": “{c}”"))
                 .unwrap_or_default();
             format!("{by} added {what} to the thread{caption}")
+        }
+        "picked_up" => {
+            let member = entry["by"]["name"].as_str();
+            let agent = data["agent"].as_str().unwrap_or("agent");
+            // "The delivery sandbox picked up Andrew's comment for Max"
+            let (who, acting_for) = match agent {
+                "delivery-sandbox" => ("The delivery sandbox".to_owned(), member),
+                "chief" => ("Chief".to_owned(), member),
+                _ => (capitalized(&pickups::acted_as(agent, member)), None),
+            };
+            let whose = match entry["to"][0]["name"].as_str() {
+                Some(name) => format!("{name}'s"),
+                None => "a".to_owned(),
+            };
+            let words = data["excerpt"]
+                .as_str()
+                .map(|words| format!(" “{words}”"))
+                .unwrap_or_default();
+            let acting_for = acting_for
+                .map(|member| format!(" for {member}"))
+                .unwrap_or_default();
+            let what = match data["on"].as_str() {
+                Some("message") => "message",
+                _ => "comment",
+            };
+            format!("{who} picked up {whose} {what}{words}{acting_for}")
         }
         "outcome" => {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
@@ -916,9 +1012,40 @@ pub fn summary(entry: &Value) -> String {
     }
 }
 
+/// `text` with its first letter in capitals: "the delivery sandbox" starts a line as "The".
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::summary;
+
+    #[test]
+    fn a_pickup_says_who_acted_on_whose_comment() {
+        let line = summary(&json!({
+            "kind": "picked_up",
+            "by": {"memberId": "m", "name": "Max"},
+            "to": [{"name": "Andrew"}],
+            "data": {"agent": "local-session", "excerpt": "Retry three times"},
+        }));
+        assert_eq!(
+            line,
+            "Max's local session picked up Andrew's comment “Retry three times”"
+        );
+        let line = summary(&json!({
+            "kind": "picked_up", "by": {"name": "Max"}, "to": [{"name": "Edwin"}],
+            "data": {"agent": "delivery-sandbox", "on": "message"},
+        }));
+        assert_eq!(
+            line,
+            "The delivery sandbox picked up Edwin's message for Max"
+        );
+    }
     use serde_json::json;
 
     #[test]

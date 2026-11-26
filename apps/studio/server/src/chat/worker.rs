@@ -56,6 +56,14 @@ pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
                 Err(error) => tracing::error!(%error, "chat summary stopped"),
             }
             let step = state.clone();
+            match tokio::spawn(async move { super::prompts::settle_messages_next(&step).await })
+                .await
+            {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
+                Err(error) => tracing::error!(%error, "chat message check stopped"),
+            }
+            let step = state.clone();
             match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
                 Ok(Ok(found)) => busy |= found,
                 Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),

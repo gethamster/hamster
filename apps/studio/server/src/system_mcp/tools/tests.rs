@@ -342,6 +342,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.get"
         | "providers.subscription.status"
         | "webhook.get"
+        | "updates.get"
         | "teammates.list"
         | "messages.list"
         | "messages.get"
@@ -372,6 +373,8 @@ fn effect(operation: &str) -> Effect {
         // review request: records on the thread that start no agent work and grant nothing.
         "threads.subscribe"
         | "threads.comment"
+        | "threads.pickup"
+        | "messages.pickup"
         | "threads.unsubscribe"
         | "threads.participants.remove"
         | "threads.participants.add"
@@ -410,6 +413,10 @@ fn effect(operation: &str) -> Effect {
         | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
+        // Where the member's own updates go, a test of them, or a decline of the step.
+        | "updates.choose"
+        | "updates.decline"
+        | "updates.test"
         | "source.select"
         // Create a repository in Our Git; check an export address; remove an export.
         | "source.our_git.create"
@@ -530,6 +537,7 @@ fn search_and_read_split_queries_from_lookups() {
             "variables.create",
             "threads.join",
             "knowledge.attach",
+            "threads.pickup",
             "threads.comment",
             "threads.subscribe",
             "threads.participants.add",
@@ -549,7 +557,9 @@ fn search_and_read_split_queries_from_lookups() {
             "changes.raise",
             "source.our_git.create",
             "projects.create",
+            "updates.test",
             "memory.remember",
+            "messages.pickup",
             "signals.start",
             "media.create",
             "media.attach"
@@ -593,6 +603,8 @@ fn search_and_read_split_queries_from_lookups() {
             "models.clear",
             "webhook.save",
             "webhook.remove",
+            "updates.choose",
+            "updates.decline",
             "memory.remember",
             "memory.forget",
             "messages.respond",
@@ -1799,6 +1811,28 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "webhook.remove",
             json!({}),
         ),
+        (Verb::Read, "updates".into(), None, "updates.get", json!({})),
+        (
+            Verb::Update,
+            "updates?to=slack".into(),
+            None,
+            "updates.choose",
+            json!({"to":"slack"}),
+        ),
+        (
+            Verb::Update,
+            "updates/declination".into(),
+            None,
+            "updates.decline",
+            json!({}),
+        ),
+        (
+            Verb::Create,
+            "updates/tests?key=t1".into(),
+            None,
+            "updates.test",
+            json!({"operationId":"t1"}),
+        ),
         (
             Verb::Read,
             "memory?limit=20".into(),
@@ -2165,6 +2199,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "media.detach",
             json!({"mediaId":D,"attachmentId":D}),
+        ),
+        (
+            Verb::Create,
+            format!("threads/{D}/conversation/{D}/pickups?key=k1&agent=local-session"),
+            None,
+            "threads.pickup",
+            json!({"threadId":D,"entryId":D,"operationId":"k1","agent":"local-session"}),
+        ),
+        (
+            Verb::Create,
+            format!("messages/{D}/pickups?key=k1"),
+            None,
+            "messages.pickup",
+            json!({"messageId":D,"operationId":"k1"}),
         ),
         (
             Verb::Update,

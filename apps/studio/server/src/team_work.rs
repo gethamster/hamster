@@ -1575,6 +1575,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.submit"
                 | "team.delivery_screenshot"
                 | "team.media"
+                | "team.pickup"
                 | "terminology.check"
         )
     });
@@ -2055,7 +2056,7 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
-    // `followsFrom` (studio-agent-api L13): the thread this new one follows from, such as a Closed
+    // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
     // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
     let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
         Some(value) => Some(

@@ -587,7 +587,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(capped["truncated"], json!(true), "{capped}");
     assert_eq!(capped["threads"].as_array().map(Vec::len), Some(20));
 
-    // followsFrom (studio-agent-api L13): new work for an earlier thread starts a thread linked
+    // followsFrom (studio-agent-api L14): new work for an earlier thread starts a thread linked
     // back to it; a value that is not a thread id is refused before any thread starts.
     let bad = delegate_as(&state, &approver, json!({"operationId":"follow-bad","title":"Follow up","message":"More work.","startDelivery":false,"followsFrom":"not-a-thread"})).await;
     assert!(matches!(bad, Err(AppError::Invalid(_))), "{bad:?}");

@@ -30,6 +30,7 @@ pub(crate) use browse::{
 };
 pub use installation::retire as retire_installation_projects;
 pub(crate) use signal_releases::is_source_revision;
+pub use signal_releases::watch::run as watch_releases;
 
 pub fn router() -> Router<AppState> {
     Router::new()

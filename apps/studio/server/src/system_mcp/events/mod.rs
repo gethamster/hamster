@@ -25,12 +25,14 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 mod activity;
+pub(crate) mod batch;
 pub(crate) mod chat;
 pub(crate) mod message;
 pub mod observe;
 pub mod settings;
 pub(crate) mod store;
 mod sweep;
+pub mod updates;
 
 pub use sweep::{INTERVAL, run};
 
@@ -671,6 +673,9 @@ pub async fn subscribe(
             expires_at,
             seen: &seen,
             origin: "client",
+            // An MCP Events client hears only the event names `events/list` offers, one per
+            // call, unless it asks for batches.
+            batch: params["delivery"]["batch"] == true,
         },
     )
     .await

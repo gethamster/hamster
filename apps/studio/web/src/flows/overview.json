@@ -225,15 +225,26 @@
           }
         },
         {
+          "id": "D61",
+          "label": "Your own merge reaches your bot",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "your-own-merge-reaches-you"
+          }
+        },
+        {
           "id": "D7",
           "label": "Deployment reported back",
           "actor": "system",
           "outsidePath": true,
-          "built": false,
-          "proof": null,
+          "built": true,
+          "proof": "local",
           "link": {
-            "file": "6-ship.json",
-            "step": "deployed"
+            "file": "24-thread-conversation.json",
+            "step": "the-change-goes-live"
           }
         },
         {
@@ -440,6 +451,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "the-side-panel-is-the-threads-work"
+          }
+        },
+        {
+          "id": "D55",
+          "label": "One list: work and its most relevant guidance",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "artifacts-are-what-the-thread-produced"
           }
         },
         {
@@ -739,6 +761,62 @@
             "file": "19-local-dev.json",
             "step": "a-local-session-starts-from-the-threads-guidance"
           }
+        },
+        {
+          "id": "D56",
+          "label": "Your bot offers to coordinate your coding",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "offer-the-coordinator-in-onboarding"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D57",
+          "label": "Your bot gets the coordinator skill",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "grok-bot-gets-the-coordinator-skill"
+          }
+        },
+        {
+          "id": "D58",
+          "label": "Your bot writes the brief on the thread first",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "the-brief-goes-on-the-thread-first"
+          }
+        },
+        {
+          "id": "D59",
+          "label": "A coding agent on your computer joins and reports",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "a-worker-joins-and-posts-progress"
+          }
+        },
+        {
+          "id": "D60",
+          "label": "Approve the screenshots before it is raised",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "review-the-screenshots-before-raising"
+          }
         }
       ]
     },
@@ -921,6 +999,17 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "followers-hear-of-it"
+          }
+        },
+        {
+          "id": "E36",
+          "label": "A burst of updates arrives as one call",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-burst-is-one-call"
           }
         },
         {
@@ -1130,6 +1219,28 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "new-activity-never-pulls-you-down"
+          }
+        },
+        {
+          "id": "E34",
+          "label": "The scrollbar runs along the pane's edge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-scrollbar-runs-along-the-edge"
+          }
+        },
+        {
+          "id": "E35",
+          "label": "Revisions in a row read as one line",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "revisions-in-a-row-are-one-line"
           }
         },
         {

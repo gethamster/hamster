@@ -35,7 +35,8 @@ pins), then its configured provider, then its registered name (`registered_kind`
   (`ui.domain`, `openai/widgetDomain`) is ChatGPT's alone (`mcp_apps.rs` `view_meta`, `chatgpt`).
 - **dots and Work chat (where ChatGPT hears MCP Events): MCP Events as text.**
   Studio delivers `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs`
-  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). When a
+  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). Events a
+  webhook gets within a few seconds arrive as one `events.batch` call with a combined summary (`events/batch.rs`). When a
   person must decide, or is being told an outcome, that summary names the work and quotes the question, proposal
   or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
@@ -105,8 +106,9 @@ Every card follows these. `#dev/components` shows every card state and the real 
 
 Each is real today; say so on the flow screen it affects rather than hiding it.
 
-- **Notified when released:** no release event exists. `OFFERS` in `events/mod.rs` covers discovery, threads and
-  decisions only.
+- **Notified when released:** a merged change's `published` and `deployed` entries reach the thread's followers as
+  `thread.activity` (the release watch in `telemetry/signal_releases/watch.rs`); `thread.updated` still ends at
+  merged.
 - **Text agents can't submit or approve:** the change actions are app-only and listed only for pinned card hosts
   (test `mcp_apps::tests::mcp_apps_surface_is_gated`).
 - **Revising after delivery needs a new thread:** a follow-up to a completed thread is refused for the delivery

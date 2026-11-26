@@ -58,6 +58,7 @@ pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod mine;
 pub mod notice;
 pub mod prompts;
 pub mod setup;
@@ -125,6 +126,8 @@ pub struct CommandCall {
     pub text: String,
     /// The provider's id of the workspace it ran in, when the request says.
     pub workspace: Option<String>,
+    /// Where an answer that takes longer than the provider waits can be sent, when there is one.
+    pub later: Option<String>,
 }
 
 /// Ask: one message a chat user sent the app.
@@ -525,6 +528,14 @@ impl Provider {
         }
     }
 
+    /// Sends a command's answer after the provider stopped waiting for it, to the address the
+    /// command gave (`CommandCall::later`). It replaces the first reply.
+    async fn late_reply(self, later: &str, text: &str) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::respond(later, &self.private_reply(text)).await,
+        }
+    }
+
     /// Posts `text` where everyone in the conversation sees it, in `thread` when given.
     async fn post(
         self,
@@ -893,6 +904,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(app::router())
         .merge(update::router())
         .merge(link::router())
+        .merge(mine::router())
 }
 
 /// A Slack DM to member `actor` from the app, when their Slack is linked and DMs are on (the

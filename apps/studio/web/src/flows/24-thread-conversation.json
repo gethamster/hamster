@@ -538,13 +538,13 @@
       ],
       "given": "Lena's accepted decision is on the idea's thread, and Marcus and Lena can both edit the project's knowledge",
       "when": "Marcus's bot proposes changes to it (create knowledge/<documentId>/revisions?key=<key>&revision=<revision>), Lena's bot publishes an unrelated note, and Marcus's bot edits the proposal again",
-      "then": "the thread shows one “Marcus proposed changes” line per edit and none for Lena's note; each line counts lines against the version before it and opens, from View changes, on that version with the added and removed lines; over MCP each entry names both versions (data.documentId at data.revision, data.previousDocumentId at data.previousRevision), and both read back with read knowledge/<documentId>?revision=<revision>",
+      "then": "the thread shows a “Marcus proposed changes” line for each real edit (edits in a row with nothing else on the thread between them read as one line, as in revisions-in-a-row-are-one-line) and none for Lena's note; each line counts lines against the version before it and opens, from View changes, on that version with the added and removed lines; over MCP each entry names both versions (data.documentId at data.revision, data.previousDocumentId at data.previousRevision), and both read back with read knowledge/<documentId>?revision=<revision>",
       "falsifier": "Lena's unrelated publication adds a line, a line is attributed to someone who did not edit the proposal, its counts compare with the accepted original after the first edit, or a line cannot be opened on its changes"
     },
     {
       "id": "followers-hear-of-it",
       "label": "Followers hear",
-      "title": "Everyone on the thread hears what others did, not their own actions",
+      "title": "Everyone on the thread hears what others did; a change's outcome reaches the person who acted too",
       "who": "Marcus",
       "screens": [
         {
@@ -553,8 +553,53 @@
       ],
       "given": "Marcus follows the thread because Lena's message addressed him, and his connection has a Supabuild webhook",
       "when": "Lena replies and revises the proposal",
-      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own actions",
-      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own action"
+      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own words, only for her own change's outcomes (merged, published, live)",
+      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own comment, message or proposal"
+    },
+    {
+      "id": "your-own-merge-reaches-you",
+      "label": "Own merge heard",
+      "title": "Lena approves and merges Marcus's change, and her own bot hears it merged",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot tells her \"You merged the change “Show Frankfurt on the label”\" with the thread's link, and Marcus's bot tells him \"Lena merged the change …\"."
+        }
+      ],
+      "given": "Marcus raised a change on Lena's thread, and Lena's connection has a Supabuild webhook",
+      "when": "Lena approves the change, so Studio merges it",
+      "then": "Lena's receiver gets thread.activity saying she merged it, and Marcus's says Lena merged it; approving put Lena on the thread's followers if she was not already",
+      "falsifier": "Lena hears nothing of her own merge, hears it twice, or hears an echo of her own comment"
+    },
+    {
+      "id": "the-change-goes-live",
+      "label": "Live heard",
+      "title": "Everyone on the thread, Lena included, hears the change is live in production, and the thread says so",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The bot says \"The change “Show Frankfurt on the label” is live in production\"; the thread's line reads \"Lena merged · Show Frankfurt on the label · Live in production\"."
+        }
+      ],
+      "given": "Lena merged the change and Releases runs the project's builds",
+      "when": "a succeeded deploy build of the merge commit, or of a later merge on the same branch, is recorded in Releases",
+      "then": "within 60 seconds every follower, Lena and Marcus included, gets thread.activity saying the change is live in that environment, once; a publish build says published; the thread's change line shows Live in production; with Releases off nothing is sent",
+      "falsifier": "the notice comes before a build carries the merge, comes twice, misses the person who merged, or the thread's line still ends at merged"
+    },
+    {
+      "id": "a-burst-is-one-call",
+      "label": "Burst batched",
+      "title": "A burst of activity reaches Lena's bot as one call, with every update in order",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot gets one call named events.batch: \"4 updates from Supabuild: 1. … 2. … 3. … 4. …\", and each update whole in events, oldest first."
+        }
+      ],
+      "given": "Lena's connection has a Supabuild webhook, batching on as by default",
+      "when": "Marcus posts four comments on the thread within two seconds",
+      "then": "Lena's receiver gets one call: events.batch, version 2, a numbered summary of all four and each event whole in order, each with its own eventId; a lone event still arrives in the single-event shape; with batch=off each comes as its own call",
+      "falsifier": "the burst arrives as several calls, an update is missing or out of order, or a lone event comes wrapped as a batch"
     },
     {
       "id": "comment-on-the-proposal",
@@ -3020,6 +3065,385 @@
       "when": "Marcus's comment arrives, first while Lena is scrolled up, then again while she is at the bottom",
       "then": "while she reads further up her view does not move and the button reads New activity; pressing it shows Marcus's comment at the bottom; when a comment arrives while she is at the bottom, it shows and she stays at the bottom; her own comment always takes her to the latest",
       "falsifier": "A new comment, line or image pulls Lena down while she reads further up, nothing tells her something arrived, or one arriving while she is at the bottom lands below the fold"
+    },
+    {
+      "id": "the-scrollbar-runs-along-the-edge",
+      "label": "Scrollbar at edge",
+      "title": "Lena scrolls a long thread and the scrollbar runs along the pane's edge, clear of the messages",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "away",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                },
+                {
+                  "id": "m2",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Two, with a short wait between them.",
+                  "at": "2026-11-24T09:08:00Z"
+                },
+                {
+                  "id": "m3",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Does the second retry wait longer?",
+                  "at": "2026-11-24T09:12:00Z"
+                },
+                {
+                  "id": "m4",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Yes, twice as long. I put it in the proposal.",
+                  "at": "2026-11-24T09:16:00Z"
+                },
+                {
+                  "id": "m5",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Who tells the customer when both fail?",
+                  "at": "2026-11-24T09:20:00Z"
+                },
+                {
+                  "id": "m6",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "The delivery line on the thread says so, and Priya's bot hears of it.",
+                  "at": "2026-11-24T09:24:00Z"
+                },
+                {
+                  "id": "m7",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Good. Can we try it on the staging queue first?",
+                  "at": "2026-11-24T09:28:00Z"
+                },
+                {
+                  "id": "m8",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "I'll run it there tonight and post what I see.",
+                  "at": "2026-11-24T09:32:00Z"
+                },
+                {
+                  "id": "m9",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Staging ran 140 deliveries; three retried once, none twice.",
+                  "at": "2026-11-24T09:36:00Z"
+                },
+                {
+                  "id": "m10",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Then I'm happy with two. Marcus?",
+                  "at": "2026-11-24T09:40:00Z"
+                },
+                {
+                  "id": "m11",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Accepting it now.",
+                  "at": "2026-11-24T09:44:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": []
+            }
+          }
+        }
+      ],
+      "given": "Lena reads a long thread in Studio, with the side panel open beside it, closed, or on her phone",
+      "when": "she scrolls the conversation",
+      "then": "its scrollbar runs along the conversation pane's edge (in the gap beside the side panel, or at the page's edge), with the messages inset from it; the messages, comment box, header and jump button keep one column",
+      "falsifier": "The scrollbar runs against the message bubbles, the messages move out of the comment box's column, or the page scrolls sideways"
+    },
+    {
+      "id": "revisions-in-a-row-are-one-line",
+      "label": "Revisions grouped",
+      "title": "Lena revises her proposal four times in a row, and the thread shows one line for all four; a comment between revisions starts a new line",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "latest",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": [
+                {
+                  "entryId": "r1",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:10:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v1 → v2",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 1,
+                    "to": 2,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Decision"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v2",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v1"
+                  }
+                },
+                {
+                  "entryId": "r2",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:14:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v2 → v3",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 2,
+                    "to": 3,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Decision"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v3",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v2"
+                  }
+                },
+                {
+                  "entryId": "r3",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:19:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v3 → v4",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 3,
+                    "to": 4,
+                    "linesAdded": 2,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Options",
+                      "Consequences"
+                    ],
+                    "changed": "2 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v4",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v3"
+                  }
+                },
+                {
+                  "entryId": "r4",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:23:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v4 → v5",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 4,
+                    "to": 5,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Consequences"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v5",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v4"
+                  }
+                },
+                {
+                  "entryId": "c1",
+                  "kind": "comment",
+                  "at": "2026-11-24T09:30:00Z",
+                  "summary": "Marcus commented on the thread",
+                  "by": {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  },
+                  "to": [],
+                  "about": null,
+                  "body": "Should the customer hear about it before the second retry?",
+                  "data": {}
+                },
+                {
+                  "entryId": "r5",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:34:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v5 → v6",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 5,
+                    "to": 6,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Consequences"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v6",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v5"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Lena's proposal is on the thread and she revises it several times in a row from her bot, then Marcus comments and she revises it once more",
+      "when": "anyone reads the thread in Studio, or through their bot (read threads/<threadId> and threads/<threadId>/conversation)",
+      "then": "the four back-to-back revisions read as one line, “Lena revised the proposal “Retry flaky deliveries twice” 4 times: v1 → v5”, with their lines added and removed summed and the sections any of them changed; View changes opens the changes from v1 to v5, with each revision listed to open on its own; Marcus's comment then the later revision stand on their own; over MCP the grouped entry keeps its latest revision's id and lists every revision it covers (entryIds, revisions); followers still hear of each revision",
+      "falsifier": "Each revision is its own line, a comment is hidden inside a group, revisions by two people or of two documents group together, a grouped entry loses the ids of the revisions it covers, or View changes compares only the last two versions"
+    },
+    {
+      "id": "an-agent-picks-up-the-comment",
+      "label": "Picked up",
+      "title": "Max's local session acts on Andrew's comment and says so under it, and only Andrew hears of it",
+      "who": "Max",
+      "screens": [
+        {
+          "missing": "Under Andrew's bubble a quiet line reads Picked up by Max's local session. Several agents each keep their own line. There is no note, and nothing shows who read the comment."
+        }
+      ],
+      "given": "Andrew commented on the idea's thread and Max's local session read it through the thread's conversation (or the event that told Max of it)",
+      "when": "the session folds the comment into its work and sends create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session, with no body",
+      "then": "Picked up by Max's local session shows under Andrew's bubble in Studio and in read threads/<threadId>/conversation as pickedUp; Andrew's agent hears of it once through thread.activity, naming who picked up which comment; the thread's other followers are not told and no timeline line is added; a teammate message is picked up the same way with create messages/<messageId>/pickups",
+      "falsifier": "The pickup shows as a line of its own or carries a note, names the wrong agent or person, reaches a follower who did not write the comment, is recorded twice on a retry, or anything says who read the comment"
     }
   ],
   "observed": {
@@ -4408,6 +4832,211 @@
           "at": "2026-11-26",
           "on": "test instance",
           "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "the-scrollbar-runs-along-the-edge",
+        "title": "The conversation's scroller reaches the pane's edge while the content keeps the comment box's column",
+        "who": "Lena",
+        "given": "The founder reads a 40-comment thread in Studio, at 1440 px with the side panel open and closed, at 1100 px with it open, and at 390 px, in light and dark",
+        "when": "The founder scrolls up in the conversation",
+        "then": "with the side panel open the scroller ended at the pane's edge beside it (1012 px at 1440, 729 px at 1100; before, 996 and 713); closed, it ended at the page card's edge (1431 px, before 1399); at 390 px it ended at 381 px (before 369); the content column matched the comment box in every case (259–713 px at 1100, where before it was 259–703 with the scrollbar against the bubbles); no sideways scroll",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Scrollbar along the pane's edge, beside the side panel",
+                "Bubbles in the comment box's column"
+              ],
+              "actions": [
+                "wheel up"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (agent-browser), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The 40-comment thread from the earlier recorded runs, its comments posted over MCP by both members. Headless Chrome hides scrollbars, so the screenshots draw a 10 px scrollbar on the conversation; the measured edges are the same without it.",
+        "note": "Run on main at cf3e2f98 with this change's working tree. Before and after screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system cf3e2f98"
+        }
+      },
+      {
+        "step": "revisions-in-a-row-are-one-line",
+        "title": "A proposal revised four times in a row reads as one line over MCP and in Studio; a comment breaks the run",
+        "who": "Lena",
+        "given": "The founder published a decision proposal on a seeded thread over MCP",
+        "when": "The founder revised it four times in a row (create knowledge/<documentId>/revisions), commented on the thread, then revised it once more; the founder then opened the thread in Studio at 1440 px in light and dark and at 390 px",
+        "then": "read threads/<threadId>/conversation and read threads/<threadId> each gave one revision entry, \"Local founder revised the proposal “Retry flaky deliveries twice before calling them failed” 4 times: v1 → v5\", with \"9 lines added, 5 removed; changed: Decision, Options, Consequences\", the latest revision's entryId, entryIds naming all four and revisions listing each with its own versions; then the comment, then the later revision on its own (v5 → v6). Studio showed the same two lines; View changes on the grouped line opened the changes from v1 to v5, with All 4 revisions and each revision listed, and a revision opened on its own diff. The four revisions stayed four stored entries",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry flaky deliveries twice before calling them failed",
+              "elements": [
+                "Local founder revised the proposal … 4 times: v1 → v5 · View changes",
+                "9 lines added, 5 removed; changed: Decision, Options, Consequences",
+                "Should the customer hear about it before the second retry?",
+                "Local founder revised the proposal …: v5 → v6 · View changes"
+              ],
+              "actions": [
+                "create knowledge/<documentId>/revisions?key=<key>&revision=<revision>",
+                "read threads/<threadId>/conversation",
+                "View changes"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the live-eval harness) and signed in to Studio in headless Chrome (agent-browser), on a local cargo dev stack without sandboxes",
+        "departs": "The comment between the revisions was posted by the founder rather than Marcus; any entry between two revisions breaks the run the same way.",
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. Studio's debug build ran with RUST_MIN_STACK raised (see the earlier recorded runs).",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system c2b99e95"
+        }
+      },
+      {
+        "step": "your-own-merge-reaches-you",
+        "title": "update changes/<changeId>/approval as the founder merged the teammate's raised change; the founder's own webhook heard it",
+        "who": "Lena",
+        "given": "The teammate joined the thread from a local session and raised a pushed branch with create threads/<threadId>/changes; both members' connections had a webhook on a local receiver",
+        "when": "the founder called update changes/<changeId>/approval?key=<key>&head=<headSha>",
+        "then": "Studio merged the change; 11 seconds later the founder's receiver got one thread.activity event, \"You merged the change “Show Frankfurt on the label” (on a thread you follow)\", in the single-event shape, and the teammate's got \"Local founder merged the change …\" at the same moment",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Webhook receiver",
+              "by": "local receiver",
+              "title": "thread.activity",
+              "elements": [
+                "You merged the change “Show Frankfurt on the label” (on a thread you follow)"
+              ],
+              "actions": [
+                "update changes/<changeId>/approval?key=<key>&head=<headSha>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "The receiver transcript is on the idea's thread on Foundry (\"Own merges and releases reach webhooks; webhook deliveries are batched\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8e0eda80"
+        }
+      },
+      {
+        "step": "the-change-goes-live",
+        "title": "A succeeded deploy build of the merge commit in Releases became a live entry on the thread; both members heard it",
+        "who": "Lena",
+        "given": "The founder had merged the change; Studio pointed at a local Releases host",
+        "when": "a succeeded deploy build of the merge commit, environment production, was recorded in the Releases host",
+        "then": "within one 30-second pass Studio recorded the change as live; the founder's receiver got \"The change “Show Frankfurt on the label” is live in production (on a thread you follow)\" and the teammate's the same; the thread page's change line read \"Local founder merged · Show Frankfurt on the label · Live in production\" in light, dark and at 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Show Frankfurt instead of Berlin on the label",
+              "elements": [
+                "Local founder merged · Show Frankfurt on the label · Live in production"
+              ],
+              "actions": [
+                "Show Frankfurt on the label"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": "Releases ran as a local releases-host with one seeded deploy build record instead of a real build; cargo dev passed STUDIO_MANAGED_RELEASES_URL, _TOKEN and _ORGANIZATIONS through to Studio.",
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8e0eda80"
+        }
+      },
+      {
+        "step": "a-burst-is-one-call",
+        "title": "Four teammate comments in two seconds reached the founder's webhook as one events.batch call; batch=off gave one call each",
+        "who": "Lena",
+        "given": "The founder's webhook was saved with batching on, its default",
+        "when": "the teammate posted four comments with create threads/<threadId>/comments within two seconds; later the founder saved the webhook with batch=off and the teammate posted two more",
+        "then": "the founder's receiver got one call, name events.batch, version 2, webhook-id batch_…, data.summary \"4 updates from Supabuild: 1. … 4. …\" and the four thread.activity events whole and in order; the merge and live notices before it, each alone, came in the single-event shape; with batch=off the next two comments came as two separate thread.activity calls",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Webhook receiver",
+              "by": "local receiver",
+              "title": "events.batch",
+              "elements": [
+                "4 updates from Supabuild:",
+                "1. Demo teammate commented on the thread … “Release notes drafted for the Frankfurt label.”",
+                "events: 4 × thread.activity, oldest first"
+              ],
+              "actions": [
+                "create threads/<threadId>/comments?key=<key>",
+                "update webhook?url=<url>&batch=off"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "With a quiet window equal to the sweep interval (5 s) a burst over consecutive sweeps split into two batches; the window is 8 s. Saving the webhook again replays the last 30 seconds of entries under new event ids.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8e0eda80"
+        }
+      },
+      {
+        "step": "an-agent-picks-up-the-comment",
+        "title": "create threads/<threadId>/conversation/<entryId>/pickups puts Picked up by … under the comment; only its author hears of it",
+        "who": "Max",
+        "given": "A thread seeded with the studio operator command; the teammate had Contributor on the project; each member had a Studio webhook to a local receiver",
+        "when": "the teammate commented over MCP; the founder read the conversation and picked the comment up with agent=local-session, then again with the same key, then with agent=chat, and once with a body; the teammate's agent picked up a comment of the founder's; the founder picked up a teammate message that named the thread and one that did not",
+        "then": "the conversation listed the comment with pickedUp [Local founder's local session, Local founder's chat bot] and no picked_up line; the retry recorded nothing new; a body and agent=robot were refused; the teammate's receiver got one thread.activity picked_up per pickup on their comment or message (\"Local founder's local session picked up Demo teammate's comment “Retry three times, not two…”\") and the founder's receiver only the one on theirs; the thread message's pickup sat on its thread entry and the other message was acknowledged as seen; Studio showed Picked up by … under each bubble, light, dark and 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "live-eval harness",
+              "title": "Picked up by",
+              "elements": [
+                "Demo teammate: Retry three times, not two…",
+                "Picked up by Local founder's local session",
+                "Picked up by Local founder's chat bot",
+                "teammate receiver: thread.activity picked_up"
+              ],
+              "actions": [
+                "create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session",
+                "create messages/<messageId>/pickups?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max's local session and the seeded teammate standing in for Andrew, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; Studio as the teammate in a real browser",
+        "departs": null,
+        "setup": "The thread was seeded with the studio operator command, because Chief needs sandboxes this stack ran without. Chief's and the delivery sandbox's own tool is not released yet.",
+        "note": "Screenshots in light, dark and phone width are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 4247360d"
         }
       }
     ]

@@ -451,6 +451,9 @@ async fn execute_observed(
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
         }
+        "updates.get" | "updates.choose" | "updates.decline" | "updates.test" => {
+            Box::pin(crate::system_mcp::events::updates::execute(state, grant, operation, args)).await
+        }
         "memory.recall" | "memory.search" | "memory.remember" | "memory.forget" => {
             crate::intelligence::memory::execute_client(state, grant, operation, args).await
         }

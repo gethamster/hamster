@@ -2911,10 +2911,11 @@ mod tests {
         }
     }
 
-    /// Nothing tells a member their change was released: until an event does, the "Deployed" step in
-    /// `web/src/flows/6-ship.json` stays a missing screen.
+    /// A release is a thread entry, told as `thread.activity` (`telemetry::signal_releases::watch`,
+    /// accepted decision "A change's outcomes reach every follower"): no event name of its own,
+    /// and `thread.updated` says nothing of it.
     #[test]
-    fn no_event_announces_a_release() {
+    fn a_release_is_a_thread_entry_not_its_own_event() {
         let names = super::super::OFFERS.map(|offer| offer.name);
         assert_eq!(
             names,
