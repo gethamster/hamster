@@ -2191,4 +2191,125 @@ fn context_on_a_grouped_card_lists_the_earlier_messages_and_names_the_newest() {
     assert!(!context_text("msg-3", &read, &[]).contains("Earlier messages"));
 }
 
+#[test]
+fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
+    let keep = [
+        json!({"name": "message.updated", "data": {"change": "received"}}),
+        json!({"name": "thread.updated", "data": {"change": "question"}}),
+        json!({"name": "discovery.updated", "data": {"change": "input_required"}}),
+        json!({"name": "decision.requested", "data": {"change": "requested"}}),
+        json!({"name": "thread.activity", "data": {"change": "review_requested"}}),
+        json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": true}}}),
+    ];
+    for event in &keep {
+        assert!(aimed_at(event), "{event}");
+    }
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}})));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}})));
+}
+
+async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT profile FROM member_notification_profiles WHERE member_id=$1 AND target='slack'",
+    )
+    .bind(member)
+    .fetch_optional(pool)
+    .await?)
+}
+
+fn proposal(document: Uuid) -> Value {
+    json!({"name": "decision.requested", "data": {
+        "change": "requested", "documentId": document, "revision": "rev-1", "title": "One queue",
+        "summary": "Ana proposed One queue.", "studioUrl": "https://s/#doc",
+        "decideWith": {"tool": "update"}, "proposedBy": {"actor": "Ana"},
+    }})
+}
+
+fn direct_message(message: Uuid) -> Value {
+    json!({"name": "message.updated", "eventId": "evt_msg", "data": {
+        "change": "received", "messageId": message, "summary": "Hello",
+        "answerWith": {"tool": "update"}, "from": {"name": "Ana"},
+    }})
+}
+
+fn progress_notice(thread: Uuid) -> Value {
+    json!({"eventId": "evt_done", "name": "thread.updated", "data": {
+        "change": "completed", "threadId": thread, "summary": "Checkout finished.",
+    }})
+}
+
+/// No profile and a Slack where-choice still records a notice. No profile and no Slack choice
+/// does not. An explicit balanced profile records a proposal and a direct message and does not
+/// record a notice, even when the where-choice is Slack. An explicit none records nothing.
+/// A test still goes out when the profile is none.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_notification_profiles", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        let done = progress_notice(Uuid::new_v4());
+        record(&state, &subscription, &done.to_string()).await?;
+        assert!(prompts(&pool).await?.is_empty(), "no slack choice, no notice");
+
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert_eq!(prompts(&pool).await?, vec![("notice".to_owned(), "open".to_owned())]);
+
+        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced')")
+            .bind(bob.org_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        record(&state, &subscription, &direct_message(Uuid::new_v4()).to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        let kinds: Vec<String> = prompts(&pool).await?.into_iter().map(|(kind, _)| kind).collect();
+        assert!(kinds.contains(&"proposal".to_owned()), "{kinds:?}");
+        assert!(kinds.contains(&"message".to_owned()), "{kinds:?}");
+        assert!(!kinds.contains(&"notice".to_owned()), "{kinds:?}");
+
+        sqlx::query("UPDATE member_notification_profiles SET profile='none' WHERE member_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert!(prompts(&pool).await?.is_empty(), "none records nothing");
+
+        let sent = send_test(&state, bob.org_id, bob.actor_id).await?;
+        assert!(sent.is_some(), "a test still goes out when the profile is none");
+        assert!(prompts(&pool).await?.iter().any(|(kind, _)| kind == "test"));
+        Ok(())
+    })
+    .await
+}
+
+/// `/hamster dm off` stores none. `dm on` from none stores balanced. `dm on` from all leaves all.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_dm_profile", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        assert!(!sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
+        assert!(sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"));
+        Ok(())
+    })
+    .await
+}
+
 mod burst;

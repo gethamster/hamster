@@ -11,12 +11,19 @@ function place(destination) {
   return 'your connected agent';
 }
 
-/** A complete notification status, without joining sentence fragments. */
-export function updatesSummary(state) {
+/** Where notifications go. A destination whose profile is none is skipped. */
+export function updatesWhere(state) {
   const destinations = state?.destinations ?? [];
   if (!destinations.length) return state?.declined ? 'Notifications are off' : 'Notifications aren’t set up';
-  const names = [...new Set(destinations.map(place))];
+  const live = destinations.filter(destination => destination.profile !== 'none');
+  if (!live.length) return 'Nowhere. Notifications are off.';
+  const names = [...new Set(live.map(place))];
   return `Notifications go to ${names.join(', ')}`;
+}
+
+/** A complete notification status, without joining sentence fragments. */
+export function updatesSummary(state) {
+  return updatesWhere(state);
 }
 
 /** When the last update arrived, or that none has yet. */
