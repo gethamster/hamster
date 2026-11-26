@@ -995,10 +995,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
                 match message_read(state, connection, prompt.target).await? {
                     Some(read) => {
                         card = Some(message_card(&prompt.detail, &read));
-                        // A message about a thread opens on that thread.
-                        if let Some(thread) = read["thread"]["threadId"].as_str() {
-                            link = format!("{origin}/#thread={thread}");
-                        }
+                        link = message_link(&origin, &read);
                         Some(preview(read["body"].as_str().unwrap_or_default()))
                     }
                     // Answered elsewhere, or no longer readable: nothing to ask.
@@ -1168,10 +1165,19 @@ fn message_card(detail: &Value, read: &Value) -> Value {
         .as_str()
         .or(detail["from"].as_str())
         .unwrap_or("A teammate");
-    let replied = if read["replyTo"].is_string() {
-        " replied"
-    } else {
-        ""
+    // What it replies to, when the member can read that (`message_get`).
+    let parent = &read["parent"];
+    let replied = match parent["body"].as_str().map(flat).filter(|b| !b.is_empty()) {
+        Some(body) => {
+            let whose = match (parent["yours"].as_bool(), parent["from"].as_str()) {
+                (Some(true), _) => "your message".to_owned(),
+                (_, Some(name)) => format!("{name}’s message"),
+                _ => "a message".to_owned(),
+            };
+            format!(" replied to {whose} “{}”", cut_to(&body, PARENT_CHARS))
+        }
+        None if read["replyTo"].is_string() => " replied".to_owned(),
+        None => String::new(),
     };
     json!({
         "context": format!("{from}{replied}{}", on_thread(&read["thread"]["title"])),
@@ -1181,12 +1187,14 @@ fn message_card(detail: &Value, read: &Value) -> Value {
     })
 }
 
+/// How much of the message a reply answers its card quotes.
+const PARENT_CHARS: usize = 120;
+
 /// The most messages one card quotes; older ones are counted in "+N more".
 const CARD_MESSAGES: usize = 8;
 
 /// One card for a sender's messages, oldest first, each quoted as its own preview. `more`
-/// counts messages under the card in its Slack thread. The card opens the thread the messages
-/// are about when they share one, else Supabuild.
+/// counts messages under the card in its Slack thread. The card opens the newest message.
 fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> (Value, String) {
     let newest = messages.last().unwrap_or(&Value::Null);
     let mut card = message_card(detail, newest);
@@ -1202,14 +1210,15 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
     if extra > 0 {
         card["source"] = json!(format!("+{extra} more"));
     }
-    let thread = newest["thread"]["threadId"].as_str();
-    let link = match thread {
-        Some(thread) if messages.iter().all(|m| m["thread"]["threadId"] == thread) => {
-            format!("{origin}/#thread={thread}")
-        }
-        _ => origin.to_owned(),
-    };
-    (card, link)
+    // The newest message, on its thread when all share one, else on the waiting page.
+    let one_thread = messages
+        .iter()
+        .all(|m| m["thread"]["threadId"] == newest["thread"]["threadId"]);
+    let mut at = newest.clone();
+    if !one_thread {
+        at["thread"] = Value::Null;
+    }
+    (card, message_link(origin, &at))
 }
 
 /// Posts a sender's waiting messages as one card ([`MESSAGE_DUE`] picked the oldest). While
@@ -1384,11 +1393,26 @@ async fn message_get(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
         Err(error) => return Err(error),
     };
-    match worker::run(state, &grant, "messages.get", json!({"messageId": message})).await {
-        Ok(read) => Ok(Some(read)),
-        Err(AppError::NotFound | AppError::Forbidden) => Ok(None),
-        Err(error) => Err(error),
+    let mut read =
+        match worker::run(state, &grant, "messages.get", json!({"messageId": message})).await {
+            Ok(read) => read,
+            Err(AppError::NotFound | AppError::Forbidden) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    // A reply's card names what it answers, read as the member too; unreadable, it says nothing.
+    if let Some(parent) = read["replyTo"].as_str().map(str::to_owned) {
+        match worker::run(state, &grant, "messages.get", json!({"messageId": parent})).await {
+            Ok(parent) => {
+                read["parent"] = json!({
+                    "from": parent["from"]["name"],
+                    "yours": parent["from"]["memberId"] == grant.actor_id.to_string(),
+                    "body": parent["body"],
+                });
+            }
+            Err(error) => tracing::debug!(%error, "replied-to message not readable"),
+        }
     }
+    Ok(Some(read))
 }
 
 /// A summary older than this, or with more than [`SUMMARY_POSTS`] prompts posted after it, is
@@ -1438,6 +1462,23 @@ pub(crate) fn waiting_page(origin: &str) -> String {
         String::new()
     } else {
         format!("{}/#waiting", origin.trim_end_matches('/'))
+    }
+}
+
+/// Where one teammate message opens in Supabuild: the thread it is about, else the member's
+/// waiting page, each at the message itself.
+fn message_link(origin: &str, read: &Value) -> String {
+    let origin = origin.trim_end_matches('/');
+    if origin.is_empty() {
+        return String::new();
+    }
+    let page = match read["thread"]["threadId"].as_str() {
+        Some(thread) => format!("{origin}/#thread={thread}"),
+        None => waiting_page(origin),
+    };
+    match read["messageId"].as_str() {
+        Some(id) => format!("{page}&message={id}"),
+        None => page,
     }
 }
 
@@ -1551,10 +1592,9 @@ pub(crate) async fn waiting(
             let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
                 .unwrap_or_else(|| "just now".into());
             // A message about a thread links there, any other to the member's waiting page.
-            let when = match newest["thread"]["threadId"].as_str() {
-                _ if origin.is_empty() => when,
-                Some(thread) => format!("[{when}]({origin}/#thread={thread})"),
-                None => format!("[{when}]({})", waiting_page(origin)),
+            let when = match message_link(origin, newest) {
+                link if link.is_empty() => when,
+                link => format!("[{when}]({link})"),
             };
             let count = match theirs.len() {
                 1 => String::new(),

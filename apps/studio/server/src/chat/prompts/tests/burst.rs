@@ -302,8 +302,8 @@ async fn postgres_show_them_here_gives_what_waited_a_card_per_sender() -> anyhow
 #[test]
 fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
     let read = |n: usize, thread: &str| {
-        json!({"from": {"name": "Ana"}, "body": format!("note {n}"), "thread": {"threadId": thread, "title": "Login"},
-            "sentAt": format!("2026-11-26T00:00:{n:02}Z")})
+        json!({"messageId": format!("m{n}"), "from": {"name": "Ana"}, "body": format!("note {n}"),
+            "thread": {"threadId": thread, "title": "Login"}, "sentAt": format!("2026-11-26T00:00:{n:02}Z")})
     };
     let messages: Vec<Value> = (0..10).map(|n| read(n, "t1")).collect();
     let (card, link) = group_card(&json!({}), &messages, "https://s", 1);
@@ -314,11 +314,56 @@ fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
         "{quote}"
     );
     assert_eq!(card["source"], "+3 more");
-    assert_eq!(link, "https://s/#thread=t1");
-    // Messages about different threads open Supabuild itself.
+    // The card opens its newest message, on the thread they share.
+    assert_eq!(link, "https://s/#thread=t1&message=m9");
+    // Messages about different threads open the newest on the waiting page.
     let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s", 0);
-    assert_eq!(link, "https://s");
+    assert_eq!(link, "https://s/#waiting&message=m1");
     assert!(card.get("source").is_none());
+}
+
+#[test]
+fn a_reply_names_what_it_replies_to() {
+    let reply = |parent: Value| {
+        json!({"messageId": "m2", "from": {"name": "Jeremiah"}, "body": "Inline, in Grok Bot.",
+            "replyTo": "m1", "parent": parent, "thread": {"threadId": "t1", "title": "Charts"}})
+    };
+    let long = format!(
+        "Where should charts show? {}",
+        "Some more words here. ".repeat(10)
+    );
+    let card = message_card(
+        &json!({}),
+        &reply(json!({"from": "Edwin", "yours": true, "body": long})),
+    );
+    let context = card["context"].as_str().unwrap();
+    assert!(
+        context.starts_with("Jeremiah replied to your message “Where should charts show? Some"),
+        "{context}"
+    );
+    assert!(context.ends_with("…” · on “Charts”"), "{context}");
+    let quoted = context
+        .split('“')
+        .nth(1)
+        .unwrap()
+        .split('”')
+        .next()
+        .unwrap();
+    assert!(quoted.chars().count() <= PARENT_CHARS + 1, "{quoted}");
+    // Someone else's message is named as theirs.
+    let card = message_card(
+        &json!({}),
+        &reply(json!({"from": "Ana", "yours": false, "body": "Ship it?"})),
+    );
+    assert!(
+        card["context"]
+            .as_str()
+            .unwrap()
+            .starts_with("Jeremiah replied to Ana’s message “Ship it?”")
+    );
+    // A parent the member cannot read leaves the line out.
+    let card = message_card(&json!({}), &reply(Value::Null));
+    assert_eq!(card["context"], "Jeremiah replied · on “Charts”");
 }
 
 #[test]
