@@ -3065,6 +3065,140 @@
       "when": "Marcus's comment arrives, first while Lena is scrolled up, then again while she is at the bottom",
       "then": "while she reads further up her view does not move and the button reads New activity; pressing it shows Marcus's comment at the bottom; when a comment arrives while she is at the bottom, it shows and she stays at the bottom; her own comment always takes her to the latest",
       "falsifier": "A new comment, line or image pulls Lena down while she reads further up, nothing tells her something arrived, or one arriving while she is at the bottom lands below the fold"
+    },
+    {
+      "id": "the-scrollbar-runs-along-the-edge",
+      "label": "Scrollbar at edge",
+      "title": "Lena scrolls a long thread and the scrollbar runs along the pane's edge, clear of the messages",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "away",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                },
+                {
+                  "id": "m2",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Two, with a short wait between them.",
+                  "at": "2026-11-24T09:08:00Z"
+                },
+                {
+                  "id": "m3",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Does the second retry wait longer?",
+                  "at": "2026-11-24T09:12:00Z"
+                },
+                {
+                  "id": "m4",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Yes, twice as long. I put it in the proposal.",
+                  "at": "2026-11-24T09:16:00Z"
+                },
+                {
+                  "id": "m5",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Who tells the customer when both fail?",
+                  "at": "2026-11-24T09:20:00Z"
+                },
+                {
+                  "id": "m6",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "The delivery line on the thread says so, and Priya's bot hears of it.",
+                  "at": "2026-11-24T09:24:00Z"
+                },
+                {
+                  "id": "m7",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Good. Can we try it on the staging queue first?",
+                  "at": "2026-11-24T09:28:00Z"
+                },
+                {
+                  "id": "m8",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "I'll run it there tonight and post what I see.",
+                  "at": "2026-11-24T09:32:00Z"
+                },
+                {
+                  "id": "m9",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Staging ran 140 deliveries; three retried once, none twice.",
+                  "at": "2026-11-24T09:36:00Z"
+                },
+                {
+                  "id": "m10",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Then I'm happy with two. Marcus?",
+                  "at": "2026-11-24T09:40:00Z"
+                },
+                {
+                  "id": "m11",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Accepting it now.",
+                  "at": "2026-11-24T09:44:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": []
+            }
+          }
+        }
+      ],
+      "given": "Lena reads a long thread in Studio, with the side panel open beside it, closed, or on her phone",
+      "when": "she scrolls the conversation",
+      "then": "its scrollbar runs along the conversation pane's edge (in the gap beside the side panel, or at the page's edge), with the messages inset from it; the messages, comment box, header and jump button keep one column",
+      "falsifier": "The scrollbar runs against the message bubbles, the messages move out of the comment box's column, or the page scrolls sideways"
     }
   ],
   "observed": {
@@ -4456,6 +4590,39 @@
         }
       },
       {
+        "step": "the-scrollbar-runs-along-the-edge",
+        "title": "The conversation's scroller reaches the pane's edge while the content keeps the comment box's column",
+        "who": "Lena",
+        "given": "The founder reads a 40-comment thread in Studio, at 1440 px with the side panel open and closed, at 1100 px with it open, and at 390 px, in light and dark",
+        "when": "The founder scrolls up in the conversation",
+        "then": "with the side panel open the scroller ended at the pane's edge beside it (1012 px at 1440, 729 px at 1100; before, 996 and 713); closed, it ended at the page card's edge (1431 px, before 1399); at 390 px it ended at 381 px (before 369); the content column matched the comment box in every case (259–713 px at 1100, where before it was 259–703 with the scrollbar against the bubbles); no sideways scroll",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Scrollbar along the pane's edge, beside the side panel",
+                "Bubbles in the comment box's column"
+              ],
+              "actions": [
+                "wheel up"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (agent-browser), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The 40-comment thread from the earlier recorded runs, its comments posted over MCP by both members. Headless Chrome hides scrollbars, so the screenshots draw a 10 px scrollbar on the conversation; the measured edges are the same without it.",
+        "note": "Run on main at cf3e2f98 with this change's working tree. Before and after screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system cf3e2f98"
+        }
+      },
+      {
         "step": "your-own-merge-reaches-you",
         "title": "update changes/<changeId>/approval as the founder merged the teammate's raised change; the founder's own webhook heard it",
         "who": "Lena",
@@ -4484,7 +4651,7 @@
         "recorded": {
           "at": "2026-11-26",
           "on": "test instance",
-          "build": "oss-system maxtuzz/sandperch"
+          "build": "oss-system 8e0eda80"
         }
       },
       {
@@ -4503,7 +4670,9 @@
               "elements": [
                 "Local founder merged · Show Frankfurt on the label · Live in production"
               ],
-              "actions": ["Show Frankfurt on the label"]
+              "actions": [
+                "Show Frankfurt on the label"
+              ]
             }
           }
         ],
@@ -4514,7 +4683,7 @@
         "recorded": {
           "at": "2026-11-26",
           "on": "test instance",
-          "build": "oss-system maxtuzz/sandperch"
+          "build": "oss-system 8e0eda80"
         }
       },
       {
@@ -4549,7 +4718,7 @@
         "recorded": {
           "at": "2026-11-26",
           "on": "test instance",
-          "build": "oss-system maxtuzz/sandperch"
+          "build": "oss-system 8e0eda80"
         }
       }
     ]

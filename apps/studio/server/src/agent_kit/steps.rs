@@ -148,6 +148,9 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
             step("Report", None, &format!(
                 "Tell the person in one message: kit {version} is installed for {label}, which repositories it is on in, the test session's answer, and how to turn it off: a file named off in the checkout's .hamster-oss folder for one repository, HAMSTER_OSS_LOCAL_DEV=off for all of them, or uninstall."
             )),
+            step("Offer updates", None,
+                "Call read updates. Only when it returns a suggestion (the person has nowhere for updates yet and did not decline), ask its question once and follow it, ending with its test round trip. A no is recorded there, so it is never asked again."
+            ),
         ],
         "update": [
             check,

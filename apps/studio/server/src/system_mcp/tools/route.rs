@@ -344,7 +344,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 128] = [
+pub(super) static ROUTES: [Route; 132] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1242,6 +1242,26 @@ pub(super) static ROUTES: [Route; 128] = [
             &[Seg::Lit("webhook"), Seg::Lit("removal")],
             "webhook.remove",
         )
+    },
+    // Where the member's updates reach them, across their connections, and the setup step.
+    base(&[Seg::Lit("updates")], "updates.get"),
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("to", "to")],
+        requires: Some("to"),
+        ..base(&[Seg::Lit("updates")], "updates.choose")
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("updates"), Seg::Lit("declination")],
+            "updates.decline",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(&[Seg::Lit("updates"), Seg::Lit("tests")], "updates.test")
     },
     // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
     Route {

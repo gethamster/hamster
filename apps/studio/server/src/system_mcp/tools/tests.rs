@@ -342,6 +342,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.get"
         | "providers.subscription.status"
         | "webhook.get"
+        | "updates.get"
         | "teammates.list"
         | "messages.list"
         | "messages.get"
@@ -408,6 +409,10 @@ fn effect(operation: &str) -> Effect {
         | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
+        // Where the member's own updates go, a test of them, or a decline of the step.
+        | "updates.choose"
+        | "updates.decline"
+        | "updates.test"
         | "source.select"
         // Create a repository in Our Git; check an export address; remove an export.
         | "source.our_git.create"
@@ -547,6 +552,7 @@ fn search_and_read_split_queries_from_lookups() {
             "changes.raise",
             "source.our_git.create",
             "projects.create",
+            "updates.test",
             "memory.remember",
             "signals.start",
             "media.create",
@@ -588,6 +594,8 @@ fn search_and_read_split_queries_from_lookups() {
             "models.clear",
             "webhook.save",
             "webhook.remove",
+            "updates.choose",
+            "updates.decline",
             "memory.remember",
             "memory.forget",
             "messages.respond",
@@ -1772,6 +1780,28 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "webhook.remove",
             json!({}),
+        ),
+        (Verb::Read, "updates".into(), None, "updates.get", json!({})),
+        (
+            Verb::Update,
+            "updates?to=slack".into(),
+            None,
+            "updates.choose",
+            json!({"to":"slack"}),
+        ),
+        (
+            Verb::Update,
+            "updates/declination".into(),
+            None,
+            "updates.decline",
+            json!({}),
+        ),
+        (
+            Verb::Create,
+            "updates/tests?key=t1".into(),
+            None,
+            "updates.test",
+            json!({"operationId":"t1"}),
         ),
         (
             Verb::Read,

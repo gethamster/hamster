@@ -21,6 +21,12 @@ pub(super) struct Input {
     pub(super) thread_id: Uuid,
     pub(super) repository_id: Option<Uuid>,
     pub(super) head_sha: String,
+    /// The change's one-line title, when the member words it; else its commits name it.
+    #[serde(default)]
+    pub(super) title: Option<String>,
+    /// The change's short Markdown description; else the one its delivery reported.
+    #[serde(default)]
+    pub(super) description: Option<String>,
 }
 
 pub(super) async fn repositories(
@@ -187,6 +193,8 @@ pub(super) async fn submit_as(
     input: Input,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "git_write").await?;
+    let title = super::raise::title(input.title.as_deref())?;
+    let given_description = super::raise::description(input.description.as_deref())?;
     if !matches!(input.head_sha.len(), 40 | 64)
         || !input.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -266,12 +274,19 @@ pub(super) async fn submit_as(
     // The counts the change's status shows, kept now so its first read downloads nothing.
     // A held change is brought up to date first, and a count that fails is read later.
     let file_stats = match submitted {
-        "pending" => {
-            super::changes::our_git::kept_stats(&checkout, &base, &head, &Default::default(), None)
-                .await
-                .ok()
-        }
-        _ => None,
+        "pending" => super::changes::our_git::kept_stats(
+            &checkout,
+            &base,
+            &head,
+            &Default::default(),
+            title.as_deref(),
+        )
+        .await
+        .ok(),
+        // A held change keeps only the member's title; its counts are read when it is brought up to date.
+        _ => title
+            .as_ref()
+            .map(|title| json!({"subject": title, "subjectFrom": super::changes::our_git::RAISER})),
     };
     // The review's patch and merge check too, so opening the change downloads nothing. A
     // pending head contains its base, so it lands as its own tree.
@@ -297,8 +312,12 @@ pub(super) async fn submit_as(
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
     // Described by what its delivery reported, when it already reported.
-    let description =
-        crate::team_work::completion::delivered_description(&mut tx, input.thread_id).await?;
+    let description = match given_description {
+        Some(given) => Some(given),
+        None => {
+            crate::team_work::completion::delivered_description(&mut tx, input.thread_id).await?
+        }
+    };
     let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
         .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
         .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).bind(file_stats).bind(description).execute(&mut *tx).await?;

@@ -966,7 +966,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     use super::super::slack::outcome_blocks;
     let mut detail = json!({"text": "Ana proposes: one queue.", "link": "https://s/#doc",
         "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
-    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
     assert_eq!(blocks.len(), 2);
     assert!(blocks.iter().all(|b| b["type"] != "actions"));
     let line = blocks[1]["elements"][0]["text"].as_str().unwrap();
@@ -1372,7 +1372,7 @@ fn a_decided_card_becomes_its_title_and_who_decided() {
     let mut detail = item.detail.clone();
     detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
-    let (_, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
         all.contains("Use one queue") && all.contains("*Accepted* by Edwin"),
@@ -1381,7 +1381,9 @@ fn a_decided_card_becomes_its_title_and_who_decided() {
     assert!(!all.contains("\"actions\""), "{all}");
     detail["outcome"] =
         elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
-    assert!(texts(&outcome_blocks(&lead(&detail), &detail).1).contains("Rejected"));
+    assert!(
+        texts(&crate::chat::slack::outcome_blocks(&lead(&detail), &detail).1).contains("Rejected")
+    );
 }
 
 fn submitted() -> Value {
@@ -1458,4 +1460,282 @@ fn a_question_and_a_chief_input_card_keep_buttons_and_hint() {
         all.contains("prompt_option_0") && all.contains("Or reply with your own answer"),
         "{all}"
     );
+}
+
+/// A summary is kept when nothing changed, edited in place when the total fell or stayed, and
+/// posted again only when its post is stale and more waits than before.
+#[test]
+fn a_summary_is_posted_again_only_when_more_waits() {
+    use SummaryStep::{Edit, Keep, Post};
+    // (posted, unchanged, stale, total, before)
+    assert_eq!(
+        summary_step(false, false, false, 3, 0),
+        Post,
+        "the first post"
+    );
+    assert_eq!(
+        summary_step(false, false, false, 0, 0),
+        Keep,
+        "nothing waits: no post"
+    );
+    assert_eq!(summary_step(true, true, false, 3, 3), Keep);
+    assert_eq!(
+        summary_step(true, true, true, 3, 3),
+        Keep,
+        "stale but the same"
+    );
+    assert_eq!(
+        summary_step(true, false, false, 4, 3),
+        Edit,
+        "near the bottom: edited"
+    );
+    assert_eq!(
+        summary_step(true, false, true, 4, 3),
+        Post,
+        "stale and more waits"
+    );
+    assert_eq!(
+        summary_step(true, false, true, 3, 3),
+        Edit,
+        "one left, one came"
+    );
+    assert_eq!(summary_step(true, false, true, 2, 3), Edit, "fewer wait");
+    assert_eq!(
+        summary_step(true, false, true, 0, 3),
+        Edit,
+        "all caught up, where it is"
+    );
+}
+
+/// An app with working buttons gets the link as a button; an older app gets it as text. With
+/// nothing waiting, or no origin, there is no link.
+#[test]
+fn an_older_app_gets_the_summary_link_as_text() {
+    let origin = "https://studio.example";
+    assert_eq!(
+        summary_link("2 wait".into(), origin, 2, true),
+        ("2 wait".into(), true)
+    );
+    assert_eq!(
+        summary_link("2 wait".into(), origin, 2, false),
+        (
+            "2 wait\n[Open in Supabuild](https://studio.example)".into(),
+            false
+        )
+    );
+    assert_eq!(
+        summary_link(CAUGHT_UP.into(), origin, 0, false),
+        (CAUGHT_UP.into(), false)
+    );
+    assert_eq!(
+        summary_link("2 wait".into(), "", 2, true),
+        ("2 wait".into(), false)
+    );
+}
+
+/// A member who answers in Supabuild gets no event. A posted summary that lists something is
+/// read again after five minutes, and a posted message card closes once its message no longer
+/// waits, so the card is edited in place.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_answers_in_supabuild_reach_the_summary_and_the_message_card() -> anyhow::Result<()>
+{
+    // SAFETY: database smokes run one at a time. Teammate messages need the service secret.
+    unsafe { std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48)) };
+    studio_db::test_util::isolated("chat_prompt_reread", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let mut sent = Vec::new();
+        for n in 0..2 {
+            let message = worker::run(&state, &ana, "messages.send",
+                json!({"operationId": format!("m{n}"), "body": "hello", "memberId": bob.actor_id})).await?;
+            sent.push(Uuid::parse_str(message["messageId"].as_str().unwrap())?);
+        }
+        // Both have a card in Bob's DM.
+        for (n, message) in sent.iter().enumerate() {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','message',$3,'{\"from\":\"Ana\"}','D1',$4)")
+                .bind(Uuid::new_v4()).bind(install).bind(message).bind(format!("10.{n}")).execute(&pool).await?;
+        }
+        let cards = || async {
+            sqlx::query_as::<_, (Uuid, String, Value)>("SELECT target_id,state,detail FROM chat_prompts WHERE kind='message' ORDER BY message_ts")
+                .fetch_all(&pool).await
+        };
+        // Both still wait: the check runs, closes nothing, and is not due again at once.
+        assert!(settle_messages_next(&state).await?);
+        assert!(cards().await?.iter().all(|c| c.1 == "open"));
+        assert!(!settle_messages_next(&state).await?, "checked a moment ago");
+        // Bob marks the first as seen in Supabuild. Five minutes later its card closes.
+        worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[0]})).await?;
+        sqlx::query("UPDATE chat_prompts SET detail=detail||jsonb_build_object('checked',extract(epoch from now())::bigint-301) WHERE kind='message'")
+            .execute(&pool).await?;
+        assert!(settle_messages_next(&state).await?);
+        let after = cards().await?;
+        assert_eq!((after[0].0, after[0].1.as_str()), (sent[0], "closed"));
+        assert_eq!(after[0].2["outcome"]["elsewhere"], true, "{}", after[0].2);
+        assert_eq!((after[1].0, after[1].1.as_str()), (sent[1], "open"), "the other still waits");
+
+        // A posted summary that lists something is due again after five minutes, not before;
+        // one that says all caught up is left alone.
+        let summary = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,conversation_id,message_ts) VALUES($1,$2,'UBOB','overflow',$3,$4,'{\"summary\":true,\"total\":2}','D1','11.0')")
+            .bind(summary).bind(install).bind(Uuid::nil()).bind(SUMMARY).execute(&pool).await?;
+        assert!(!summary_next(&state).await?, "rendered a moment ago");
+        sqlx::query("UPDATE chat_prompts SET updated_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        assert!(summary_next(&state).await?, "read again after five minutes");
+        sqlx::query("UPDATE chat_prompts SET detail='{\"summary\":true,\"total\":0}',attempts=0,updated_at=now()-interval '6 minutes' WHERE id=$1")
+            .bind(summary).execute(&pool).await?;
+        assert!(!summary_next(&state).await?, "nothing waits: not read again");
+        Ok(())
+    })
+    .await
+}
+
+/// A member who chose Slack for all their updates gets one short line per event that asks
+/// nothing of them, with its link, and never one for a webhook test.
+#[test]
+fn an_update_that_asks_nothing_is_one_short_line() {
+    let thread = Uuid::new_v4();
+    let event = json!({
+        "eventId": "evt_1",
+        "name": "thread.updated",
+        "data": {"change": "completed", "threadId": thread, "summary": "Checkout totals finished.", "studioUrl": "https://acme.example/#thread=1"},
+    });
+    let item = notice(&event).unwrap();
+    assert_eq!(item.kind, "notice");
+    assert_eq!(item.target, thread);
+    assert_eq!(item.request, "evt_1");
+    assert_eq!(
+        text(&item.detail, None),
+        "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}}))
+            .is_none()
+    );
+    assert!(
+        notice(&json!({"eventId": "evt_3", "name": "thread.updated", "data": {"summary": " "}}))
+            .is_none()
+    );
+    let no_link = json!({"text": TEST_TEXT, "link": "", "notice": true});
+    assert_eq!(text(&no_link, None), TEST_TEXT);
+}
+
+/// A member who chose Slack for their updates gets direct messages with the app's switch off,
+/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
+/// offer is gone. A teammate who did not choose gets nothing.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_updates_choice", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let cara = events::member(&state, "Cara").await?;
+        let install = app(&pool, &bob).await?;
+        set_enabled(&pool, install, false).await?;
+        link(&pool, install, "U1", &bob).await?;
+        link(&pool, install, "U2", &cara).await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &bob).await?, 0, "the switch is off");
+        assert!(updates::open(&pool, bob.org_id, bob.actor_id).await?);
+
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &bob).await?, 4, "Bob's own opt-in");
+        assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
+        let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
+        assert_eq!(shown["setUp"], true, "{shown}");
+        assert_eq!(shown["destinations"][0]["kind"], "slack", "{shown}");
+        assert!(!updates::open(&pool, bob.org_id, bob.actor_id).await?);
+
+        let subscription = Subscription {
+            id: "sub_1".into(),
+            grant_id: bob.id,
+            event: "thread.updated".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+        };
+        let done = json!({"eventId": "evt_done", "name": "thread.updated",
+            "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        record(&state, &subscription, &done.to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
+
+        // A decline is recorded only while the step is open; a choice replaces it.
+        updates::choose(&pool, cara.org_id, cara.actor_id, "declined").await?;
+        assert!(!updates::open(&pool, cara.org_id, cara.actor_id).await?);
+        let declined = updates::state(&pool, cara.org_id, cara.actor_id).await?;
+        assert_eq!(declined["declined"], true, "{declined}");
+        Ok(())
+    })
+    .await
+}
+
+/// A long summary becomes a compact card: a short title and a preview of the rest, never the
+/// whole text, and the notice's fallback text is a preview too.
+#[test]
+fn a_notice_is_a_compact_card() {
+    let long = format!(
+        "Checkout totals finished, and {}",
+        "the rest of it ".repeat(40)
+    );
+    let event = json!({"eventId": "evt_9", "name": "thread.updated", "timestamp": "2026-11-26T09:00:00Z",
+        "data": {"summary": long, "title": "Checkout", "studioUrl": "https://acme.example/#thread=1"}});
+    let item = notice(&event).unwrap();
+    let card = &item.detail["card"];
+    assert_eq!(card["kind"], "notice");
+    assert_eq!(card["context"], "Update · on “Checkout”");
+    assert!(
+        card["title"].as_str().unwrap().chars().count() <= 90,
+        "{card}"
+    );
+    let body = card["body"].as_str().unwrap();
+    assert!(body.chars().count() <= 281 && body.ends_with('…'), "{body}");
+    assert!(item.detail["text"].as_str().unwrap().chars().count() <= 281);
+    let short =
+        json!({"eventId": "evt_11", "name": "thread.updated", "data": {"summary": "Done."}});
+    let short = notice(&short).unwrap();
+    assert_eq!(short.detail["card"]["title"], "Done.");
+    assert!(short.detail["card"]["body"].is_null());
+}
+
+/// A posted card keeps the link its button opens, so a message card closed after an answer in
+/// Supabuild links there, like every other outcome.
+#[test]
+fn a_closed_message_card_links_to_supabuild() {
+    assert_eq!(posted_link(false, "https://s/#thread=1"), json!({}));
+    assert_eq!(posted_link(true, ""), json!({}));
+    let mut detail = json!({"from": "Ana"});
+    // Without the link, as before: the outcome names Supabuild but opens nothing.
+    detail["outcome"] = json!({"elsewhere": true, "at": 1_795_653_908});
+    let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
+    assert!(!blocks[1].to_string().contains("https://"), "{}", blocks[1]);
+    // The row as `post` leaves it.
+    for (key, value) in posted_link(true, "https://s/#thread=1")
+        .as_object()
+        .unwrap()
+    {
+        detail[key] = value.clone();
+    }
+    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
+    assert_eq!(
+        json!(blocks),
+        json!([
+            {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text":
+                ":white_check_mark: Answered in <https://s/#thread=1|Supabuild> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>"}]},
+        ])
+    );
+    assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
 }

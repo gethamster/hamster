@@ -422,15 +422,104 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
     outcome
 }
 
-/// The member a chat connection belongs to, while prompts reach them: (install, chat user).
-async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String)>> {
-    Ok(sqlx::query_as(
-        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled",
-    )
+/// When direct messages reach a linked member (`l` a link, `i` its install): they did not opt
+/// out, and the admin turned prompts on for everyone or the member chose Slack for their updates
+/// (`member_update_choices`), which is their own opt-in.
+pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+
+/// The member a chat connection belongs to, while prompts reach them: (install, chat user,
+/// whether the member chose Slack for all their updates).
+async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT l.install_id,l.external_user_id,EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack') \
+         FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES}"
+    ))
     .bind(connection)
     .fetch_optional(pool)
     .await?)
+}
+
+/// A compact card for an event that asks nothing of the member (progress, completion, a
+/// failure, an outcome), for a member who chose Slack for all their updates (decision 7ae44a52).
+/// It is the same card as every other prompt (decision 622a688a): a grey context line, a short
+/// bold title, at most a preview of the rest, and a button that opens it. One per event; it waits
+/// for nothing, so the member's summary never counts it.
+pub(crate) fn notice(event: &Value) -> Option<Item> {
+    let data = &event["data"];
+    let summary = data["summary"].as_str().unwrap_or_default().trim();
+    let id = event["eventId"].as_str().unwrap_or_default();
+    if event["name"] == "webhook.test" || summary.is_empty() || id.is_empty() {
+        return None;
+    }
+    let target = ["threadId", "invocationId", "documentId", "messageId"]
+        .iter()
+        .find_map(|field| uuid(&data[*field]))
+        .unwrap_or_else(Uuid::nil);
+    let (title, rest) = headline(summary);
+    Some(Item {
+        kind: "notice",
+        target,
+        request: id.chars().take(512).collect(),
+        detail: json!({
+            "text": preview(summary),
+            "link": data["studioUrl"].as_str().unwrap_or_default(),
+            "options": [],
+            "freeform": false,
+            "notice": true,
+            "card": {"kind": "notice", "context": format!("Update{}", on_thread(&data["title"])),
+                "at": at(&event["timestamp"]), "title": title, "body": rest.map(|rest| preview(&rest))},
+        }),
+    })
+}
+
+/// What a Send test direct message says.
+pub(crate) const TEST_TEXT: &str =
+    "Supabuild test: your Supabuild updates arrive here as direct messages. Nothing else happened.";
+
+/// Send test: one direct message to the member's linked Slack account in this organization,
+/// posted now so the caller learns whether Slack took it. `None` when Slack does not reach them.
+pub(crate) async fn send_test(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<AppResult<()>>> {
+    let reached: Option<(Uuid, String)> = sqlx::query_as(&format!(
+        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND {REACHES} ORDER BY l.created_at DESC LIMIT 1"
+    ))
+    .bind(org)
+    .bind(member)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, user)) = reached else {
+        return Ok(None);
+    };
+    let detail = json!({
+        "text": TEST_TEXT,
+        "link": state.config.origin().trim_end_matches('/'),
+        "options": [],
+        "freeform": false,
+        "notice": true,
+        "card": {"kind": "notice", "context": "Supabuild test", "title": TEST_TEXT},
+    });
+    let prompt = Prompt {
+        id: Uuid::new_v4(),
+        install,
+        user,
+        kind: "test".into(),
+        target: Uuid::new_v4(),
+        request: String::new(),
+        detail,
+        state: "open".into(),
+    };
+    sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,attempts) VALUES($1,$2,$3,'test',$4,'',$5,1)")
+        .bind(prompt.id).bind(prompt.install).bind(&prompt.user).bind(prompt.target).bind(&prompt.detail)
+        .execute(&state.pool).await?;
+    let sent = post(state, &prompt).await;
+    // A test is not tried again by the worker: the person asks for another.
+    close(&state.pool, prompt.id, "closed").await?;
+    Ok(Some(sent))
 }
 
 /// Called by the sweep for each event of a chat subscription: closes what the event settles,
@@ -440,7 +529,8 @@ pub(crate) async fn record(
     subscription: &Subscription,
     body: &str,
 ) -> AppResult<()> {
-    let Some((install, user)) = reached(&state.pool, subscription.grant_id).await? else {
+    let Some((install, user, all_updates)) = reached(&state.pool, subscription.grant_id).await?
+    else {
         return Ok(());
     };
     let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
@@ -457,7 +547,14 @@ pub(crate) async fn record(
             .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
             .execute(&state.pool).await?;
     }
-    for mut item in items(&event) {
+    let mut items = items(&event);
+    if items.is_empty()
+        && all_updates
+        && let Some(notice) = notice(&event)
+    {
+        items.push(notice);
+    }
+    for mut item in items {
         if started_in_chat(&state.pool, install, &item).await? {
             continue;
         }
@@ -558,7 +655,7 @@ pub(crate) async fn insert(
         return Ok(Inserted::Again);
     }
     // The sweep runs alone, so the count and the insert do not race another sweep.
-    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink') AND NOT detail ? 'quiet' AND created_at>now()-interval '1 hour'")
+    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ? 'quiet' AND created_at>now()-interval '1 hour'")
         .bind(install).bind(user).fetch_one(pool).await?;
     // Past the limit the item is still recorded, so it is counted and closed like any other,
     // but `quiet`: it gets no post of its own.
@@ -585,13 +682,12 @@ pub(crate) async fn insert(
 /// member who did not opt out, and records one "link again" prompt for it. The link's own id is
 /// the prompt's target, so each lapse is told once.
 pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
-    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(&format!(
         "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
-         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND l.dm_prompts \
-         AND i.revoked_at IS NULL AND i.dm_prompts_enabled \
+         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
          AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
-         RETURNING l.id,l.install_id,l.external_user_id",
-    )
+         RETURNING l.id,l.install_id,l.external_user_id"
+    ))
     .fetch_all(pool)
     .await?;
     for (link, install, user) in ended {
@@ -637,6 +733,14 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
     };
     if text.chars().count() > TEXT_MAX {
         text = text.chars().take(TEXT_MAX).collect::<String>() + "…";
+    }
+    if detail["notice"] == true {
+        let link = detail["link"].as_str().unwrap_or_default();
+        return if link.is_empty() {
+            text
+        } else {
+            format!("{text}\n[Open in Supabuild]({link})")
+        };
     }
     let options = detail["options"].as_array().cloned().unwrap_or_default();
     if detail["notify"] == true {
@@ -738,7 +842,7 @@ async fn live_link(
     install: Uuid,
     user: &str,
 ) -> AppResult<Option<(Uuid, Uuid)>> {
-    Ok(sqlx::query_as("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled")
+    Ok(sqlx::query_as(&format!("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND {REACHES}"))
         .bind(install).bind(user).fetch_optional(pool).await?)
 }
 
@@ -843,15 +947,27 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             card.as_ref().map(|card| (card, link.as_str())),
         )
         .await?;
+    // A card keeps the link its button opens, so its outcome can link there too: a teammate's
+    // message has no link of its own until it is read here.
     sqlx::query(
-        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,updated_at=now() WHERE id=$1",
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=detail||$4,updated_at=now() WHERE id=$1",
     )
     .bind(prompt.id)
     .bind(conversation)
     .bind(ts)
+    .bind(posted_link(card.is_some(), &link))
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+/// What a posted prompt adds to its row: the link its card opens, when it has a card.
+fn posted_link(card: bool, link: &str) -> Value {
+    if card && !link.is_empty() {
+        json!({"link": link})
+    } else {
+        json!({})
+    }
 }
 
 /// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
@@ -1123,6 +1239,101 @@ pub(crate) async fn summary_next(state: &AppState) -> AppResult<bool> {
     Ok(true)
 }
 
+/// What a summary does with its post.
+#[derive(Debug, PartialEq)]
+enum SummaryStep {
+    Keep,
+    Edit,
+    Post,
+}
+
+/// `stale` is a post that scrolled far up or is over a day old. It is posted again only when
+/// more waits than `before`: an edit notifies nobody, a new post does. Nothing waiting never
+/// gets a new post: the old one says so where it is.
+fn summary_step(
+    posted: bool,
+    unchanged: bool,
+    stale: bool,
+    total: usize,
+    before: u64,
+) -> SummaryStep {
+    let again = stale && total as u64 > before;
+    match posted {
+        true if unchanged && !again => SummaryStep::Keep,
+        true if !again => SummaryStep::Edit,
+        _ if total == 0 => SummaryStep::Keep,
+        _ => SummaryStep::Post,
+    }
+}
+
+/// The summary's link to Supabuild, as (text, whether it is a button). An older app's buttons
+/// do not work: it gets the link as text.
+fn summary_link(text: String, origin: &str, total: usize, actions: bool) -> (String, bool) {
+    let open = !origin.is_empty() && total > 0;
+    if open && !actions {
+        (format!("{text}\n[Open in Supabuild]({origin})"), false)
+    } else {
+        (text, open && actions)
+    }
+}
+
+/// An open message card is checked this often, for this long after it was recorded: a member
+/// who answers in Supabuild gets no event for it, so nothing else would close the card.
+// ponytail: one list read per member with open cards per interval; an event for the member's
+// own answers would replace it.
+const MESSAGE_RECHECK_SECONDS: i64 = 300;
+const MESSAGE_RECHECK_DAYS: i32 = 7;
+
+/// Closes the message cards of one member whose messages no longer wait for them: answered or
+/// marked seen in Supabuild. `show_next` then edits each card in place. Returns whether a
+/// member was due.
+pub(crate) async fn settle_messages_next(state: &AppState) -> AppResult<bool> {
+    let due: Option<(Uuid, String)> = sqlx::query_as(&format!(
+        "WITH member AS (SELECT install_id,external_user_id FROM chat_prompts WHERE kind='message' AND state='open' AND message_ts IS NOT NULL AND created_at>now()-make_interval(days=>{MESSAGE_RECHECK_DAYS}) AND coalesce((detail->>'checked')::bigint,0)<=extract(epoch from now())::bigint-{MESSAGE_RECHECK_SECONDS} ORDER BY coalesce((detail->>'checked')::bigint,0) LIMIT 1), \
+         stamped AS (UPDATE chat_prompts c SET detail=c.detail||jsonb_build_object('checked',extract(epoch from now())::bigint) FROM member m WHERE c.install_id=m.install_id AND c.external_user_id=m.external_user_id AND c.kind='message' AND c.state='open') \
+         SELECT install_id,external_user_id FROM member"
+    ))
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, user)) = due else {
+        return Ok(false);
+    };
+    let Some((_, connection)) = live_link(&state.pool, install, &user).await? else {
+        return Ok(true);
+    };
+    let grant = match agent_access::home_grant(state, connection).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let read = worker::run(
+        state,
+        &grant,
+        "messages.list",
+        json!({"state": "pending", "limit": 100}),
+    )
+    .await?;
+    // ponytail: with more than one page waiting, a card not on the first page cannot be told
+    // from an answered one, so nothing closes until fewer wait.
+    if !read["nextOffset"].is_null() {
+        return Ok(true);
+    }
+    let pending: Vec<Uuid> = read["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| uuid(&m["messageId"]))
+        .collect();
+    let outcome = json!({"elsewhere": true, "at": chrono::Utc::now().timestamp()});
+    let closed = sqlx::query("UPDATE chat_prompts SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$4::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND NOT target_id=ANY($3)")
+        .bind(install).bind(&user).bind(&pending).bind(&outcome)
+        .execute(&state.pool).await?.rows_affected();
+    if closed > 0 {
+        touch_summary(&state.pool, install, &user, false).await?;
+    }
+    Ok(true)
+}
+
 async fn render_summary(
     state: &AppState,
     prompt: &Prompt,
@@ -1143,24 +1354,21 @@ async fn render_summary(
     };
     let (text, total) = waiting(state, install.id, &prompt.user, &grant).await?;
     let origin = state.config.origin().trim_end_matches('/').to_owned();
-    let open = !origin.is_empty() && total > 0;
-    // An older app's buttons do not work: it gets the link as text.
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
-    let text = if open && !actions {
-        format!("{text}\n[Open in Supabuild]({origin})")
-    } else {
-        text
-    };
+    let (text, button) = summary_link(text, &origin, total, actions);
     let hash = hashed(&text);
-    let button = (open && actions).then_some(("Open in Supabuild", origin.as_str()));
-    let unchanged = prompt.detail["hash"] == hash.as_str();
-    // Posted again only for something new: an edit notifies nobody, a new post does.
-    let stale = stale && total as u64 > prompt.detail["total"].as_u64().unwrap_or(0);
+    let button = button.then_some(("Open in Supabuild", origin.as_str()));
+    let step = summary_step(
+        at.is_some(),
+        prompt.detail["hash"] == hash.as_str(),
+        stale,
+        total,
+        prompt.detail["total"].as_u64().unwrap_or(0),
+    );
     let mut posted = None;
-    match &at {
-        Some(_) if unchanged && !stale => {}
-        // Nothing waits: the old post says so where it is; no new post for it.
-        Some((conversation, ts)) if !stale || total == 0 => {
+    match (step, &at) {
+        (SummaryStep::Keep, _) => {}
+        (SummaryStep::Edit, Some((conversation, ts))) => {
             if !install
                 .provider
                 .update_note(&install, conversation, ts, &text, button)
@@ -1175,7 +1383,6 @@ async fn render_summary(
                 );
             }
         }
-        _ if total == 0 => {}
         _ => {
             posted = Some(
                 install

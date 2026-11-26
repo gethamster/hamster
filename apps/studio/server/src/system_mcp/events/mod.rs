@@ -32,6 +32,7 @@ pub mod observe;
 pub mod settings;
 pub(crate) mod store;
 mod sweep;
+pub mod updates;
 
 pub use sweep::{INTERVAL, run};
 
