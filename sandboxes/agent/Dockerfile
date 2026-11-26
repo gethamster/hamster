@@ -11,6 +11,8 @@ COPY --from=override adam-override.toml adam-override.toml
 COPY --from=adam . adam
 COPY packages/identity system/packages/identity
 COPY apps/agent system/apps/agent
+# The kit's thread-writing rules, which the coding session's guide includes (apps/agent/build.rs).
+COPY apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md system/apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md
 ARG MODEL_PROVIDER
 ARG MODEL_ID
 # `cargo dev` passes 1: an edit then recompiles System's crates in ~15 s instead of ~50 s.

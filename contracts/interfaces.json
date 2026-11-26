@@ -116,9 +116,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. L4 budget.reserve(coding), team.coding, team.get(answerOp). L5 previewLink. L6 model.selection. L7 guidance.put(roles?). L8 team.complete. L9 delegate(startDelivery=false). L10 media.read. L11 team.media parts. L12 scopeBinding.lessons. L13 team.pickup. L14 delegate(followsFrom). L15 threads q: old Done. L16 knowledge.read pages",
+      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. L4 reserve(coding), coding(native), get(answerOp). L5 previewLink. L6 model.selection. L7 guidance roles. L8 complete. L9 startDelivery. L10 media.read. L11 media parts. L12 lessons. L13 pickup. L14 followsFrom. L15 threads q. L16 knowledge.read pages. L17 comment, knowledge, submit(title,description,media), complete(moreComing)",
       "provider": "studio",
-      "serves": {"min": 1, "max": 16},
+      "serves": {"min": 1, "max": 17},
       "consumers": {
         "agent": {"speaks": 1}
       }

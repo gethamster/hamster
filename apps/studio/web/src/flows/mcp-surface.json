@@ -3504,6 +3504,146 @@
   ],
   "flowMap": {
     "actions": {
+      "D62": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery sandbox reads its coding session's outbox while it works and posts each short comment on the thread, as the delivery sandbox's for its member, as thread.activity.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-session-posts-its-own-progress"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D63": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A comment naming a commit, a path, an id or a test count goes back to the coding session with the reason, and only the rewritten one reaches the thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-comment-that-breaks-the-rules-goes-back"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D64": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery publishes the session's design choice on the thread as proposed and tells the member who asked, while the work carries on.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-design-choice-goes-up-and-the-work-carries-on"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D65": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery publishes the session's lesson on the thread, or revises the lesson that already says it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-lesson-is-saved-as-it-happens"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D66": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "At completion the delivery raises the thread's change with the report's title, description and screenshots.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-sandbox-raises-its-own-change"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D67": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Checks the session could not run go in the change's description and a handoff comment, and the thread closes out as More coming.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "unchecked-work-keeps-the-thread-open"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D68": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A blocked delivery asks one line of at most 140 characters with two to four options, as the session wrote it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-blocked-question-is-one-short-line"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
         "B15": {
           "moves": [
             {

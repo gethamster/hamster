@@ -1,0 +1,445 @@
+{
+  "id": "sandbox-reports",
+  "title": "A delivery sandbox reports on its thread first-hand",
+  "story": "Lena asks for a change; the delivery sandbox's coding session posts its own progress, proposals and lessons on the thread, raises its change and hands on what it could not check.",
+  "done": {
+    "given": "Lena started a thread whose delivery sandbox works on her change with a coding session",
+    "when": "the session works, meets a design choice, learns something and finishes with one check it could not run",
+    "then": "the thread shows the session's own short progress comments, the proposal with a note to Lena while the work goes on, the lesson, one raised change with its own title and description, and “More coming” naming the check left for a person",
+    "falsifier": "The thread shows filler status lines, a comment with commit hashes or file paths, a proposal that stops the work or that Lena never hears of, a change left for Lena to send for review, or Done while a check is still open"
+  },
+  "steps": [
+    {
+      "id": "the-session-posts-its-own-progress",
+      "label": "Own progress",
+      "title": "The coding session posts its own progress on the thread",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "4b7e2d1a-6c3f-4e8a-9d0b-1f2a3c4d5e6f",
+            "projectId": "tessera",
+            "title": "Show the due date on each todo",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Show the due date on each todo, and sort overdue ones first.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [],
+            "conversation": [
+              {
+                "entryId": "s1",
+                "kind": "comment",
+                "at": "2026-11-27T09:12:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Each todo now shows its due date under the title. Next I'm sorting overdue todos to the top.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              },
+              {
+                "entryId": "s2",
+                "kind": "comment",
+                "at": "2026-11-27T09:24:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Overdue todos now come first, oldest at the top. Next I'm checking the empty state.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's thread has a delivery sandbox whose coding session works on her change",
+      "when": "the session finishes a step of the work",
+      "then": "a short comment in plain words, marked as the delivery sandbox's for Lena, shows on the thread within about five minutes, at most one every ten minutes, and Lena hears of it",
+      "falsifier": "Nothing reaches the thread until the end, the thread shows “The coding session is working.” or “Running its checks”, or a comment reads as Lena's own words"
+    },
+    {
+      "id": "a-comment-that-breaks-the-rules-goes-back",
+      "label": "Rewrite it",
+      "title": "A comment with hashes, paths or test counts goes back to the session",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "A comment that names a commit, a file path, an id or a test count never reaches the thread: it goes back to the session with the reason, and the session's next turn rewrites it."
+        }
+      ],
+      "given": "The coding session writes a comment that names a file and a test count",
+      "when": "the delivery sandbox reads its outbox",
+      "then": "the comment stays off the thread, goes back to the session with why, and the rewritten comment is the one that reaches the thread",
+      "falsifier": "The comment reaches the thread as written, or the session is never told why it did not"
+    },
+    {
+      "id": "a-design-choice-goes-up-and-the-work-carries-on",
+      "label": "Propose, go on",
+      "title": "A design choice goes up as a proposal, Lena hears of it, and the work carries on",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "4b7e2d1a-6c3f-4e8a-9d0b-1f2a3c4d5e6f",
+            "projectId": "tessera",
+            "title": "Show the due date on each todo",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Show the due date on each todo, and sort overdue ones first.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [
+              {
+                "fileId": "d1",
+                "revision": "r1",
+                "proposedAt": "2026-11-27T09:18:00Z",
+                "file": {
+                  "path": "decisions/due-dates-are-plain-dates.md",
+                  "content": "---\ntype: decision\ntitle: Keep due dates as plain dates, not times\n---\n"
+                }
+              }
+            ],
+            "conversation": [
+              {
+                "entryId": "s1",
+                "kind": "comment",
+                "at": "2026-11-27T09:12:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Each todo now shows its due date under the title. Next I'm sorting overdue todos to the top.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              },
+              {
+                "entryId": "p1",
+                "kind": "proposal",
+                "at": "2026-11-27T09:18:00Z",
+                "summary": "Lena brought the proposal “Keep due dates as plain dates, not times” to the thread",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "about": {
+                  "kind": "document",
+                  "id": "d1",
+                  "title": "Keep due dates as plain dates, not times"
+                },
+                "data": {}
+              },
+              {
+                "entryId": "s3",
+                "kind": "comment",
+                "at": "2026-11-27T09:18:30Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "A design choice is up as a proposal on this thread: “Keep due dates as plain dates, not times”. The work carries on with the recommended option; steer the thread if you want another.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The coding session meets a real design choice that is cheap to undo",
+      "when": "it writes the choice to its outbox as a proposal and carries on",
+      "then": "the proposal is on the thread as proposed, a short comment for Lena names the choice and says the work carries on, and the delivery does not wait",
+      "falsifier": "The proposal is made silently, the delivery stops for an answer, or Lena hears nothing"
+    },
+    {
+      "id": "a-lesson-is-saved-as-it-happens",
+      "label": "Save lesson",
+      "title": "What cost the session time is saved as a lesson on the thread",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "A lesson the session writes is published with the thread, or revises the lesson that already says it, and later threads get it with their task."
+        }
+      ],
+      "given": "Something in the work cost the coding session time",
+      "when": "it writes a lesson to its outbox",
+      "then": "the lesson is published on the thread, or the matching lesson is revised instead of a second one",
+      "falsifier": "The lesson is lost, published twice, or published off the thread"
+    },
+    {
+      "id": "the-sandbox-raises-its-own-change",
+      "label": "Raise change",
+      "title": "The delivery raises its own change with a title, a description and its screenshots",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "At completion the thread's change is raised for review with the report's title, a description of two to four lines and the delivery's screenshots, and the status line is the title and summary without branch or commit."
+        }
+      ],
+      "given": "The coding session finished and System's checks passed",
+      "when": "the delivery completes",
+      "then": "the thread's change is pending review under its own title and description with the screenshots as evidence, and the last status line names no branch or commit",
+      "falsifier": "The change waits for Lena to press Send for review, carries the thread's name as its title, or the status line ends in a commit hash"
+    },
+    {
+      "id": "unchecked-work-keeps-the-thread-open",
+      "label": "More coming",
+      "title": "What the sandbox could not check is handed on and keeps the thread out of Done",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "4b7e2d1a-6c3f-4e8a-9d0b-1f2a3c4d5e6f",
+            "projectId": "tessera",
+            "title": "Show the due date on each todo",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Show the due date on each todo, and sort overdue ones first.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [],
+            "conversation": [
+              {
+                "entryId": "s2",
+                "kind": "comment",
+                "at": "2026-11-27T09:24:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Overdue todos now come first, oldest at the top. Next I'm checking the empty state.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              },
+              {
+                "entryId": "s4",
+                "kind": "comment",
+                "at": "2026-11-27T09:40:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Not checked here, for a person or a local session to finish: The screenshots were not taken: the app does not run in this sandbox. Take them locally.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The coding session could not run one check the change needs",
+      "when": "it names the check in its report and the delivery completes",
+      "then": "the change's description has a “Not checked here” line, a short comment hands the step on, and the thread reads “More coming” with that check as its detail",
+      "falsifier": "The thread reads Done, or the missing check shows only inside a long summary"
+    },
+    {
+      "id": "a-blocked-question-is-one-short-line",
+      "label": "Short question",
+      "title": "A blocked delivery asks one short line with options",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "A question from a delivery sandbox is one line of at most 140 characters with two to four options, optional context and up to three links, asked as the session wrote it."
+        }
+      ],
+      "given": "The coding session is blocked on a choice only Lena can make",
+      "when": "the delivery agent asks her",
+      "then": "Lena sees one line naming the choice with two to four answers, worded as the session wrote it",
+      "falsifier": "The question is a paragraph, names tables, paths or ids, or has no options"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "a-design-choice-goes-up-and-the-work-carries-on",
+        "title": "The delivery's design choice reached the thread as a proposal with a note to Lena, and the work went on",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 2) on this branch, the seeded founder (as Lena) with a Codex sign-in connected, and a small todo-list repository in Our Git; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "Lena asked for optional tags on todos, leaving how to store them to the delivery",
+        "then": "The thread showed the proposal “Store todo tags as strings and match them exactly” as proposed, then a bubble marked “Delivery sandbox · for” Lena saying the design choice is up and the work carries on; the delivery did not stop and finished about a minute later.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The proposal and the sandbox's note",
+              "elements": [
+                "Local founder proposed a decision · Store todo tags as strings and match them exactly",
+                "Delivery sandbox · for Local founder: A design choice is up as a proposal on this thread: “Store todo tags as strings and match them exactly”. The work carries on with the recommended option; steer the thread if you want another."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The seeded founder stood in for Lena, so the note is addressed to the member who started the work and names him.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 154838d7"
+        },
+        "note": "Two earlier runs that day (due dates, priorities) showed the same proposal and note."
+      },
+      {
+        "step": "the-sandbox-raises-its-own-change",
+        "title": "The delivery raised its change for review with its own title and description",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 2) on this branch, the seeded founder (as Lena) with a Codex sign-in connected, and a small todo-list repository in Our Git; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "The delivery's checks passed and it completed",
+        "then": "The thread's change “Optional tags for todos” was pending review (Awaiting review in Studio) with the session's two-line description and a “Not checked here” line; the last status line was the summary with no branch or commit.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The raised change",
+              "elements": [
+                "Local founder · Optional tags for todos · Awaiting review",
+                "Todos can carry tags, display them after their titles, and be filtered by tag while open."
+              ],
+              "actions": [
+                "Show more"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 154838d7"
+        },
+        "note": "The first two runs left the change unraised: the raise came after completion, which Studio refuses for finished work; raising just before completion fixed it."
+      },
+      {
+        "step": "unchecked-work-keeps-the-thread-open",
+        "title": "The check the sandbox could not run was handed on and the thread said more is coming",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 2) on this branch, the seeded founder (as Lena) with a Codex sign-in connected, and a small todo-list repository in Our Git; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "The session named the mobile client check in notChecked and the delivery completed",
+        "then": "A bubble from the delivery sandbox handed the mobile check on, the change's description ended with “Not checked here: …”, and the thread's close-out read “Local founder said more is coming: The team mobile client was not checked …” instead of Done.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The handoff",
+              "elements": [
+                "Delivery sandbox · for Local founder: Not checked here, for a person or a local session to finish: The team mobile client was not checked because it cannot run in the sandbox; verify adding, displaying, and filtering tagged todos in the client."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": "The thread list read Needs you for the open proposal rather than More coming, since a proposal waiting for a decision comes first.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 154838d7"
+        }
+      }
+    ]
+  }
+}

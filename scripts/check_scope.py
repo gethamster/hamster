@@ -101,6 +101,12 @@ STUDIO_PINNED_AGENT_PATHS = frozenset({
     'apps/agent/delivery/session.md',
 })
 
+# Agent kit files the agent compiles in: the thread-writing rules the coding session's guide
+# includes (apps/agent/build.rs). A change to them runs the agent's tests as well as Studio's.
+AGENT_COMPILED_KIT_PATHS = frozenset({
+    'apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md',
+})
+
 SYSTEM_TREES = (
     'packages/system',
     'apps/cli',
@@ -171,6 +177,8 @@ def affected(path):
             or path == 'apps/studio/web/chatgpt-view-version'
             or under(path, 'apps/studio/agent-kit')):
         jobs.update(('studio_runtime', 'studio_database'))
+        if path in AGENT_COMPILED_KIT_PATHS:
+            jobs.add('agent_runtime')
     elif under(path, 'apps/studio/web'):
         jobs.add('studio_runtime')
     elif under(path, 'apps/studio'):

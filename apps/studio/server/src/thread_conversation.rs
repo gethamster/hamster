@@ -745,7 +745,8 @@ pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own, except a
-/// change's [`OUTCOMES`]. A teammate
+/// change's [`OUTCOMES`] and what their delivery sandbox wrote (a comment it posts carries their
+/// name, and they follow the work through it). A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -765,7 +766,7 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8))) \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
         AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -858,7 +859,17 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
 
 /// An entry in plain words, as a timeline line or an event's summary says it.
 pub fn summary(entry: &Value) -> String {
-    let by = entry["by"]["name"].as_str().unwrap_or("Someone");
+    // What a delivery sandbox wrote carries its member's name, and says whose sandbox it is.
+    let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
+        && entry["kind"] == "comment")
+        .then(|| {
+            let name = entry["by"]["name"].as_str().unwrap_or("A teammate");
+            let owner = if name.ends_with('s') { "'" } else { "'s" };
+            format!("{name}{owner} delivery sandbox")
+        });
+    let by = sandbox
+        .as_deref()
+        .unwrap_or_else(|| entry["by"]["name"].as_str().unwrap_or("Someone"));
     let names = |list: &Value| {
         let names: Vec<&str> = list
             .as_array()
@@ -1061,6 +1072,9 @@ pub fn summary(entry: &Value) -> String {
                     _ => format!("{by} closed the thread as dropped"),
                 },
                 (Some("reopened"), _) => format!("{by} reopened the thread"),
+                // "More coming, because ...": the work goes on, nobody stopped it.
+                (Some("more_coming"), true) => format!("{by} said more is coming"),
+                (Some("more_coming"), false) => "More is coming".to_owned(),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),
@@ -1225,6 +1239,24 @@ mod tests {
         assert_eq!(
             line("message", json!(null), json!([{"name": "Max"}]), json!({})),
             "Edwin messaged Max"
+        );
+        assert_eq!(
+            line(
+                "outcome",
+                json!(null),
+                json!([]),
+                json!({"state": "more_coming", "reason": "The mobile check is left to the team."})
+            ),
+            "Edwin said more is coming: The mobile check is left to the team"
+        );
+        assert_eq!(
+            line(
+                "comment",
+                json!(null),
+                json!([]),
+                json!({"agent": "delivery-sandbox"})
+            ),
+            "Edwin's delivery sandbox commented on the thread"
         );
         assert_eq!(
             line(
