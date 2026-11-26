@@ -44,6 +44,7 @@ pub mod coding;
 pub mod coding_auth;
 pub mod conversation_sandbox;
 pub mod knowledge_files;
+mod knowledge_list;
 mod knowledge_pages;
 mod lookups;
 pub mod media_files;

@@ -41,7 +41,17 @@ pub enum Input {
         #[serde(default)]
         paths: Option<Vec<String>>,
     },
-    List {},
+    List {
+        /// Only files whose path starts with this folder or prefix (for example `decisions/`).
+        #[serde(default)]
+        prefix: Option<String>,
+        /// The previous page's `next`: list the files after this path.
+        #[serde(default)]
+        after: Option<String>,
+        /// At most this many files (1 to 200; 100 when omitted).
+        #[serde(default)]
+        limit: Option<usize>,
+    },
     Search {
         query: String,
     },
@@ -80,6 +90,9 @@ pub fn tool_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["action"],"properties":{
         "action":{"type":"string","enum":["read","list","search","accepted","edit","move","delete","save","checkpoint","reconcile","suspend"]},
         "query":{"type":"string","description":"Required for search; case-insensitive text matched in paths and content."},
+        "prefix":{"type":"string","description":"Optional for list: only files whose path starts with this folder or prefix, for example decisions/."},
+        "after":{"type":"string","description":"Optional for list: the next value of the previous list page; lists the files after it."},
+        "limit":{"type":"integer","minimum":1,"maximum":200,"description":"Optional for list: at most this many files (default 100). A page names total, remaining and next; call list again with after=next until next is null."},
         "paths":{"type":"array","items":{"type":"string"},"description":"For read: only these files, by relative path or file ID (from list or search). Omit only when every file's full content is needed; list returns paths and IDs without content."},
         "applies_to":{"type":"string","description":"Optional for accepted; limit to accepted records whose supabuild.applies_to names this key."},
         "id":{"type":"string","format":"uuid","description":"Required for edit, move and delete; the file's stable ID (a new ID creates a file)."},
@@ -507,7 +520,7 @@ pub async fn execute(
             || matches!(
                 input,
                 Input::Read { .. }
-                    | Input::List {}
+                    | Input::List { .. }
                     | Input::Search { .. }
                     | Input::Accepted { .. }
                     | Input::Suspend {}
@@ -805,11 +818,34 @@ pub async fn execute(
                 .await?;
             Ok(json!({"draftCheckpoint":receipt,"published":false,"baseRevision":copy.revision}))
         }
-        Input::List {} => Ok(
-            json!({"baseRevision":copy.revision,"files":copy.files.iter().map(|f| json!({
-            "id":f.id,"path":f.path,"bytes":f.content.len(),"sha256":format!("{:x}",Sha256::digest(f.content.as_bytes()))
-        })).collect::<Vec<_>>(),"sandboxId":sandbox_id(sandbox.as_ref())}),
-        ),
+        Input::List {
+            prefix,
+            after,
+            limit,
+        } => {
+            let ids: Vec<String> = copy.files.iter().map(|f| f.id.to_string()).collect();
+            let entries: Vec<crate::knowledge_list::Entry<'_>> = copy
+                .files
+                .iter()
+                .zip(&ids)
+                .map(|(f, id)| crate::knowledge_list::Entry {
+                    id,
+                    path: &f.path,
+                    bytes: f.content.len(),
+                })
+                .collect();
+            let mut page = crate::knowledge_list::page(
+                &entries,
+                &crate::knowledge_list::Request {
+                    prefix: prefix.as_deref(),
+                    after: after.as_deref(),
+                    limit,
+                },
+            );
+            page["baseRevision"] = json!(copy.revision);
+            page["sandboxId"] = json!(sandbox_id(sandbox.as_ref()));
+            Ok(page)
+        }
         Input::Search { query } => {
             ensure!(
                 !query.trim().is_empty() && query.len() <= 200,
