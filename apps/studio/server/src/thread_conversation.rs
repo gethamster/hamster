@@ -433,8 +433,9 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         let was = old_sections
             .iter()
             .find(|(h, _)| h == heading)
-            .map(|(_, t)| t);
-        if heading.is_empty() || was == Some(text) {
+            .map(|(_, t)| t.trim());
+        // Blank lines around a section are not a change to it.
+        if heading.is_empty() || was == Some(text.trim()) {
             continue;
         }
         changed.push(heading.clone());
@@ -1090,6 +1091,13 @@ mod tests {
         };
         let retitled = super::what_changed(&doc("5 s"), &doc("8 s"));
         assert_eq!(retitled["changed"], "title changed");
+        // A section added after another does not change the one before it.
+        let before = "## Payload\nOne batch.\n";
+        let after = "## Payload\nOne batch.\n\n## Opt out\nTurn it off.\n";
+        assert_eq!(
+            super::what_changed(before, after)["sections"],
+            serde_json::json!(["Opt out"])
+        );
         assert_eq!(
             (
                 retitled["titleBefore"].as_str(),
