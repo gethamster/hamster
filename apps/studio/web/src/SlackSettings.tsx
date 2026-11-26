@@ -100,7 +100,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const { install, pending } = settings;
   const manifest = JSON.stringify(settings.setup.manifest, null, 2);
   const appName = (settings.setup.manifest as { display_information?: { name?: string } } | null)?.display_information?.name || 'the app';
-  const unavailable = !settings.available && <p role="alert" className="text-sm text-destructive">Credential storage is not set up on this instance, so a Slack app cannot be connected yet.</p>;
+  const unavailable = !settings.available && <span role="alert" className="text-sm text-destructive">Credential storage is not set up on this instance, so a Slack app cannot be connected yet. Ask the people who run this installation to set it up.</span>;
 
   const start = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -181,13 +181,12 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   // The two steps that get an app config token; the guided form adds the Slack step after them.
   const tokenSteps = <>
     <li>On <a href={SLACK_APPS} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-medium text-foreground underline underline-offset-4">api.slack.com/apps<ExternalLink size={12} /></a>, find <b>Your App Configuration Tokens</b>. Choose <b>Generate Token</b>.</li>
-    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. Studio uses it once and keeps nothing.</li>
+    <li>Copy the <b>Access Token</b>, not the Refresh Token. Paste it below. Hamster uses it once and keeps nothing.</li>
   </>;
   const tokenField = <Field label="Access Token"><Input id="slack-config-token" name="configToken" type="password" required autoComplete="off" placeholder="xoxe.xoxp-…" disabled={busy || !settings.available} /></Field>;
 
-  const guided = <div className="grid gap-4">
-    {unavailable}
-    <p className="m-0 text-sm">Studio makes the Slack app for you. You need an app config token.</p>
+  const guided = !settings.available ? <div className="grid gap-3">{unavailable}</div> : <div className="grid gap-4">
+    <p className="m-0 text-sm">Hamster makes the Slack app for you. You need an app config token.</p>
     <ol className={stepsClass}>{tokenSteps}<li>Choose <b>Continue to Slack</b>, then <b>Allow</b>.</li></ol>
     <form className={formClass} aria-label="Make the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={start}>
       {tokenField}
@@ -206,9 +205,10 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     </>} />;
 
   if (!install) return section(<DividedList card>
-    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected" meta="People ask Studio from Slack and answer its questions there."
-      actions={!mode && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
-      panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{unavailable}{manual}</div> : null} />}
+    {pendingRow || <DetailRow icon={<MessageSquare size={16} />} title="Not connected"
+      meta={settings.available ? 'People ask Hamster from Slack and answer its questions there.' : unavailable}
+      actions={!mode && settings.available && <Button size="sm" onClick={() => open('setup')}>Connect</Button>}
+      panel={mode === 'setup' ? guided : mode === 'manual' ? <div className="grid gap-4">{settings.available ? manual : unavailable}</div> : null} />}
   </DividedList>);
 
   const linked = install.linkedPeople === 0 ? 'No one linked yet' : install.linkedPeople === 1 ? '1 person linked' : `${install.linkedPeople} people linked`;
