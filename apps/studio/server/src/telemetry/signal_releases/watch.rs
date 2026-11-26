@@ -108,7 +108,10 @@ async fn watch_project(state: &AppState, waiting: &[Waiting]) -> AppResult<()> {
                 .filter(|shipped| shipped.merged >= change.merged_at)
         };
         // A live change was published on the way, when the project publishes at all.
-        for (stage, shipped) in [("published", covers("published")), ("deployed", covers("deployed"))] {
+        for (stage, shipped) in [
+            ("published", covers("published")),
+            ("deployed", covers("deployed")),
+        ] {
             let Some(shipped) = shipped else { continue };
             if stage == "published" && change.published {
                 continue;
@@ -170,7 +173,7 @@ async fn reached(
             candidates.push((merged, build));
         }
     }
-    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
     let mut reached = BTreeMap::new();
     for (merged, build) in candidates.into_iter().take(DETAILS) {
         let place = (

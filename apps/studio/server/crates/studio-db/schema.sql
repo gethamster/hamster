@@ -2313,6 +2313,7 @@ CREATE TABLE public.mcp_event_subscriptions (
     last_delivery_error text,
     previous_secret text,
     rotated_at timestamp with time zone,
+    batch boolean DEFAULT true NOT NULL,
     CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
     CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
     CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),

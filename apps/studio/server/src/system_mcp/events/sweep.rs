@@ -1168,7 +1168,10 @@ pub(super) async fn send(
     let observation = crate::system_mcp::telemetry::Trace::new("outbound", "events/notify");
     observation.attribute("mcp.event.type", json!(subscription.event));
     observation.attribute("mcp.subscription.id", json!(subscription.id));
-    observation.attribute("mcp.event.batch", json!(subscriptions.len() > 1 || id.starts_with("batch_")));
+    observation.attribute(
+        "mcp.event.batch",
+        json!(subscriptions.len() > 1 || id.starts_with("batch_")),
+    );
     let outcome = observation
         .scope(sender.deliver(&subscription.url, &id, &secret, &headers, body.as_bytes()))
         .await;

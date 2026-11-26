@@ -1665,6 +1665,7 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
             observed_through: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
             origin: "chat".into(),
+            batch: false,
         };
         let done = json!({"eventId": "evt_done", "name": "thread.updated",
             "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});

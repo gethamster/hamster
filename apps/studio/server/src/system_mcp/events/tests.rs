@@ -1033,8 +1033,15 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     )
     .await?;
     received(&callback, 8).await;
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    let view = store::studio(&pool, owner.id).await?.expect("webhook");
+    // The outcome is recorded after the last retry's answer; wait for it rather than a fixed time.
+    let mut view = store::studio(&pool, owner.id).await?.expect("webhook");
+    for _ in 0..60 {
+        if view.last_delivery_error.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        view = store::studio(&pool, owner.id).await?.expect("webhook");
+    }
     assert_eq!(
         view.last_delivery_error.as_deref(),
         Some("Not delivered after retries. The webhook answered with a client error status.")
@@ -1086,7 +1093,10 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(saved["webhook"]["authorization"], true);
     let events = saved["webhook"]["events"].as_array().unwrap().len();
     assert_eq!(events, 5, "every kind by default: {saved}");
-    assert_eq!(saved["webhook"]["batch"], true, "batches by default: {saved}");
+    assert_eq!(
+        saved["webhook"]["batch"], true,
+        "batches by default: {saved}"
+    );
     let seen = received(&other, 1).await;
     assert_eq!(seen[0].0["authorization"], "Bearer agent-made");
     let read = mcp(&state, &owner, "webhook.get", json!({})).await?;

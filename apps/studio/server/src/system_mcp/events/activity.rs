@@ -350,9 +350,7 @@ mod postgres {
         let ana_hears = hook(&state, &ana).await?;
         let view = settings::execute(&state, &ana, "webhook.get", &json!({})).await?;
         assert_eq!(view["webhook"]["batch"], true, "on by default: {view}");
-        let comment = |op: &'static str, body: &'static str| {
-            json!({"threadId": thread, "operationId": op, "body": body})
-        };
+        let comment = |op: &'static str, body: &'static str| json!({"threadId": thread, "operationId": op, "body": body});
 
         // One comment alone arrives in the single-event shape.
         run(&state, &bob, "threads.comment", comment("c0", "First.")).await;
@@ -380,7 +378,10 @@ mod postgres {
             .collect();
         assert_eq!(quoted, ["One.", "Two.", "Three."], "{batch}");
         let summary = batch["data"]["summary"].as_str().unwrap();
-        assert!(summary.starts_with("3 updates from Supabuild:\n1. Bob commented"), "{summary}");
+        assert!(
+            summary.starts_with("3 updates from Supabuild:\n1. Bob commented"),
+            "{summary}"
+        );
         assert!(summary.contains("\n3. Bob commented"), "{summary}");
         assert_eq!(
             batch["data"]["studioUrl"],
@@ -407,7 +408,8 @@ mod postgres {
         // A replaced webhook starts from the thread's earlier entries too; each comes alone.
         let lines: Vec<String> = heard(&singles).into_iter().map(|(_, s)| s).collect();
         assert!(
-            lines.iter().any(|s| s.contains("“Four.”")) && lines.iter().any(|s| s.contains("“Five.”")),
+            lines.iter().any(|s| s.contains("“Four.”"))
+                && lines.iter().any(|s| s.contains("“Five.”")),
             "{lines:?}"
         );
         assert!(singles.batches.lock().unwrap().is_empty());
@@ -944,7 +946,8 @@ mod postgres {
         assert!(
             ana_heard[ana_before..]
                 .iter()
-                .any(|(c, s)| c == "change" && s.starts_with("You merged the change “submission:quick”")),
+                .any(|(c, s)| c == "change"
+                    && s.starts_with("You merged the change “submission:quick”")),
             "{ana_heard:?}"
         );
         assert!(

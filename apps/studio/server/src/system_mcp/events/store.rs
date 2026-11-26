@@ -386,23 +386,32 @@ pub struct StudioView {
 }
 
 pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioView>> {
-    type Row = (String, bool, String, Option<DateTime<Utc>>, Option<String>, bool);
+    type Row = (
+        String,
+        bool,
+        String,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        bool,
+    );
     let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?;
-    Ok(rows.first().map(|(url, authorization, _, at, error, batch)| {
-        let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
-        events.sort();
-        StudioView {
-            url: url.clone(),
-            authorization: *authorization,
-            events,
-            batch: *batch,
-            last_delivery_at: *at,
-            last_delivery_error: error.clone(),
-        }
-    }))
+    Ok(rows
+        .first()
+        .map(|(url, authorization, _, at, error, batch)| {
+            let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
+            events.sort();
+            StudioView {
+                url: url.clone(),
+                authorization: *authorization,
+                events,
+                batch: *batch,
+                last_delivery_at: *at,
+                last_delivery_error: error.clone(),
+            }
+        }))
 }
 
 /// Every subscription the grant holds, for `read help`: (event, origin, URL).

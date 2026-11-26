@@ -58,7 +58,8 @@ fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) ->
             let group = &groups[&id];
             // Only the latest entry of the change stands; the others are inside it. Its release
             // rides on it: the line stays where it merged.
-            let shipped = |e: &&Value| matches!(e["data"]["state"].as_str(), Some("published" | "deployed"));
+            let shipped =
+                |e: &&Value| matches!(e["data"]["state"].as_str(), Some("published" | "deployed"));
             let standing = group.iter().rev().find(|e| !shipped(e)).or(group.last());
             if standing.map(|last| &last["entryId"]) != Some(&entry["entryId"]) {
                 return None;
