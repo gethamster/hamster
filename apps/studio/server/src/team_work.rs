@@ -2052,6 +2052,55 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    // `followsFrom` (studio-agent-api L13): the thread this new one follows from, such as a Closed
+    // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
+    let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| AppError::Invalid("followsFrom must be a thread id.".into()))?,
+        ),
+        None => None,
+    };
+    let mut receipt = delegate_thread(state, context, args).await?;
+    if let (Some(from), Some(thread)) = (
+        follows_from,
+        receipt["threadId"]
+            .as_str()
+            .and_then(|t| t.parse::<Uuid>().ok()),
+    ) {
+        let creator: Uuid = sqlx::query_scalar("SELECT creator_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+        // As the member who asked: they must be able to read the thread it follows from. A refusal
+        // leaves the started thread as it is and says why in the receipt.
+        let followed = crate::workspace::execute_command(
+            state,
+            creator,
+            thread,
+            crate::workspace::Command {
+                operation_id: format!("follow:{from}"),
+                expected_version: None,
+                action: "follow".into(),
+                payload: json!({"threadId": from}),
+            },
+        )
+        .await;
+        receipt["followsFrom"] = match followed {
+            Ok(_) => crate::workspace::lifecycle::follows_from(state, creator, thread).await?,
+            Err(error) => json!({"recorded": false, "reason": error.to_string()}),
+        };
+    }
+    Ok(receipt)
+}
+
+async fn delegate_thread(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
