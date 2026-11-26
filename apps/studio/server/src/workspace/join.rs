@@ -83,6 +83,13 @@ pub(crate) async fn join_in_tx(
     if !recorded {
         return Err(AppError::Invalid(NO_RECORD.into()));
     }
+    // A Closed thread takes no new work: new work starts a new thread that follows from it
+    // (decision 3b0dca1d). Joining a Done thread is allowed and reopens it.
+    if let Some(reason) = super::lifecycle::closed_as(&mut **tx, thread).await? {
+        return Err(AppError::Conflict(format!(
+            "This thread is closed ({reason}). Start the new work as a new thread that follows from it: ask Chief to open one and name this thread. Its owner or a project admin can reopen it instead."
+        )));
+    }
     // An owner or reviewer keeps their role: joining never lowers or raises it.
     sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT(thread_id,user_id) DO NOTHING")
         .bind(thread)

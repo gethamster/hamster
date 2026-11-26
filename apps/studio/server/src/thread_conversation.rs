@@ -691,6 +691,30 @@ pub async fn subject_entries(
     Ok(entries)
 }
 
+/// Who is a named reviewer of each change on a thread now. The newest request or withdrawal
+/// for a member decides, and a withdrawal takes them off.
+pub async fn reviewer_ids(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<std::collections::HashMap<String, Vec<Uuid>>> {
+    let rows: Vec<(String, String, Vec<Uuid>)> = sqlx::query_as("SELECT subject_id, kind, addressed FROM thread_activity WHERE org_id=$1 AND thread_id=$2 AND subject_kind='change' AND kind IN ('review_requested','review_withdrawn') AND subject_id IS NOT NULL ORDER BY created_at DESC, id DESC")
+        .bind(org).bind(thread).fetch_all(pool).await?;
+    let mut named: std::collections::HashMap<String, Vec<Uuid>> = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for (subject, kind, addressed) in rows {
+        for member in addressed {
+            if !seen.insert((subject.clone(), member)) {
+                continue;
+            }
+            if kind == "review_requested" {
+                named.entry(subject.clone()).or_default().push(member);
+            }
+        }
+    }
+    Ok(named)
+}
+
 /// One entry, with the thread it is on (its own, or its document's).
 pub async fn entry(
     conn: &mut PgConnection,
@@ -928,6 +952,12 @@ pub fn summary(entry: &Value) -> String {
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
+        "review_withdrawn" => {
+            format!(
+                "{by} took {} off the review of {what}{title}",
+                names(&entry["to"])
+            )
+        }
         "shared" => {
             let title = entry["about"]["title"]
                 .as_str()
@@ -1025,6 +1055,12 @@ pub fn summary(entry: &Value) -> String {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
                 (Some("finished"), true) => format!("{by} marked the thread finished"),
                 (Some("finished"), false) => "Thread marked finished".to_owned(),
+                (Some("closed"), _) => match data["closedAs"].as_str() {
+                    Some("replaced") => format!("{by} closed the thread as replaced"),
+                    Some("finished") => format!("{by} closed the thread as finished"),
+                    _ => format!("{by} closed the thread as dropped"),
+                },
+                (Some("reopened"), _) => format!("{by} reopened the thread"),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),
@@ -1207,6 +1243,15 @@ mod tests {
                 json!({})
             ),
             "Edwin asked Ana and Max to review the change “Fix retries”"
+        );
+        assert_eq!(
+            line(
+                "review_withdrawn",
+                json!({"kind": "change", "title": "Fix retries"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin took Ana off the review of the change “Fix retries”"
         );
         assert_eq!(
             line(

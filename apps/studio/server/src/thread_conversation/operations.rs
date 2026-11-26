@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 /// The operations this module serves.
-pub const OPERATIONS: [&str; 13] = [
+pub const OPERATIONS: [&str; 14] = [
     "threads.participants.add",
     "threads.pickup",
     "messages.pickup",
@@ -29,6 +29,7 @@ pub const OPERATIONS: [&str; 13] = [
     "knowledge.shares.add",
     "changes.comment",
     "changes.reviewers.add",
+    "changes.reviewers.remove",
 ];
 
 pub(crate) async fn execute(
@@ -66,6 +67,7 @@ pub(crate) async fn execute(
         }
         "changes.comment" => comment_change(state, grant, parse(args)?).await,
         "changes.reviewers.add" => ask_review(state, grant, parse(args)?).await,
+        "changes.reviewers.remove" => withdraw_review(state, grant, parse(args)?).await,
         _ => Err(AppError::Invalid(
             "Unsupported thread conversation operation.".into(),
         )),
@@ -922,7 +924,7 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
             "Ask a teammate, not yourself. Use a memberId from read teammates.".into(),
         ));
     }
-    let (change, thread, _) = readable_change(state, grant, &input.change_id).await?;
+    let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
     let Some(thread) = thread else {
         return Err(AppError::Invalid(
             "This change is on no thread. Ask for a review on its pull request instead.".into(),
@@ -958,7 +960,11 @@ async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppRes
             subject: Some(Subject::Change(&input.change_id)),
             addressed: vec![input.member_id],
             body: note,
-            data: json!({"title": change["title"], "headSha": change["headSha"]}),
+            data: json!({"title": change["title"], "headSha": change["headSha"],
+                "studioUrl": change["studioUrl"], "state": change["state"],
+                "threadTitle": change["threadTitle"], "fileCount": change["fileCount"],
+                "additions": change["additions"], "deletions": change["deletions"],
+                "requestedById": raiser}),
             operation: format!("review:{}:{}", grant.actor_id, input.operation_id),
         },
     )
@@ -995,13 +1001,20 @@ pub(crate) async fn reviewers(
 ) -> AppResult<Vec<Value>> {
     let entries = super::subject_entries(conn, org, Subject::Change(change)).await?;
     let mut out: Vec<Value> = Vec::new();
-    for entry in entries
-        .iter()
-        .rev()
-        .filter(|e| e["kind"] == "review_requested")
-    {
+    let mut decided = Vec::new();
+    for entry in entries.iter().rev().filter(|entry| {
+        matches!(
+            entry["kind"].as_str(),
+            Some("review_requested" | "review_withdrawn")
+        )
+    }) {
         for reviewer in entry["to"].as_array().into_iter().flatten() {
-            if out.iter().any(|r| r["memberId"] == reviewer["memberId"]) {
+            let member = &reviewer["memberId"];
+            if decided.iter().any(|id| id == member) {
+                continue;
+            }
+            decided.push(member.clone());
+            if entry["kind"] != "review_requested" {
                 continue;
             }
             out.push(
@@ -1011,4 +1024,51 @@ pub(crate) async fn reviewers(
         }
     }
     Ok(out)
+}
+
+/// Takes a named reviewer off the change. They stop showing in `reviewers`. Asking them
+/// again puts them back. It grants nothing, and taking someone who is not a reviewer off
+/// changes nothing.
+async fn withdraw_review(state: &AppState, grant: &Grant, input: AskReview) -> AppResult<Value> {
+    if input.member_id == grant.actor_id {
+        return Err(AppError::Invalid(
+            "Name the reviewer to take off, not yourself.".into(),
+        ));
+    }
+    let (change, thread, _) = readable_change(state, grant, &input.change_id).await?;
+    let Some(thread) = thread else {
+        return Err(AppError::Invalid(
+            "This change is on no thread. Take a reviewer off its pull request instead.".into(),
+        ));
+    };
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, thread, "comment")
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    let current = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
+    let named = current
+        .iter()
+        .any(|reviewer| reviewer["memberId"] == input.member_id.to_string());
+    if named {
+        super::record(
+            &mut tx,
+            Entry {
+                org: grant.org_id,
+                project: Some(grant.project_id),
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "review_withdrawn",
+                subject: Some(Subject::Change(&input.change_id)),
+                addressed: vec![input.member_id],
+                body: None,
+                data: json!({"title": change["title"], "headSha": change["headSha"]}),
+                operation: format!("review-off:{}:{}", grant.actor_id, input.operation_id),
+            },
+        )
+        .await?;
+    }
+    let reviewers = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
+    tx.commit().await?;
+    Ok(json!({"changeId": input.change_id, "threadId": thread, "removed": named, "reviewers": reviewers}))
 }

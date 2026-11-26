@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
+use studio_core::PRODUCT_NAME;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -198,7 +199,11 @@ pub fn envelope(events: &[Value]) -> (String, Value) {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or("Something changed in Supabuild.");
+                .unwrap_or(concat!(
+                    "Something changed in ",
+                    studio_core::product_name!(),
+                    "."
+                ));
             let more = if summary.chars().count() > LINE_CHARS {
                 "…"
             } else {
@@ -212,7 +217,7 @@ pub fn envelope(events: &[Value]) -> (String, Value) {
         })
         .collect();
     let summary = format!(
-        "{} updates from Supabuild:\n{}",
+        "{} updates from {PRODUCT_NAME}:\n{}",
         events.len(),
         lines.join("\n")
     );
@@ -285,7 +290,11 @@ mod tests {
         assert_eq!(body["events"], json!(events));
         assert_eq!(
             body["data"]["summary"],
-            "2 updates from Supabuild:\n1. Ana merged the change “A”.\n2. The change “A” is live."
+            concat!(
+                "2 updates from ",
+                studio_core::product_name!(),
+                ":\n1. Ana merged the change “A”.\n2. The change “A” is live."
+            )
         );
         assert_eq!(body["data"]["count"], 2);
         assert_eq!(body["data"]["studioUrl"], "s/#thread=t");

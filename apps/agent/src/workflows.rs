@@ -136,7 +136,12 @@ impl WorkspaceCommand {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContextQuery {
     Projects {},
-    Threads {},
+    Threads {
+        /// Words matched against every thread's title and brief, including Done threads
+        /// older than the newest 100. Omit it to list those newest 100.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        q: Option<String>,
+    },
     Thread {
         id: String,
     },

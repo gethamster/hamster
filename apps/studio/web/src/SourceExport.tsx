@@ -13,6 +13,7 @@ import {DetailRow} from './components/DetailRow';
 import {DividedList} from './components/DividedList';
 import {runAction} from './run-action';
 import {exportHost,linkedExport} from './source-export-prefill.mjs';
+import {PRODUCT_NAME} from './product-name.mjs';
 
 export type ExportKind = 'github'|'gitlab'|'bitbucket'|'gitea';
 export type SourceExportState = {repositoryId:string;kind:ExportKind;remote:string;state:'pending'|'current'|'failed'|'diverged';detail:string|null;pullRequestDetail?:string|null;pushedSha:string|null;updatedAt:string};
@@ -70,7 +71,7 @@ function ExportRow({path,name,current,prefill,refresh}:{path:string;name:string;
    <Field label="Host"><PillPicker variant="field" ariaLabel="Git host" disabled={busy} value={kind} onChange={value=>setKind(value as ExportKind)} options={kinds.map(value=>({value,label:kindLabel[value]}))}/></Field>
    <Field label="Repository address"><Input required type="url" autoComplete="off" placeholder="https://gitlab.com/team/app.git" value={remote} onChange={e=>setRemote(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
    <Field label="Access token"><Input required type="password" autoComplete="off" value={token} onChange={e=>setToken(e.target.value)} disabled={busy} aria-describedby={error?errorId:undefined}/></Field>
-   {exportHost(remote)&&<p className="text-sm">Supabuild sends this token to <strong>{exportHost(remote)}</strong>. Check that this is the host you expect. The repository there must be empty, with no README. The token needs to write repository contents and pull requests.</p>}
+   {exportHost(remote)&&<p className="text-sm">{PRODUCT_NAME} sends this token to <strong>{exportHost(remote)}</strong>. Check that this is the host you expect. The repository there must be empty, with no README. The token needs to write repository contents and pull requests.</p>}
    <p className="text-sm text-muted-foreground">Our Git keeps the base branch. Studio pushes it to this repository after each merge and never reads changes back. Protect the branch there so only this token can write.</p>
    {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
    <SettingsActions busy={busy} submitLabel={current?'Replace export':'Connect'} busyLabel="Connecting…" onCancel={()=>{setForm(false);setError('');setToken('')}} />

@@ -1,6 +1,7 @@
 //! Source setup and coding subscription status for System MCP.
 use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// `{origin}/#settings/projects/<id>/source`: where a person connects GitHub and chooses the
@@ -243,7 +244,7 @@ pub(crate) async fn github_waiting_authorizations(
 /// relative link opens nothing from the person's chat.
 fn subscription_fallback(origin: &str) -> String {
     if origin.is_empty() {
-        format!("{SUBSCRIPTION_FALLBACK} in Supabuild Settings → Providers.")
+        format!("{SUBSCRIPTION_FALLBACK} in {PRODUCT_NAME} Settings → Providers.")
     } else {
         format!("{SUBSCRIPTION_FALLBACK} at {origin}/#settings/providers.")
     }
@@ -264,7 +265,11 @@ pub(crate) fn without_subscription_sign_in(guidance: &str) -> String {
 pub(crate) const APP_MISSING: &str = "This installation has no GitHub App configured.";
 /// Studio can't learn its GitHub App right now; it asks again by itself.
 const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
-const OUR_GIT_UNAVAILABLE: &str = "One or more of the project's Our Git repository connections are unavailable. Reconnect them in Supabuild.";
+const OUR_GIT_UNAVAILABLE: &str = concat!(
+    "One or more of the project's Our Git repository connections are unavailable. Reconnect them in ",
+    studio_core::product_name!(),
+    "."
+);
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
     rows.into_iter()
@@ -415,7 +420,7 @@ pub(crate) fn github_pending_step(readiness: &Value, admin: bool, reason: &str) 
                 "readAfter": "source/repositories",
             }),
             format!(
-                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: why, in a few words (Supabuild works on their code in GitHub, so it needs access to their repositories); install the App with installUrl on the account that owns the code and pick the repositories there (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, Supabuild sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. Supabuild connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this Supabuild; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
+                "Call update github/installations to start a new authorization. When it returns userCode, send one short message of two or three sentences: why, in a few words ({PRODUCT_NAME} works on their code in GitHub, so it needs access to their repositories); install the App with installUrl on the account that owns the code and pick the repositories there (leave this out if already installed), then enter userCode at verificationUri and click Authorize, and you will continue once they approve. Do not mention the expiry, {PRODUCT_NAME} sign-in or later steps, and do not ask them to tell you when they are done. If you can run commands on the person's own machine, also copy userCode to their clipboard and open verificationUri. {PRODUCT_NAME} connects GitHub by itself after approval; without a webhook or events subscription, call read source?wait=github right after, repeating while waiting for about 2 minutes in all. If it still waits, end your turn and say you will continue when they are back. Without userCode, send installUrl first only if needed, then send only redirectUrl in the same browser already signed in to this {PRODUCT_NAME} instance; installing on GitHub alone does not connect it. A reply of done is not proof: read source/repositories again to confirm.{detail}"
             ),
         )
     };
@@ -467,7 +472,11 @@ pub(crate) fn github_repository_recovery(
     use crate::github::repositories::Waiting;
     match why {
         Waiting::BinderGone => {
-            let advice = "The member who chose it is no longer in Supabuild; an authorized member names the repository again with update source/repositories.";
+            let advice = concat!(
+                "The member who chose it is no longer in ",
+                studio_core::product_name!(),
+                "; an authorized member names the repository again with update source/repositories."
+            );
             GitHubRecovery {
                 advice: advice.to_owned(),
                 instruction: advice.to_owned(),
@@ -515,9 +524,23 @@ pub(crate) const OWN_GITHUB_LINK: &str = concat!(
 );
 /// What the agent does with the answer to [`OWN_GITHUB_LINK`]; `read source` serves both.
 const OWN_GITHUB_LINK_STEPS: &str = concat!(
-    "Send only redirectUrl, to open in the browser already signed in to this Supabuild; if you can run commands on the person's own machine, open it there. ",
-    "If the page asks them to sign in, they sign in to this Supabuild in that browser and you call update github/account again. ",
-    "The page opens Supabuild Settings: Supabuild posts setup.updated when it finishes; without a webhook or events subscription, they return and say what it showed. ",
+    concat!(
+        "Send only redirectUrl, to open in the browser already signed in to this ",
+        studio_core::product_name!(),
+        " instance; if you can run commands on the person's own machine, open it there. "
+    ),
+    concat!(
+        "If the page asks them to sign in, they sign in to this ",
+        studio_core::product_name!(),
+        " instance in that browser and you call update github/account again. "
+    ),
+    concat!(
+        "The page opens ",
+        studio_core::product_name!(),
+        " Settings: ",
+        studio_core::product_name!(),
+        " posts setup.updated when it finishes; without a webhook or events subscription, they return and say what it showed. "
+    ),
     "Once it is linked, tell the person which GitHub account (githubLogin); if it is not their account, start this step again. ",
     "A reply of done is not proof: read source again.",
 );
@@ -540,10 +563,18 @@ const SUBSCRIPTION_FIRST: &str = "A thread started without the person's coding s
 const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository, including a README edit, needs one selected. Work that needs no repository can start without one.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
 /// The project has code connected. Explain the member's coding-session setup separately.
-const OWN_SUBSCRIPTION_ONLY: &str = "Tell the person the project's code is connected. Connecting their coding subscription lets Supabuild run coding sessions for them. Reuse a subscription they already connected or named.";
+const OWN_SUBSCRIPTION_ONLY: &str = concat!(
+    "Tell the person the project's code is connected. Connecting their coding subscription lets ",
+    studio_core::product_name!(),
+    " run coding sessions for them. Reuse a subscription they already connected or named."
+);
 /// With the hosted model a thread needs no coding subscription, so nothing here is missing:
 /// the agent mentions the optional subscription once and starts nothing on its own.
-const HOSTED_CODING_OPTIONAL: &str = "Coding sessions run on Supabuild's hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps).";
+const HOSTED_CODING_OPTIONAL: &str = concat!(
+    "Coding sessions run on ",
+    studio_core::product_name!(),
+    "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps)."
+);
 const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits.";
 const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
 
@@ -626,7 +657,7 @@ pub(crate) fn for_manager(readiness: &mut Value, admin: bool, manages: bool) {
     });
     let mut next = parts.join(" ");
     if readiness["sourceReady"] == false {
-        next.push_str(" Recommend connecting code because it lets Supabuild inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required Supabuild authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support.");
+        next.push_str(concat!(" Recommend connecting code because it lets ", studio_core::product_name!(), " inspect the real project and make changes that fit it. First inspect repository connections available in this chat, project context and the configured project source. Reuse the known host, and keep a repository the person already named as their choice; then obtain any required ", studio_core::product_name!(), " authorization. Ask which host holds their code only when those sources leave it unclear. Do not ask which repository before GitHub connects: the person picks the account and repositories on GitHub's install page. Accept the host they name without listing every provider. An empty project reporting provider github does not establish that the person uses GitHub. For another host, read ontology/source and the available source settings before describing support."));
         if super::create::available() {
             next.push_str(&without_github(url, admin, manages));
         }
@@ -690,14 +721,18 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
         )
     } else if readiness["appConfigured"] == false && readiness["githubAppMissing"] == false {
         format!(
-            "{} An operator must correct the GitHub callback or this Supabuild's public address. {carry_on}",
+            "{} An operator must correct the GitHub callback or this {PRODUCT_NAME} instance's public address. {carry_on}",
             source_steps(readiness)
         )
     } else if readiness["appConfigured"] == false {
         let app_step = if readiness["githubAppManagement"] == "operator" {
             "An operator must configure the GitHub App in this installation's settings."
         } else {
-            "An installation administrator must sign in to Supabuild and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+            concat!(
+                "An installation administrator must sign in to ",
+                studio_core::product_name!(),
+                " and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+            )
         };
         // Where Studio can create a repository, the guidance before this step already says so.
         let alternative =
@@ -708,7 +743,7 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
             };
         format!("{APP_MISSING} {app_step}{alternative} Tell the person once. {carry_on}")
     } else if readiness["provider"] == "our_git" {
-        format!("an admin of this instance can reconnect Our Git in Supabuild at {url}.")
+        format!("an admin of this instance can reconnect Our Git in {PRODUCT_NAME} at {url}.")
     } else if manages {
         let mut how = vec![github_pending_step(readiness, admin, "member_not_authorized").advice];
         if readiness["repositories"]
@@ -716,7 +751,7 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
             .is_none_or(Vec::is_empty)
         {
             how.push(
-                "choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with Supabuild and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then read source/repositories again and save only that new repository, on its default branch (Supabuild adds a first commit to an empty repository). If it is not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. Only if it is still not in available, follow newRepositoryRefresh: it starts a new GitHub authorization, so send its code with its link (otherwise its connect link), say the earlier approval does not cover the new repository, and wait with read source?wait=github; then read source/repositories again. If they named none and did not ask for a new repository, save nothing yet: in one message, ask once whether the project uses an existing repository or a new one. List what available has by fullName (when more than 10, the count and the accounts instead) and give the createUrl from newRepository for the new one. Then save only the repositories they name, each on its default branch, with update source/repositories, or follow the new-repository steps above. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update".to_owned(),
+                concat!("choose the repositories here: read source/repositories. If the person named repositories, save only the named ones that available lists, each on its default branch unless they named a branch, with update source/repositories. If a named repository is not in available, never save another repository in its place: in one message, tell them it is not shared with ", studio_core::product_name!(), " and give the one step that the refusal names; follow its authorization step, and read source/repositories again once GitHub connects. If the person wants a new repository or has no code yet, save nothing: give them the createUrl from newRepository for their account (ask which account only when there are two or more), say that they create the repository there and reply when it exists; then read source/repositories again and save only that new repository, on its default branch (", studio_core::product_name!(), " adds a first commit to an empty repository). If it is not in available and repositoriesComplete is true, give its shareWithAppUrl so they add the repository to the GitHub App, then read again. Only if it is still not in available, follow newRepositoryRefresh: it starts a new GitHub authorization, so send its code with its link (otherwise its connect link), say the earlier approval does not cover the new repository, and wait with read source?wait=github; then read source/repositories again. If they named none and did not ask for a new repository, save nothing yet: in one message, ask once whether the project uses an existing repository or a new one. List what available has by fullName (when more than 10, the count and the accounts instead) and give the createUrl from newRepository for the new one. Then save only the repositories they name, each on its default branch, with update source/repositories, or follow the new-repository steps above. If your client blocks the save, name the repositories and branch in one line and save them on the person's yes. Ask about a base branch only if they name one. If repositoriesComplete is false, follow each unreachableAccounts nextStep; an errored lookup is not an empty account. When the complete list is empty, give the createUrl from newRepository to start a new repository, or the App's settings on GitHub to share an existing one, then they reply. Never send an empty update").to_owned(),
             );
         }
         format!(

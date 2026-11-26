@@ -280,6 +280,34 @@ pub(super) async fn list_thread_page_in_tx(
             .push(review(&r));
     }
 
+    // Close and Reopen on the list: the thread's owner, or an admin of its project. The command
+    // checks the same rule again (`lifecycle::authorize`).
+    let owned: HashSet<Uuid> = sqlx::query_scalar(
+        "SELECT thread_id FROM workspace_thread_members WHERE thread_id=ANY($1) AND user_id=$2 AND role='owner'",
+    )
+    .bind(&listed)
+    .bind(actor)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
+    let projects: Vec<Uuid> = threads
+        .iter()
+        .filter_map(|r| r.get::<Option<Uuid>, _>("project_id"))
+        .collect();
+    let admins: HashSet<Uuid> = if projects.is_empty() {
+        HashSet::new()
+    } else {
+        sqlx::query_scalar(
+            "SELECT r.id FROM resources r WHERE r.id=ANY($1) AND authz_permission_valid(r.org_id,$2,r.id,'manage_access',false,ARRAY[]::uuid[])",
+        )
+        .bind(&projects)
+        .bind(actor)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .collect()
+    };
     let mut summaries: HashMap<Uuid, Value> = HashMap::with_capacity(threads.len());
     for r in &threads {
         let id: Uuid = r.get("id");
@@ -334,7 +362,10 @@ pub(super) async fn list_thread_page_in_tx(
         } else {
             Vec::new()
         };
-        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":r.get::<Option<Uuid>,_>("project_id"),"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"creatorId":r.get::<Option<Uuid>,_>("creator_id"),"creator":r.get::<Option<String>,_>("creator_name"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339(),"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes}}));
+        let project_id: Option<Uuid> = r.get("project_id");
+        let can_close =
+            owned.contains(&id) || project_id.is_some_and(|project| admins.contains(&project));
+        summaries.insert(id, json!({"id":id,"orgId":r.get::<Uuid,_>("org_id"),"projectId":project_id,"project":r.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"version":r.get::<i64,_>("version"),"runId":r.get::<Option<String>,_>("run_id"),"title":r.get::<String,_>("title"),"summary":brief.chars().take(100).collect::<String>(),"brief":brief,"phase":phase,"revision":revision,"stage":attention["stage"],"state":attention["state"],"pinned":pins.contains(&(id,id)),"viewerId":actor,"creatorId":r.get::<Option<Uuid>,_>("creator_id"),"creator":r.get::<Option<String>,_>("creator_name"),"updatedAt":r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339(),"teamWork":{"attention":attention},"lastMessage":latest.remove(&(id,None)),"discussions":thread_discussions,"records":{"artifacts":thread_artifacts,"prototypes":prototypes},"closure":{"canClose":can_close}}));
         let activity = activities.remove(&id);
         let execution = r.get::<Option<&str>, _>("execution");
         if activity.is_some() || execution == Some("cancelled") {

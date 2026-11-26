@@ -26,7 +26,7 @@ test('Done needs completed work with no open change; stopped and no-change ends 
   const done = (key) => threadListPresentation({ ...row, state: 'Done' }, {}, { ...owner, teamWork: { attention: { key } } }).status;
   assert.equal(done('done'), 'Done');
   assert.equal(done('done_no_change'), 'Done');
-  assert.equal(done('stopped'), 'Stopped');
+  assert.equal(done('stopped'), 'Closed');
   assert.equal(done(undefined), 'Done');
   // Completed work with an open change is not Done: the server gives the change's own attention.
   const review = { ...owner, teamWork: { attention: { waitingFor: { kind: 'change_review', actionRequired: true } } } };
@@ -46,9 +46,9 @@ test("the server's status names the label, reason and action of a root thread", 
   assert.equal(result.status, 'Waiting on Bo');
   assert.equal(result.action.kind, 'nudge');
 });
-test('each status key sorts into one of four groups, shown in a fixed order', () => {
-  assert.deepEqual(['needs_you', 'failed', 'waiting', 'in_progress', 'idle', 'not_started', 'done', 'stopped'].map(statusGroup),
-    ['Needs you', 'Needs you', 'Waiting on others', 'In progress', 'In progress', 'In progress', 'Done', 'Done']);
+test('each status key sorts into one of five groups, shown in a fixed order', () => {
+  assert.deepEqual(['needs_you', 'failed', 'waiting', 'in_progress', 'idle', 'not_started', 'done', 'closed', 'stopped'].map(statusGroup),
+    ['Needs you', 'Needs you', 'Waiting on others', 'In progress', 'In progress', 'In progress', 'Done', 'Closed', 'Closed']);
   assert.equal(statusGroup('a-key-from-a-newer-server'), 'In progress');
   assert.deepEqual(statusGroupOrder(new Map([['Done', []], ['In progress', []], ['Needs you', []], ['Waiting on others', []]])), ['Needs you', 'Waiting on others', 'In progress', 'Done']);
 });
