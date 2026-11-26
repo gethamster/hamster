@@ -11,10 +11,7 @@ use std::{
     collections::HashMap,
     path::Path,
     process::Stdio,
-    sync::{
-        Arc, LazyLock,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 use tokio::io::AsyncReadExt;
@@ -481,12 +478,9 @@ async fn inspect(
     // The lock covers the fetch and the read, so a read never sees a half-written fetch.
     let mut mirror = mirror.lock().await;
     if mirror.directory.path().join(UNFINISHED).exists() {
-        tracing::warn!("starting a repository mirror over after its last call was stopped");
+        tracing::warn!("starting a repository mirror over after git was stopped in it");
         mirror.reset(remote).await?;
     }
-    let directory = mirror.directory.path().to_owned();
-    let unfinished = directory.join(UNFINISHED);
-    std::fs::write(&unfinished, b"").map_err(|err| AppError::Internal(err.into()))?;
     let refspec = format!("+refs/heads/{branch}:{TREE_REF}");
     let fetch = |filter: &'static [&'static str]| {
         let mut args = vec!["fetch", "--no-tags", "--depth=1", "--no-recurse-submodules"];
@@ -494,24 +488,31 @@ async fn inspect(
         args.extend(["--quiet", "origin", refspec.as_str()]);
         args
     };
-    let fetch_failed = AtomicBool::new(false);
+    let folders = fetch(&["--filter=blob:none"]);
     let result = async {
-        let folders = fetch(&["--filter=blob:none"]);
-        let folders = git(&directory, Some(authorization), &folders, false);
-        let folders = async {
-            let fetched = folders.await.map(drop);
-            fetch_failed.store(fetched.is_err(), Ordering::Relaxed);
-            fetched
-        };
-        refresh(&mut mirror, folders).await?;
+        let mut directory = mirror.directory.path().to_owned();
+        std::fs::write(directory.join(UNFINISHED), b"")
+            .map_err(|err| AppError::Internal(err.into()))?;
+        let fetched = git(&directory, Some(authorization), &folders, false);
+        refresh(&mut mirror, async { fetched.await.map(drop) }).await?;
         let searches_contents =
             matches!(&request, Request::Search(search) if search.mode != Mode::Paths);
         if searches_contents {
-            let commit = head(&directory).await?;
+            let mut commit = head(&directory).await?;
             if mirror.too_large.as_ref() == Some(&commit) {
                 return Err(AppError::Unavailable(TOO_LARGE.into()));
             }
             if mirror.contents.as_ref() != Some(&commit) {
+                if mirror.contents.is_some() {
+                    // Another commit's contents would stay beside the new ones, so start over.
+                    mirror.reset(remote).await?;
+                    directory = mirror.directory.path().to_owned();
+                    std::fs::write(directory.join(UNFINISHED), b"")
+                        .map_err(|err| AppError::Internal(err.into()))?;
+                    let fetched = git(&directory, Some(authorization), &folders, false);
+                    refresh(&mut mirror, async { fetched.await.map(drop) }).await?;
+                    commit = head(&directory).await?;
+                }
                 let contents = fetch(&["--refetch", "--no-filter"]);
                 let limit = BUDGET
                     .saturating_sub(started.elapsed())
@@ -520,25 +521,40 @@ async fn inspect(
                 if limit < SEARCH_DOWNLOAD_WINDOW {
                     return Err(timed_out());
                 }
-                let ceiling = pack_size(&directory) + search_limit;
+                let before = objects_size(&directory);
+                let ceiling = before + search_limit;
                 let download = async {
                     tokio::select! {
                         result = git(&directory, Some(authorization), &contents, false) => Some(result),
                         () = grows_past(&directory, ceiling) => None,
                     }
                 };
-                match tokio::time::timeout(limit, download).await.ok().flatten() {
-                    Some(result) if pack_size(&directory) <= ceiling => {
-                        fetch_failed.store(result.is_err(), Ordering::Relaxed);
+                match tokio::time::timeout(limit, download).await {
+                    Ok(Some(result)) if objects_size(&directory) <= ceiling => {
                         result?;
-                        mirror.contents = Some(head(&directory).await?);
+                        mirror.contents = Some(commit);
                     }
-                    _ => {
-                        // Too large or too slow. Git may have been stopped mid-download, and a
-                        // finished download above the limit would crowd /tmp, so start over.
+                    Ok(_) => {
+                        // A download above the limit would crowd /tmp, and git may have been
+                        // stopped mid-download, so start over.
                         mirror.too_large = Some(commit);
                         mirror.reset(remote).await?;
                         return Err(AppError::Unavailable(TOO_LARGE.into()));
+                    }
+                    Err(_) => {
+                        // Still downloading after a quarter of the limit arrived: the repository
+                        // is too large to download in one call. A stalled download says nothing of
+                        // the size, so it is not remembered.
+                        let large = objects_size(&directory) >= before + search_limit / 4;
+                        if large {
+                            mirror.too_large = Some(commit);
+                        }
+                        mirror.reset(remote).await?;
+                        return Err(if large {
+                            AppError::Unavailable(TOO_LARGE.into())
+                        } else {
+                            timed_out()
+                        });
                     }
                 }
             }
@@ -546,10 +562,11 @@ async fn inspect(
         read_tree(&directory, Some(authorization), TREE_REF, request).await
     }
     .await;
-    // A failed fetch may leave git's locks behind, however git was stopped, so the marker
-    // stays and the next call starts over. A dropped call never gets here and keeps it too.
-    if !fetch_failed.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&unfinished);
+    // Git removes its locks when it fails; only a killed git leaves one. A dropped call never
+    // gets here and keeps the marker as well.
+    let directory = mirror.directory.path();
+    if !holds_lock(directory) {
+        let _ = std::fs::remove_file(directory.join(UNFINISHED));
     }
     result
 }
@@ -567,19 +584,52 @@ async fn head(repo: &Path) -> AppResult<String> {
     Ok(commit.trim().to_owned())
 }
 
-/// Bytes in the mirror's packs. Git writes a fetched pack into `objects/pack` as it arrives.
-fn pack_size(repo: &Path) -> u64 {
-    std::fs::read_dir(repo.join("objects/pack")).map_or(0, |entries| {
-        entries
-            .filter_map(|entry| entry.ok()?.metadata().ok())
-            .map(|metadata| metadata.len())
-            .sum()
-    })
+/// Bytes of the mirror's objects. A fetch writes a pack into `objects/pack` as it arrives,
+/// or loose objects when it brings fewer than `fetch.unpackLimit`.
+fn objects_size(repo: &Path) -> u64 {
+    fn size(path: &Path) -> u64 {
+        std::fs::read_dir(path).map_or(0, |entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter_map(|entry| {
+                    let metadata = entry.metadata().ok()?;
+                    Some(if metadata.is_dir() {
+                        size(&entry.path())
+                    } else {
+                        metadata.len()
+                    })
+                })
+                .sum()
+        })
+    }
+    size(&repo.join("objects"))
 }
 
-/// Resolves once the mirror's packs hold more than `ceiling` bytes.
+/// Whether a lock file is left in the mirror or its refs, as a killed git leaves one.
+fn holds_lock(repo: &Path) -> bool {
+    fn holds(path: &Path) -> bool {
+        std::fs::read_dir(path).is_ok_and(|entries| {
+            entries.filter_map(Result::ok).any(|entry| {
+                let path = entry.path();
+                path.extension()
+                    .is_some_and(|extension| extension == "lock")
+                    || (path.is_dir() && holds(&path))
+            })
+        })
+    }
+    std::fs::read_dir(repo).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "lock")
+        })
+    }) || holds(&repo.join("refs"))
+}
+
+/// Resolves once the mirror's objects hold more than `ceiling` bytes.
 async fn grows_past(repo: &Path, ceiling: u64) {
-    while pack_size(repo) <= ceiling {
+    while objects_size(repo) <= ceiling {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -646,8 +696,45 @@ async fn read_tree(
                 commit,
                 "--",
             ];
-            if let Some(within) = &search.within {
-                args.push(within);
+            // Git matches the name, so the output cap counts matching files, not all files.
+            let folder = search.within.as_deref().and_then(|within| {
+                let folder = within.strip_prefix(":(glob)")?.trim_end_matches('/');
+                (!folder.contains(['*', '?', '[', '\\'])).then_some(folder)
+            });
+            // A name that the folder itself matches, or that crosses into it, leaves its
+            // whole tree to the name filter below.
+            let lowered = search.query.to_lowercase();
+            let named_in_git = match (&search.within, folder) {
+                (None, _) => true,
+                (Some(_), Some(folder)) => {
+                    !lowered.contains('/') && !folder.to_lowercase().contains(&lowered)
+                }
+                (Some(_), None) => false,
+            };
+            let named = (!search.query.is_empty() && named_in_git).then(|| {
+                // Each letter matches either case, as the name filter below does.
+                let query: String = search
+                    .query
+                    .chars()
+                    .map(|letter| match letter {
+                        '\\' | '*' | '?' | '[' => format!("\\{letter}"),
+                        _ if letter.is_ascii_alphabetic() => format!(
+                            "[{}{}]",
+                            letter.to_ascii_lowercase(),
+                            letter.to_ascii_uppercase()
+                        ),
+                        _ => letter.to_string(),
+                    })
+                    .collect();
+                let base = folder.map_or("**".to_owned(), |folder| format!("{folder}/**"));
+                [
+                    format!(":(glob){base}/*{query}*"),
+                    format!(":(glob){base}/*{query}*/**"),
+                ]
+            });
+            match &named {
+                Some(named) => args.extend(named.iter().map(String::as_str)),
+                None => args.extend(search.within.as_deref()),
             }
             let (output, truncated) = git(repo, None, &args, false).await?;
             let named = search.query.to_lowercase();
@@ -1117,7 +1204,7 @@ mod tests {
     /// a Chief ask's 22 calls failed when a fetch did.
     #[tokio::test]
     async fn reads_share_one_fetch_and_survive_an_unreachable_remote() -> anyhow::Result<()> {
-        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         let fetches = AtomicUsize::new(0);
         let fetch = |reachable: bool| {
             let fetches = &fetches;
@@ -1313,6 +1400,105 @@ mod tests {
         )
         .await?;
         assert_eq!(found["results"][0]["path"], "src/1/2/file29.rs");
+        Ok(())
+    }
+
+    /// A remote that stops answering keeps answering from the last fetched commit for every
+    /// call within `MIRROR_USABLE`, not only the first.
+    #[tokio::test]
+    async fn an_unreachable_remote_answers_every_call_from_the_last_fetch() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        source(root.path(), 20).await?;
+        let (remote, daemon) = serve(root.path()).await?;
+        let read = || {
+            ask(
+                &remote,
+                Request::Read("src/1/1/file1.rs", (1, 5)),
+                SEARCH_DOWNLOAD_LIMIT,
+            )
+        };
+        read().await?;
+        drop(daemon);
+        for _ in 0..3 {
+            super::mirror(&remote, "main").await?.lock().await.fetched =
+                Some(Instant::now() - MIRROR_FRESH);
+            assert_eq!(read().await?.1["content"], "fn item_1() {}");
+        }
+        Ok(())
+    }
+
+    /// Searching contents again after the branch moves replaces the old contents.
+    #[tokio::test]
+    async fn content_searches_across_commits_keep_one_copy() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        source(root.path(), 20).await?;
+        let (remote, _daemon) = serve(root.path()).await?;
+        let needle = json!({"query":"item_19"});
+        let repo = root.path().join("repo");
+        let mut sizes = Vec::new();
+        for round in 0..3 {
+            if round > 0 {
+                let message = format!("round {round}");
+                git(
+                    &repo,
+                    None,
+                    &["commit", "--quiet", "--allow-empty", "-m", &message],
+                    false,
+                )
+                .await?;
+                super::mirror(&remote, "main").await?.lock().await.fetched = None;
+            }
+            let (_, found) = ask(
+                &remote,
+                Request::Search(Search::parse(&needle)?),
+                SEARCH_DOWNLOAD_LIMIT,
+            )
+            .await?;
+            assert_eq!(found["results"][0]["path"], "src/5/1/file19.rs");
+            let mirror = super::mirror(&remote, "main").await?;
+            sizes.push(objects_size(mirror.lock().await.directory.path()));
+        }
+        assert!(
+            sizes.iter().all(|size| *size < 3 * 1024 * 1024),
+            "{sizes:?}"
+        );
+        Ok(())
+    }
+
+    /// Paths mode finds a name anywhere in a tree whose listing is far above the output cap.
+    #[tokio::test]
+    async fn finds_a_name_past_the_output_cap() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let repo = directory.path();
+        git(repo, None, &["init", "--quiet"], false).await?;
+        for index in 0..4000 {
+            let file = repo.join(format!(
+                "a/{}/long_file_name_to_fill_the_listing_{index}.rs",
+                index % 9
+            ));
+            std::fs::create_dir_all(file.parent().unwrap())?;
+            std::fs::write(file, "x\n")?;
+        }
+        std::fs::create_dir_all(repo.join("zz/Wanted"))?;
+        std::fs::write(repo.join("zz/Wanted/inner.rs"), "x\n")?;
+        std::fs::write(repo.join("zz/last_WANTED.rs"), "x\n")?;
+        git(repo, None, &["add", "--all"], false).await?;
+        git(repo, None, &["commit", "--quiet", "-m", "fixture"], false).await?;
+        let search = |args: Value| async move {
+            let search = Search::parse(&args)?;
+            read_tree(repo, None, "HEAD", Request::Search(search))
+                .await
+                .map(|(_, result)| result)
+        };
+        let all = search(json!({"mode":"paths","limit":200})).await?;
+        assert_eq!(all["truncated"], true);
+        let found = search(json!({"mode":"paths","query":"wanted"})).await?;
+        assert_eq!(
+            found,
+            json!({"files":["zz/Wanted/inner.rs","zz/last_WANTED.rs"],"truncated":false})
+        );
+        let within = search(json!({"mode":"paths","query":"wanted","path":"zz/Wanted"})).await?;
+        assert_eq!(within["files"], json!(["zz/Wanted/inner.rs"]));
         Ok(())
     }
 
