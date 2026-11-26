@@ -1,0 +1,206 @@
+{
+  "id": "grok-coordinates",
+  "title": "{bot} coordinates coding agents on your computer through the idea's thread",
+  "story": "Priya uses {bot} with her Hamster instance. {bot} never writes code: it picks the project and the idea's thread, writes the brief there, starts Claude Code or Codex on her computer with the agent kit, follows the work on the thread, shows her the screenshots before anything is raised, and never merges.",
+  "done": {
+    "given": "Priya has {bot} connected to her Hamster instance, and Claude Code or Codex on her own computer",
+    "when": "she asks {bot} for a change in one of her projects",
+    "then": "the brief is on the idea's thread before any coding starts, a coding agent on her computer joins that thread and posts its progress and screenshots there, she approves the screenshots before one change is raised, and nobody but a person with Merge Git merges it",
+    "falsifier": "{bot} edits code itself, sends the work to a Cursor cloud agent for a project in Our Git, starts a worker before the brief is on the thread, installs the kit on its own computer instead of hers, raises or merges a change, or a change is raised before she saw the screenshots"
+  },
+  "steps": [
+    {
+      "id": "offer-the-coordinator-in-onboarding",
+      "label": "Offer the coordinator",
+      "title": "Onboarding offers to make {bot} her coordinator",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When {bot} says it is {bot} while signing up, the account MCP's hand-off and start guide ask once whether to set it up as her coordinator: it adds the coordinator skill and sets up Claude Code or Codex on her computer, and leaves her approval setting for its commands as it is (\"always allow\" is optional)."
+        }
+      ],
+      "given": "Priya is signing up through {bot}, and her instance is ready and connected",
+      "when": "the onboarding reaches its end",
+      "then": "{bot} offers once to become her coordinator for her Hamster projects, or says she can ask for it later",
+      "falsifier": "The offer asks her to always allow {bot}'s commands, repeats, or blocks the rest of onboarding",
+      "cast": "grok"
+    },
+    {
+      "id": "grok-bot-gets-the-coordinator-skill",
+      "label": "Get coordinator skill",
+      "title": "{bot} gets the coordinator skill from her instance and sets up a coding agent on her computer",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Her bot reads its help, which points a {bot} to the coordinator skill, then the instance's agent-kit steps for {bot}: it saves the hamster-oss-coordinator skill in its own skills library and installs the agent kit for Claude Code or Codex on her computer through its access to it."
+        }
+      ],
+      "given": "Priya said yes to the coordinator",
+      "when": "{bot} follows its instance's steps",
+      "then": "the coordinator skill is in {bot}, the agent kit is installed for her Claude Code or Codex on her own computer, and she was asked once before anything was written",
+      "falsifier": "The kit is installed on {bot}'s own computer, the skill's text differs from what the instance serves, or anything is written before she agrees",
+      "cast": "grok"
+    },
+    {
+      "id": "choose-where-coding-runs",
+      "label": "Where coding runs",
+      "title": "She puts the places coding can run in her own order",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Her bot asks once to order: her computer, a delivery sandbox, {bot}'s own computer for light work, a Cursor cloud agent only when asked. It saves her order in her private memory and uses the default when she skips it."
+        }
+      ],
+      "given": "the coordinator skill is set up",
+      "when": "{bot} asks where coding should run",
+      "then": "her order is saved in her private memory, and later {bot} moves down it when a choice is not available and says which it used",
+      "falsifier": "The order is forgotten in the next conversation, or {bot} uses a choice lower in her order without saying why",
+      "cast": "grok"
+    },
+    {
+      "id": "the-brief-goes-on-the-thread-first",
+      "label": "Brief goes first",
+      "title": "{bot} picks the project and the idea's thread and writes the brief there first",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Her bot finds the idea's thread (or asks Chief to open one with no delivery sandbox), joins it, reads its guidance, and posts the brief: goal, done when, what to follow, the branch, stop for review, raise one change and do not merge."
+        }
+      ],
+      "given": "Priya asks {bot} for a change in one of her projects",
+      "when": "{bot} coordinates it",
+      "then": "the brief is on the idea's thread before any coding agent starts",
+      "falsifier": "A coding agent starts before the brief is on the thread, or the brief is only in {bot}'s chat",
+      "cast": "grok"
+    },
+    {
+      "id": "a-worker-joins-and-posts-progress",
+      "label": "Coding agent joins",
+      "title": "Claude Code on her computer joins the thread and posts its progress",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Her bot starts Claude Code in her checkout in a terminal she can watch, with a prompt that names the thread; the session reads the brief, joins the thread with its branch, and posts progress there."
+        }
+      ],
+      "given": "the brief is on the thread",
+      "when": "{bot} starts Claude Code on her computer",
+      "then": "the coding session joins the same thread and its progress shows there for everyone following it",
+      "falsifier": "The session does not join the thread, posts its progress only in its own terminal, or {bot} writes the code itself",
+      "cast": "grok"
+    },
+    {
+      "id": "review-the-screenshots-before-raising",
+      "label": "Review before raising",
+      "title": "She approves the screenshots before the change is raised",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "When the coding session says it is ready, {bot} shows Priya its screenshots from the thread; on her approval it continues the same session to push and raise one change, which a person with Merge Git merges."
+        }
+      ],
+      "given": "the coding session posted screenshots and stopped for review",
+      "when": "{bot} shows her the screenshots",
+      "then": "the change is raised only after she approves, by the coding session, and {bot} reports its link and never merges",
+      "falsifier": "A change is raised before she saw the screenshots, {bot} raises it itself, or {bot} approves or merges it",
+      "cast": "grok"
+    }
+  ],
+  "observed": {
+    "grok": [
+      {
+        "step": "grok-bot-gets-the-coordinator-skill",
+        "title": "A Grok Bot connection is pointed to the coordinator skill and gets it from the instance",
+        "who": "Priya",
+        "given": "A connection registered the way Grok Bot desktop registers, with nowhere for updates",
+        "when": "it reads help, then the agent kit for Grok Bot, then updates",
+        "then": "help named agent-kit?client=grok-bot; the instance served the hamster-oss-coordinator skill whose text matched its sha256, with install steps that add the skill, ask where coding runs and offer updates; the order was saved in private memory and found again",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP result",
+              "by": "Grok Bot",
+              "title": "Help for a Grok Bot",
+              "elements": [
+                "agentKit: read agent-kit?client=grok-bot. When you are Grok Bot desktop, with access to the person's computer: offer once to add the Hamster OSS coordinator skill, then read this and follow its steps."
+              ],
+              "actions": [
+                "Read agent-kit?client=grok-bot"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 8, --no-sandboxes) at oss-system maxtuzz/grok-bot-coordinates-local, registered as Grok Bot desktop registers (the name Cursor, Cursor's web and loopback callbacks) with the MCP client name Grok Bot; the worker was a real Claude Code session (claude -p) with the instance's built agent kit plugin; Studio captured with agent-browser",
+        "departs": "No real Grok Bot: a harness client stood in for it, and saving the skill in Grok Bot's own library was a file write.",
+        "note": "Assertions in the scenario script all passed.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 0d2795ea"
+        }
+      },
+      {
+        "step": "the-brief-goes-on-the-thread-first",
+        "title": "The coordinator joins the idea's thread and posts the brief before any worker starts",
+        "who": "Priya",
+        "given": "A thread for the idea exists in the project",
+        "when": "the Grok Bot connection finds it, joins it and reads its guidance",
+        "then": "its brief (goal, done when, branch, stop for review, raise one change and do not merge) was on the thread before the coding session started",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread",
+              "by": "Studio",
+              "title": "The brief on the thread",
+              "elements": [
+                "Brief (from Grok Bot, coordinating): Goal: add one line to the README that greets new contributors. Done when: the README's first section ends with the greeting. Stop for review before raising. Raise one change on this thread; do not merge."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 8, --no-sandboxes) at oss-system maxtuzz/grok-bot-coordinates-local, registered as Grok Bot desktop registers (the name Cursor, Cursor's web and loopback callbacks) with the MCP client name Grok Bot; the worker was a real Claude Code session (claude -p) with the instance's built agent kit plugin; Studio captured with agent-browser",
+        "departs": "The stack ran without sandboxes, so Chief could not open the thread: it was created in the stack's database the way Studio creates a thread. Studio ran with opt-level 1 because a debug build overflowed a worker stack on thread comments.",
+        "note": "Assertions in the scenario script all passed.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 0d2795ea"
+        }
+      },
+      {
+        "step": "a-worker-joins-and-posts-progress",
+        "title": "A real Claude Code session joins the same thread and posts that it is ready for review",
+        "who": "Priya",
+        "given": "The brief is on the thread and the agent kit is installed for Claude Code",
+        "when": "the coordinator starts Claude Code in the checkout with a prompt that names the thread",
+        "then": "the session loaded the hamster-oss skill, read the brief and guidance, joined the thread with its branch, made the change, committed it and posted ready for review without raising or merging",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread",
+              "by": "Studio",
+              "title": "The worker's report",
+              "elements": [
+                "Ready for review. The README's first section now ends with one new line. Nothing else in the repository changed. It's committed locally and not pushed or raised yet. I'm stopping here as the brief asks."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval MCP harness on a local cargo dev stack (slot 8, --no-sandboxes) at oss-system maxtuzz/grok-bot-coordinates-local, registered as Grok Bot desktop registers (the name Cursor, Cursor's web and loopback callbacks) with the MCP client name Grok Bot; the worker was a real Claude Code session (claude -p) with the instance's built agent kit plugin; Studio captured with agent-browser",
+        "departs": "Started headless (claude -p) from a script, not through Grok Bot's access to the person's computer; its MCP sign-in was a harness token.",
+        "note": "The coordinator's follow-up read saw the session's join and its post after the brief.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 0d2795ea"
+        }
+      }
+    ]
+  }
+}

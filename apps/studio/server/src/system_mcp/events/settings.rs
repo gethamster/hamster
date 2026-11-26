@@ -466,6 +466,24 @@ fn webhook_steps(provider: &str, receiver: &str, agents: &str) -> Vec<String> {
     ]
 }
 
+/// What `read help` offers about the agent kit. Grok Bot desktop registers as Cursor (and a
+/// registration named for Grok reads as `grok`), so those kinds are offered the coordinator skill
+/// for when they are Grok Bot (decision `grok-bots-coordinate-local-coding-agents`); a Cursor agent
+/// or grok.com has no access to the person's computer and passes it by.
+fn agent_kit_offer(provider: &str) -> Value {
+    if matches!(provider, "cursor" | "grok") {
+        json!({
+            "read": "agent-kit?client=grok-bot",
+            "when": "When you are Grok Bot desktop, with access to the person's computer: offer once to add the Hamster OSS coordinator skill, then read this and follow its steps. You then coordinate coding agents on the person's computer and never write code yourself. A client without access to the person's computer skips this.",
+        })
+    } else {
+        json!({
+            "read": "agent-kit?client=<claude-code or codex>",
+            "when": "When the person asks to set up the Hamster OSS agent kit, from Claude Code or Codex with a shell on their computer.",
+        })
+    }
+}
+
 /// `read help`: this connection's client, message delivery state, and what to do next.
 /// A connection not receiving teammate messages also carries a once-per-conversation offer.
 pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
@@ -518,6 +536,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
             "setup.updated": "A setup step finished in the browser or failed: GitHub, a coding subscription sign-in, or repositories; or an incident on your Signals hand-off started no work or opened its issue's next thread. Always tell the person, as a Supabuild update.",
         },
         "steps": steps,
+        "agentKit": agent_kit_offer(provider),
     });
     // The setup step is offered until the member has a destination anywhere or declined it
     // (`updates`); a failing receiver of this connection is offered its repair.
