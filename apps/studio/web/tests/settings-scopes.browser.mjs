@@ -322,6 +322,7 @@ try {
   // Narrow layout: one page list, with the project switcher beside it on project pages.
   await page.setViewportSize({ width: 390, height: 844 });
   const pages = page.getByRole('combobox', { name: 'Settings page', exact: true });
+  assert.equal(await pages.textContent(), 'Project · Source', 'The closed mobile picker keeps the selected scope visible');
   const desktopPageCount = await page.getByRole('navigation', { name: 'Settings pages', includeHidden: true }).getByRole('button', { includeHidden: true }).count();
   await pages.click();
   await page.getByRole('option', { name: 'Appearance', exact: true }).waitFor();
@@ -332,6 +333,7 @@ try {
   for (const group of ['Personal', 'Instance', 'Project', 'Organization']) await page.getByRole('group', { name: group, exact: true }).waitFor();
   await page.getByRole('option', { name: 'Variables and secrets', exact: true }).click();
   await page.getByText('No variables configured', { exact: true }).waitFor();
+  assert.equal(await pages.textContent(), 'Project · Variables and secrets');
   await page.waitForURL(/#settings\/projects\/project-1\/variables$/);
   await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'Second project');
   await page.waitForURL(/#settings\/projects\/project-2\/variables$/);
