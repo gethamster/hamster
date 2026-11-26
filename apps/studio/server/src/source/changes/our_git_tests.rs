@@ -165,6 +165,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let review = || changes::ReviewInput {
         operation_id: operation,
         head_sha: head.clone(),
+        title: Some("  Fix login for good ".into()),
+        description: Some("Login keeps the session.\nChecked by hand.".into()),
     };
     let frozen = changes::review(
         State(state.clone()),
@@ -175,6 +177,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await?
     .0;
     assert_eq!(frozen.id, format!("submission:{operation}"));
+    // The member's own words name the change and describe it.
+    assert_eq!(frozen.title, "Fix login for good");
+    assert_eq!(
+        frozen.description.as_deref(),
+        Some("Login keeps the session.\nChecked by hand.")
+    );
     assert_eq!(frozen.base_sha, Some(base.clone()));
     assert!(frozen.diff.as_ref().unwrap().contains("first change"));
     assert_eq!(
@@ -399,6 +407,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Json(changes::ReviewInput {
             operation_id: Uuid::new_v4(),
             head_sha: head.clone(),
+            title: None,
+            description: None,
         }),
     )
     .await?
@@ -825,6 +835,8 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Json(changes::ReviewInput {
             operation_id: operation,
             head_sha: change.clone(),
+            title: None,
+            description: None,
         }),
     )
     .await?
@@ -965,6 +977,8 @@ async fn reconcile_and_reject(pool: sqlx::PgPool) -> anyhow::Result<()> {
         Json(changes::ReviewInput {
             operation_id: operation,
             head_sha: change.clone(),
+            title: None,
+            description: None,
         }),
     )
     .await?
@@ -1263,6 +1277,8 @@ async fn finished_thread_resolves_its_conflict(
             Json(changes::ReviewInput {
                 operation_id: operation,
                 head_sha: head.to_owned(),
+                title: None,
+                description: None,
             }),
         )
     };

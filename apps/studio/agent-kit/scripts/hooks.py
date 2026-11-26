@@ -707,6 +707,15 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
 
 # -------------------------------------------------------------------- start
 
+# The instance offers "Where should updates reach you?" only until the member has somewhere for
+# updates or declined, and records a no itself, so the offer is made once across sessions.
+UPDATES_LINE = (
+    "If the instance root carries a suggestion about where updates should reach the "
+    "developer, ask it once, in plain words, with only the choices this client can do, and "
+    "follow it to its test round trip; a no is recorded on the instance, so it is never asked "
+    "again."
+)
+
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest):
     """The session-start context, or None where the hooks stay silent."""
@@ -735,6 +744,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "many teammate messages are waiting (including none).",
         "The instance root says when this sign-in ends; if it says the end is near, "
         "tell the developer once and offer to reconnect.",
+        UPDATES_LINE,
     ]
     lines += signin_lines(url, home, now) + git_lines(url, now)
     lines.append(
