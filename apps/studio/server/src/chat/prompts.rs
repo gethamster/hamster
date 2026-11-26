@@ -1142,10 +1142,17 @@ async fn render_summary(
         Err(error) => return Err(error),
     };
     let (text, total) = waiting(state, install.id, &prompt.user, &grant).await?;
-    let hash = hashed(&text);
     let origin = state.config.origin().trim_end_matches('/').to_owned();
-    let button =
-        (!origin.is_empty() && total > 0).then_some(("Open in Supabuild", origin.as_str()));
+    let open = !origin.is_empty() && total > 0;
+    // An older app's buttons do not work: it gets the link as text.
+    let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+    let text = if open && !actions {
+        format!("{text}\n[Open in Supabuild]({origin})")
+    } else {
+        text
+    };
+    let hash = hashed(&text);
+    let button = (open && actions).then_some(("Open in Supabuild", origin.as_str()));
     let unchanged = prompt.detail["hash"] == hash.as_str();
     // Posted again only for something new: an edit notifies nobody, a new post does.
     let stale = stale && total as u64 > prompt.detail["total"].as_u64().unwrap_or(0);
