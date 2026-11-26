@@ -162,7 +162,9 @@ try {
   assert.equal(await switcher.textContent(), 'First project');
   await project.getByRole('button', { name: 'Build', exact: true }).click();
   await page.waitForURL(/#settings\/projects\/project-1\/build$/);
-  await choose(page.getByRole('combobox', { name: 'Add build provider', exact: true }), 'Project builder');
+  await page.getByRole('region', { name: 'Build providers', exact: true }).getByRole('button', { name: 'Add provider', exact: true }).click();
+  await choose(page.getByRole('combobox', { name: 'Provider', exact: true }), 'Project builder');
+  await page.getByRole('form', { name: 'Add build provider', exact: true }).getByRole('button', { name: 'Add', exact: true }).click();
   await page.getByRole('button', { name: 'Remove Project builder', exact: true }).waitFor();
   assert.deepEqual(buildWrites.at(-1), { path: '/api/v1/organizations/org-1/projects/project-1/build-connection', connectionIds: ['builder-1'] });
   await choose(switcher, 'Second project');
