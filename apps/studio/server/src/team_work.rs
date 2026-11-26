@@ -1572,6 +1572,7 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.submit"
                 | "team.delivery_screenshot"
                 | "team.media"
+                | "team.pickup"
                 | "terminology.check"
         )
     });

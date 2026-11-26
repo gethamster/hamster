@@ -356,6 +356,8 @@ export function exchangeMessages(thread) {
       text: String(entry.body ?? '').replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
       metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
       ...(mediaIds.length ? { mediaIds } : {}), ...(about ? { about } : {}),
+      // Which agents acted on it, under the bubble (`pickups.rs`).
+      ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),
     };
   });
 }

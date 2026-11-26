@@ -218,6 +218,16 @@ of work with nothing on the thread (a long build or setup), and stop you once be
 you end if nothing reached it since the last commit. Do not raise the change for progress:
 raise it once, when the work is done (step 4).
 
+**Say when you act on a teammate's comment.** When you act on a comment or a teammate
+message on the thread (fold it into a revision, change code for it, answer it, or decide not
+to act on it), record that you picked it up:
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
+no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
+event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
+"Picked up by <developer>'s local session" then shows under the comment, and only its author
+hears of it. It carries no note: when people need to know what you did, say it in your next
+progress comment. It starts no work and decides nothing.
+
 **With a thread, everything goes on it.** When the work file has `thread:`, publish every
 lesson, result note and decision proposal with that thread:
 `create knowledge/<path>?key=<key>&thread=<threadId>`. It then shows in the thread's

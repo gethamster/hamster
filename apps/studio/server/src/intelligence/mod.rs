@@ -232,6 +232,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.source.submit"
             | "team.delivery_screenshot"
             | "team.media"
+            | "team.pickup"
             | "terminology.check"
     )
 }
@@ -501,6 +502,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.source.submit",
         "team.delivery_screenshot",
         "team.media",
+        "team.pickup",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",
@@ -790,6 +792,10 @@ pub async fn execute(
     }
     if capability == "team.message" {
         return crate::team_work::message_native(state, context, &args).await;
+    }
+    // Chief's and the delivery sandbox's word that they acted on a comment (`pickups`).
+    if capability == "team.pickup" {
+        return crate::thread_conversation::operations::native_pickup(state, context, &args).await;
     }
     if capability.starts_with("team.") || capability == "terminology.check" {
         return crate::team_work::native(state, context, capability, args).await;
