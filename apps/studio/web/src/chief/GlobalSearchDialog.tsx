@@ -10,6 +10,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { handleListboxKey } from "../components/listbox-keys";
 import { knowledgeHash, knowledgeTypeLabel } from "../knowledge.mjs";
+import { knowledgeIcon } from "../knowledge-icon";
 import type { ThreadSummary } from "../thread-shapes";
 import { loadChanges, type ReleaseChange } from "../release-changes";
 import { groupResults, matches, relativeTime, starterLabel } from "../chief-search.mjs";
@@ -28,7 +29,7 @@ function ResultIcon({ result, className }: { result: Result; className?: string 
     const Icon = by === "studio" ? UserRound : by === "own_agent" ? Bot : by === "teammate_agent" ? Users : Zap;
     return <Icon aria-hidden className={className} />;
   }
-  const Icon = result.kind === "thread" ? MessagesSquare : result.kind === "knowledge" ? FileText : GitPullRequest;
+  const Icon = result.kind === "thread" ? MessagesSquare : result.kind === "knowledge" ? knowledgeIcon(result.item.type) : GitPullRequest;
   return <Icon aria-hidden className={className} />;
 }
 
