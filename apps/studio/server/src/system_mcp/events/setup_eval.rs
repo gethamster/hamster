@@ -453,6 +453,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
                 DISCOVERY_UPDATED.into(),
                 SETUP_UPDATED.into(),
             ],
+            batch: None,
         },
         &Sender::loopback(),
     )

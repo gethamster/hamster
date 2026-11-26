@@ -225,15 +225,26 @@
           }
         },
         {
+          "id": "D61",
+          "label": "Your own merge reaches your bot",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "your-own-merge-reaches-you"
+          }
+        },
+        {
           "id": "D7",
           "label": "Deployment reported back",
           "actor": "system",
           "outsidePath": true,
-          "built": false,
-          "proof": null,
+          "built": true,
+          "proof": "local",
           "link": {
-            "file": "6-ship.json",
-            "step": "deployed"
+            "file": "24-thread-conversation.json",
+            "step": "the-change-goes-live"
           }
         },
         {
@@ -988,6 +999,17 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "followers-hear-of-it"
+          }
+        },
+        {
+          "id": "E36",
+          "label": "A burst of updates arrives as one call",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-burst-is-one-call"
           }
         },
         {

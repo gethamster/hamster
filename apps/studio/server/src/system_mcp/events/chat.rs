@@ -98,6 +98,7 @@ async fn add(state: &AppState, connection: Uuid, event: &str) -> AppResult<()> {
             expires_at: None,
             seen: &seen,
             origin: ORIGIN,
+            batch: false,
         },
     )
     .await?;

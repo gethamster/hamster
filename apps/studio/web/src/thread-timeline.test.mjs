@@ -297,3 +297,14 @@ test('a stopped or failed delivery says who stopped it and why, from its convers
   assert.equal(failed.text, 'Delivery failed: The model budget is used up');
   assert.equal(ended('failed', []).text, 'Delivery failed');
 });
+
+test('a merged change says where Releases took it: live in an environment, or published', () => {
+  const change = { id: 'submission:f', state: 'merged', approvedBy: 'Max', approvedAt: '2026-11-26T01:36:10Z', raisedAt: '2026-11-26T01:35:00Z', headSha: 'a', branch: 'frankfurt' };
+  const thread = (conversation) => ({ id: 't', projectId: 'p', title: 'T', teamWork: { sourceChanges: [change] }, conversation });
+  const line = (conversation) => timelineEvents(thread(conversation)).find(event => event.kind === 'change');
+  assert.equal(line([]).status, null);
+  const merged = { kind: 'change', at: '2026-11-26T01:36:10Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'merged' } };
+  assert.equal(line([merged, { ...merged, data: { state: 'published' } }]).status, 'Published');
+  assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
+  assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
+});

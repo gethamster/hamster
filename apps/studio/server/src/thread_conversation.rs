@@ -243,12 +243,23 @@ pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResu
 }
 
 /// Records that a change of a thread was raised, merged or rejected by `actor`, once per
-/// submission, state and head. Its raiser follows the thread.
+/// submission, state and head. Its raiser and its merger follow the thread.
 pub async fn record_change(
     conn: &mut PgConnection,
     submission: Uuid,
     state: &'static str,
     actor: Option<Uuid>,
+) -> AppResult<()> {
+    record_change_with(conn, submission, state, actor, Value::Null).await
+}
+
+/// [`record_change`] with more facts in the entry's data, such as where a release went.
+pub async fn record_change_with(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    extra: Value,
 ) -> AppResult<()> {
     type Row = (
         Uuid,
@@ -284,13 +295,23 @@ pub async fn record_change(
             subject: Some(Subject::Change(&change)),
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": state, "title": title, "description": description, "headSha": head}),
+            data: {
+                let mut data = json!({"state": state, "title": title, "description": description, "headSha": head});
+                if let (Some(data), Value::Object(extra)) = (data.as_object_mut(), extra) {
+                    data.extend(extra);
+                }
+                data
+            },
             operation: format!("change:{state}:{submission}:{head}"),
         },
     )
     .await?;
-    if let (Some(actor), "raised") = (actor, state) {
-        subscribe(conn, org, thread, &[actor], Reason::Raised).await?;
+    // Its raiser follows the thread, and so does whoever merged it: in one transaction with the
+    // entry, so they hear this merge and then its release.
+    match (actor, state) {
+        (Some(actor), "raised") => subscribe(conn, org, thread, &[actor], Reason::Raised).await?,
+        (Some(actor), "merged") => subscribe(conn, org, thread, &[actor], Reason::Decided).await?,
+        _ => {}
     }
     Ok(())
 }
@@ -661,8 +682,13 @@ pub async fn entry(
 /// person's next action.
 pub const SETTLE_SECONDS: i64 = 300;
 
+/// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
+/// they reach every follower, the member who merged it included.
+pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
+
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
-/// recorded since they started following it, or addressed to them; never their own. A teammate
+/// recorded since they started following it, or addressed to them; never their own, except a
+/// change's [`OUTCOMES`]. A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -682,7 +708,7 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8))) \
         AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -695,7 +721,7 @@ pub async fn changed(
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64)
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
         .fetch_all(pool).await?)
 }
 
@@ -890,14 +916,22 @@ pub fn summary(entry: &Value) -> String {
             };
             format!("{by} {verb} the proposal{title}")
         }
-        "change" => {
-            let verb = match data["state"].as_str() {
-                Some("merged") => "merged",
-                Some("rejected") => "rejected",
-                _ => "raised",
-            };
-            format!("{by} {verb} the change{title}")
-        }
+        "change" => match data["state"].as_str() {
+            // Releases shipped it: no one did this, so no one is named.
+            Some("published") => format!("The change{title} is published"),
+            Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
+                Some(environment) => format!("The change{title} is live in {environment}"),
+                None => format!("The change{title} is live"),
+            },
+            state => {
+                let verb = match state {
+                    Some("merged") => "merged",
+                    Some("rejected") => "rejected",
+                    _ => "raised",
+                };
+                format!("{by} {verb} the change{title}")
+            }
+        },
         // A burst told as one entry (`runs`) counts its images and videos.
         "media" if data["images"].is_number() => {
             let count = |n: u64, one: &str, many: &str| match n {

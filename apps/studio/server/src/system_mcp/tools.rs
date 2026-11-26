@@ -925,7 +925,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","setup.updated"]}}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","thread.activity","setup.updated"]}},"batch":{"type":"string","enum":["on","off"]}}),
                 &["url"],
             ),
         ),

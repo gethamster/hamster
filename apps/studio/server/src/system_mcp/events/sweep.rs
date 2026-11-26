@@ -187,9 +187,9 @@ impl Observed for ActivityKey {
 
 /// One signed event waiting to be sent.
 pub(super) struct Outgoing {
-    subscription: Subscription,
-    id: String,
-    body: String,
+    pub(super) subscription: Subscription,
+    pub(super) id: String,
+    pub(super) body: String,
 }
 
 /// Runs forever, one sweep per interval.
@@ -246,7 +246,18 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
                         }
                         continue;
                     }
-                    tokio::spawn(deliver(state.pool.clone(), sender.clone(), event));
+                    // A receiver that takes batches hears a burst as one call (`super::batch`).
+                    if event.subscription.batch {
+                        super::batch::hold(state.pool.clone(), sender.clone(), event);
+                        continue;
+                    }
+                    tokio::spawn(send(
+                        state.pool.clone(),
+                        sender.clone(),
+                        vec![event.subscription],
+                        event.id,
+                        event.body,
+                    ));
                 }
             }
             Err(error) => tracing::warn!(%grant, %error, "MCP Events sweep for a grant pending"),
@@ -1124,9 +1135,19 @@ async fn progress_held<K: Observed>(
         && now - at < PROGRESS_GAP)
 }
 
-/// Send one event; 410 ends the subscription, 413 drops only this event.
-async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
-    let subscription = &event.subscription;
+/// Send one delivery, a single event or a batch, signed as the first of `subscriptions`, the
+/// subscriptions whose events it carries. Each records the outcome; 410 ends every one of them,
+/// 413 drops only this delivery.
+pub(super) async fn send(
+    pool: sqlx::PgPool,
+    sender: Sender,
+    subscriptions: Vec<Subscription>,
+    id: String,
+    body: String,
+) {
+    let Some(subscription) = subscriptions.first() else {
+        return;
+    };
     let Ok(mut secret) = Secret::parse(&subscription.secret) else {
         tracing::warn!(subscription = %subscription.id, "stored webhook secret is invalid");
         return;
@@ -1147,14 +1168,12 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let observation = crate::system_mcp::telemetry::Trace::new("outbound", "events/notify");
     observation.attribute("mcp.event.type", json!(subscription.event));
     observation.attribute("mcp.subscription.id", json!(subscription.id));
+    observation.attribute(
+        "mcp.event.batch",
+        json!(subscriptions.len() > 1 || id.starts_with("batch_")),
+    );
     let outcome = observation
-        .scope(sender.deliver(
-            &subscription.url,
-            &event.id,
-            &secret,
-            &headers,
-            event.body.as_bytes(),
-        ))
+        .scope(sender.deliver(&subscription.url, &id, &secret, &headers, body.as_bytes()))
         .await;
     match &outcome {
         Delivery::Delivered | Delivery::Gone => {}
@@ -1180,23 +1199,25 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
             failure.describe()
         )),
     };
-    if outcome != Delivery::Gone
-        && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await
-    {
-        tracing::warn!(subscription = %subscription.id, error = %failure, "delivery outcome not recorded");
-    }
-    match outcome {
-        Delivery::Delivered => {}
-        Delivery::Gone => {
-            if let Err(error) = store::remove_by_id(&pool, &subscription.id).await {
-                tracing::warn!(subscription = %subscription.id, %error, "gone subscription not removed");
+    for subscription in &subscriptions {
+        if outcome != Delivery::Gone
+            && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await
+        {
+            tracing::warn!(subscription = %subscription.id, error = %failure, "delivery outcome not recorded");
+        }
+        match outcome {
+            Delivery::Delivered => {}
+            Delivery::Gone => {
+                if let Err(error) = store::remove_by_id(&pool, &subscription.id).await {
+                    tracing::warn!(subscription = %subscription.id, %error, "gone subscription not removed");
+                }
             }
-        }
-        Delivery::TooLarge => {
-            tracing::warn!(subscription = %subscription.id, event = %event.id, "subscriber refused the event size; dropped");
-        }
-        Delivery::Failed(_) => {
-            tracing::warn!(subscription = %subscription.id, event = %event.id, "event undeliverable after retries");
+            Delivery::TooLarge => {
+                tracing::warn!(subscription = %subscription.id, event = %id, "subscriber refused the event size; dropped");
+            }
+            Delivery::Failed(_) => {
+                tracing::warn!(subscription = %subscription.id, event = %id, "event undeliverable after retries");
+            }
         }
     }
 }

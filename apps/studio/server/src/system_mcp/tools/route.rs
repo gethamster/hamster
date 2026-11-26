@@ -1245,7 +1245,11 @@ pub(super) static ROUTES: [Route; 134] = [
     Route {
         verb: Verb::Update,
         body: Body::Optional("authorization"),
-        query: &[Query::Text("url", "url"), Query::List("events", "events")],
+        query: &[
+            Query::Text("url", "url"),
+            Query::List("events", "events"),
+            Query::Text("batch", "batch"),
+        ],
         requires: Some("url"),
         ..base(&[Seg::Lit("webhook")], "webhook.save")
     },
