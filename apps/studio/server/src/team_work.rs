@@ -1179,9 +1179,9 @@ async fn stop_in_tx(
 }
 
 /// Stops a thread that was created but never given a work record: no delivery sandbox, no
-/// conversation, no work. There is nothing to end, so the stop is its recorded outcome, with
-/// who stopped it and why, and the thread reads as stopped (`attention::projections_in_tx`).
-/// The same stop twice records it once. A thread with a legacy Run keeps its own stop.
+/// conversation, no work. There is nothing to end, so the stop closes the thread as dropped
+/// (`workspace::lifecycle::close_workless_in_tx`), with who stopped it and why. The same stop
+/// twice records it once. A thread with a legacy Run keeps its own stop.
 async fn stop_workless(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     actor: Uuid,
@@ -1195,14 +1195,7 @@ async fn stop_workless(
     if legacy {
         return Err(AppError::NotFound);
     }
-    let stopped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM thread_activity WHERE thread_id=$1 AND kind='outcome' AND data->>'state'='stopped')")
-        .bind(thread)
-        .fetch_one(&mut **tx)
-        .await?;
-    if stopped {
-        return Ok(());
-    }
-    crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(actor), reason).await
+    crate::workspace::lifecycle::close_workless_in_tx(tx, actor, thread, reason).await
 }
 
 /// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
@@ -2343,12 +2336,23 @@ pub(crate) async fn started_by(
     Ok(threads)
 }
 
-/// The state Studio observes for a thread the invocation started: its delivery work's state,
-/// `stopped` for a thread stopped without ever having work, and `record` for one that is
-/// only the record of its idea.
+/// The state Studio observes for a thread the invocation started: `closed` once the thread is
+/// Closed (a stopped delivery or a stop of a thread without work included), else its delivery
+/// work's state, and `record` for a thread that is only the record of its idea.
 pub(crate) async fn observed_state(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<String> {
-    Ok(sqlx::query_scalar("SELECT COALESCE((SELECT state FROM team_work WHERE thread_id=$1),CASE WHEN EXISTS(SELECT 1 FROM thread_activity WHERE thread_id=$1 AND kind='outcome' AND data->>'state'='stopped') THEN 'stopped' ELSE 'record' END)")
-        .bind(thread).fetch_one(pool).await?)
+    let mut conn = pool.acquire().await?;
+    if crate::workspace::lifecycle::closed_as(&mut conn, thread)
+        .await?
+        .is_some()
+    {
+        return Ok("closed".into());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE((SELECT state FROM team_work WHERE thread_id=$1),'record')",
+    )
+    .bind(thread)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// The accepted scope's knowledge binding and the delivery task bound to it: the steps

@@ -777,11 +777,12 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
     let args =
         json!({"threadId":thread,"operationId":"stop-1","reason":"Duplicate of the first thread."});
     let stopped = stop_native(&scoped, &chief.context, &args).await?;
+    assert_eq!(stopped["attention"]["status"]["key"], "closed", "{stopped}");
     assert_eq!(
-        stopped["attention"]["stage"], "Execution stopped",
+        stopped["attention"]["status"]["closed"]["reason"], "dropped",
         "{stopped}"
     );
-    // The stop is recorded with who stopped it and why, once.
+    // The stop closes the thread as dropped, recorded with who and why, once.
     let outcome = sqlx::query_as::<_, (Option<Uuid>, Value)>(
         "SELECT actor_id,data FROM thread_activity WHERE thread_id=$1 AND kind='outcome'",
     )
@@ -792,7 +793,7 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
         outcome,
         vec![(
             Some(owner),
-            json!({"state":"stopped","reason":"Duplicate of the first thread."})
+            json!({"state":"closed","closedAs":"dropped","replacedBy":null,"reason":"Duplicate of the first thread."})
         )]
     );
     stop_native(
@@ -808,7 +809,7 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(outcomes, 1);
-    assert_eq!(observed_state(&pool, thread).await?, "stopped");
+    assert_eq!(observed_state(&pool, thread).await?, "closed");
 
     // A call that created its thread and ended before the start finished: the thread is
     // listed as started, and the retry returns it whatever model key it now carries.

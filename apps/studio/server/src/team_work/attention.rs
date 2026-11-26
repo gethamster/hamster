@@ -219,23 +219,6 @@ pub(crate) async fn projections_in_tx(
     attention.extend(outside.into_iter().filter_map(|(thread, outside)| {
         outside_attention::derive_outside(&outside, viewer).map(|value| (thread, value))
     }));
-    let mut activity = activity;
-    // A thread stopped before it ever had work: its recorded stop is all it has
-    // (`team_work::stop_workless`), and it reads as stopped work does.
-    let stopped: Vec<Uuid> = sqlx::query_scalar("SELECT DISTINCT thread_id FROM thread_activity WHERE thread_id=ANY($1) AND kind='outcome' AND data->>'state'='stopped'")
-        .bind(&without_work)
-        .fetch_all(&mut *conn)
-        .await?;
-    for thread in stopped {
-        attention.insert(
-            thread,
-            json!({"stage":"Execution stopped","state":"Done","waitingFor":null}),
-        );
-        activity.insert(
-            thread,
-            json!({"kind":"terminal","reason":"stopped","execution":null,"observedAt":now}),
-        );
-    }
     Ok((attention, activity))
 }
 
