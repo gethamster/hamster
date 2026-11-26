@@ -140,6 +140,8 @@ export interface ThreadSummary extends ThreadFields {
   updatedAt?: string;
   /** The latest thread message the viewer can read, if any. */
   lastMessage: ThreadMessage | null;
+  /** Whether this member may Close or Reopen the thread. Absent from an older server. */
+  closure?: { canClose: boolean };
   discussions: DiscussionSummary[];
   records: { artifacts: ArtifactSummary[]; prototypes: PrototypeSummary[] };
 }

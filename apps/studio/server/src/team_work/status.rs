@@ -311,12 +311,13 @@ async fn load(state: &AppState, ids: &[Uuid]) -> HashMap<Uuid, Stored> {
          k.state AS closure_state,k.reason AS closure_reason,k.replaced_by,k.note AS closure_note,k.set_by AS closure_by,k.set_at AS closure_at,\
          CASE WHEN w.state='stopped' THEN w.updated_at END AS stopped_at,\
          CASE WHEN w.state='stopped' THEN (SELECT e.actor_id FROM thread_activity e WHERE e.thread_id=r.id AND e.kind='outcome' AND e.data->>'state'='stopped' ORDER BY e.created_at DESC LIMIT 1) END AS stopped_by,\
-         EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,c.set_at)) AS rejoined,\
+         (EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=r.id AND ((j.kind='joined' AND {live}) OR (j.kind='outcome' AND j.data->>'state'='reopened')) AND j.created_at>GREATEST(w.updated_at,c.set_at)) OR {open_work}) AS rejoined,\
          (SELECT n.sender_id FROM thread_nudges n WHERE n.thread_id=r.id ORDER BY n.created_at DESC LIMIT 1) AS nudge_by,(SELECT max(n.created_at) FROM thread_nudges n WHERE n.thread_id=r.id) AS nudge_at,\
          i.notified_at AS idle_notified_at \
          FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_closeouts c ON c.thread_id=r.id LEFT JOIN thread_closures k ON k.thread_id=r.id LEFT JOIN thread_idle_notices i ON i.thread_id=r.id WHERE r.id=ANY($1)",
         super::attention::WORK_KINDS,
         live = super::attention::LIVE_JOIN,
+        open_work = super::attention::open_work("r.id"),
     ))
     .bind(ids)
     .fetch_all(&state.pool)

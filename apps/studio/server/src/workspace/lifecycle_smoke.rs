@@ -12,7 +12,7 @@ async fn postgres_close_and_reopen_belong_to_the_owner_or_an_admin() -> anyhow::
     let scratch = studio_db::test_util::TestSchema::create("thread_lifecycle", 8).await?;
     let pool = scratch.pool();
     let result =
-        tokio::time::timeout(std::time::Duration::from_secs(90), exercise(pool.clone())).await?;
+        tokio::time::timeout(std::time::Duration::from_secs(180), exercise(pool.clone())).await?;
     scratch.drop().await?;
     result
 }
@@ -190,6 +190,40 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         super::project_thread(&state, owner, next).await?["closure"]["canClose"],
         true
     );
+    // The Threads list offers Close and Reopen from the same fact, on the row.
+    let listed = super::list_threads(&state, owner, Some(org), Some(project)).await?;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == json!(record))
+        .unwrap();
+    assert_eq!(row["closure"]["canClose"], true);
+    let others = super::list_threads(&state, other, Some(org), Some(project)).await?;
+    let other_row = others
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == json!(record))
+        .unwrap();
+    assert_eq!(other_row["closure"]["canClose"], false);
+    // The Threads list offers Close and Reopen from the same fact, on the row.
+    let listed = super::list_threads(&state, owner, Some(org), Some(project)).await?;
+    let row = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == json!(record))
+        .unwrap();
+    assert_eq!(row["closure"]["canClose"], true);
+    let others = super::list_threads(&state, other, Some(org), Some(project)).await?;
+    let other_row = others
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|thread| thread["id"] == json!(record))
+        .unwrap();
+    assert_eq!(other_row["closure"]["canClose"], false);
     // Closing again is refused, and so is joining: new work starts a new thread.
     assert!(matches!(
         run(&state, owner, record, "close", json!({"reason":"dropped"})).await,
@@ -295,6 +329,74 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let settled = statuses(&state, other, org, project).await?;
     assert_eq!(settled[&record.to_string()]["key"], "done", "{settled:?}");
 
+    // A proposal published after the finish reopens the thread. A question does too.
+    // A change raised after Close does not: Closed stays Closed.
+    let (revision, document) = (Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("INSERT INTO knowledge_file_publications(project_id,revision,actor_id,operation_id,request_sha256,manifest_ref) VALUES($1,$2,$3,'lifecycle-proposal','fixture','{}')")
+        .bind(project).bind(revision).bind(owner).execute(&pool).await?;
+    sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id) VALUES($1,$2,$3,$4)")
+        .bind(record).bind(document).bind(revision).bind(project).execute(&pool).await?;
+    let proposed = statuses(&state, other, org, project).await?;
+    assert_ne!(
+        proposed[&record.to_string()]["key"],
+        "done",
+        "a proposal should reopen a Done thread: {proposed:?}"
+    );
+    sqlx::query("DELETE FROM knowledge_file_proposals WHERE thread_id=$1")
+        .bind(record)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        statuses(&state, other, org, project).await?[&record.to_string()]["key"],
+        "done"
+    );
+    sqlx::query("INSERT INTO workspace_questions(id,thread_id,text,assignee_id) VALUES($1,$2,'Which region ships first?',$3)")
+        .bind(Uuid::new_v4()).bind(record).bind(owner).execute(&pool).await?;
+    let asked = statuses(&state, other, org, project).await?;
+    assert_ne!(
+        asked[&record.to_string()]["key"],
+        "done",
+        "a question should reopen a Done thread: {asked:?}"
+    );
+    sqlx::query("DELETE FROM workspace_questions WHERE thread_id=$1")
+        .bind(record)
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        statuses(&state, other, org, project).await?[&record.to_string()]["key"],
+        "done"
+    );
+    run(
+        &state,
+        owner,
+        record,
+        "close",
+        json!({"reason":"dropped","note":"Parked"}),
+    )
+    .await?;
+    let held = Uuid::new_v4();
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,source_branch,state) VALUES($1,$2,$3,$4,'a','e','f',$5,'other/later','pending')")
+        .bind(held).bind(project).bind(record).bind(repository).bind(other).execute(&pool).await?;
+    let closed = statuses(&state, other, org, project).await?;
+    assert_eq!(
+        closed[&record.to_string()]["key"],
+        "closed",
+        "a change on a Closed thread leaves it Closed: {closed:?}"
+    );
+    sqlx::query("DELETE FROM source_submissions WHERE id=$1")
+        .bind(held)
+        .execute(&pool)
+        .await?;
+    run(
+        &state,
+        owner,
+        record,
+        "reopen",
+        json!({"reason":"Continuing"}),
+    )
+    .await?;
+    run(&state, owner, record, "finish", json!({})).await?;
+
     // A stopped delivery reads Closed (dropped), refuses a join, and reopens for its owner.
     let read = statuses(&state, other, org, project).await?;
     assert_eq!(read[&stopped.to_string()]["key"], "closed");
@@ -362,5 +464,66 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         statuses(&state, other, org, project).await?[&stopped.to_string()]["key"],
         "closed"
     );
+
+    // Chief's default list is the newest 100. A search by brief still finds an older Done thread.
+    let ancient = Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id,updated_at) VALUES($1,$2,$3,$3,'thread',false,$4,now()-interval '400 days')")
+        .bind(ancient).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+    state
+        .authz
+        .grant_owner_in_tx(&mut tx, org, ancient, owner)
+        .await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Old lighthouse','The ancient lighthouse keeper brief.')")
+        .bind(ancient).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
+    )
+    .bind(ancient)
+    .bind(owner)
+    .execute(&mut *tx)
+    .await?;
+    for n in 0..100 {
+        let id = Uuid::new_v4();
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',false,$4)")
+            .bind(id).bind(org).bind(project).bind(owner).execute(&mut *tx).await?;
+        state
+            .authz
+            .grant_owner_in_tx(&mut tx, org, id, owner)
+            .await?;
+        sqlx::query(
+            "INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'A filler thread.')",
+        )
+        .bind(id)
+        .bind(format!("Filler {n}"))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
+        )
+        .bind(id)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    let context = crate::intelligence::ExecutionContext {
+        organization_id: org,
+        actor_id: owner,
+        initiating_actor_id: owner,
+        conversation_id: None,
+        audience: vec![owner],
+        project_id: Some(project),
+        resource_id: None,
+        policy_revision: 0,
+        external_grant_id: None,
+        capabilities: vec![],
+    };
+    let found =
+        crate::intelligence::workspace::thread_ids(&state, &context, Some("lighthouse")).await?;
+    assert_eq!(found, vec![ancient], "{found:?}");
+    let newest = crate::intelligence::workspace::thread_ids(&state, &context, None).await?;
+    assert_eq!(newest.len(), 100, "{newest:?}");
+    assert!(!newest.contains(&ancient));
     Ok(())
 }

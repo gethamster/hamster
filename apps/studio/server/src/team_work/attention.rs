@@ -5,6 +5,7 @@
 //! queued, starting and running work reads as in progress.
 use super::*;
 use asked::Asked;
+use studio_core::PRODUCT_NAME;
 
 const IN_PROGRESS: &str = "Execution in progress";
 /// What the agent tells the person while a thread's agent works with nothing for them to do.
@@ -496,10 +497,14 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
 fn parked(s: &Signals) -> Option<String> {
     let (tries, cause) = super::minion::stopped_restarting(s.lost_reason.as_deref()?)?;
     Some(if s.wake_requested {
-        "Supabuild is trying to restart the delivery environment again, as you asked.".to_owned()
+        concat!(
+            studio_core::product_name!(),
+            " is trying to restart the delivery environment again, as you asked."
+        )
+        .to_owned()
     } else {
         format!(
-            "Supabuild stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
         )
     })
 }
@@ -515,7 +520,7 @@ fn environment(s: &Signals) -> Option<Value> {
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
-        "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
+        "lost" => concat!("The delivery environment stopped serving; ", studio_core::product_name!(), " is recovering it.").to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }
@@ -535,12 +540,12 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-#[path = "outside_attention.rs"]
-mod outside_attention;
 #[path = "asked.rs"]
 mod asked;
+#[path = "outside_attention.rs"]
+mod outside_attention;
 /// The timeline entries that show work on a thread.
-pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS};
+pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_work};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

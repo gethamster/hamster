@@ -70,6 +70,7 @@ use crate::{AppState, error::AppResult};
 use axum::http::HeaderMap;
 use serde_json::Value;
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// The chat providers Studio has an adapter for.
@@ -872,7 +873,7 @@ fn app_name(origin: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default();
-    format!("Supabuild {shown}")
+    format!("{PRODUCT_NAME} {shown}")
 }
 
 /// The instance's own word in the app's name: the first label of its host.
@@ -937,16 +938,22 @@ mod tests {
     fn the_app_name_capitalizes_the_instance_word_only_for_display() {
         assert_eq!(
             app_name("https://staging.tryhamster.dev"),
-            "Supabuild Staging"
+            concat!(studio_core::product_name!(), " Staging")
         );
         assert_eq!(
             app_name("https://Edwin-org.tryhamster.dev"),
-            "Supabuild Edwin-org"
+            concat!(studio_core::product_name!(), " Edwin-org")
         );
-        assert_eq!(app_name("not a url"), "Supabuild Studio");
+        assert_eq!(
+            app_name("not a url"),
+            concat!(studio_core::product_name!(), " Studio")
+        );
         // Slack allows 35 characters; the label is cut at 20, so the name is at most 30.
         let long = app_name("https://abcdefghijklmnopqrstuvwxyz0123.example.dev");
-        assert_eq!(long, "Supabuild Abcdefghijklmnopqrst");
+        assert_eq!(
+            long,
+            concat!(studio_core::product_name!(), " Abcdefghijklmnopqrst")
+        );
         assert!(long.chars().count() <= 35);
         // The stored label, used to recognize mentions, stays as the host wrote it.
         assert_eq!(app_label("https://staging.tryhamster.dev"), "staging");

@@ -2810,7 +2810,10 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
     );
     assert_eq!(
         internal["structuredContent"]["error"]["message"],
-        "Supabuild could not complete this request."
+        concat!(
+            studio_core::product_name!(),
+            " could not complete this request."
+        )
     );
     let missing = outcome(&list, Err(AppError::NotFound));
     assert_eq!(missing["structuredContent"]["error"]["status"], 404);
@@ -3352,6 +3355,7 @@ fn every_contract_says_who_decides_alike() {
 /// A text-only host reads where a thread stands and its next step, with each link it has.
 #[test]
 fn a_thread_reads_as_its_next_step_in_words() {
+    use studio_core::PRODUCT_NAME;
     let studio = "https://studio.example/#thread=t";
     let review = "https://studio.example/#releases?project=p&change=submission%3As";
     let pull = "https://github.com/acme/shop/pull/42";
@@ -3373,20 +3377,20 @@ fn a_thread_reads_as_its_next_step_in_words() {
     for (status, line) in [
         (
             status("running", Value::Null),
-            format!("Working: Delivery in progress. Supabuild: {studio}"),
+            format!("Working: Delivery in progress. {PRODUCT_NAME}: {studio}"),
         ),
         (
             json!({"state":"completed","studioUrl":studio,"sourceChange":null}),
-            format!("Delivered. Supabuild: {studio}"),
+            format!("Delivered. {PRODUCT_NAME}: {studio}"),
         ),
         (
             status("completed", Value::Null),
-            format!("Delivered.{links} Supabuild: {studio}"),
+            format!("Delivered.{links} {PRODUCT_NAME}: {studio}"),
         ),
         (
             status("completed", change("available", true, false)),
             format!(
-                "Delivered. The change is ready to submit for review — submit it with update changes/submission:s/submission?key=<key>&head={HEAD}, or in Supabuild: {review}{links}"
+                "Delivered. The change is ready to submit for review — submit it with update changes/submission:s/submission?key=<key>&head={HEAD}, or in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3398,7 +3402,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
         (
             status("completed", change("pending", true, true)),
             format!(
-                "The change is awaiting your approval — approve and merge it with update changes/submission:s/approval?key=<key>&head={HEAD}, or in Supabuild: {review}{links}"
+                "The change is awaiting your approval — approve and merge it with update changes/submission:s/approval?key=<key>&head={HEAD}, or in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3408,7 +3412,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                     "headSha":HEAD,"baseSha":BASE,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting your approval — approve and merge it with update changes/github:9:42/approval?key=<key>&head={HEAD}&base={BASE}, or in Supabuild: {review}{links}"
+                "The change is awaiting your approval — approve and merge it with update changes/github:9:42/approval?key=<key>&head={HEAD}&base={BASE}, or in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3423,7 +3427,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
                 json!({"provider":"github","state":"pending","canReview":false,"canApprove":false,"studioUrl":review}),
             ),
             format!(
-                "The change is awaiting approval by an admin of this instance in Supabuild: {review}{links}"
+                "The change is awaiting approval by an admin of this instance in {PRODUCT_NAME}: {review}{links}"
             ),
         ),
         (
@@ -3457,6 +3461,7 @@ fn a_thread_reads_as_its_next_step_in_words() {
 /// was open, its words said only "Working", and the bot told the person there was none.
 #[test]
 fn a_thread_whose_change_was_not_read_says_so() {
+    use studio_core::PRODUCT_NAME;
     let studio = "https://studio.example/#thread=t";
     let unread =
         "Its change and pull request couldn't be read just now; read the thread again for them.";
@@ -3469,11 +3474,11 @@ fn a_thread_whose_change_was_not_read_says_so() {
     };
     assert_eq!(
         thread_next_step(&status("running")),
-        format!("Working: Delivery in progress. {unread} Supabuild: {studio}")
+        format!("Working: Delivery in progress. {unread} {PRODUCT_NAME}: {studio}")
     );
     assert_eq!(
         thread_next_step(&status("completed")),
-        format!("Delivered. {unread} Supabuild: {studio}")
+        format!("Delivered. {unread} {PRODUCT_NAME}: {studio}")
     );
 }
 

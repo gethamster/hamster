@@ -102,9 +102,12 @@ where
         .await
         .unwrap_or_else(|_| {
             Err(AppError::Unavailable(
-                "Supabuild could not confirm in time that Chief has the ask. \
+                concat!(
+                    studio_core::product_name!(),
+                    " could not confirm in time that Chief has the ask. \
                      Send it again with the same key: it applies once."
-                    .into(),
+                )
+                .into(),
             ))
         })
     } else {

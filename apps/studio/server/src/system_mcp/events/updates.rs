@@ -203,7 +203,7 @@ pub(crate) async fn open(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRes
 pub(crate) fn slack_steps() -> Vec<String> {
     vec![
         "Call update with path updates?to=slack. It records the person's choice.".into(),
-        "If the result says linked is false, tell the person one thing to do: in Slack, send `/hamster updates` to the Supabuild app (in a direct message with it, or in any channel it is in), open the link it sends while signed in to Supabuild, and confirm. Then read updates until destinations shows slack.".into(),
+        concat!("If the result says linked is false, tell the person one thing to do: in Slack, send `/hamster updates` to the ", studio_core::product_name!(), " app (in a direct message with it, or in any channel it is in), open the link it sends while signed in to ", studio_core::product_name!(), ", and confirm. Then read updates until destinations shows slack.").into(),
         "Then follow afterSetup.".into(),
     ]
 }
@@ -263,7 +263,10 @@ async fn send_tests(
     let summary = if results.is_empty() {
         "Nothing to test: this member has no destination that takes a test. A ChatGPT events subscription shows updates in its own chat. Offer the setup step instead."
     } else if delivered {
-        "Supabuild sent the test. Ask the person to confirm it arrived where each result says. A receiver that answered is not proof the person saw it."
+        concat!(
+            studio_core::product_name!(),
+            " sent the test. Ask the person to confirm it arrived where each result says. A receiver that answered is not proof the person saw it."
+        )
     } else {
         "No destination took the test. Tell the person plainly, without quoting errors or addresses, and offer to try again or to set up another destination."
     };
@@ -305,7 +308,11 @@ pub async fn execute(
             result["summary"] = json!(if linked {
                 "Updates now go to the person as Slack direct messages. Run the test round trip next."
             } else {
-                "The choice is saved, but the person's Slack account is not linked yet. Ask them to send /hamster updates to the Supabuild app in Slack and open the link it sends. Updates start once they confirm it."
+                concat!(
+                    "The choice is saved, but the person's Slack account is not linked yet. Ask them to send /hamster updates to the ",
+                    studio_core::product_name!(),
+                    " app in Slack and open the link it sends. Updates start once they confirm it."
+                )
             });
             Ok(result)
         }

@@ -77,9 +77,11 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ),
     (
         "",
-        Parity::Excluded(
-            "POST adds an application and returns its token, which Supabuild shows once to the person, never to an agent",
-        ),
+        Parity::Excluded(concat!(
+            "POST adds an application and returns its token, which ",
+            studio_core::product_name!(),
+            " shows once to the person, never to an agent"
+        )),
     ),
     ("/{credential}/revoke", Parity::Mcp(&[REVOKE])),
     ("/sources", Parity::Mcp(&[SOURCES])),
@@ -96,15 +98,19 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/suggestions/{id}/start", Parity::Mcp(&[START])),
     (
         "/feedback",
-        Parity::Excluded(
-            "the maintenance project's tool reports are triaged by its maintainers in Supabuild; an agent reads its own reports with read feedback",
-        ),
+        Parity::Excluded(concat!(
+            "the maintenance project's tool reports are triaged by its maintainers in ",
+            studio_core::product_name!(),
+            "; an agent reads its own reports with read feedback"
+        )),
     ),
     (
         "/feedback/{id}/start",
-        Parity::Excluded(
-            "a maintainer starts a thread from a tool report in Supabuild; an agent starts work with create discovery",
-        ),
+        Parity::Excluded(concat!(
+            "a maintainer starts a thread from a tool report in ",
+            studio_core::product_name!(),
+            "; an agent starts work with create discovery"
+        )),
     ),
     (
         "/investigate",
@@ -112,15 +118,19 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ),
     (
         "/handoff",
-        Parity::Excluded(
-            "a member hands their project's incidents to Chief, which works as that member, in Supabuild; an agent never grants itself the hand-off",
-        ),
+        Parity::Excluded(concat!(
+            "a member hands their project's incidents to Chief, which works as that member, in ",
+            studio_core::product_name!(),
+            "; an agent never grants itself the hand-off"
+        )),
     ),
     (
         "/handoff/start-work",
-        Parity::Excluded(
-            "the member who turned the hand-off on lets incidents start work in their name in Supabuild; an agent never grants itself that",
-        ),
+        Parity::Excluded(concat!(
+            "the member who turned the hand-off on lets incidents start work in their name in ",
+            studio_core::product_name!(),
+            "; an agent never grants itself that"
+        )),
     ),
 ];
 

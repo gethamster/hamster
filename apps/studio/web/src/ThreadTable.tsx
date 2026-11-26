@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronRight, MessageCircle, UserRound } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import type { ThreadCommand } from "./api";
+import { ThreadClosure } from "./ThreadClosure";
 import type { ThreadStatus } from "./thread-shapes";
 import { PersonAvatar } from "./components/PersonAvatar";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
@@ -14,6 +16,9 @@ export type ThreadTableRow = {
   activity?: ReactNode;
   /** The status's key, its reason line and the action the row offers (`team_work/status.rs`). */
   statusKey?: string; detail?: string; action?: ThreadStatus["action"];
+  /** The viewer may Close or Reopen this thread. */
+  canClose?: boolean;
+  projectId?: string | null;
 };
 
 const TONES: Record<string, StatusTone> = { needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", closed: "ended", stopped: "ended" };
@@ -35,19 +40,24 @@ const COLUMN = {
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
-export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged }: {
+export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, orgId, command, onClosed }: {
   groups: ThreadTableGroup[]; sort: ThreadSort; onSort: (key: ThreadSort["key"]) => void; onOpen: (id: string) => void;
   /** A row's action button was pressed. */
   onAction?: (row: ThreadTableRow) => void;
   /** Rows whose person this member nudged: their Nudge is done for the day. */
   nudged?: ReadonlySet<string>;
+  /** Close and Reopen, for a row whose viewer may. The server checks again. */
+  orgId?: string;
+  command?: (id: string) => ThreadCommand;
+  onClosed?: () => void;
 }) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggle = (set: Set<string>, label: string) => { const next = new Set(set); if (!next.delete(label)) next.add(label); return next; };
   const rows = groups.flatMap(group => group.rows);
   const hasDetail = rows.some(row => row.detail);
-  const hasAction = Boolean(onAction) && rows.some(row => row.action);
+  const hasClosure = Boolean(command) && rows.some(row => row.canClose && row.statusKey);
+  const hasAction = (Boolean(onAction) && rows.some(row => row.action)) || hasClosure;
   const columns = 4 + Number(hasDetail) + Number(hasAction);
   return <Table surface="plain" responsive="stacked" className="table-fixed" aria-label="Threads">
     <TableHeader>
@@ -94,9 +104,14 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged }: 
               {updated.short && <time dateTime={row.updatedAt} title={updated.full}>{updated.short}</time>}
             </TableCell>
             {hasAction && <TableCell className="text-right @max-xl/table:empty:hidden">
-              {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
-                ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
-                : <Button size="xs" variant="outline" onClick={event => { event.stopPropagation(); onAction(row); }}>{ACTION_LABEL[row.action.kind]}</Button>)}
+              <span className="inline-flex items-center justify-end gap-2" onClick={event => event.stopPropagation()}>
+                {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
+                  ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
+                  : <Button size="xs" variant="outline" onClick={() => onAction(row)}>{ACTION_LABEL[row.action.kind]}</Button>)}
+                {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure size="xs" threadId={row.id} orgId={orgId} projectId={row.projectId}
+                  status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null }}
+                  canClose command={command(row.id)} onDone={onClosed} />}
+              </span>
             </TableCell>}
           </TableRow>;
         })}

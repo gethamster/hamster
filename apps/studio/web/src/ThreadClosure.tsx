@@ -19,9 +19,11 @@ export function FollowsFrom({ from }: { from?: { id: string; title: string } | n
  * Close or Reopen: the only statuses set by hand, offered to the thread's owner or a project admin
  * (`canClose`; the server checks it again). Both take a reason.
  */
-export function ThreadClosure({ threadId, orgId, projectId, status, canClose, command, onDone }: {
+export function ThreadClosure({ threadId, orgId, projectId, status, canClose, command, onDone, size = "sm" }: {
   threadId: string; orgId?: string; projectId?: string | null; status?: ThreadStatus; canClose?: boolean;
   command: ThreadCommand; onDone?: () => void;
+  /** `xs` on a list row; `sm` on the thread page. */
+  size?: "xs" | "sm";
 }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState<Reason>("finished");
@@ -55,7 +57,7 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
 
   const ready = closed ? note.trim().length > 0 : reason !== "replaced" || replacedBy !== "";
   return <>
-    <Button variant="outline" size="sm" onClick={() => { setError(null); setOpen(true); }}>{closed ? "Reopen" : "Close"}</Button>
+    <Button variant="outline" size={size} onClick={() => { setError(null); setOpen(true); }}>{closed ? "Reopen" : "Close"}</Button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
@@ -67,7 +69,7 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
         {!closed && <fieldset className="grid gap-2">
           <legend className="mb-1 text-sm font-medium">Why</legend>
           {REASONS.map(([value, label]) => <label key={value} className="flex items-center gap-2 text-sm">
-            <input type="radio" name="close-reason" value={value} checked={reason === value} onChange={() => void chooseReason(value)} />{label}
+            <input type="radio" name={`close-reason-${threadId}`} value={value} checked={reason === value} onChange={() => void chooseReason(value)} />{label}
           </label>)}
           {reason === "replaced" && <select aria-label="The thread that replaces it" className="h-8 rounded-md border bg-background px-2 text-sm" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
             <option value="">{threads ? "Choose the thread" : "Loading threads…"}</option>
@@ -75,8 +77,8 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
           </select>}
         </fieldset>}
         <div className="grid gap-1">
-          <Label htmlFor="closure-note">{closed ? "Reason" : "Note (optional)"}</Label>
-          <Textarea id="closure-note" maxLength={500} value={note} onChange={event => setNote(event.target.value)} />
+          <Label htmlFor={`closure-note-${threadId}`}>{closed ? "Reason" : "Note (optional)"}</Label>
+          <Textarea id={`closure-note-${threadId}`} maxLength={500} value={note} onChange={event => setNote(event.target.value)} />
         </div>
         {error && <p className="text-sm text-destructive" role="alert">{error}</p>}
         <DialogFooter>
