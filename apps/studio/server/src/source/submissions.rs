@@ -419,6 +419,15 @@ pub(super) async fn approve_as(
         ));
     }
     sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;
+    // The approver follows the thread, so they hear the change merged, published and live.
+    crate::thread_conversation::subscribe(
+        &mut tx,
+        org,
+        row.get("thread_id"),
+        &[actor],
+        crate::thread_conversation::Reason::Decided,
+    )
+    .await?;
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,

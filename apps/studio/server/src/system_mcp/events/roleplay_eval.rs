@@ -326,6 +326,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
                 url,
                 authorization: Some(format!("Bearer {name}-routine")),
                 events: vec![THREAD_UPDATED.into()],
+                batch: None,
             },
             &Sender::loopback(),
         )
@@ -506,6 +507,7 @@ async fn alignment(pool: PgPool) -> anyhow::Result<()> {
                 url,
                 authorization: Some(format!("Bearer {name}-routine")),
                 events: vec![DISCOVERY_UPDATED.into()],
+                batch: None,
             },
             &Sender::loopback(),
         )

@@ -30,8 +30,17 @@ pub(super) const MODEL: &str = "gemini-4-hydrogen";
 pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
+    // RUST_MIN_STACK: a debug Studio overflows the default stack on some MCP calls (a thread
+    // comment); a developer raises it for the stack's processes.
     for key in [
-        "PATH", "HOME", "TMPDIR", "USER", "LANG", "RUST_LOG", "SDKROOT",
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "USER",
+        "LANG",
+        "RUST_LOG",
+        "SDKROOT",
+        "RUST_MIN_STACK",
     ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
@@ -264,6 +273,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_SLACK_API_URL",
         "STUDIO_CHAT_PUBLIC_ORIGIN",
         "STUDIO_SIGNALS_URL",
+        // A local Releases host, for journeys that need release evidence.
+        "STUDIO_MANAGED_RELEASES_URL",
+        "STUDIO_MANAGED_RELEASES_TOKEN",
+        "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
         "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID",

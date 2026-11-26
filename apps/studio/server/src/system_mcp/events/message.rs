@@ -1032,6 +1032,7 @@ mod tests {
                 url,
                 authorization: None,
                 events: vec![MESSAGE_UPDATED.to_owned()],
+                batch: None,
             },
             &crate::webhooks::Sender::loopback(),
         )
@@ -1143,6 +1144,7 @@ mod tests {
             url,
             authorization: None,
             events: vec![super::super::THREAD_UPDATED.to_owned()],
+            batch: None,
         };
         settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
         sqlx::query("DELETE FROM mcp_event_subscriptions WHERE event=$1")
@@ -1206,6 +1208,7 @@ mod tests {
             url,
             authorization: None,
             events: vec![MESSAGE_UPDATED.to_owned()],
+            batch: None,
         };
         settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
 
