@@ -890,7 +890,7 @@ def progress_context(work):
         f"threads/{found}/comments?key=<key>){screenshots}. {COMMENT_STYLE} Raise the "
         "branch as a change once, when the work is done (close-out).",
         "When you act on a teammate's comment or message on the thread, mark it picked up: "
-        f"create threads/{found}/conversation/<entryId>/pickups?key=<key>&agent=local-session "
+        f"create threads/{found}/conversation/<entryId>/pickups?key=<key> "
         "(no body); its author hears of it.",
         "If the planned work is itself a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "

@@ -631,6 +631,13 @@ fn native_tool_definitions(
         );
     }
     tool!(
+        crate::knowledge_files::CommentPickup,
+        "pickup_comment",
+        "team.pickup",
+        Collaboration,
+        "Mark a teammate's comment or thread message that you acted on: it then shows \"Picked up by\" you (Chief, or the delivery sandbox) for the member you act for, under the comment, and only its author is told, once. Use it whenever you act on one: fold it into a revision or a message to the delivery sandbox, change the work for it, answer it, or decide not to act on it. Pass the entryId of the comment from the thread's conversation and, outside a thread's own session, its threadId. It carries no note: say what you did in your progress or reply when people need to know. Marking it again returns the first mark. It starts no work and decides nothing."
+    );
+    tool!(
         crate::channels::outreach::Prepare,
         "teammate_prepare",
         "outreach.prepare",
