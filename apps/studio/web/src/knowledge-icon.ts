@@ -1,0 +1,11 @@
+import { BookOpen, FileText, Flag, Lightbulb, Scale, Sparkles, StickyNote, Target, TriangleAlert, type LucideIcon } from "lucide-react";
+
+/** Each kind of knowledge its own mark, the same on every page, so a list of them reads at a glance. */
+const KIND_ICONS: Record<string, LucideIcon> = {
+  decision: Scale, scope: Target, lesson: Lightbulb, result: Flag, concern: TriangleAlert, feature: Sparkles, term: BookOpen, note: StickyNote,
+};
+
+/** The mark for a knowledge kind or type; any other kind is a page. */
+export function knowledgeIcon(kind?: string | null): LucideIcon {
+  return KIND_ICONS[kind?.toLowerCase() ?? ""] ?? FileText;
+}
