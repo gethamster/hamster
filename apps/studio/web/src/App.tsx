@@ -424,7 +424,7 @@ function WorkspaceApp() {
       // The change as it would be named now: its own title and description, else the thread's name.
       const current=await request<{title?:string|null;description?:string|null}>(change).catch(()=>null);
       setCompose({heading:"Send for review",summary:"This is how the change will read for reviewers. Edit it if you like.",sendLabel:"Send for review",
-        fields:[{key:"title",label:"Title",value:current?.title||row.title,maxLength:200},{key:"description",label:"Description",value:current?.description||"",maxLength:1000,multiline:true}],
+        fields:[{key:"title",label:"Title",value:current?.title||row.title,maxLength:200},{key:"description",label:"Description",value:current?.description||"",maxLength:1000,multiline:true,placeholder:"What changed, why, and how you checked it (2–4 lines)."}],
         send:async values=>{
           await request(`${change}/review`,{method:"POST",body:JSON.stringify({operationId:crypto.randomUUID(),headSha:action.head,title:values.title,description:values.description})});
           setListAttempt(attempt=>attempt+1);

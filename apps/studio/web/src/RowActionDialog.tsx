@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { runAction } from "./run-action";
 
 /** One editable field of a row action's message, already filled in. */
-export type ComposeField = { key: string; label: string; value: string; maxLength: number; multiline?: boolean };
+export type ComposeField = { key: string; label: string; value: string; maxLength: number; multiline?: boolean; placeholder?: string };
 /** What a row action will send, shown for the sender to read, edit and confirm. */
 export type Compose = { heading: string; summary: string; sendLabel: string; fields: ComposeField[]; send: (values: Record<string, string>) => Promise<unknown> };
 
@@ -39,8 +39,8 @@ function ComposeForm({ compose, onClose }: { compose: Compose; onClose: () => vo
       {compose.fields.map(field => <div key={field.key} className="grid gap-1.5">
         <Label htmlFor={`compose-${field.key}`}>{field.label}</Label>
         {field.multiline
-          ? <Textarea id={`compose-${field.key}`} rows={4} maxLength={field.maxLength} value={values[field.key]} disabled={sending} onChange={event => setValues({ ...values, [field.key]: event.target.value })} />
-          : <Input id={`compose-${field.key}`} maxLength={field.maxLength} value={values[field.key]} disabled={sending} onChange={event => setValues({ ...values, [field.key]: event.target.value })} />}
+          ? <Textarea id={`compose-${field.key}`} rows={4} placeholder={field.placeholder} maxLength={field.maxLength} value={values[field.key]} disabled={sending} onChange={event => setValues({ ...values, [field.key]: event.target.value })} />
+          : <Input id={`compose-${field.key}`} placeholder={field.placeholder} maxLength={field.maxLength} value={values[field.key]} disabled={sending} onChange={event => setValues({ ...values, [field.key]: event.target.value })} />}
       </div>)}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <DialogFooter>
