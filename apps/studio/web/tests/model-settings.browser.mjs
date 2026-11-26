@@ -180,7 +180,8 @@ try {
   const unavailableConnection = { ...connection, usable: false, unusableReason: 'hosted_provider_transport_not_configured', unusableMessage: transportMessage };
   settings = { ...complete, connections: [unavailableConnection] };
   await open();
-  await dialog.getByText(transportMessage, { exact: true }).waitFor();
+  await defaultModel.getByText('gemini-4-argon', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText(transportMessage, { exact: true }).count(), 0, 'an unused connection does not make the installation default unavailable');
   await provider.click();
   assert.equal(await page.getByRole('option', { name: 'OpenRouter — Unavailable', exact: true }).getAttribute('aria-disabled'), 'true');
   await page.keyboard.press('Escape');
@@ -203,6 +204,29 @@ try {
   await open();
   await defaultModel.getByRole('status').getByText(unsupportedMessage, { exact: true }).waitFor();
   assert.ok(await defaultModel.getByRole('textbox', { name: 'Default model ID', exact: true }).isDisabled());
+  const unsupportedCodex = { ...unavailableConnection, id: 'unused-codex', libraryId: 'codex', name: 'Codex', unusableReason: 'provider_not_supported_on_hosted_transport', unusableMessage: unsupportedMessage };
+  settings = { ...complete, connections: [connection, unsupportedCodex], defaults: [personalDefault] };
+  const writesBeforeUnused = writes.length;
+  await open();
+  await defaultModel.getByRole('combobox', { name: 'Default model', exact: true }).filter({ hasText: 'particle-ai/particle-1' }).waitFor();
+  await discovery.getByText('Inherited from personal', { exact: true }).waitFor();
+  assert.equal(await dialog.getByText('Model providers unavailable', { exact: true }).count(), 0, 'a coding provider does not create a page-wide warning about usable model choices');
+  assert.equal(await dialog.getByText(unsupportedMessage, { exact: true }).count(), 0);
+  assert.equal(writes.length, writesBeforeUnused, 'opening settings preserves the saved model choices');
+  await provider.click();
+  assert.equal(await page.getByRole('option', { name: 'Codex — Unavailable', exact: true }).getAttribute('aria-disabled'), 'true', 'unsupported providers remain disabled');
+  await page.keyboard.press('Escape');
+  if (process.env.MODEL_SETTINGS_SHOTS) {
+    for (const [theme, width] of [['light', 1440], ['dark', 1440], ['light', 390]]) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.setViewportSize({ width, height: 1000 });
+      await page.waitForFunction(theme => document.documentElement.classList.contains('dark') === (theme === 'dark'), theme);
+      await page.evaluate(async () => { await Promise.all(document.getAnimations().map(animation => animation.finished.catch(() => undefined))); });
+      await dialog.screenshot({ path: `${process.env.MODEL_SETTINGS_SHOTS}/unused-codex-${theme}-${width}.png` });
+    }
+    await page.emulateMedia({ colorScheme: 'light' });
+    await page.setViewportSize({ width: 1280, height: 720 });
+  }
   settings = { ...complete, connections: [connection] };
   await open();
   await provider.click();

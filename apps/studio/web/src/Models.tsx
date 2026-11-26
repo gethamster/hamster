@@ -91,7 +91,6 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
     } finally {applying.current=false;setBusy(undefined);}
   }
   const notice=settings?unusableNotice(settings.unusable,scope):'';
-  const availabilityMessages = [...new Set([notice, ...(settings?.connections.filter(item=>visibleIn(scope,item.scope)&&item.usable===false).map(item=>item.unusableMessage)??[])].filter((message): message is string => !!message))];
 
   return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
     {!settings&&<PanelContentHeader title="Models"/>}
@@ -108,7 +107,7 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
       {scope==='instance'&&settings.canManageInstance&&!notice&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&(settings.installationDefault
         ? <SettingsStatus label="Using the installation default" description={`Team chats and other members use ${settings.installationDefault.modelId}. Personal providers apply only to their owner's chats and threads.`} action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />
         : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />)}
-      {availabilityMessages.length>0&&<SettingsStatus label="Model providers unavailable" description={<div className="grid gap-1">{availabilityMessages.map(message=><p key={message} className="m-0">{message}</p>)}</div>} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>:undefined} />}
+      {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>:undefined} />}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
