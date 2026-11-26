@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 mod seal;
@@ -333,21 +334,21 @@ impl Reach {
             Some((
                 "not_connected",
                 format!(
-                    "{name} has no agent connected to Supabuild, so {name} sees the message only after connecting one."
+                    "{name} has no agent connected to {PRODUCT_NAME}, so {name} sees the message only after connecting one."
                 ),
             ))
         } else if !self.listening {
             Some((
                 "no_message_events",
                 format!(
-                    "{name} sees the message the next time they use their agent with Supabuild. To reach them sooner, ask them to have their agent tell them when a teammate messages them."
+                    "{name} sees the message the next time they use their agent with {PRODUCT_NAME}. To reach them sooner, ask them to have their agent tell them when a teammate messages them."
                 ),
             ))
         } else if self.failing {
             Some((
                 "delivery_failing",
                 format!(
-                    "Supabuild could not reach {name}'s agent recently, so {name} may see the message only the next time they use their agent with Supabuild."
+                    "{PRODUCT_NAME} could not reach {name}'s agent recently, so {name} may see the message only the next time they use their agent with {PRODUCT_NAME}."
                 ),
             ))
         } else {
@@ -817,10 +818,10 @@ async fn receipt(
         .collect();
     let recipients: Vec<Value> = reach.iter().map(Reach::json).collect();
     let guidance = if unalerted.is_empty() {
-        "Supabuild sent the message to each recipient's agent. This does not show that they read it. read messages/<messageId> shows each answer.".to_owned()
+        concat!(studio_core::product_name!(), " sent the message to each recipient's agent. This does not show that they read it. read messages/<messageId> shows each answer.").to_owned()
     } else {
         format!(
-            "Supabuild sent the message. {} read messages/<messageId> shows each answer.",
+            "{PRODUCT_NAME} sent the message. {} read messages/<messageId> shows each answer.",
             unalerted.join(" ")
         )
     };

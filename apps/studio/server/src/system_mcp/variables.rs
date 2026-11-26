@@ -19,9 +19,13 @@ pub const REMOVE_SECRET: &str = "secrets.remove";
 pub const OPERATIONS: [&str; 5] = [LIST, CREATE, UPDATE, REMOVE, REMOVE_SECRET];
 
 /// What `read variables` tells the agent about secrets.
-const SECRET_GUIDANCE: &str = "Secret values never pass through this connection. \
+const SECRET_GUIDANCE: &str = concat!(
+    "Secret values never pass through this connection. \
     To add or replace a secret, give the person connectUrl. \
-    They add it in Supabuild, under Variables and secrets.";
+    They add it in ",
+    studio_core::product_name!(),
+    ", under Variables and secrets."
+);
 
 /// Why a variables operation did not apply.
 pub(super) enum Refusal {

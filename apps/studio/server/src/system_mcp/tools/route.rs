@@ -108,7 +108,11 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
         Verb::Create,
         &[Seg::Lit("source"), Seg::Lit("export")],
         None,
-        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild, or pastes it in chat for the body",
+        concat!(
+            "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in ",
+            studio_core::product_name!(),
+            ", or pastes it in chat for the body"
+        ),
     ),
     (
         Verb::Delete,
@@ -137,7 +141,10 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
         Verb::Create,
         &[Seg::Lit("secrets")],
         None,
-        "read with path variables, then give the person its connectUrl to add the secret in Supabuild",
+        concat!(
+            "read with path variables, then give the person its connectUrl to add the secret in ",
+            studio_core::product_name!()
+        ),
     ),
     (
         Verb::Update,
@@ -344,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 134] = [
+pub(super) static ROUTES: [Route; 137] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -647,6 +654,41 @@ pub(super) static ROUTES: [Route; 134] = [
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("completion")],
             "threads.finish",
+        )
+    },
+    // Close and Reopen: the only statuses set by hand, by the thread's owner or a project admin,
+    // with a reason (decision 3b0dca1d; `workspace::lifecycle`).
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("reason", "reason"),
+            Query::Text("replacedBy", "replacedBy"),
+        ],
+        requires: Some("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("closure")],
+            "threads.close",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("reopening")],
+            "threads.reopen",
+        )
+    },
+    // The thread this one follows from. Setting it again to the same thread changes nothing.
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("thread", "followsFrom")],
+        requires: Some("thread"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("origin")],
+            "threads.follow",
         )
     },
     // Ending a thread's work: it takes no more messages and its owner retires the environment.

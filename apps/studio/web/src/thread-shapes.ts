@@ -48,7 +48,7 @@ export interface TeamWorkAttention {
   status?: ThreadStatus;
 }
 
-/** A thread's status as the list shows it: one of needs_you, waiting, idle, not_started, in_progress, failed, done, stopped. */
+/** A thread's status as the list shows it: one of needs_you, waiting, idle, not_started, in_progress, failed, done, closed. */
 export interface ThreadStatus {
   key: string;
   label: string;
@@ -57,6 +57,8 @@ export interface ThreadStatus {
   waitingOn: { id: string; name?: string | null; members?: { id: string; name?: string | null }[] } | null;
   /** What the list offers: nudge the person it waits on, or send the thread's commits for review. */
   action: { kind: "nudge"; recipientId: string; recipientName?: string | null } | { kind: "send_for_review"; repositoryId: string; head: string } | null;
+  /** Closed: why, by whom and when (`team_work/status.rs`). Absent from an older server. */
+  closed?: { reason: "finished" | "replaced" | "dropped"; note?: string | null; by?: string | null; byName?: string | null; at?: string | null; replacedBy?: { id: string; title: string } | null } | null;
 }
 
 /** A review of an artifact's current version. */
@@ -138,6 +140,8 @@ export interface ThreadSummary extends ThreadFields {
   updatedAt?: string;
   /** The latest thread message the viewer can read, if any. */
   lastMessage: ThreadMessage | null;
+  /** Whether this member may Close or Reopen the thread. Absent from an older server. */
+  closure?: { canClose: boolean };
   discussions: DiscussionSummary[];
   records: { artifacts: ArtifactSummary[]; prototypes: PrototypeSummary[] };
 }
@@ -374,6 +378,10 @@ export interface ThreadDetail extends ThreadFields {
   prototype?: Record<string, unknown> | null;
   acceptanceOperationId?: string | null;
   knowledgeProposals: KnowledgeProposal[];
+  /** Whether the viewer may Close or Reopen the thread: its owner or a project admin. */
+  closure?: { canClose: boolean };
+  /** The thread this one follows from, when the viewer can read it. */
+  followsFrom?: { id: string; title: string; studioUrl?: string } | null;
   /** Present only when the viewer can read the thread's project: every record of `guidance`, once each. */
   acceptedKnowledge?: AcceptedKnowledge[];
   /** What the thread really follows (`knowledge_files/guidance.rs`); the data Follows reads. */

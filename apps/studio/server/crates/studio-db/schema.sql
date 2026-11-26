@@ -3974,6 +3974,25 @@ CREATE TABLE public.thread_closeouts (
 );
 
 --
+-- Name: thread_closures; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_closures (
+    thread_id uuid NOT NULL,
+    state text NOT NULL,
+    reason text,
+    replaced_by uuid,
+    note text,
+    set_by uuid,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_closures_check CHECK (((state = 'closed'::text) = (reason IS NOT NULL))),
+    CONSTRAINT thread_closures_check1 CHECK (((replaced_by IS NULL) OR (reason = 'replaced'::text))),
+    CONSTRAINT thread_closures_note_check CHECK (((note IS NULL) OR ((char_length(note) >= 1) AND (char_length(note) <= 500)))),
+    CONSTRAINT thread_closures_reason_check CHECK ((reason = ANY (ARRAY['finished'::text, 'replaced'::text, 'dropped'::text]))),
+    CONSTRAINT thread_closures_state_check CHECK ((state = ANY (ARRAY['closed'::text, 'reopened'::text])))
+);
+
+--
 -- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4019,7 +4038,7 @@ CREATE TABLE public.thread_status_overrides (
     status text NOT NULL,
     set_by uuid NOT NULL,
     set_at timestamp with time zone DEFAULT now() NOT NULL,
-    CONSTRAINT thread_status_overrides_status_check CHECK ((status = ANY (ARRAY['in_progress'::text, 'idle'::text, 'done'::text, 'stopped'::text])))
+    CONSTRAINT thread_status_overrides_status_check CHECK ((status = 'closed'::text))
 );
 
 --
@@ -4331,6 +4350,7 @@ CREATE TABLE public.workspace_threads (
     run_id text,
     release_policy text DEFAULT 'auto'::text NOT NULL,
     build_config jsonb DEFAULT '{}'::jsonb NOT NULL,
+    follows_from uuid,
     CONSTRAINT workspace_threads_release_policy_check CHECK ((release_policy = ANY (ARRAY['auto'::text, 'hold'::text, 'manual'::text])))
 );
 
@@ -6475,6 +6495,13 @@ ALTER TABLE ONLY public.thread_branch_heads
 
 ALTER TABLE ONLY public.thread_closeouts
     ADD CONSTRAINT thread_closeouts_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_closures thread_closures_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_pkey PRIMARY KEY (thread_id);
 
 --
 -- Name: thread_idle_notices thread_idle_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -10101,6 +10128,27 @@ ALTER TABLE ONLY public.thread_closeouts
     ADD CONSTRAINT thread_closeouts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
+-- Name: thread_closures thread_closures_replaced_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_replaced_by_fkey FOREIGN KEY (replaced_by) REFERENCES public.resources(id) ON DELETE SET NULL;
+
+--
+-- Name: thread_closures thread_closures_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_set_by_fkey FOREIGN KEY (set_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: thread_closures thread_closures_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
 -- Name: thread_idle_notices thread_idle_notices_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10449,6 +10497,13 @@ ALTER TABLE ONLY public.workspace_thread_members
 
 ALTER TABLE ONLY public.workspace_thread_members
     ADD CONSTRAINT workspace_thread_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
+
+--
+-- Name: workspace_threads workspace_threads_follows_from_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_threads
+    ADD CONSTRAINT workspace_threads_follows_from_fkey FOREIGN KEY (follows_from) REFERENCES public.resources(id) ON DELETE SET NULL;
 
 --
 -- Name: workspace_threads workspace_threads_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
