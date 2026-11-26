@@ -14,7 +14,7 @@ import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { LoadingPulse } from '@/components/LoadingPulse';
-import { MoreHorizontal, UserRound } from 'lucide-react';
+import { UserRound } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
@@ -195,16 +195,19 @@ export function PeopleSettings({
         const identity = data?.users.find(user => user.id === person.id);
         const hasRole = person.kind !== 'guest' && !!person.access;
         const details = hasRole ? roleDetails(person, tiers) : [];
+        const canChangeRole = hasRole && person.active && tiers.length > 0;
+        const otherMember = person.id !== session.user.id;
         return <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
           meta={<>{person.email && <span>{person.email} · </span>}{person.active ? person.kind === 'guest' ? 'Guest' : roleSummary(person, tiers) : 'Suspended'}{identity?.recovery && ' · Recovery account'}{person.id === session.user.id && ' · You'}</>}
           children={details.length > 0 && <p className="text-sm text-muted-foreground">{details.join(' · ')}</p>}
           actions={<>
-            {hasRole && person.active && tiers.length > 0 && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Change role for ${person.name}`} aria-expanded={changingRole === person.id} onClick={() => { setChangingRole(changingRole === person.id ? null : person.id); setConfirmSuspend(null); setConfirmGit(null); }}>Change role</Button>}
-            {person.id !== session.user.id && <DropdownMenu modal={false}>
-              <DropdownMenuTrigger render={<Button variant="ghost" size="icon-sm" disabled={busy} />} aria-label={`More actions for ${person.name}`} title="More actions">
-                <MoreHorizontal aria-hidden="true" />
+            {(canChangeRole || otherMember) && <DropdownMenu modal={false}>
+              <DropdownMenuTrigger render={<Button variant="secondary" size="sm" disabled={busy} />} aria-label={`Manage ${person.name}`}>
+                Manage
               </DropdownMenuTrigger>
               <DropdownMenuContent aria-label={`Actions for ${person.name}`} side="bottom" align="end">
+                {canChangeRole && <DropdownMenuItem disabled={busy} onClick={() => { setChangingRole(person.id); setConfirmSuspend(null); setConfirmGit(null); }}>Change role</DropdownMenuItem>}
+                {otherMember && <>
                 {manageIdentity && identity?.subject && person.active && <DropdownMenuItem disabled={busy} onClick={() => {
                   setPrivateLink(null); void act(async () => {
                     const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
@@ -216,6 +219,7 @@ export function PeopleSettings({
                   if (person.active) { setConfirmSuspend(person.id); setChangingRole(null); setConfirmGit(null); return; }
                   void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
                 }}>{person.active ? 'Suspend' : 'Restore'}</DropdownMenuItem>
+                </>}
               </DropdownMenuContent>
             </DropdownMenu>}
           </>}

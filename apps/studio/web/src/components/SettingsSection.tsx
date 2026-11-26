@@ -55,7 +55,7 @@ export function SettingsField({ label, children }: { label: string; children: Re
   return <Row data-settings-row="" className="settings-field @container block min-w-0 px-(--card-inset) py-3 text-sm">
     <span className="grid min-h-(--height-control) min-w-0 grid-cols-1 items-center gap-2 @md:grid-cols-2 @md:gap-4">
       <span className="settings-field-label min-w-0 wrap-anywhere">{label}</span>
-      <span className="grid w-full min-w-0 gap-2 [&>*]:w-full [&>*]:min-w-0">{children}</span>
+      <span className="grid w-full min-w-0 justify-items-end gap-2 [&>*]:w-full [&>*]:min-w-0">{children}</span>
     </span>
   </Row>;
 }

@@ -92,7 +92,7 @@ export function settingsProjectFromHash(hash = window.location.hash): string | n
   try { return match ? decodeURIComponent(match[1]) : null; } catch { return null; }
 }
 // replaceState fires no hashchange, so the page under the modal keeps its own hash route.
-const replaceHash = (hash: string) => history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
+const replaceHash = (hash: string) => { if (location.hash !== hash) history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`); };
 // Hash of the page beneath the open panel. One panel per app, so module state is enough.
 let beneathHash = "";
 // True when a hashchange leaves Settings for the page beneath it (Back, or close in the UI):
@@ -207,7 +207,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
         </div>
       </aside>
       <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere" key={`${orgId}:${page}`}>
-        <div className="mx-auto w-full max-w-4xl p-4 sm:ps-8 sm:pe-16 sm:pt-6 sm:pb-8">
+        <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
           <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}
             {open && page === "updates" && <SystemUpdates />}
