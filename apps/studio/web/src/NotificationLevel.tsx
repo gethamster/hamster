@@ -1,4 +1,4 @@
-import { Choice } from './admin/AdminControls';
+import { PillPicker } from './components/PillPicker';
 
 export const NOTIFICATION_PROFILES = [
   { value: 'all', label: 'All' },
@@ -21,7 +21,7 @@ export function NotificationLevel({ id, value, disabled, onChange }: {
   disabled?: boolean;
   onChange: (profile: NotificationProfile) => void;
 }) {
-  return <Choice label="Notifications" id={id} value={value} disabled={disabled}
-    items={NOTIFICATION_PROFILES.map(item => ({ id: item.value, name: item.label }))}
-    onValueChange={next => { if (next === 'all' || next === 'balanced' || next === 'none') onChange(next); }} />;
+  return <PillPicker ariaLabel="Notifications" id={id} value={value} disabled={disabled}
+    options={[...NOTIFICATION_PROFILES]}
+    onChange={next => { if (next === 'all' || next === 'balanced' || next === 'none') onChange(next); }} />;
 }
