@@ -15,6 +15,8 @@ import type { ThreadSummary } from "../thread-shapes";
 import { loadChanges, type ReleaseChange } from "../release-changes";
 import { groupResults, matches, relativeTime, starterLabel } from "../chief-search.mjs";
 import { useChiefConversations, type ChiefConversation } from "./chief-conversations";
+import { useIntelligence } from "../agent-intelligence";
+import { IntelligenceInbox } from "../IntelligenceInbox";
 
 type Knowledge = { id: string; title: string; type?: string; snippet?: string; standing?: string };
 type Result =
@@ -82,13 +84,21 @@ function useChanges(orgId: string, projectId: string, open: boolean) {
   return items;
 }
 
-function Preview({ result }: { result?: Result }) {
+/** A waiting question in the preview: its line, its links and options that answer it in place. */
+function WaitingQuestion({ orgId, conversation, onAnswered }: { orgId: string; conversation: ChiefConversation; onAnswered: () => void }) {
+  const intelligence = useIntelligence(orgId, undefined, conversation.id, { poll: false });
+  if (!intelligence.loaded) return <p className="m-0 text-sm font-medium">{conversation.question?.question}</p>;
+  return <IntelligenceInbox conversationId={conversation.id} inputs={intelligence.inputs.filter(input => input.kind === "question")} onReplied={() => { intelligence.refresh(); onAnswered(); }} />;
+}
+
+function Preview({ result, orgId, onAnswered }: { result?: Result; orgId: string; onAnswered: () => void }) {
   if (!result) return <p className="m-auto text-sm text-muted-foreground">Nothing selected.</p>;
+  const waiting = result.kind === "conversation" && result.item.waiting > 0;
   const body: ReactNode = result.kind === "conversation"
     ? <>
-      {result.item.firstAsk && <p className="m-0 rounded-lg bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere">{result.item.firstAsk}</p>}
-      {result.item.waiting > 0 && <p className="m-0 text-sm">Chief asked you a question. Open the conversation to answer.</p>}
-      {result.item.endedQuestions > 0 && <p className="m-0 text-sm text-muted-foreground">This conversation ended, so its question can no longer be answered. Open it to reply or dismiss.</p>}
+      {waiting && <WaitingQuestion key={result.item.id} orgId={orgId} conversation={result.item} onAnswered={onAnswered} />}
+      {result.item.firstAsk && <p className={cn("m-0 rounded-lg bg-muted p-3 text-sm whitespace-pre-wrap wrap-anywhere", waiting && "line-clamp-4 text-muted-foreground")}>{result.item.firstAsk}</p>}
+      {result.item.endedQuestions > 0 && <p className="m-0 text-sm text-muted-foreground">A question here ended before it was answered. Open the conversation to see why, reply or dismiss it.</p>}
       {result.item.produced.map(output => <p key={`${output.kind}-${output.id}`} className="m-0 flex items-center gap-2 text-sm text-muted-foreground">
         {output.kind === "thread" ? <MessagesSquare aria-hidden className="size-4" /> : <FileText aria-hidden className="size-4" />}{output.title}
       </p>)}
@@ -98,7 +108,7 @@ function Preview({ result }: { result?: Result }) {
     : result.item.description && <p className="m-0 text-sm text-muted-foreground">{result.item.description}</p>;
   return <div className="flex min-w-0 flex-col gap-4 p-5">
     <div className="flex flex-col gap-1">
-      <h3 className="m-0 text-base font-semibold wrap-anywhere">{result.title}</h3>
+      <h3 className="m-0 text-base font-semibold wrap-anywhere">{result.kind === "conversation" ? result.item.title : result.title}</h3>
       <p className="m-0 flex items-center gap-1.5 text-xs text-muted-foreground"><ResultIcon result={result} className="size-3.5" />{meta(result)}</p>
     </div>
     {body}
@@ -123,8 +133,8 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
   const knowledge = useKnowledge(projectId, query, open);
   const changes = useChanges(orgId, projectId, open);
   const groups = useMemo(() => groupResults<Result>([
-    ...conversations.items.filter(item => matches(`${item.title} ${item.firstAsk ?? ""} ${item.produced.map(o => o.title).join(" ")}`, query))
-      .map(item => ({ kind: "conversation" as const, id: item.id, title: item.title, waiting: item.waiting, item })),
+    ...conversations.items.filter(item => matches(`${item.title} ${item.question?.question ?? ""} ${item.firstAsk ?? ""} ${item.produced.map(o => o.title).join(" ")}`, query))
+      .map(item => ({ kind: "conversation" as const, id: item.id, title: item.waiting > 0 && item.question ? item.question.question : item.title, waiting: item.waiting, item })),
     ...threads.filter(item => matches(`${item.title} ${item.brief ?? ""}`, query))
       .map(item => ({ kind: "thread" as const, id: item.id, title: item.title, item })),
     ...knowledge.map(item => ({ kind: "knowledge" as const, id: item.id, title: item.title, item })),
@@ -175,7 +185,7 @@ export function GlobalSearchDialog({ open, onOpenChange, orgId, projectId, threa
             })}
           </div>)}
         </div>
-        <div className="hidden min-h-0 overflow-y-auto sm:flex"><Preview result={highlighted} /></div>
+        <div className="hidden min-h-0 overflow-y-auto sm:flex"><Preview result={highlighted} orgId={orgId} onAnswered={() => setRevision(value => value + 1)} /></div>
       </div>
       <div className="hidden items-center justify-end gap-4 border-t border-border px-4 py-2.5 text-xs text-muted-foreground sm:flex">
         <span className="flex items-center gap-1.5"><Kbd>↑</Kbd><Kbd>↓</Kbd>Move</span>

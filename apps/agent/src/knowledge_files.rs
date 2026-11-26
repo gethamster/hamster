@@ -16,9 +16,9 @@ const STATE: &str = "/workspace/knowledge-copy.json";
 /// On-disk knowledge (ADR 0007): the exact published revision, read-only by
 /// convention, and this conversation's draft tree. Chief reads both with its
 /// file tools; System publishes and accepts.
-const PUBLISHED: &str = "/workspace/knowledge/published";
-const DRAFTS: &str = "/workspace/knowledge/drafts";
-const MAP: &str = "/workspace/knowledge/MAP.md";
+pub const PUBLISHED: &str = "/workspace/knowledge/published";
+pub const DRAFTS: &str = "/workspace/knowledge/drafts";
+pub const MAP: &str = "/workspace/knowledge/MAP.md";
 /// Studio's limits for one published revision; drafts are refused before they exceed them.
 const MAX_FILES: usize = 2048;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -1195,6 +1195,17 @@ pub struct ThreadMessage {
     pub thread_id: String,
     pub operation_id: String,
     pub message: String,
+}
+/// A teammate's comment or thread message this agent acted on, marked "Picked up by" it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommentPickup {
+    /// The thread the comment is on. A delivery sandbox's own thread needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The comment's or message's entryId from the thread's conversation.
+    pub entry_id: String,
+    pub operation_id: String,
 }
 /// Stop existing delivery through its owning lifecycle, preserving its history.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

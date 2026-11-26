@@ -1,6 +1,7 @@
 //! A wording fix to a published document, from a person's own agent, with no Chief turn.
-//! The edits apply to the document's body at the exact revision the caller read, all or
-//! none. An accepted document amended by someone who may approve it gets the fix as a new
+//! The edits apply to the document's body, and a new title to its title, at the exact revision
+//! the caller read, all or none. The amendment's reason is that version's change note
+//! (`okf::CHANGE_NOTE`); the document's rationale stays as written (decision 8712dcff). An accepted document amended by someone who may approve it gets the fix as a new
 //! version in place; anyone else's fix becomes its pending version (`pending_version`), and the
 //! accepted text stays current until a person accepts it (decision 8a7ff55c, rule 5). A
 //! proposal is amended in place and stays proposed. All publish under the person's own edit
@@ -15,7 +16,7 @@ pub(super) struct Amend {
     id: Uuid,
     /// The exact published revision the caller read; must still be the head.
     revision: Uuid,
-    /// The amendment as JSON: `{"rationale": .., "edits": [..]}` ([`Amendment`]).
+    /// The amendment as JSON: `{"rationale": .., "title": .., "edits": [..]}` ([`Amendment`]).
     amendment: String,
 }
 
@@ -23,6 +24,10 @@ pub(super) struct Amend {
 #[serde(deny_unknown_fields)]
 struct Amendment {
     rationale: String,
+    /// A new title, for a title fix.
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
     edits: Vec<Edit>,
 }
 
@@ -51,14 +56,19 @@ pub(super) async fn amend(
     authorize_file(state, grant, input.id, "read").await?;
     crate::integrations::operations::validate_operation(&input.operation_id)?;
     let amendment: Amendment = serde_json::from_str(&input.amendment).map_err(|_| {
-        invalid(r###"Give the amendment as JSON: {"rationale":"why","edits":[{"old":"exact text","new":"new text"},{"section":"## Heading","new":"## Heading\n\nnew section"}]}."###)
+        invalid(r###"Give the amendment as JSON: {"rationale":"why","title":"new title (optional)","edits":[{"old":"exact text","new":"new text"},{"section":"## Heading","new":"## Heading\n\nnew section"}]}."###)
     })?;
     let rationale = amendment.rationale.trim();
     if rationale.is_empty() {
         return Err(invalid("Give a short rationale: why the text changes."));
     }
-    if amendment.edits.is_empty() || amendment.edits.len() > MAX_EDITS {
-        return Err(invalid("Give 1 to 50 edits."));
+    let title = amendment
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    if amendment.edits.len() > MAX_EDITS || (amendment.edits.is_empty() && title.is_none()) {
+        return Err(invalid("Give a new title, or 1 to 50 edits, or both."));
     }
     let snapshot = load_unchecked(state, grant.project_id, Some(input.revision), storage).await?;
     let (id, path, content, _) = snapshot
@@ -71,26 +81,22 @@ pub(super) async fn amend(
         // A wording fix by someone who may approve is a new version of the accepted document.
         // It keeps the decision's record, so it is written as a decision is, not published.
         Some(okf::Status::Accepted) if may_approve(state, grant, *id).await? => {
-            let content = amended_proposal(content, rationale, &amendment.edits)?;
-            let mut tx = state.pool.begin().await?;
-            let (revision, _) = apply_system_tx(
+            let content = amended(content, title, &amendment.edits, rationale)?;
+            return in_place(
                 state,
-                &mut tx,
-                grant.project_id,
-                grant.actor_id,
+                grant,
                 &input.operation_id,
-                Some(input.revision),
-                vec![(*id, path.clone(), content)],
+                input.revision,
+                (id, path),
+                content,
                 storage,
             )
-            .await?;
-            tx.commit().await?;
-            return Ok(json!({"documentId":id,"path":path,"revision":revision}));
+            .await;
         }
         // Anyone else's becomes a pending version: the accepted text stays until it is accepted.
         Some(okf::Status::Accepted) => {
-            let (meta, body) = okf::split(content).map_err(invalid)?;
-            let body = apply(&body, &amendment.edits)?;
+            let amended = amended(content, title, &amendment.edits, rationale)?;
+            let (meta, body) = okf::split(&amended).map_err(invalid)?;
             pending_version(
                 grant.project_id,
                 &input.operation_id,
@@ -98,13 +104,12 @@ pub(super) async fn amend(
                 path,
                 meta,
                 &body,
-                rationale,
             )?
         }
         Some(okf::Status::Proposed) => File {
             id: *id,
             path: path.clone(),
-            content: amended_proposal(content, rationale, &amendment.edits)?,
+            content: amended(content, title, &amendment.edits, rationale)?,
         },
         None => {
             return Err(AppError::Conflict(format!(
@@ -134,9 +139,60 @@ pub(super) async fn amend(
     Ok(receipt)
 }
 
+/// Writes `content` into the accepted document `file` as its next version, which stays accepted,
+/// as a decision is written rather than published so it keeps the decision's record. The
+/// document's thread records the change with its note (`record_amendment`).
+pub(super) async fn in_place(
+    state: &AppState,
+    grant: &Authority<'_>,
+    operation: &str,
+    read: Uuid,
+    (id, path): (&Uuid, &String),
+    content: String,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let snapshot = load_unchecked(state, grant.project_id, Some(read), storage).await?;
+    let before = snapshot
+        .files
+        .iter()
+        .find(|f| f.0 == *id)
+        .map(|f| f.2.clone())
+        .unwrap_or_default();
+    let mut tx = state.pool.begin().await?;
+    let (revision, replayed) = apply_system_tx(
+        state,
+        &mut tx,
+        grant.project_id,
+        grant.actor_id,
+        operation,
+        Some(read),
+        vec![(*id, path.clone(), content.clone())],
+        storage,
+    )
+    .await?;
+    if !replayed {
+        record_amendment(
+            state,
+            &mut tx,
+            grant,
+            (read, revision),
+            *id,
+            (&before, &content),
+            storage,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(json!({"documentId":id,"path":path,"revision":revision}))
+}
+
 /// Whether the caller may decide `document`, so a wording fix applies to it in place. An
 /// agent acts on the member's own approve permission, as a decision over MCP does.
-async fn may_approve(state: &AppState, grant: &Authority<'_>, document: Uuid) -> AppResult<bool> {
+pub(super) async fn may_approve(
+    state: &AppState,
+    grant: &Authority<'_>,
+    document: Uuid,
+) -> AppResult<bool> {
     let member = match grant.grant {
         Some(agent) => acceptance::member_may(state, agent, "approve")
             .await?
@@ -151,8 +207,9 @@ async fn may_approve(state: &AppState, grant: &Authority<'_>, document: Uuid) ->
 
 /// A pending version of the accepted document `source`: a proposal at a path of its own,
 /// marked `revises: <source>`, that accepting writes into `source` (`acceptance`). `meta` is
-/// the new version's frontmatter; what only a decision writes, and any `supersedes`, is dropped.
-/// The id comes from the key, so a retry publishes the same pending version.
+/// the new version's frontmatter, its change note already set (`noted`); what only a decision
+/// writes, and any `supersedes`, is dropped. The id comes from the key, so a retry publishes the
+/// same pending version.
 pub(super) fn pending_version(
     project: Uuid,
     operation: &str,
@@ -160,7 +217,6 @@ pub(super) fn pending_version(
     source_path: &str,
     mut meta: serde_yaml::Mapping,
     body: &str,
-    rationale: &str,
 ) -> AppResult<File> {
     let id = replacement_id(project, operation);
     acceptance::strip_lifecycle(&mut meta, false);
@@ -170,9 +226,6 @@ pub(super) fn pending_version(
     let mut ext = extension(&meta);
     ext.remove("supersedes");
     ext.insert("status".into(), Yaml::String("proposed".into()));
-    if !rationale.trim().is_empty() {
-        ext.insert("rationale".into(), Yaml::String(rationale.into()));
-    }
     ext.insert(okf::REVISES.into(), Yaml::String(source.to_string()));
     if let Some(Yaml::Sequence(links)) = ext.get_mut("links") {
         links.retain(|link| {
@@ -205,19 +258,86 @@ fn replacement_path(path: &str, id: Uuid) -> String {
     format!("{stem}-pending-{tag}.md")
 }
 
-/// The proposal's text with the edits, still proposed. The amendment's rationale is added to
-/// the proposal's own, so both stay on the record.
-fn amended_proposal(content: &str, rationale: &str, edits: &[Edit]) -> AppResult<String> {
+/// The document's text with the edits and the new title, its status unchanged. The amendment's
+/// reason is the version's change note; the document's own rationale stays as written. A
+/// level-one heading that repeated the old title follows the new one.
+fn amended(content: &str, title: Option<&str>, edits: &[Edit], reason: &str) -> AppResult<String> {
     let (mut meta, body) = okf::split(content).map_err(invalid)?;
-    let body = apply(&body, edits)?;
-    let mut ext = extension(&meta);
-    let combined = match ext.get("rationale").and_then(Yaml::as_str) {
-        Some(prior) if !prior.trim().is_empty() => format!("{prior}\n\nAmended: {rationale}"),
-        _ => rationale.to_owned(),
+    let mut body = if edits.is_empty() {
+        body
+    } else {
+        apply(&body, edits)?
     };
-    ext.insert("rationale".into(), Yaml::String(combined));
+    let old_title = okf::parse(content).map(|c| c.title).unwrap_or_default();
+    let retitled = title.is_some_and(|title| title != old_title);
+    if let Some(title) = title.filter(|_| retitled) {
+        let heading = format!("# {old_title}");
+        let mut offset = 0;
+        for line in body.split_inclusive('\n') {
+            if line.trim_end() == heading {
+                body.replace_range(
+                    offset..offset + line.trim_end().len(),
+                    &format!("# {title}"),
+                );
+                break;
+            }
+            offset += line.len();
+        }
+        meta.insert("title".into(), Yaml::String(title.to_owned()));
+    }
+    if edits.is_empty() && !retitled {
+        return Err(invalid(
+            "The new title is the title the document has. Nothing changed.",
+        ));
+    }
+    let mut ext = extension(&meta);
+    ext.insert(okf::CHANGE_NOTE.into(), Yaml::String(reason.to_owned()));
     meta.insert(okf::EXTENSION.into(), Yaml::Mapping(ext));
     okf::compose(&meta, &body).map_err(invalid)
+}
+
+/// Sets the change note of a new version, written over `old`. `reason` is the writer's own;
+/// without one, a note the new text names that differs from the old one is kept, and a rationale
+/// that only adds text to the old one is read as the old rationale with that text as the note,
+/// so the rationale keeps saying why the document exists. A note the new text only copied from
+/// the old version is dropped: it said why that version changed.
+pub(super) fn noted(old: &str, meta: &mut serde_yaml::Mapping, reason: Option<&str>) {
+    let old_ext = okf::split(old)
+        .map(|(meta, _)| extension(&meta))
+        .unwrap_or_default();
+    let mut ext = extension(meta);
+    let text = |ext: &serde_yaml::Mapping, key: &str| {
+        ext.get(key)
+            .and_then(Yaml::as_str)
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let (old_rationale, new_rationale) = (text(&old_ext, "rationale"), text(&ext, "rationale"));
+    let written = text(&ext, okf::CHANGE_NOTE);
+    let mut note = reason.map(str::trim).unwrap_or_default().to_owned();
+    if note.is_empty() && !written.is_empty() && written != text(&old_ext, okf::CHANGE_NOTE) {
+        note = written;
+    }
+    if !old_rationale.is_empty()
+        && let Some(added) = new_rationale.strip_prefix(old_rationale.as_str())
+        && !added.trim().is_empty()
+    {
+        if note.is_empty() {
+            let added = added.trim();
+            note = added
+                .strip_prefix("Amended:")
+                .map_or(added, str::trim)
+                .to_owned();
+        }
+        ext.insert("rationale".into(), Yaml::String(old_rationale));
+    }
+    if note.is_empty() {
+        ext.remove(okf::CHANGE_NOTE);
+    } else {
+        ext.insert(okf::CHANGE_NOTE.into(), Yaml::String(note));
+    }
+    meta.insert(okf::EXTENSION.into(), Yaml::Mapping(ext));
 }
 
 fn extension(meta: &serde_yaml::Mapping) -> serde_yaml::Mapping {
@@ -460,16 +580,9 @@ mod tests {
         );
         let (meta, body) = okf::split(&content).unwrap();
         let body = apply(&body, &[old("Wait 5 minutes.", "Wait 10 minutes.")]).unwrap();
-        let file = pending_version(
-            project,
-            "k",
-            source,
-            "features/x.md",
-            meta,
-            &body,
-            "Fix the wait.",
-        )
-        .unwrap();
+        let mut meta = meta;
+        noted(&content, &mut meta, Some("Fix the wait."));
+        let file = pending_version(project, "k", source, "features/x.md", meta, &body).unwrap();
         let concept = okf::parse(&file.content).unwrap();
         assert_eq!(file.id, replacement_id(project, "k"));
         assert!(
@@ -478,7 +591,11 @@ mod tests {
             file.path
         );
         assert_eq!(concept.status, Some(okf::Status::Proposed));
-        assert_eq!(concept.rationale.as_deref(), Some("Fix the wait."));
+        assert_eq!(concept.rationale.as_deref(), Some("Old reason."));
+        assert_eq!(
+            okf::change_note(&file.content).as_deref(),
+            Some("Fix the wait.")
+        );
         assert_eq!(concept.title, "Cooldown");
         assert_eq!(concept.applies_to, ["retries"]);
         assert_eq!(concept.deciders, [deciders.to_string()]);
@@ -513,19 +630,60 @@ mod tests {
         let content = format!(
             "---\ntype: decision\ntitle: Cooldown\nsupabuild:\n  status: proposed\n  rationale: First reason.\n---\n{BODY}"
         );
-        let out = amended_proposal(
+        let out = amended(
             &content,
-            "Fix the wait.",
+            None,
             &[old("Wait 5 minutes.", "Wait 10 minutes.")],
+            "Fix the wait.",
         )
         .unwrap();
         let concept = okf::parse(&out).unwrap();
         assert_eq!(concept.status, Some(okf::Status::Proposed));
-        assert_eq!(
-            concept.rationale.as_deref(),
-            Some("First reason.\n\nAmended: Fix the wait.")
-        );
+        assert_eq!(concept.rationale.as_deref(), Some("First reason."));
+        assert_eq!(okf::change_note(&out).as_deref(), Some("Fix the wait."));
         assert!(concept.body.contains("Wait 10 minutes."));
+    }
+
+    #[test]
+    fn a_title_fix_changes_the_title_and_the_heading_that_repeats_it() {
+        let content = "---\ntype: decision\ntitle: Batch every 5 s\nsupabuild:\n  status: accepted\n  rationale: Why.\n---\n## Batch every 5 s\n\n# Batch every 5 s\n\nWait 8 s.\n";
+        let out = amended(content, Some("Batch every 8 s"), &[], "Title says 8 s.").unwrap();
+        let concept = okf::parse(&out).unwrap();
+        assert_eq!(concept.title, "Batch every 8 s");
+        assert_eq!(concept.status, Some(okf::Status::Accepted));
+        assert_eq!(concept.rationale.as_deref(), Some("Why."));
+        assert_eq!(
+            concept.body,
+            "## Batch every 5 s\n\n# Batch every 8 s\n\nWait 8 s.\n"
+        );
+        let same = message(amended(content, Some("Batch every 5 s"), &[], "x").unwrap_err());
+        assert!(same.contains("Nothing changed"), "{same}");
+    }
+
+    #[test]
+    fn a_change_note_is_the_reason_and_the_rationale_stays_as_written() {
+        let old = "---\ntype: decision\ntitle: T\nsupabuild:\n  rationale: Why it exists.\n  change_note: Earlier fix.\n---\nBody\n";
+        let note = |new: &str, reason: Option<&str>| {
+            let (mut meta, body) = okf::split(new).unwrap();
+            noted(old, &mut meta, reason);
+            let out = okf::compose(&meta, &body).unwrap();
+            (okf::parse(&out).unwrap().rationale, okf::change_note(&out))
+        };
+        // An appended "Amended:" run becomes the note; the rationale is the old one.
+        let appended = "---\ntype: decision\ntitle: T\nsupabuild:\n  rationale: \"Why it exists.\\n\\nAmended: Title says 8 s.\"\n  change_note: Earlier fix.\n---\nBody\n";
+        assert_eq!(
+            note(appended, None),
+            (
+                Some("Why it exists.".into()),
+                Some("Title says 8 s.".into())
+            )
+        );
+        // A copied note is dropped; a given reason wins.
+        assert_eq!(note(old, None), (Some("Why it exists.".into()), None));
+        assert_eq!(note(old, Some("Because.")).1.as_deref(), Some("Because."));
+        // A rewritten rationale is the document's new rationale.
+        let rewritten = old.replace("Why it exists.", "A new why.");
+        assert_eq!(note(&rewritten, None).0.as_deref(), Some("A new why."));
     }
 
     #[test]

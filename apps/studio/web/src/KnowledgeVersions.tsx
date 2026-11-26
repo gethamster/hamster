@@ -47,7 +47,9 @@ export function KnowledgeVersions({ view, projectId, initial }: {
   const at = useQuery(read(entry?.revision));
   const before = useQuery(read(previous?.revision));
   const body = (found?: DocumentView) => found ? splitFrontmatter(found.document.content).body : "";
-  const comparable = !!at.data && !!before.data && body(at.data) !== body(before.data);
+  // The title is compared too, so a title fix shows as a change.
+  const titled = (found?: DocumentView) => found ? `# ${found.document.title ?? ""}\n\n${body(found)}` : "";
+  const comparable = !!at.data && !!before.data && titled(at.data) !== titled(before.data);
 
   async function copyLink() {
     if (!entry) return;
@@ -74,6 +76,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
                   <span className="truncate">{item.actor}</span>
                   <time dateTime={item.at}>{new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
                 </span>
+                {item.reason && <span className="text-xs wrap-anywhere">{item.reason}</span>}
                 {status.reason && <span className="text-xs text-muted-foreground wrap-anywhere">{status.reason}</span>}
               </button>
               <span className="w-8 shrink-0 pt-2">{index === selectedIndex && <Button variant="ghost" size="icon-sm" aria-label="Copy link to this version" title="Copy link to this version" onClick={() => void copyLink()}><Link2 size={16} /></Button>}</span>
@@ -84,7 +87,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
           {comparable && <div><Button variant="ghost" size="sm" aria-pressed={showChanges} onClick={() => setShowChanges(value => !value)}>{showChanges ? "Show document" : "Compare with previous"}</Button></div>}
           {at.error ? <p role="alert">{userMessage(at.error, "This version is unavailable. Try again.")}</p>
             : !at.data ? <LoadingPulse label="Loading version…" />
-            : showChanges && comparable ? <VersionDiff before={body(before.data)} after={body(at.data)} />
+            : showChanges && comparable ? <VersionDiff before={titled(before.data)} after={titled(at.data)} />
             : <MarkdownView content={body(at.data)} frontmatter={false} />}
         </section>}
   </div>;

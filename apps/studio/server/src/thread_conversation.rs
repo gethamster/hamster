@@ -417,7 +417,14 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
         counts
     }
-    let (before, after) = (count(old), count(new));
+    // Lines and sections of the body: the frontmatter changes with every decision and note.
+    let body = |text: &str| {
+        crate::knowledge_files::okf::split(text)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| text.to_owned())
+    };
+    let (old_body, new_body) = (body(old), body(new));
+    let (before, after) = (count(&old_body), count(&new_body));
     let added: i64 = after
         .iter()
         .map(|(line, n)| (n - before.get(line).copied().unwrap_or(0)).max(0))
@@ -426,14 +433,15 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         .iter()
         .map(|(line, n)| (n - after.get(line).copied().unwrap_or(0)).max(0))
         .sum();
-    let (old_sections, new_sections) = (sections(old), sections(new));
+    let (old_sections, new_sections) = (sections(&old_body), sections(&new_body));
     let mut changed: Vec<String> = Vec::new();
     for (heading, text) in &new_sections {
         let was = old_sections
             .iter()
             .find(|(h, _)| h == heading)
-            .map(|(_, t)| t);
-        if heading.is_empty() || was == Some(text) {
+            .map(|(_, t)| t.trim());
+        // Blank lines around a section are not a change to it.
+        if heading.is_empty() || was == Some(text.trim()) {
             continue;
         }
         changed.push(heading.clone());
@@ -444,19 +452,44 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
     }
     changed.truncate(12);
+    // The title the frontmatter names, else the level-one heading.
     let title = |text: &str| {
-        text.lines()
-            .find(|l| l.starts_with("# "))
-            .map(|l| l[2..].trim().to_owned())
+        crate::knowledge_files::okf::parse(text)
+            .ok()
+            .map(|c| c.title)
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                text.lines()
+                    .find(|l| l.starts_with("# "))
+                    .map(|l| l[2..].trim().to_owned())
+            })
     };
-    if title(old) != title(new) {
+    let (title_before, title_after) = (title(old), title(new));
+    let retitled = title_before != title_after;
+    if retitled {
         changed.insert(0, "title".to_owned());
     }
-    let mut said = format!("{added} lines added, {removed} removed");
-    if !changed.is_empty() {
-        said.push_str(&format!("; changed: {}", changed.join(", ")));
+    let said = changed_line(added, removed, &changed);
+    let mut out =
+        json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said});
+    if retitled {
+        out["titleBefore"] = json!(title_before);
+        out["titleAfter"] = json!(title_after);
     }
-    json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said})
+    out
+}
+
+/// "3 lines added, 1 removed; changed: Payload", or "title changed" when only the title did.
+pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> String {
+    let sections: Vec<&str> = sections.iter().map(AsRef::as_ref).collect();
+    if added + removed == 0 && sections == ["title"] {
+        return "title changed".to_owned();
+    }
+    let mut said = format!("{added} lines added, {removed} removed");
+    if !sections.is_empty() {
+        said.push_str(&format!("; changed: {}", sections.join(", ")));
+    }
+    said
 }
 
 /// The exchange a revision answers, as `actor` may cite it: a teammate message they sent or
@@ -912,6 +945,8 @@ pub fn summary(entry: &Value) -> String {
             };
             if data["pending"] == true {
                 format!("{by} proposed changes to{title}{times}{asked}")
+            } else if data["amended"] == true {
+                format!("{by} fixed the wording of{title}{times}{asked}")
             } else {
                 format!("{by} revised the proposal{title}{times}: v{from} → v{to}{asked}")
             }
@@ -1155,6 +1190,26 @@ mod tests {
         assert_eq!(
             changed["changed"],
             "2 lines added, 2 removed; changed: title, Decision"
+        );
+        // A title the frontmatter names, changed alone, says so.
+        let doc = |title: &str| {
+            format!("---\ntype: decision\ntitle: {title}\n---\n## Decision\nWait 8 s.\n")
+        };
+        let retitled = super::what_changed(&doc("5 s"), &doc("8 s"));
+        assert_eq!(retitled["changed"], "title changed");
+        // A section added after another does not change the one before it.
+        let before = "## Payload\nOne batch.\n";
+        let after = "## Payload\nOne batch.\n\n## Opt out\nTurn it off.\n";
+        assert_eq!(
+            super::what_changed(before, after)["sections"],
+            serde_json::json!(["Opt out"])
+        );
+        assert_eq!(
+            (
+                retitled["titleBefore"].as_str(),
+                retitled["titleAfter"].as_str()
+            ),
+            (Some("5 s"), Some("8 s"))
         );
     }
 

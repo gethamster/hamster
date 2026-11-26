@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { Cloud, Plug, Terminal } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { BackButton } from './components/BackButton';
@@ -25,7 +25,13 @@ import { openAuthorizationWindow } from './authorization-window.mjs';
 import { loadModelSettings } from './model-settings';
 
 const icon = (category: string) => category === 'Subscription' ? <Terminal size={18}/> : category === 'Cloud' ? <Cloud size={18}/> : <Plug size={18}/>;
-export function Providers() {
+export type ProvidersHeader = { title: ReactNode; actions?: ReactNode };
+
+export function Providers({ scope: fixedScope, embedded = false, onHeaderChange }: {
+  scope?: ProviderScope;
+  embedded?: boolean;
+  onHeaderChange?: (header: ProvidersHeader | null) => void;
+} = {}) {
   const [data,setData] = useState<Awaited<ReturnType<typeof loadProviders>>|null>(null);
   const [transportNotices,setTransportNotices] = useState<string[]>([]);
   const [adding,setAdding] = useState(false);
@@ -33,7 +39,9 @@ export function Providers() {
   const [provider,setProvider] = useState<LibraryProvider|null>(null);
   const [existing,setExisting] = useState<ProviderConnection>();
   const [method,setMethod] = useState('');
-  const [scope,setScope] = useState<ProviderScope>('personal');
+  const [selectedScope,setScope] = useState<ProviderScope>(fixedScope ?? 'personal');
+  // Legacy organization connections retain their existing explicit reconnect destination.
+  const scope = existing?.scope === 'organization' ? selectedScope : fixedScope ?? selectedScope;
   const [name,setName] = useState('');
   const [values,setValues] = useState<Record<string,string>>({});
   const [busy,setBusy] = useState(false);
@@ -92,7 +100,7 @@ export function Providers() {
     const settings=next.connections.length?await loadModelSettings(signal).catch(()=>undefined):undefined;
     const connections=settings?.connections;
     if(mounted.current&&!signal?.aborted&&generation===loadGeneration.current){
-      setTransportNotices([...new Set(connections?.filter(connection=>connection.usable===false&&connection.unusableReason==='hosted_provider_transport_not_configured').flatMap(connection=>connection.unusableMessage?[connection.unusableMessage]:[])??[])]);
+      setTransportNotices([...new Set(connections?.filter(connection=>(!fixedScope||connection.scope===fixedScope)&&connection.usable===false&&connection.unusableReason==='hosted_provider_transport_not_configured').flatMap(connection=>connection.unusableMessage?[connection.unusableMessage]:[])??[])]);
     }
   }
   // A refusal drops the list and any open form until a good load; a later non-refusal failure leaves it on screen.
@@ -115,12 +123,15 @@ export function Providers() {
   function choose(item:LibraryProvider, connection?:ProviderConnection) {
     const selected=item.methods.find(method=>method.id===connection?.method)??item.methods[0];
     setProvider(item);setExisting(connection);setMethod(selected.id);setName(connection?.name??item.name);
-    setScope(connection?.scope==='instance'?'instance':'personal');
+    setScope(connection?.scope==='organization'?'personal':fixedScope??(connection?.scope==='instance'?'instance':'personal'));
     setValues(Object.fromEntries(selected.fields.map(field=>[field.id,connection?.configuration[field.id]??field.defaultValue])));
     operation.current=crypto.randomUUID();setError('');setOversizedFile(undefined);
   }
   const selectedMethod=provider?.methods.find(item=>item.id===method);
-  const matches=data?.library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()))??[];
+  const library = data?.library.filter(item => !item.capability || item.capability === 'inference') ?? [];
+  const matches=library.filter(item=>`${item.name} ${item.category}`.toLowerCase().includes(search.toLowerCase()));
+  const listed = data?.connections.filter(connection => (!connection.capability || connection.capability === 'inference') && (!fixedScope || connection.scope === fixedScope)) ?? [];
+  const legacy = fixedScope === 'instance' ? data?.connections.filter(connection => connection.scope === 'organization') ?? [] : [];
   const signingIn=!!signIn;
   async function beginSignIn(){
     // A blocked popup keeps this page, which takes the code back; "Open sign-in" opens the link.
@@ -142,16 +153,34 @@ export function Providers() {
     });
   }
   async function cancelSignIn(){if(signIn)await cancelProviderSignIn(signIn.attemptId);signInWindow.current?.close();setSignIn(undefined);}
+  const canAdd = !!data && (fixedScope !== 'instance' || data.canManageInstance);
+  const header: ProvidersHeader = {
+    title: provider || adding ? <div className="flex min-w-0 items-center gap-2"><BackButton label={embedded ? 'Back to connections' : 'Back to providers'} disabled={busy || signingIn} onClick={close} /><h2 className="panel-title-typography">{provider ? `${existing ? (existing.reconnect || existing.state !== 'active' ? 'Reconnect' : 'Update') : 'Connect'} ${provider.name}` : 'Provider library'}</h2></div> : embedded ? 'Inference' : 'Providers',
+    actions: !provider && !adding && <PanelAddAction label="Add provider" open={false} navigation disabled={busy || !canAdd} onToggle={() => { setAdding(true); setSearch(''); }} />,
+  };
+  useEffect(() => {
+    if (embedded) onHeaderChange?.(header);
+  }, [embedded, onHeaderChange, provider, adding, existing, busy, signingIn, canAdd]);
+  useEffect(() => () => { if (embedded) onHeaderChange?.(null); }, [embedded, onHeaderChange]);
+  const connectionRow = (connection: ProviderConnection) => {
+      const item=library.find(item=>item.id===connection.libraryId);
+      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{connection.name!==(item?.name??connection.libraryId)&&<>{item?.name??connection.libraryId} · </>}{!fixedScope&&<>{connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Organization'} · </>}{connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
+        {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{applied(await changeProvider(connection,'select'));await reload();},'providers:use')}>Use provider</Button>}
+        {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
+        <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>
+      </>} panel={removing===connection.id&&<ConfirmInline label={`Disconnect ${connection.name}`} message={`Disconnect ${connection.name}? You cannot undo this.`} confirmLabel={busy?'Disconnecting…':'Disconnect'} busy={busy}
+        onConfirm={()=>void disconnect(connection)} onCancel={()=>setRemoving(undefined)}/>}/>;
+  };
   return <section aria-label="Providers" className="grid gap-5" aria-busy={busy}>
-    <PanelContentHeader title={provider||adding ? <div className="flex min-w-0 items-center gap-2"><BackButton label="Back to providers" disabled={busy||signingIn} onClick={close}/><h2 className="panel-title-typography">{provider ? `${existing?(existing.reconnect||existing.state!=='active'?'Reconnect':'Update'):'Connect'} ${provider.name}` : 'Provider library'}</h2></div> : 'Providers'} actions={!provider&&!adding&&<PanelAddAction label="Add provider" open={false} navigation disabled={busy||!data} onToggle={()=>{setAdding(true);setSearch('');}} />}/>
+    {!embedded && <PanelContentHeader {...header} />}
     {(refusal||loadError||(!provider&&error))&&<p role="alert" className="text-sm text-destructive">{refusal||loadError||error}</p>}
     {!adding&&!provider&&transportNotices.map(message=><SettingsStatus key={message} label="Provider transport unavailable" description={message} />)}
     {!data && !refusal && !loadError && <LoadingPulse label="Loading providers…" />}
     {!data && !refusal && loadError && <Button variant="secondary" size="sm" className="justify-self-start" onClick={()=>{setLoadError('');void refresh().catch(failure=>readFailed(failure,true));}}>Try again</Button>}
     {adding&&!provider&&<>
-      {!!data?.library.length && <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>}
-      {data && !data.library.length && <SettingsStatus label="No providers available" />}
-      {data && data.library.length > 0 && !matches.length && <SettingsStatus label="No matching providers" />}
+      {!!library.length && <SearchInput label="Search providers" value={search} autoFocus onChange={setSearch}/>}
+      {data && !library.length && <SettingsStatus label="No providers available" />}
+      {data && library.length > 0 && !matches.length && <SettingsStatus label="No matching providers" />}
       <DividedList as="div" card role="group" aria-label="Provider library">
         {matches.map(item=><ListRow key={item.id} icon={icon(item.category)} title={item.name} subtitle={item.category} onClick={()=>choose(item)}/>)}
       </DividedList>
@@ -160,7 +189,7 @@ export function Providers() {
       {error&&<p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
       {provider.methods.length>1&&!existing&&<PageTabs ariaLabel="Connection method" value={method} onChange={value=>{const next=provider.methods.find(item=>item.id===value)!;setMethod(value);setValues(Object.fromEntries(next.fields.map(field=>[field.id,field.defaultValue])));operation.current=crypto.randomUUID();}} items={provider.methods.map(item=>({value:item.id,label:item.name,disabled:busy||signingIn}))}/>}
       <Field label="Name"><Input value={name} maxLength={120} disabled={busy||signingIn} readOnly={!!existing} required onChange={event=>setName(event.target.value)}/></Field>
-      {(data?.canManageInstance||existing?.scope==='instance')&&<SettingsRow label="Access" control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
+      {((!fixedScope&&(data?.canManageInstance||existing?.scope==='instance'))||existing?.scope==='organization')&&<SettingsRow label={existing?.scope==='organization'?'Reconnect access':'Access'} control={<PageTabs ariaLabel="Provider access" value={scope} onChange={setScope} items={[
         {value:'personal',label:'Just me',disabled:busy||signingIn||!!existing&&!existing.reconnect},
         {value:'instance',label:'Entire instance',disabled:busy||signingIn||!!existing&&!existing.reconnect||!data?.canManageInstance},
       ]}/>}/>}
@@ -174,15 +203,10 @@ export function Providers() {
       {signIn?.codeEntry&&<Field label={`Paste the code from ${provider.name}`}><Input value={code} required disabled={busy} maxLength={4096} autoComplete="off" spellCheck={false} onChange={event=>setCode(event.target.value)}/></Field>}
       <SettingsActions><Button type="button" size="sm" variant="ghost" disabled={busy||saving} onClick={()=>signingIn?void cancelSignIn().then(()=>toast.dismiss('providers:cancel-sign-in'),failure=>toast.error(userMessage(failure),{id:'providers:cancel-sign-in'})):close()}>Cancel</Button>{(!signingIn||signIn?.codeEntry&&!saving)&&<Button type="submit" size="sm" disabled={busy}>{busy?'Connecting…':signingIn?'Continue':selectedMethod.flow==='oauth'?`Sign in with ${provider.name}`:existing&&!existing.reconnect?'Save':'Connect'}</Button>}</SettingsActions>
     </form>}
-    {!adding&&!provider&&data&&!data.connections.length&&<SettingsStatus label="No providers connected" />}
-    {!adding&&!provider&&<SettingsSection><DividedList card>{data?.connections.map(connection=>{
-      const item=data.library.find(item=>item.id===connection.libraryId);
-      return <DetailRow key={connection.id} icon={icon(item?.category??'API')} title={connection.name} meta={<>{connection.name!==(item?.name??connection.libraryId)&&<>{item?.name??connection.libraryId} · </>}{connection.scope==='personal'?'Just me':connection.scope==='instance'?'Entire instance':'Team'} · {connection.state==='active'?(connection.selected?'Connected':'Available'):connection.state==='revoking'?'Disconnect pending':'Reconnect required'}</>} actions={connection.canManage&&removing!==connection.id&&<>
-        {connection.state==='active'&&!connection.selected&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>void act(async()=>{applied(await changeProvider(connection,'select'));await reload();},'providers:use')}>Use provider</Button>}
-        {connection.state!=='revoking'&&item&&<Button variant="secondary" size="sm" disabled={busy} onClick={()=>choose(item,connection)}>{connection.reconnect||connection.state!=='active'||item.methods.find(method=>method.id===connection.method)?.flow==='oauth'?'Reconnect':'Replace credentials'}</Button>}
-        <Button variant="secondary" size="sm" disabled={busy} onClick={()=>connection.state==='revoking'?void disconnect(connection):setRemoving(connection.id)}>{connection.state==='revoking'?'Retry disconnect':'Disconnect'}</Button>
-      </>} panel={removing===connection.id&&<ConfirmInline label={`Disconnect ${connection.name}`} message={`Disconnect ${connection.name}? You cannot undo this.`} confirmLabel={busy?'Disconnecting…':'Disconnect'} busy={busy}
-        onConfirm={()=>void disconnect(connection)} onCancel={()=>setRemoving(undefined)}/>}/>;
-    })}</DividedList></SettingsSection>}
+    {!adding && !provider && data && !listed.length && !legacy.length && <SettingsStatus label="No providers connected" />}
+    {!adding && !provider && <>
+      {listed.length > 0 && <SettingsSection><DividedList card>{listed.map(connectionRow)}</DividedList></SettingsSection>}
+      {legacy.length > 0 && <SettingsSection label="Organization connections"><DividedList card>{legacy.map(connectionRow)}</DividedList></SettingsSection>}
+    </>}
   </section>;
 }

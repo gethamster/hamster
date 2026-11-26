@@ -21,6 +21,7 @@ let supportedActions;
 let actionFailure = '';
 let actionStatus = 500;
 let statusFailure;
+let acceptedFailure = '';
 const status = {
   request_id: null, phase: 'ready', error: null, updated_at: 1,
   installed: { release_id: 'r1', artifacts: { studio: '1.0.0' } }, available: null,
@@ -34,7 +35,7 @@ await page.route('**/api/v1/system/updates', async route => {
   if (route.request().method() === 'POST') {
     if (actionFailure) return reply(route, { error: actionFailure }, actionStatus);
     submitted = route.request().postDataJSON();
-    status.request_id = `request-${++requestNumber}`; status.phase = 'saved';
+    status.request_id = `request-${++requestNumber}`; status.phase = acceptedFailure ? 'failed' : submitted.action === 'install' ? 'downloading' : 'saved'; status.error = acceptedFailure || null;
     if (submitted.action === 'track') status.track = submitted.track;
     if (submitted.action === 'automatic') status.automatic_updates = true;
     if (submitted.action === 'schedule') { status.schedule = submitted.schedule; status.automatic_updates = false; }
@@ -87,51 +88,75 @@ try {
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'),
     page.getByRole('button', { name }).click(),
   ]);
+  const chooseAndSave = (picker, label) => Promise.all([
+    page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'),
+    choose(picker, label),
+  ]);
+  const settled = () => page.waitForFunction(() => [...document.querySelectorAll('[role=combobox]')].every(control => !control.disabled));
   await track.waitFor();
   assert.equal(await track.innerText(), 'General release');
   assert.equal(await policy.innerText(), 'Automatic');
+  assert.equal(await page.getByRole('button', { name: /Save track|Save update policy/ }).count(), 0);
+  assert.equal(await page.getByText('Update completed.', { exact: true }).count(), 0, 'Opening a historically completed update never reports success');
+  assert.equal(await page.locator('.panel-content-header .panel-content-actions').getByRole('button', { name: 'Check for updates', exact: true }).count(), 1, 'Check is the shared header action');
   const disclosure = page.getByRole('button', { name: 'Release details', exact: true });
   assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
   await capture('updates-default');
   assert.equal(await page.getByText('a'.repeat(64), { exact: true }).count(), 0, 'Diagnostics start collapsed');
-  await disclosure.click();
+  const disclosureUrl = page.url();
+  await disclosure.focus(); await page.keyboard.press('Enter');
+  const detailsDialog = page.getByRole('dialog', { name: 'Release details', exact: true });
+  await detailsDialog.waitFor();
+  assert.equal(page.url(), disclosureUrl, 'Release details opens a separate viewer without changing the Settings route');
   assert.equal(detailReads, 0, 'Disabled remote details are not fetched');
-  const configuration = page.locator('[aria-label="Installed configuration"]');
+  const configuration = detailsDialog.locator('[aria-label="Installed configuration"]');
   await configuration.getByText('a'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('studio.release-details', { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1);
-  await choose(track, 'Early release');
-  await save('Save track');
-  await page.waitForFunction(() => document.querySelector('button[type=submit]')?.disabled === true);
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
+  assert.equal(await disclosure.evaluate(element => document.activeElement === element), true, 'Closing details returns focus to its button');
+  await chooseAndSave(track, 'Early release');
+  await settled();
   assert.deepEqual(submitted, { action: 'track', track: 'early-release' });
   await page.getByText(/Waiting for a compatible update on the selected track/).waitFor();
   actionFailure = 'The updater refused the request.';
-  await choose(policy, 'Manual');
-  await save('Save update policy');
+  await chooseAndSave(policy, 'Manual');
   const policyError = page.locator('#update-policy-error');
   await policyError.filter({ hasText: actionFailure }).waitFor();
   assert.equal(await policyError.getAttribute('role'), 'alert', 'A refused policy submission is shown at its form');
   assert.equal(await page.locator('form[aria-describedby="update-policy-error"]').count(), 1, 'The policy form is described by its failure');
   assert.equal(await toastWith(page, actionFailure).count(), 0, 'A refused form submission does not toast');
   actionFailure = '';
-  await choose(policy, 'Manual');
-  await save('Save update policy');
-  await page.getByText('Update settings saved.').waitFor();
+  await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'), policyError.getByRole('button', { name: 'Try again', exact: true }).click()]);
+  await settled();
   await policyError.waitFor({ state: 'detached' });
   assert.deepEqual(submitted, { action: 'schedule', schedule: { enabled: false, minute_utc: 180 } });
-  await choose(policy, 'Automatic');
-  await save('Save update policy');
+  await chooseAndSave(policy, 'Automatic');
+  await settled();
   assert.deepEqual(submitted, { action: 'automatic' });
+  await chooseAndSave(policy, 'Nightly'); await settled();
+  const nightlyTime = page.getByLabel('Nightly time (UTC)', { exact: true });
+  const beforeTimeEdit = requestNumber;
+  await nightlyTime.fill('04:30');
+  assert.equal(requestNumber, beforeTimeEdit, 'Typing a nightly time does not save partial edits');
+  await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'), nightlyTime.blur()]);
+  await settled();
+  assert.deepEqual(submitted, { action: 'schedule', schedule: { enabled: true, minute_utc: 270 } });
+  await chooseAndSave(policy, 'Automatic'); await settled();
+  await disclosure.click();
   detailsEnabled = true;
   await configuration.getByText('Enabled', { exact: true }).waitFor();
   detailsFailure = { code: 500, error: 'Release details are unavailable.' };
-  await disclosure.click();
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   await disclosure.click();
   await toastWith(page, detailsFailure.error).waitFor();
-  assert.equal(await disclosure.isVisible(), true, 'A failed details read keeps the report and its button');
+  assert.equal(await detailsDialog.isVisible(), true, 'A failed details read keeps the viewer open');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed details read toasts and leaves no inline alert');
   detailsFailure = undefined;
-  await disclosure.click();
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/release-details') && response.status() === 200),
     disclosure.click(),
@@ -151,9 +176,9 @@ try {
   await page.getByText('b'.repeat(64), { exact: true }).waitFor({ state: 'detached' });
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('Disabled', { exact: true }).waitFor();
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true', 'Local diagnostics stay available when remote details are disabled');
+  assert.equal(await detailsDialog.isVisible(), true, 'Local diagnostics stay available in the viewer when remote details are disabled');
   supportedActions = ['check', 'track', 'automatic'];
-  status.automatic_updates = false;
+  status.automatic_updates = false; status.schedule.enabled = false;
   status.available = { release_id: 'r2', catalog_sha256: 'd'.repeat(64), versions: { studio: '1.0.1' }, no_change: false };
   await page.reload();
   await page.getByText('Update policy: Manual', { exact: true }).waitFor();
@@ -167,8 +192,11 @@ try {
   await disclosure.click();
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 0, 'Unavailable flags are not reported as disabled');
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   assert.equal(await track.isVisible(), true, 'Feature metadata failure does not remove update controls');
   assert.equal(detailReads, 2, 'Unavailable feature metadata never loads remote details');
+  await disclosure.click();
   featureFailure = false;
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor({ state: 'detached' });
   featureFailure = true;
@@ -176,6 +204,8 @@ try {
   await painted();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1, 'A failed features poll keeps the flags on screen');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed features poll with flags on screen shows nothing');
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   featureFailure = false;
   const failedStatusRead = code => page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'GET' && response.status() === code);
   actionFailure = 'The updater refused the request.';
@@ -195,16 +225,24 @@ try {
   await save('Check for updates');
   await page.getByRole('alert').waitFor({ state: 'detached' });
   actionFailure = 'The updater refused the request.';
-  await choose(track, 'Developer preview');
-  await save('Save track');
+  await chooseAndSave(track, 'Developer preview');
   const trackError = page.locator('#update-track-error');
   await trackError.filter({ hasText: actionFailure }).waitFor();
   assert.equal(await trackError.getAttribute('role'), 'alert', 'A refused track submission is shown at its form');
   assert.equal(await page.locator('form[aria-describedby="update-track-error"]').count(), 1, 'The track form is described by its failure');
   actionFailure = '';
-  await save('Save track');
+  await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'), trackError.getByRole('button', { name: 'Try again', exact: true }).click()]);
+  await settled();
   await trackError.waitFor({ state: 'detached' });
   assert.deepEqual(submitted, { action: 'track', track: 'developer-preview' });
+  acceptedFailure = 'The release track could not be changed.';
+  await chooseAndSave(track, 'General release');
+  await trackError.filter({ hasText: acceptedFailure }).waitFor();
+  assert.equal(await page.getByRole('alert').count(), 1, 'An accepted preference failure is reported once at its field');
+  assert.equal(await track.innerText(), 'General release', 'The attempted value remains available for retry');
+  acceptedFailure = '';
+  await Promise.all([page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'POST'), trackError.getByRole('button', { name: 'Try again', exact: true }).click()]);
+  await settled(); await trackError.waitFor({ state: 'detached' });
   statusFailure = { code: 500, error: 'Update status is unavailable.' };
   await failedStatusRead(500);
   await failedStatusRead(500);
@@ -230,8 +268,22 @@ try {
   assert.equal(await page.getByRole('alert').filter({ hasText: signInWait }).count(), 0, 'A sign-in wait is not shown as a failure');
   status.phase = 'ready'; status.error = null;
   await page.getByText(signInWait, { exact: true }).waitFor({ state: 'detached' });
+  supportedActions = ['check', 'install', 'track', 'schedule', 'automatic'];
+  status.available = { release_id: 'r2', catalog_sha256: 'd'.repeat(64), versions: { studio: '1.0.1' }, no_change: false };
+  await page.reload();
+  await page.getByRole('button', { name: 'Download and install', exact: true }).waitFor();
+  assert.equal(await toastWith(page, 'Update completed.').count(), 0, 'A fresh view does not toast an earlier completion');
+  await save('Download and install');
+  await page.getByText('Downloading and verifying updates…', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Check for updates', exact: true }).isDisabled(), true);
+  await capture('updates-installing');
+  status.phase = 'ready'; status.installed.release_id = 'r2'; status.available = null;
+  await toastWith(page, 'Update completed.').waitFor();
+  assert.equal(await page.locator('.settings-content').getByText('Update completed.', { exact: true }).count(), 0, 'Completion is a transient notification, never page content');
+  await page.reload(); await track.waitFor();
+  assert.equal(await page.getByText('Update completed.', { exact: true }).count(), 0, 'Reloading a completed update remains quiet');
   assert.deepEqual(errors, []);
-  console.log('PASS track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, uncertain action feedback, silent polls, refusals, first-load failures and a sign-in wait shown as information');
+  console.log('PASS direct track/policy saves, deferred nightly time save, accepted preference failure, header action, separate scrollable details viewer, user-triggered transient install completion, track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, uncertain action feedback, silent polls, refusals, first-load failures and a sign-in wait shown as information');
 } finally {
   await browser.close();
   await server.close();

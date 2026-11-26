@@ -64,9 +64,10 @@ export function takeGitHubCallbackResult(): { connected: boolean; organization: 
 }
 
 /** The settings page a pending callback returns to. */
-export const gitHubCallbackPage = (): 'github' | 'integrations' => {
+export const gitHubCallbackPage = (): 'personal-source' | 'organization-source' | 'instance-source' => {
   const params = new URLSearchParams(window.location.search);
-  return params.get('githubScope') === 'organization' || params.has('githubApp') || params.has('githubAppError') ? 'integrations' : 'github';
+  if (params.has('githubApp') || params.has('githubAppError')) return 'instance-source';
+  return params.get('githubScope') === 'organization' ? 'organization-source' : 'personal-source';
 };
 
 export const gitHubCallbackPending = () => {
@@ -96,7 +97,7 @@ export async function createGitHubApp(organization: string | null) {
 
 /** What happened to the App setup after GitHub returned, by the code Studio landed on. `expired` and `refused` changed nothing. `connected`: someone connected GitHub meanwhile, and almost always GitHub made no App, because it makes one only when the code is exchanged. Any other code: Studio cannot tell which App is in use, so the message never says to delete one. */
 export const gitHubAppErrorMessage = (code: string) => ({
-  expired: 'That App setup expired. To start again, select Create your own App.',
-  refused: 'GitHub did not accept the new App. The App in use did not change. To start again, select Create your own App.',
-  connected: 'GitHub was connected while you created the App, so the App in use did not change. Disconnect GitHub for everyone, then select Create your own App again.',
-}[code] ?? 'Studio could not confirm the App setup. Reload this page to see which App is in use.');
+  expired: 'That app setup expired. To start again, select Create your own app.',
+  refused: 'GitHub did not accept the new app. The app in use did not change. To start again, select Create your own app.',
+  connected: 'GitHub was connected while you created the app, so the app in use did not change. Disconnect GitHub for everyone, then select Create your own app again.',
+}[code] ?? 'Studio could not confirm the app setup. Reload this page to see which app is in use.');

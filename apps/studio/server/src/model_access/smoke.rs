@@ -2493,3 +2493,52 @@ async fn postgres_a_claim_within_its_reservation_never_waits_for_the_windows() -
     scratch.drop().await?;
     outcome
 }
+
+/// A reservation behind a lock held elsewhere waits for it in 5 s attempts, so a hold that
+/// clears in time goes through; a longer one answers 503 in about 25 s, inside the agent's
+/// 30 s cutoff, instead of holding its connection and the organization row past it (local
+/// stack, 2026-11-26).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_reservation_behind_a_held_lock_waits_then_answers_busy_in_time()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reserve_lock_wait", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 16_384);
+        let lock = "LOCK TABLE model_call_permits IN ACCESS EXCLUSIVE MODE";
+        let mut short = pool.begin().await?;
+        sqlx::query(lock).execute(&mut *short).await?;
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+            short.rollback().await
+        });
+        permits::reserve(&state, &cfg, &request(&scope, "a", 800)).await?;
+        release.await??;
+
+        let mut held = pool.begin().await?;
+        sqlx::query(lock).execute(&mut *held).await?;
+        let started = std::time::Instant::now();
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            permits::reserve(&state, &cfg, &request(&scope, "b", 800)),
+        )
+        .await
+        .expect("the reservation stops waiting on its own")
+        .expect_err("the lock is still held");
+        assert!(matches!(refused, AppError::Unavailable(_)), "{refused:?}");
+        let waited = started.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_secs(20)
+                && waited < std::time::Duration::from_secs(28),
+            "{waited:?}"
+        );
+        held.rollback().await?;
+        permits::reserve(&state, &cfg, &request(&scope, "b", 800)).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}

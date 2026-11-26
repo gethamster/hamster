@@ -5,6 +5,8 @@ import { failedReadOutcome, userMessage } from "./api-errors.mjs";
 
 export type NativeInput = {
   id:string;inputRequestId:string;title?:string;prompt:string;kind:string;display?:string;allowFreeform?:boolean;
+  /** The question's one line and the links Chief gave. */
+  question?:string;links?:{label:string;url:string}[];
   options?:{id:string;label:string;description?:string}[];state:string;canReply:boolean;unavailableReason?:string;
   action?:{toolName?:string;input?:unknown;kind?:string};targetId?:string;targetVersion?:number;respondentId?:string;
   nativeRequest?:{action?:{toolName?:string;input?:unknown;kind?:string}};

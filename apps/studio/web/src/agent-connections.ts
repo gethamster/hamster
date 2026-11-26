@@ -14,6 +14,8 @@ export type AgentConnection = {
   expiresAt: string;
   lastUsedAt: string | null;
   status: 'pending' | 'connected' | 'expired' | 'revoked';
+  /** `all`, `balanced`, or `none`. A missing row is balanced. */
+  profile?: 'all' | 'balanced' | 'none';
 };
 export type AgentConnectionsData = {
   connections: AgentConnection[];
@@ -40,7 +42,7 @@ export const saveAgentWebhook = (id: string, url: string, authorization: string,
   request<{ webhook: AgentWebhook | null }>(webhookPath(id), { method: 'PUT', body: JSON.stringify({ url, authorization: authorization || null, events }) });
 export const removeAgentWebhook = (id: string) => request<void>(webhookPath(id), { method: 'DELETE' });
 
-export type UpdatesDestination = { kind: 'webhook' | 'slack' | 'agent'; host?: string; lastDeliveryAt?: string | null; failing?: boolean; pending?: 'link' | 'starting' };
+export type UpdatesDestination = { kind: 'webhook' | 'slack' | 'agent'; host?: string; profile?: 'all' | 'balanced' | 'none'; lastDeliveryAt?: string | null; failing?: boolean; pending?: 'link' | 'starting' };
 export type UpdatesState = {
   setUp: boolean;
   declined: boolean;
@@ -52,3 +54,5 @@ export type UpdatesTest = { tests: { kind: 'webhook' | 'slack'; host?: string; d
 const updatesPath = (orgId: string) => `/api/v1/organizations/${encodeURIComponent(orgId)}/updates`;
 export const loadUpdates = (orgId: string, signal?: AbortSignal) => request<UpdatesState>(updatesPath(orgId), { signal });
 export const sendUpdatesTest = (orgId: string) => post<UpdatesTest>(`${updatesPath(orgId)}/tests`, {});
+export const saveNotificationProfile = (orgId: string, target: string, profile: 'all' | 'balanced' | 'none') =>
+  request<UpdatesState>(`${updatesPath(orgId)}/profiles`, { method: 'PUT', body: JSON.stringify({ target, profile }) });

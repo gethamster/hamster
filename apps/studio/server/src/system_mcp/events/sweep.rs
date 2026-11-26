@@ -255,6 +255,15 @@ async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
                         }
                         continue;
                     }
+                    // Chat already recorded. Every other origin is masked by this connection's profile.
+                    match super::updates::allows(&state.pool, event.subscription.grant_id, &event.body).await {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            tracing::warn!(%error, "notification profile not applied");
+                            continue;
+                        }
+                    }
                     // A receiver that takes batches hears a burst as one call (`super::batch`).
                     if event.subscription.batch {
                         super::batch::hold(state.pool.clone(), sender.clone(), event);

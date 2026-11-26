@@ -162,6 +162,22 @@ fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
 }
 
 #[test]
+fn chief_asks_one_short_line_and_does_not_relay_a_session_to_its_own_member() {
+    // Foundry, 24 to 25 November 2026: local sessions asked Chief to "ask Max for his
+    // feedback", and Chief put several-hundred-word reports to Max as questions that piled up
+    // as "Needs you".
+    let chief = flat("agent/instructions.md");
+    for needle in [
+        "its prompt names the one choice in at most 140 characters",
+        "Never paste a report, a list of screenshots or an agent's message into a question",
+        "its only purpose is to put a question, a request for feedback or a report to that same member, do not call ask_question",
+        "ask the member in its own session, share progress and screenshots as a comment on the thread",
+    ] {
+        assert!(chief.contains(needle), "{needle}");
+    }
+}
+
+#[test]
 fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
     // 19 November 2026: two threads on a repository the starter's GitHub account could only
     // read did the work, then GitHub refused the push. Chief explained it with a server-side

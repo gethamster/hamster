@@ -161,6 +161,23 @@ fn on_thread(title: &Value) -> String {
     }
 }
 
+/// Whether a balanced profile would keep this event. True only for the pairs [`items`] turns
+/// into a question, direct message, decision, proposal, or review. [`items`] still applies its
+/// own `answerWith`, `decideWith`, and `reviewWith` checks.
+pub(crate) fn aimed_at(event: &Value) -> bool {
+    let data = &event["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    match (event["name"].as_str().unwrap_or_default(), change) {
+        ("message.updated", "received")
+        | ("thread.updated", "question")
+        | ("discovery.updated", "input_required")
+        | ("decision.requested", "requested")
+        | ("thread.activity", "review_requested") => true,
+        ("thread.updated", "submitted") => data["sourceChange"]["forReviewer"] == true,
+        _ => false,
+    }
+}
+
 /// The items in one event that this member can act on: the payload says so with `answerWith`
 /// or `decideWith`, or, for a change waiting for approval, `sourceChange.forReviewer` (this
 /// member was named to review it). Who can merge does not send a card.
@@ -514,13 +531,18 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
 /// (`member_update_choices`), which is their own opt-in.
 pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
 
+/// Slack profile `all` for this link: an explicit row wins; otherwise a Slack where-choice is all.
+const SLACK_ALL: &str = "COALESCE((SELECT p.profile='all' FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack'), EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+/// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
+const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
+
 /// The member a chat connection belongs to, while prompts reach them: (install, chat user,
-/// whether the member chose Slack for all their updates).
+/// whether their Slack profile is all).
 async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
     Ok(sqlx::query_as(&format!(
-        "SELECT l.install_id,l.external_user_id,EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack') \
+        "SELECT l.install_id,l.external_user_id,{SLACK_ALL} \
          FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES}"
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES} AND NOT {SLACK_NONE}"
     ))
     .bind(connection)
     .fetch_optional(pool)
@@ -581,10 +603,12 @@ pub(crate) async fn send_test(
     org: Uuid,
     member: Uuid,
 ) -> AppResult<Option<AppResult<()>>> {
-    let reached: Option<(Uuid, String)> = sqlx::query_as(&format!(
+    // A test is asked for. A profile of none, or prompts turned off, does not block it.
+    let reached: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND {REACHES} ORDER BY l.created_at DESC LIMIT 1"
-    ))
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND i.revoked_at IS NULL \
+         ORDER BY l.created_at DESC LIMIT 1",
+    )
     .bind(org)
     .bind(member)
     .fetch_optional(&state.pool)
@@ -2641,19 +2665,87 @@ pub(crate) async fn dm_enabled(pool: &sqlx::PgPool, install: Uuid) -> AppResult<
     )
 }
 
-/// `/hamster dm on|off`: whether prompts reach this chat user. Off ends their subscriptions at
-/// once. `None` when the chat user is not linked.
+/// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none` and ends
+/// their subscriptions at once. On from `none` stores `balanced`. On from `all` or `balanced`
+/// leaves that profile and only turns prompts on. `None` when the chat user is not linked.
 pub(crate) async fn set_dm(
     pool: &sqlx::PgPool,
     install: Uuid,
     user: &str,
     on: bool,
 ) -> AppResult<Option<()>> {
-    let connection: Option<Uuid> = sqlx::query_scalar("UPDATE chat_links SET dm_prompts=$3 WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id")
-        .bind(install).bind(user).bind(on).fetch_optional(pool).await?;
-    let Some(connection) = connection else {
+    write_slack(pool, install, user, SlackWrite::Switch(on)).await
+}
+
+/// Settings stores an explicit Slack profile. `none` turns prompts off and ends subscriptions.
+/// `all` and `balanced` turn prompts on.
+pub(crate) async fn set_slack_profile(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    profile: &str,
+) -> AppResult<Option<()>> {
+    write_slack(pool, install, user, SlackWrite::Profile(profile)).await
+}
+
+enum SlackWrite<'a> {
+    Switch(bool),
+    Profile(&'a str),
+}
+
+async fn write_slack(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    write: SlackWrite<'_>,
+) -> AppResult<Option<()>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as(
+        "SELECT l.connection_id,i.org_id,l.actor_id,l.dm_prompts FROM chat_links l \
+         JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL \
+         FOR UPDATE OF l",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((connection, org, member, prompts_on)) = row else {
         return Ok(None);
     };
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT profile FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2 AND target='slack'",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (on, store) = match write {
+        SlackWrite::Profile(profile) => (profile != "none", Some(profile.to_owned())),
+        SlackWrite::Switch(false) => (false, Some("none".to_owned())),
+        SlackWrite::Switch(true) => {
+            let from_none = current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
+            (true, from_none.then(|| "balanced".to_owned()))
+        }
+    };
+    sqlx::query("UPDATE chat_links SET dm_prompts=$2 WHERE install_id=$1 AND external_user_id=$3 AND revoked_at IS NULL")
+        .bind(install)
+        .bind(on)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(profile) = store {
+        sqlx::query(
+            "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack',$3) \
+             ON CONFLICT (org_id,member_id,target) DO UPDATE SET profile=EXCLUDED.profile,updated_at=now()",
+        )
+        .bind(org)
+        .bind(member)
+        .bind(profile)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     if !on {
         crate::system_mcp::events::chat::remove(pool, &[connection]).await?;
     }

@@ -1371,6 +1371,19 @@ CREATE TABLE public.conversation_question_dismissals (
 );
 
 --
+-- Name: conversation_question_endings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.conversation_question_endings (
+    conversation_id uuid NOT NULL,
+    input_request_id text NOT NULL,
+    reason text NOT NULL,
+    ended_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT conversation_question_endings_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
+    CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text])))
+);
+
+--
 -- Name: conversation_sessions; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2588,6 +2601,21 @@ CREATE TABLE public.member_github_accounts (
     linked_at timestamp with time zone DEFAULT now() NOT NULL,
     reach jsonb
 );
+
+--
+-- Name: member_notification_profiles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_notification_profiles (
+    org_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    target text NOT NULL,
+    profile text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT member_notification_profiles_profile_check CHECK ((profile = ANY (ARRAY['all'::text, 'balanced'::text, 'none'::text]))),
+    CONSTRAINT member_notification_profiles_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 64)))
+);
+
 
 --
 -- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
@@ -4453,7 +4481,7 @@ ALTER TABLE public.agent_conversations
 --
 
 ALTER TABLE public.agent_conversations
-    ADD CONSTRAINT agent_conversations_title_source_check CHECK (((title_source IS NULL) OR (title_source = ANY (ARRAY['person'::text, 'thread'::text, 'document'::text, 'question'::text, 'message'::text])))) NOT VALID;
+    ADD CONSTRAINT agent_conversations_title_source_check CHECK (((title_source IS NULL) OR (title_source = ANY (ARRAY['person'::text, 'thread'::text, 'document'::text, 'question'::text, 'message'::text, 'ask'::text, 'fallback'::text])))) NOT VALID;
 
 --
 -- Name: agent_oauth_registrations agent_oauth_registrations_client_id_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4881,6 +4909,13 @@ ALTER TABLE ONLY public.conversation_events
 
 ALTER TABLE ONLY public.conversation_question_dismissals
     ADD CONSTRAINT conversation_question_dismissals_pkey PRIMARY KEY (conversation_id, input_request_id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_pkey PRIMARY KEY (conversation_id, input_request_id);
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -5616,6 +5651,14 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: member_notification_profiles member_notification_profiles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_notification_profiles
+    ADD CONSTRAINT member_notification_profiles_pkey PRIMARY KEY (org_id, member_id, target);
+
 
 --
 -- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -7351,6 +7394,12 @@ CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_de
 CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
 
 --
+-- Name: thread_activity_one_pickup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX thread_activity_one_pickup ON public.thread_activity USING btree (org_id, actor_id, subject_id, ((data ->> 'agent'::text))) WHERE (kind = 'picked_up'::text);
+
+--
 -- Name: thread_activity_operation; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8117,6 +8166,13 @@ ALTER TABLE ONLY public.conversation_events
 
 ALTER TABLE ONLY public.conversation_question_dismissals
     ADD CONSTRAINT conversation_question_dismissals_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
 
 --
 -- Name: conversation_sessions conversation_sessions_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -9083,6 +9139,22 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_notification_profiles member_notification_profiles_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_notification_profiles
+    ADD CONSTRAINT member_notification_profiles_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: member_notification_profiles member_notification_profiles_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_notification_profiles
+    ADD CONSTRAINT member_notification_profiles_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
 
 --
 -- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

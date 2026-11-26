@@ -306,7 +306,7 @@ fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -
                 .any(|f| f.id == *id && status(&f.content) == Some(okf::Status::Proposed));
         if decided && !reopened && !files.iter().any(|f| f.id == *id && f.content == *content) {
             return Err(AppError::Conflict(format!(
-                "{path} is a decided record and cannot be changed or removed; author a proposal that supersedes it."
+                "{path} is a decided record: it can't be removed, and only a person's decision changes its status. To change its text, edit it: the edit becomes its pending version, which a person accepts. Author a proposal that supersedes it only for a genuinely different decision."
             )));
         }
     }
@@ -320,6 +320,68 @@ fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -
         }
     }
     Ok(())
+}
+
+/// An agent's edit of an accepted document's file (Chief's checkpoint) is its pending version,
+/// as `create knowledge/<id>/revisions` makes one (decision 8a7ff55c, rule 5b): the accepted
+/// bytes stay and a proposal marked `revises` carries the edit, so an edit never ends in a
+/// copy that supersedes the document. Its id comes from the operation and the document, so a
+/// retry publishes the same pending version.
+fn pending_edits(
+    project: Uuid,
+    operation: &str,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: Vec<File>,
+) -> AppResult<Vec<File>> {
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let accepted = base.iter().find(|b| {
+            b.0 == file.id
+                && b.2 != file.content
+                && okf::parse(&b.2).ok().and_then(|c| c.status) == Some(okf::Status::Accepted)
+        });
+        // A status other than proposed or accepted is a decision, which `lifecycle_guard` refuses.
+        let claimed = okf::parse(&file.content).ok().and_then(|c| c.status);
+        let (
+            Some((id, path, content, _)),
+            None | Some(okf::Status::Proposed | okf::Status::Accepted),
+        ) = (accepted, claimed)
+        else {
+            out.push(file);
+            continue;
+        };
+        let Ok((mut meta, body)) = okf::split(&file.content) else {
+            out.push(file);
+            continue;
+        };
+        let kept = File {
+            id: *id,
+            path: path.clone(),
+            content: content.clone(),
+        };
+        // What only a decision writes is not an edit: the same text without it changes nothing.
+        let bare = |text: &str| {
+            okf::split(text).ok().map(|(mut meta, body)| {
+                acceptance::strip_lifecycle(&mut meta, false);
+                (meta, body)
+            })
+        };
+        if bare(content) == bare(&file.content) {
+            out.push(kept);
+            continue;
+        }
+        amend::noted(content, &mut meta, None);
+        out.push(kept);
+        out.push(amend::pending_version(
+            project,
+            &format!("{operation}:{id}"),
+            *id,
+            path,
+            meta,
+            &body,
+        )?);
+    }
+    Ok(out)
 }
 
 /// An agent's new or changed file is first repaired into the shape it meant
@@ -902,6 +964,7 @@ async fn publish(
     .into_iter()
     .map(|file| strip_decision(&base, file))
     .collect::<AppResult<Vec<_>>>()?;
+    let proposed_set = pending_edits(grant.project_id, &input.operation_id, &base, proposed_set)?;
     validate(&proposed_set)?;
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
@@ -1077,6 +1140,7 @@ async fn record_revisions(
             continue;
         }
         let shown = file.id;
+        let note = okf::change_note(&file.content);
         let file = File {
             id: subject,
             path: old.1.clone(),
@@ -1123,13 +1187,68 @@ async fn record_revisions(
                 kind: "revision",
                 subject: Some(Subject::Document(file.id)),
                 addressed,
-                body: None,
+                body: note.as_deref(),
                 data,
                 operation: conversation::revision_operation(revision, file.id),
             },
         )
         .await?;
     }
+    Ok(())
+}
+
+/// A wording or title fix written into accepted guidance in place (`amend::in_place`) gets a
+/// revision line on the document's thread, with its change note, like a proposal's revision:
+/// it changed guidance people follow, and nothing else would tell the thread.
+async fn record_amendment(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Authority<'_>,
+    (head, revision): (Uuid, Uuid),
+    id: Uuid,
+    (before, after): (&str, &str),
+    storage: &Storage,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Subject};
+    let Some(thread) = conversation::document_thread(tx, id).await? else {
+        return Ok(());
+    };
+    let earlier: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE org_id=$1 AND kind='revision' AND subject_kind='document' AND subject_id=$2")
+        .bind(grant.org_id)
+        .bind(id.to_string())
+        .fetch_one(&mut **tx)
+        .await?;
+    let mut data = conversation::what_changed(before, after);
+    data["from"] = json!(earlier + 1);
+    data["to"] = json!(earlier + 2);
+    data["title"] = json!(okf::parse(after).map(|c| c.title).unwrap_or_default());
+    data["revision"] = json!(revision);
+    data["documentId"] = json!(id);
+    data["previousRevision"] = json!(head);
+    data["previousDocumentId"] = json!(id);
+    data["amended"] = json!(true);
+    let note = okf::change_note(after);
+    let addressed: Vec<Uuid> = own::writer(state, grant.project_id, id, head, storage)
+        .await?
+        .filter(|writer| *writer != grant.actor_id)
+        .into_iter()
+        .collect();
+    conversation::record(
+        tx,
+        conversation::Entry {
+            org: grant.org_id,
+            project: Some(grant.project_id),
+            thread: Some(thread),
+            actor: Some(grant.actor_id),
+            kind: "revision",
+            subject: Some(Subject::Document(id)),
+            addressed,
+            body: note.as_deref(),
+            data,
+            operation: conversation::revision_operation(revision, id),
+        },
+    )
+    .await?;
     Ok(())
 }
 
