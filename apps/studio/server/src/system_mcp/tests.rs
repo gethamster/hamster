@@ -497,6 +497,8 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
             ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
             ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Where should updates reach you?"),
             ("Codex", "x", "http://127.0.0.1/callback", "codex", "Codex cannot receive updates by itself."),
+            // Grok Bot desktop registers as Cursor.
+            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Where should updates reach you?"),
         ] {
             let mut grant = member(&state, name).await?;
             grant.client_id = format!("dcr_{}", letter.repeat(43));
@@ -531,6 +533,13 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
             let help = events::settings::help(&state, &grant).await?;
             assert_eq!(help["client"], client, "{name}");
             assert_eq!(offer, &help["suggestion"], "{name}");
+            // A Grok Bot (it registers as Cursor) is offered the coordinator skill.
+            let kit = if matches!(client, "cursor" | "grok") {
+                "agent-kit?client=grok-bot"
+            } else {
+                "agent-kit?client=<claude-code or codex>"
+            };
+            assert_eq!(help["agentKit"]["read"], kit, "{name}");
             if client != "openai" {
                 assert!(!offer.to_string().contains("events/subscribe"), "{name}: {offer}");
             }

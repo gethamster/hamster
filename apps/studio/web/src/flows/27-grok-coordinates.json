@@ -1,88 +1,93 @@
 {
   "id": "grok-coordinates",
-  "title": "Grok Bot coordinates coding agents on your computer through the idea's thread",
-  "story": "Priya uses Grok Bot desktop with her Hamster instance. Grok Bot never writes code: it picks the project and the idea's thread, writes the brief there, starts Claude Code or Codex on her computer with the agent kit, follows the work on the thread, shows her the screenshots before anything is raised, and never merges.",
+  "title": "{bot} coordinates coding agents on your computer through the idea's thread",
+  "story": "Priya uses {bot} with her Hamster instance. {bot} never writes code: it picks the project and the idea's thread, writes the brief there, starts Claude Code or Codex on her computer with the agent kit, follows the work on the thread, shows her the screenshots before anything is raised, and never merges.",
   "done": {
-    "given": "Priya has Grok Bot desktop connected to her Hamster instance, and Claude Code or Codex on her own computer",
-    "when": "she asks Grok Bot for a change in one of her projects",
+    "given": "Priya has {bot} connected to her Hamster instance, and Claude Code or Codex on her own computer",
+    "when": "she asks {bot} for a change in one of her projects",
     "then": "the brief is on the idea's thread before any coding starts, a coding agent on her computer joins that thread and posts its progress and screenshots there, she approves the screenshots before one change is raised, and nobody but a person with Merge Git merges it",
-    "falsifier": "Grok Bot edits code itself, sends the work to a Cursor cloud agent for a project in Our Git, starts a worker before the brief is on the thread, installs the kit on its own computer instead of hers, raises or merges a change, or a change is raised before she saw the screenshots"
+    "falsifier": "{bot} edits code itself, sends the work to a Cursor cloud agent for a project in Our Git, starts a worker before the brief is on the thread, installs the kit on its own computer instead of hers, raises or merges a change, or a change is raised before she saw the screenshots"
   },
   "steps": [
     {
       "id": "offer-the-coordinator-in-onboarding",
       "label": "Offer the coordinator",
-      "title": "Onboarding offers to make Grok Bot her coordinator",
+      "title": "Onboarding offers to make {bot} her coordinator",
       "who": "Priya",
       "screens": [
         {
-          "missing": "When Grok Bot desktop says it is Grok Bot while signing up, the account MCP's hand-off and start guide ask once whether to set it up as her coordinator: it adds the coordinator skill and sets up Claude Code or Codex on her computer, and leaves her approval setting for its commands as it is (\"always allow\" is optional)."
+          "missing": "When {bot} says it is {bot} while signing up, the account MCP's hand-off and start guide ask once whether to set it up as her coordinator: it adds the coordinator skill and sets up Claude Code or Codex on her computer, and leaves her approval setting for its commands as it is (\"always allow\" is optional)."
         }
       ],
-      "given": "Priya is signing up through Grok Bot desktop, and her instance is ready and connected",
+      "given": "Priya is signing up through {bot}, and her instance is ready and connected",
       "when": "the onboarding reaches its end",
-      "then": "Grok Bot offers once to become her coordinator for her Hamster projects, or says she can ask for it later",
-      "falsifier": "The offer asks her to always allow Grok Bot's commands, repeats, or blocks the rest of onboarding"
+      "then": "{bot} offers once to become her coordinator for her Hamster projects, or says she can ask for it later",
+      "falsifier": "The offer asks her to always allow {bot}'s commands, repeats, or blocks the rest of onboarding",
+      "cast": "grok"
     },
     {
       "id": "grok-bot-gets-the-coordinator-skill",
-      "label": "Get the coordinator skill",
-      "title": "Grok Bot gets the coordinator skill from her instance and sets up a coding agent on her computer",
+      "label": "Get coordinator skill",
+      "title": "{bot} gets the coordinator skill from her instance and sets up a coding agent on her computer",
       "who": "Priya",
       "screens": [
         {
-          "missing": "Grok Bot reads its help, which points a Grok Bot to the coordinator skill, then the instance's agent-kit steps for Grok Bot: it saves the hamster-oss-coordinator skill in its own skills library and installs the agent kit for Claude Code or Codex on her computer through its access to it."
+          "missing": "Her bot reads its help, which points a {bot} to the coordinator skill, then the instance's agent-kit steps for {bot}: it saves the hamster-oss-coordinator skill in its own skills library and installs the agent kit for Claude Code or Codex on her computer through its access to it."
         }
       ],
       "given": "Priya said yes to the coordinator",
-      "when": "Grok Bot follows its instance's steps",
-      "then": "the coordinator skill is in Grok Bot, the agent kit is installed for her Claude Code or Codex on her own computer, and she was asked once before anything was written",
-      "falsifier": "The kit is installed on Grok Bot's own computer, the skill's text differs from what the instance serves, or anything is written before she agrees"
+      "when": "{bot} follows its instance's steps",
+      "then": "the coordinator skill is in {bot}, the agent kit is installed for her Claude Code or Codex on her own computer, and she was asked once before anything was written",
+      "falsifier": "The kit is installed on {bot}'s own computer, the skill's text differs from what the instance serves, or anything is written before she agrees",
+      "cast": "grok"
     },
     {
       "id": "choose-where-coding-runs",
-      "label": "Choose where coding runs",
+      "label": "Where coding runs",
       "title": "She puts the places coding can run in her own order",
       "who": "Priya",
       "screens": [
         {
-          "missing": "Grok Bot asks once to order: her computer, a delivery sandbox, Grok Bot's own computer for light work, a Cursor cloud agent only when asked. It saves her order in her private memory and uses the default when she skips it."
+          "missing": "Her bot asks once to order: her computer, a delivery sandbox, {bot}'s own computer for light work, a Cursor cloud agent only when asked. It saves her order in her private memory and uses the default when she skips it."
         }
       ],
       "given": "the coordinator skill is set up",
-      "when": "Grok Bot asks where coding should run",
-      "then": "her order is saved in her private memory, and later Grok Bot moves down it when a choice is not available and says which it used",
-      "falsifier": "The order is forgotten in the next conversation, or Grok Bot uses a choice lower in her order without saying why"
+      "when": "{bot} asks where coding should run",
+      "then": "her order is saved in her private memory, and later {bot} moves down it when a choice is not available and says which it used",
+      "falsifier": "The order is forgotten in the next conversation, or {bot} uses a choice lower in her order without saying why",
+      "cast": "grok"
     },
     {
       "id": "the-brief-goes-on-the-thread-first",
-      "label": "Brief on the thread",
-      "title": "Grok Bot picks the project and the idea's thread and writes the brief there first",
+      "label": "Brief goes first",
+      "title": "{bot} picks the project and the idea's thread and writes the brief there first",
       "who": "Priya",
       "screens": [
         {
-          "missing": "Grok Bot finds the idea's thread (or asks Chief to open one with no delivery sandbox), joins it, reads its guidance, and posts the brief: goal, done when, what to follow, the branch, stop for review, raise one change and do not merge."
+          "missing": "Her bot finds the idea's thread (or asks Chief to open one with no delivery sandbox), joins it, reads its guidance, and posts the brief: goal, done when, what to follow, the branch, stop for review, raise one change and do not merge."
         }
       ],
-      "given": "Priya asks Grok Bot for a change in one of her projects",
-      "when": "Grok Bot coordinates it",
+      "given": "Priya asks {bot} for a change in one of her projects",
+      "when": "{bot} coordinates it",
       "then": "the brief is on the idea's thread before any coding agent starts",
-      "falsifier": "A coding agent starts before the brief is on the thread, or the brief is only in Grok Bot's chat"
+      "falsifier": "A coding agent starts before the brief is on the thread, or the brief is only in {bot}'s chat",
+      "cast": "grok"
     },
     {
       "id": "a-worker-joins-and-posts-progress",
-      "label": "A coding agent joins",
+      "label": "Coding agent joins",
       "title": "Claude Code on her computer joins the thread and posts its progress",
       "who": "Priya",
       "screens": [
         {
-          "missing": "Grok Bot starts Claude Code in her checkout in a terminal she can watch, with a prompt that names the thread; the session reads the brief, joins the thread with its branch, and posts progress there."
+          "missing": "Her bot starts Claude Code in her checkout in a terminal she can watch, with a prompt that names the thread; the session reads the brief, joins the thread with its branch, and posts progress there."
         }
       ],
       "given": "the brief is on the thread",
-      "when": "Grok Bot starts Claude Code on her computer",
+      "when": "{bot} starts Claude Code on her computer",
       "then": "the coding session joins the same thread and its progress shows there for everyone following it",
-      "falsifier": "The session does not join the thread, posts its progress only in its own terminal, or Grok Bot writes the code itself"
+      "falsifier": "The session does not join the thread, posts its progress only in its own terminal, or {bot} writes the code itself",
+      "cast": "grok"
     },
     {
       "id": "review-the-screenshots-before-raising",
@@ -91,13 +96,14 @@
       "who": "Priya",
       "screens": [
         {
-          "missing": "When the coding session says it is ready, Grok Bot shows Priya its screenshots from the thread; on her approval it continues the same session to push and raise one change, which a person with Merge Git merges."
+          "missing": "When the coding session says it is ready, {bot} shows Priya its screenshots from the thread; on her approval it continues the same session to push and raise one change, which a person with Merge Git merges."
         }
       ],
       "given": "the coding session posted screenshots and stopped for review",
-      "when": "Grok Bot shows her the screenshots",
-      "then": "the change is raised only after she approves, by the coding session, and Grok Bot reports its link and never merges",
-      "falsifier": "A change is raised before she saw the screenshots, Grok Bot raises it itself, or Grok Bot approves or merges it"
+      "when": "{bot} shows her the screenshots",
+      "then": "the change is raised only after she approves, by the coding session, and {bot} reports its link and never merges",
+      "falsifier": "A change is raised before she saw the screenshots, {bot} raises it itself, or {bot} approves or merges it",
+      "cast": "grok"
     }
   ],
   "observed": {

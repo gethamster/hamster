@@ -40,7 +40,9 @@ fn description(text: &str) -> String {
     else {
         return String::new();
     };
-    let mut lines = front.lines().skip_while(|line| !line.starts_with("description:"));
+    let mut lines = front
+        .lines()
+        .skip_while(|line| !line.starts_with("description:"));
     let first = lines
         .next()
         .map(|line| line.trim_start_matches("description:").trim())
@@ -135,9 +137,9 @@ fn steps(kit: &Kit) -> Value {
             ),
         ],
         "uninstall": [
-            step("Confirm with the person", None, &format!(
+            step("Confirm with the person", None,
                 "Ask once: remove the Hamster OSS coordinator skill from Grok Bot. The coding agent's kit on their computer and the connection to this instance stay."
-            )),
+            ),
             step("Remove the coordinator skill", None, &format!(
                 "Delete the {SKILL_NAME} skill from your skills (workflows) library. To also remove the kit from the person's computer, follow its uninstall steps from workers[].read."
             )),

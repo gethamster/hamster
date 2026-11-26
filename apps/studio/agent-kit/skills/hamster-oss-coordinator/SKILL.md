@@ -22,7 +22,8 @@ Hamster OSS. The instance's own rules (`read /`) come first where they differ.
 
 ## 1. Pick the project and the idea's thread
 
-1. `read projects` and choose the project the request is about; ask only when two fit.
+1. Read the projects this connection covers (read projects) and choose the one the
+   request is about; ask only when two fit.
    `read source` gives its repositories, base branch and `cloneUrl`.
 2. Find the idea's thread: `read threads?q=<words>`, then `read threads/<threadId>`. When
    someone is already working on it, tell the person and stop until they say how to go on.

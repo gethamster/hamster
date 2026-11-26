@@ -202,7 +202,10 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
         hex::encode(Sha256::digest(text.as_bytes()))
     );
     let description = grok["skill"]["description"].as_str().expect("description");
-    assert!(description.starts_with("For Grok Bot desktop"), "{description}");
+    assert!(
+        description.starts_with("For Grok Bot desktop"),
+        "{description}"
+    );
     assert!(!description.contains('\n'), "{description}");
     // Grok Bot injects up to 8,000 characters of a skill's body.
     assert!(text.len() < 8_000, "{}", text.len());
@@ -217,8 +220,13 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
     ] {
         assert!(text.contains(words), "{words}");
     }
-    let order = ["My computer", "A delivery sandbox", "Your own computer", "A Cursor cloud agent"]
-        .map(|choice| text.find(choice).unwrap_or_else(|| panic!("{choice}")));
+    let order = [
+        "My computer",
+        "A delivery sandbox",
+        "Your own computer",
+        "A Cursor cloud agent",
+    ]
+    .map(|choice| text.find(choice).unwrap_or_else(|| panic!("{choice}")));
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
 
     let workers: Vec<&str> = grok["workers"]
@@ -239,5 +247,8 @@ fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_compu
     assert!(install.contains("read updates"), "{install}");
     let all = grok.to_string().to_lowercase();
     assert!(!all.contains("minion"));
-    assert!(!all.replace("supabuild-acme", "").contains("supabuild"), "{all}");
+    assert!(
+        !all.replace("supabuild-acme", "").contains("supabuild"),
+        "{all}"
+    );
 }
