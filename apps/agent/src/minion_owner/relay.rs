@@ -82,6 +82,17 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
 /// The reply for a callback Studio received but did not answer. Studio may have acted,
 /// so the reply has no `code`: the agent's client does not send it again by itself.
 /// The binding's credential was already issued, so this is not an authorization failure.
+/// Studio answered, but its reply could not reach the sandbox. A refusal keeps its status;
+/// a success the caller cannot read is a final failure, so a mutation is reconciled by its
+/// operation ID instead of being sent again.
+fn undeliverable_status(status: u16) -> u16 {
+    if (200..300).contains(&status) {
+        500
+    } else {
+        status
+    }
+}
+
 fn unanswered_reply(timed_out: bool) -> crate::system_relay::Reply {
     let what = if timed_out {
         format!(
@@ -319,8 +330,34 @@ impl Callbacks {
                 })
         })
         .await;
-        if let Err(error) = sent {
-            tracing::warn!(%error, "sandbox callback reply was not delivered");
+        match sent {
+            Err(error) => tracing::warn!(%error, "sandbox callback reply was not delivered"),
+            // The guest refused a reply larger than it accepts. Its caller would wait for
+            // the guest's 504 and learn nothing: send a short failure in its place.
+            Ok(refused) if refused.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+                tracing::warn!(
+                    status = refused.status().as_u16(),
+                    bytes = response.body.len(),
+                    "sandbox refused a callback reply; sending a failure in its place"
+                );
+                let failure = crate::system_relay::Reply {
+                    status: undeliverable_status(response.status),
+                    body: serde_json::json!({
+                        "error": "Studio's reply was too large to carry to the sandbox"
+                    })
+                    .to_string(),
+                };
+                let resent = self
+                    .http
+                    .post(format!("{}/_relay/reply/{id}", self.base))
+                    .json(&failure)
+                    .send()
+                    .await;
+                if let Err(error) = resent {
+                    tracing::warn!(%error, "sandbox callback failure was not delivered");
+                }
+            }
+            Ok(_) => {}
         }
     }
 

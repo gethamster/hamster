@@ -1,5 +1,6 @@
 //! A session-owned filesystem working copy; System alone publishes shared revisions.
 use crate::client::StudioClient;
+use crate::knowledge_pages::read_published;
 use adam::{RuntimeSandboxSession, ToolContext};
 use anyhow::{Context, ensure};
 use schemars::JsonSchema;
@@ -613,7 +614,7 @@ pub async fn execute(
             json!({"checkpoint":null})
         };
         let (revision, files) = if restored["checkpoint"].is_null() {
-            let published = client.execute("knowledge.read", json!({})).await?;
+            let published = read_published(&client, None).await?;
             (
                 published["revision"].as_str().map(str::to_owned),
                 serde_json::from_value::<Vec<File>>(published["files"].clone())?,
@@ -658,7 +659,7 @@ pub async fn execute(
         save(sandbox.as_ref(), &copy).await?;
     }
     // Even an old working copy must revalidate live project access before returning data.
-    let shared = client.execute("knowledge.read", json!({})).await?;
+    let shared = read_published(&client, None).await?;
     let shared_revision = shared["revision"].as_str();
     materialize(sandbox.as_ref(), &shared).await?;
     // Files Chief wrote or removed with its own file tools are part of the draft.
@@ -744,15 +745,12 @@ pub async fn execute(
             }
             let base = if let Some(revision) = &copy.revision {
                 serde_json::from_value::<Vec<File>>(
-                    client
-                        .execute("knowledge.read", json!({"revision":revision}))
-                        .await?["files"]
-                        .clone(),
+                    read_published(&client, Some(revision)).await?["files"].clone(),
                 )?
             } else {
                 Vec::new()
             };
-            let latest = client.execute("knowledge.read", json!({})).await?;
+            let latest = read_published(&client, None).await?;
             let shared: Vec<File> = serde_json::from_value(latest["files"].clone())?;
             let merged = merge_files(&base, &copy.files, &shared)?;
             for file in &merged {
@@ -959,10 +957,7 @@ pub async fn execute(
                 let request = match &copy.revision {
                     Some(revision) => {
                         let base: Vec<File> = serde_json::from_value(
-                            client
-                                .execute("knowledge.read", json!({"revision":revision}))
-                                .await?["files"]
-                                .clone(),
+                            read_published(&client, Some(revision)).await?["files"].clone(),
                         )?;
                         let (changed, removed) = delta(&base, &copy.files);
                         json!({"operationId":operation_id,"expectedRevision":revision,"changed":changed,"removed":removed})

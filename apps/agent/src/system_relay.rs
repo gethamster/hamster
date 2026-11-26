@@ -16,6 +16,9 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
 const LIMIT: usize = 2 * 1024 * 1024;
+/// A reply carries Studio's body of up to `LIMIT` bytes as a JSON string. Escaping its
+/// quotes and backslashes can double it, so the envelope may be twice as large.
+const REPLY_LIMIT: usize = 2 * LIMIT + 4096;
 const SOURCE_AUTHORIZE: &str = "/_source/authorize";
 /// About two minutes: longer than the identity outages seen in production.
 const UNANSWERED_RETRIES: u32 = 40;
@@ -180,7 +183,10 @@ pub(crate) fn router() -> Router {
     });
     Router::new()
         .route("/_relay/next", get(next))
-        .route("/_relay/reply/{id}", post(reply))
+        .route(
+            "/_relay/reply/{id}",
+            post(reply).layer(axum::extract::DefaultBodyLimit::max(REPLY_LIMIT)),
+        )
         .route(
             SOURCE_AUTHORIZE,
             post(source_access).layer(axum::extract::DefaultBodyLimit::max(4096)),
@@ -462,6 +468,57 @@ mod tests {
         assert_eq!(taken.status(), StatusCode::OK);
         let response = pending.await.unwrap().unwrap();
         assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+    }
+
+    /// Studio's body of up to `LIMIT` bytes is escaped again inside the reply envelope. On
+    /// Foundry a 2.09 MB knowledge read became a 2.14 MB envelope; the guest refused it and
+    /// its caller waited 40 seconds for a bare 504.
+    #[tokio::test]
+    async fn a_reply_whose_envelope_exceeds_the_body_limit_still_reaches_its_caller() {
+        let router = router();
+        let callback = format!(
+            "/internal/agent/conversations/{}/operations",
+            Uuid::new_v4()
+        );
+        let pending = tokio::spawn(
+            router.clone().oneshot(
+                axum::http::Request::post(&callback)
+                    .header("content-type", "application/json")
+                    .body(Body::from("{\"capability\":\"knowledge.read\"}"))
+                    .unwrap(),
+            ),
+        );
+        let request = router
+            .clone()
+            .oneshot(
+                axum::http::Request::get("/_relay/next")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let request: Request =
+            serde_json::from_slice(&to_bytes(request.into_body(), LIMIT).await.unwrap()).unwrap();
+        let content = "\"quoted\"\n".repeat((LIMIT - 64) / 12);
+        let body = serde_json::json!({ "content": content }).to_string();
+        assert!(body.len() <= LIMIT);
+        let envelope = serde_json::json!({ "status": 200, "body": body }).to_string();
+        assert!(envelope.len() > LIMIT);
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::post(format!("/_relay/reply/{}", request.id))
+                    .header("content-type", "application/json")
+                    .body(Body::from(envelope))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let answered = pending.await.unwrap().unwrap();
+        assert_eq!(answered.status(), StatusCode::OK);
+        let received = to_bytes(answered.into_body(), LIMIT).await.unwrap();
+        assert_eq!(received.len(), body.len());
     }
 
     #[tokio::test]
