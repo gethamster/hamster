@@ -85,7 +85,7 @@ function ThreadFollows({ thread, guidance, onOpen }: { thread: WorkThread; guida
   const toggle = (next: boolean) => { setOpen(next); writeFollowsOpen(next); };
   return <section className="min-w-0" aria-label="Follows">
     <Collapsible open={open} onOpenChange={toggle}>
-      <CollapsibleTrigger className="group/follows flex min-h-(--height-control) w-full cursor-pointer items-center gap-2 rounded-md border-0 border-t bg-transparent px-0 pt-2 text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground">
+      <CollapsibleTrigger className="group/follows flex min-h-(--height-control) w-full cursor-pointer items-center gap-2 rounded-none border-0 border-t bg-transparent px-0 pt-2 text-left text-sm text-muted-foreground outline-none hover:text-foreground focus-visible:text-foreground">
         <span className="shrink-0 font-medium">Follows</span>
         <span className="min-w-0 flex-1 truncate">{followSummary(guidance)}</span>
         <ChevronDown aria-hidden="true" className="size-4 shrink-0 transition-transform group-data-[panel-open]/follows:rotate-180" />
