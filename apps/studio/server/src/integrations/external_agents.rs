@@ -503,14 +503,34 @@ async fn execute_observed(
                     "Give q as words of up to {THREAD_QUERY_MAX} characters."
                 )));
             }
-            let threads = workspace::list_threads(
+            // A search or a state filter reads every thread, not only the newest page: Done and
+            // Closed threads are usually older, and finding them is how new work joins or
+            // follows from them (decision 3b0dca1d).
+            // ponytail: pages through the whole project; a title index in SQL if projects outgrow it.
+            let every = args["q"].is_string() || args["state"].is_string();
+            let (mut threads, mut next) = workspace::list_thread_page(
                 state,
                 grant.actor_id,
                 Some(grant.org_id),
                 Some(grant.project_id),
+                None,
+                workspace::MAX_PAGE,
             )
             .await?;
-            Ok(select_threads(threads, args))
+            while let (true, Some(cursor)) = (every, next.take()) {
+                let (page, after) = workspace::list_thread_page(
+                    state,
+                    grant.actor_id,
+                    Some(grant.org_id),
+                    Some(grant.project_id),
+                    Some(&cursor),
+                    workspace::MAX_PAGE,
+                )
+                .await?;
+                threads.extend(page);
+                next = after;
+            }
+            Ok(select_threads(Value::Array(threads), args))
         }
         "threads.get" => {
             let thread = target(state, grant, args, "threadId").await?;

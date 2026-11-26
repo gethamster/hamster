@@ -717,6 +717,9 @@ async fn admit_external(
             "comment": comment,
             "execute": access.allows("execute"),
         });
+        // The thread this one follows from (decision 3b0dca1d), when the member can read it.
+        status["followsFrom"] =
+            crate::workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?;
         if !comment {
             status["yourAccess"]["note"] = json!(
                 "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."

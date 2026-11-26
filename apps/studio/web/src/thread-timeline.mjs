@@ -260,6 +260,9 @@ function conversation(thread) {
       }
       case 'decision':
         return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
+      // Close and Reopen (decision 3b0dca1d): "<name> closed the thread as finished: <note>".
+      case 'outcome':
+        return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
       default:
         return [];
     }

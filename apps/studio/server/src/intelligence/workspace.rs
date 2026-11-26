@@ -324,6 +324,26 @@ fn thread_summary(thread: &Value) -> Value {
             summary.insert(key.into(), value.clone());
         }
     }
+    // Status and brief let Chief tell where new work goes (decision 3b0dca1d): it joins an open
+    // or Done thread whose brief it serves, and a Closed thread only gets a new thread after it.
+    let status = &thread["teamWork"]["attention"]["status"];
+    if status.is_object() {
+        summary.insert(
+            "status".into(),
+            json!({"key": status["key"], "label": status["label"], "detail": status["detail"]}),
+        );
+    }
+    if let Some(brief) = thread["brief"].as_str().filter(|b| !b.is_empty()) {
+        summary.insert(
+            "brief".into(),
+            json!(
+                brief
+                    .chars()
+                    .take(SUMMARY_PROGRESS_CHARS)
+                    .collect::<String>()
+            ),
+        );
+    }
     let work = &thread["teamWork"];
     if work.is_object() {
         let mut delivery = json!({"state": work["state"]});
@@ -407,5 +427,18 @@ mod summary_tests {
         let short = thread_summary(&json!({"teamWork": {"state": "running", "progress": "ok"}}));
         assert_eq!(short["teamWork"]["progress"], "ok");
         assert_eq!(short["teamWork"]["progressTruncated"], false);
+        // Chief sees each thread's status and brief, to tell where new work goes.
+        let closed = thread_summary(&json!({
+            "brief": "b".repeat(1_000),
+            "teamWork": {"attention": {"status": {"key": "closed", "label": "Closed", "detail": "Dropped", "closed": {"note": "n"}}}},
+        }));
+        assert_eq!(
+            closed["status"],
+            json!({"key": "closed", "label": "Closed", "detail": "Dropped"})
+        );
+        assert_eq!(
+            closed["brief"].as_str().map(|b| b.chars().count()),
+            Some(SUMMARY_PROGRESS_CHARS)
+        );
     }
 }

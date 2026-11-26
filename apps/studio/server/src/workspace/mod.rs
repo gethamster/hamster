@@ -34,7 +34,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-pub use list::list_threads;
+pub use list::{MAX_PAGE, list_thread_page, list_threads};
 pub(crate) use projection::{OPEN, open_questions, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
