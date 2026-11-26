@@ -22,10 +22,14 @@ pub(crate) use github::thread_merge as github_thread_merge;
 mod merge_fixtures;
 pub(super) mod our_git;
 pub(crate) use our_git::backfill::keep_change_counts;
-pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 #[cfg(test)]
 pub(crate) use our_git::heads::keep as keep_branch_head;
+pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
+#[cfg(test)]
+pub(crate) async fn settle_landed_for_test(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {
+    submissions::settle_landed(pool, id).await
+}
 pub(super) use rejection::reject;
 
 /// One pass of the Source worker that brings settled delivery threads up to date with their

@@ -429,6 +429,34 @@ pub(super) async fn hold_raised(
     Ok(())
 }
 
+/// Settle an open change whose commits the base branch already contains: it can no longer be
+/// reviewed or approved, so it ends as merged and stops asking for review. A thread's own change
+/// that merges also ends its work, as an approved merge does. Returns whether this call moved it.
+pub(super) async fn settle_landed(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    let moved: Option<(Uuid, Option<String>, Option<Uuid>)> = sqlx::query_as("UPDATE source_submissions SET state='merged',updated_at=now() WHERE id=$1 AND state IN ('pending','held') RETURNING project_id,source_branch,approved_by")
+        .bind(id).fetch_optional(&mut *tx).await?;
+    let Some((project, branch, approver)) = moved else {
+        return Ok(false);
+    };
+    crate::thread_conversation::record_change(&mut tx, id, "merged", approver).await?;
+    if branch.is_none() {
+        let thread: Uuid =
+            sqlx::query_scalar("SELECT thread_id FROM source_submissions WHERE id=$1")
+                .bind(id)
+                .fetch_one(&mut *tx)
+                .await?;
+        crate::team_work::end_merged_in_tx(
+            &mut tx,
+            project,
+            crate::team_work::MergedChange::Submission(thread),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Release a member's held raised change that merges cleanly with its base again. One that was
 /// approved at its frozen head goes back to the merge worker, which checks the approver's
 /// access again and merges it; any other returns for approval. Only a held raised change

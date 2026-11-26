@@ -1230,3 +1230,45 @@ fn a_coding_subscription_is_needed_only_without_the_hosted_model() {
     let hosted = derive(&failed(false, starter_can_code(true, false, false)), viewer);
     assert_eq!(hosted["waitingFor"]["kind"], "failed", "{hosted}");
 }
+
+/// Platform, 26 November 2026: a thread's own branch was brought up to a base that already held
+/// its commits, and its earlier submission stayed pending beside four merged ones. Every change
+/// had landed, yet the thread read "A change waits for review". A change the base contains ends
+/// as merged, and with every change merged the thread no longer asks for a review.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn a_pending_change_the_base_already_contains_stops_asking_for_review() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("attention_landed", |pool| async move {
+        let (actor, org_thread) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Landed')").bind(actor).execute(&mut *tx).await?;
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let org = authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Landed','landed')").bind(project).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3),($4,$2,$1,$1,'thread',$3)")
+            .bind(project).bind(org).bind(actor).bind(org_thread).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'landed','our-git','token','landed','organization',$2,'landed','landed','landed','active')")
+            .bind(repository).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/landed','main',true)")
+            .bind(repository).bind(project).execute(&mut *tx).await?;
+        let (merged, pending) = (Uuid::new_v4(), Uuid::new_v4());
+        for (id, state, branch) in [(merged, "merged", Some("feat/a")), (pending, "pending", None)] {
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,source_branch) VALUES($1,$2,$3,$4,'a','b','c',$5,$6,$7)")
+                .bind(id).bind(project).bind(org_thread).bind(repository).bind(actor).bind(state).bind(branch).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        let mut conn = pool.acquire().await?;
+        let open = |changes: Vec<outside_attention::OutsideChange>| outside_attention::open_change(&changes, actor);
+        let read = sqlx::query_as::<_, (String,)>("SELECT state FROM source_submissions WHERE thread_id=$1 ORDER BY state").bind(org_thread);
+        let states = |rows: Vec<(String,)>| rows.into_iter().map(|r| change(&r.0, actor)).collect::<Vec<_>>();
+        assert!(open(states(read.fetch_all(&mut *conn).await?)).is_some());
+        assert!(crate::source::changes::settle_landed_for_test(&pool, pending).await?);
+        assert!(!crate::source::changes::settle_landed_for_test(&pool, pending).await?);
+        let after = sqlx::query_as::<_, (String,)>("SELECT state FROM source_submissions WHERE thread_id=$1 ORDER BY state").bind(org_thread).fetch_all(&mut *conn).await?;
+        assert!(open(states(after)).is_none());
+        Ok(())
+    })
+    .await
+}
