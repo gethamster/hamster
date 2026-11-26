@@ -916,6 +916,16 @@ fn schemas() -> Vec<(&'static str, Value)> {
             ),
         ),
         ("webhook.remove", object(json!({}), &[])),
+        ("updates.get", object(json!({}), &[])),
+        (
+            "updates.choose",
+            object(json!({"to":{"type":"string","enum":["slack"]}}), &["to"]),
+        ),
+        ("updates.decline", object(json!({}), &[])),
+        (
+            "updates.test",
+            object(json!({"operationId":key()}), &["operationId"]),
+        ),
         (
             "memory.recall",
             object(
@@ -1709,6 +1719,10 @@ const CHATGPT_ANSWERS: &str =
 pub fn with_message_delivery(result: &mut Value, help: &Value) {
     let delivery = &help["messageDelivery"];
     result["structuredContent"]["messageDelivery"] = delivery.clone();
+    // The member has updates elsewhere or declined them: there is no step to offer.
+    if help["suggestion"].is_null() {
+        return;
+    }
     let chatgpt = help["client"] == "openai";
     let (action, routes) = match delivery["connection"].as_str() {
         Some("none") if chatgpt => (
@@ -1766,7 +1780,8 @@ pub fn with_messages(result: &mut Value, pending: &crate::team_messages::Pending
     let guidance = if matches!(
         result["structuredContent"]["messageDelivery"]["connection"].as_str(),
         Some("none" | "failing")
-    ) {
+    ) && result["structuredContent"]["messageDeliveryNextStep"].is_object()
+    {
         let oldest = pending
             .oldest_sent_at
             .as_ref()

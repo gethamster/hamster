@@ -873,7 +873,14 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     );
     // The routine names which decision is waiting, who proposed it and what it asks, and
     // offers the decision in the chat.
-    let routine = help["suggestion"]["onYes"][1].as_str().unwrap_or_default();
+    // Another client's webhook choice gives the routine its instructions.
+    let webhook_choice = help["suggestion"]["choices"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|choice| choice["id"] == "webhook")
+        .expect("a webhook choice");
+    let routine = webhook_choice["steps"][1].as_str().unwrap_or_default();
     for told in [
         "Tell the person data.summary. It is the message",
         "When data has decideWith, ask the person to accept or reject and why",

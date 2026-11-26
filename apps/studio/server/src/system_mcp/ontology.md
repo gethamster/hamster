@@ -1055,6 +1055,24 @@ An event can arrive more than once, and events can arrive out of order. A retry 
 same `webhook-id`, so a receiver drops an id it has already handled. Read the current state
 before acting on an event. Supabuild does not follow redirects: give the final address.
 
+## updates
+
+Where the person's Supabuild updates reach them, across all their connections, and the step that sets it up.
+
+Updates are teammates' messages, questions and decisions waiting for the person, and progress,
+completion and failures of their work. A destination is a connection's webhook (a Claude
+routine, an Orca or Cursor automation), a client's own events subscription (ChatGPT), or direct
+messages from the instance's Slack app. Until the person has a destination or declined, `read /`
+and `read help` carry `suggestion`: "Where should updates reach you?", with the `choices` this
+client can use. Once it is set up or declined, no client offers it again.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `updates` | none | `setUp`, `declined`, each destination (its kind, the webhook's host only, `lastDeliveryAt`, `failing`), `lastDeliveredAt`, the Slack app's state (`workspace`, `linked`, `chosen`) and, while the step is open, `suggestion`. |
+| update | `updates?to=slack` | none | Updates go to the person as Slack direct messages from the Supabuild app, their own opt-in. `linked: false` means they first send `/hamster updates` to the app in Slack and confirm the link it sends. `not_configured` when the instance has no Slack app. |
+| update | `updates/declination` | none | The person does not want updates: no client offers the step again. Choosing a destination later replaces it. |
+| create | `updates/tests?key=<key>` | none | Sends a visible test to each webhook and to Slack, and returns `tests` (each `kind`, `delivered`). Ask the person to confirm it arrived; if it did not, say so plainly and offer to try again. |
+
 ## Errors
 
 | code | Meaning | Do |

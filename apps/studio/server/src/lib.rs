@@ -211,6 +211,7 @@ pub fn router(state: AppState) -> Router {
         .merge(system_mcp::hosted_feedback::router())
         .merge(chat::router())
         .merge(system_mcp::events::settings::router())
+        .merge(system_mcp::events::updates::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())
         .merge(model_access::router())
