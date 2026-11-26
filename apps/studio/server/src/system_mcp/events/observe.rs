@@ -596,6 +596,9 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
+        if change["forReviewer"] == true {
+            carried_change["forReviewer"] = json!(true);
+        }
         if !spanning_changes(status).is_empty() && change["repository"].is_string() {
             carried_change["repository"] = change["repository"].clone();
         }

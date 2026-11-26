@@ -508,6 +508,46 @@ pub(crate) async fn add_source_changes(
         Vec::new()
     });
     show_changes(status, changes, &addresses, &submissions);
+    let named = crate::thread_conversation::reviewer_ids(&state.pool, org, thread)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%thread, %error, "Thread change reviewers could not be read");
+            std::collections::HashMap::new()
+        });
+    mark_named_reviewer(status, actor, &named);
+}
+
+/// A named reviewer who did not raise the change is `forReviewer` on that change, as this
+/// member reads it. Approval cards use that, not who can merge.
+fn mark_named_reviewer(
+    status: &mut Value,
+    actor: Uuid,
+    named: &std::collections::HashMap<String, Vec<Uuid>>,
+) {
+    let actor_id = actor.to_string();
+    let mark = |change: &mut Value| {
+        let Some(id) = change["id"].as_str() else {
+            return;
+        };
+        let own = change["requestedById"].as_str() == Some(actor_id.as_str());
+        let asked = named
+            .get(id)
+            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        if asked && !own {
+            change["forReviewer"] = json!(true);
+        }
+    };
+    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+        mark(change);
+    }
+    if let Some(changes) = status
+        .get_mut("sourceChanges")
+        .and_then(Value::as_array_mut)
+    {
+        for change in changes {
+            mark(change);
+        }
+    }
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
