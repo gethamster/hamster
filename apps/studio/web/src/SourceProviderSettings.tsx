@@ -20,7 +20,6 @@ export function InstanceSourceSettings() {
 
 export function OrganizationSourceSettings({ orgId }: { orgId: string }) {
   return <section aria-label="Organization source settings" className="grid gap-5">
-    <PanelContentHeader title="Source" />
-    <SettingsSection label="GitHub"><GitHubOrganization orgId={orgId} /></SettingsSection>
+    <GitHubOrganization orgId={orgId} />
   </section>;
 }
