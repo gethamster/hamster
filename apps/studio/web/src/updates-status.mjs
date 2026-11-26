@@ -1,4 +1,5 @@
 // What a member sees about where their Supabuild updates go (Settings > Agents).
+import { PRODUCT_NAME } from './product-name.mjs';
 
 /** One destination in plain words. */
 function place(destination) {
@@ -21,7 +22,7 @@ export function updatesWhere(state) {
 /** When the last update arrived, or that none has yet. */
 export function updatesLast(state, formatTime = at => new Date(at).toLocaleString()) {
   if (!state?.destinations?.length) return '';
-  if (!testable(state)) return 'In Slack, send /hamster updates to the Supabuild app to link your account.';
+  if (!testable(state)) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
   if (state.destinations.some(destination => destination.failing)) return 'The last delivery failed. Send a test to check.';
   return state.lastDeliveredAt ? `Last delivered ${formatTime(state.lastDeliveredAt)}.` : 'Nothing delivered yet.';
 }
