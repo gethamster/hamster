@@ -1049,10 +1049,11 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     use super::super::slack::outcome_blocks;
     let mut detail = json!({"text": "Ana proposes: one queue.", "link": "https://s/#doc",
         "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
-    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
-    assert_eq!(blocks.len(), 2);
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["type"], "divider", "each card stands apart from the one above");
     assert!(blocks.iter().all(|b| b["type"] != "actions"));
-    let line = blocks[1]["elements"][0]["text"].as_str().unwrap();
+    let line = blocks[2]["elements"][0]["text"].as_str().unwrap();
     assert!(
         line.contains("*Reject &lt;!channel&gt; &amp; co*"),
         "{line}"
@@ -1068,7 +1069,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     let decided = json!({"name": "decision.requested", "data": {"change": "accepted", "documentId": Uuid::nil(),
         "decidedBy": {"actor": "Max", "at": "2026-11-25T00:00:00Z"}}});
     detail["outcome"] = elsewhere(&decided);
-    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+    let line = outcome_blocks("Q", &detail).1[2]["elements"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1083,7 +1084,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     assert_eq!(already(&detail), "This was already decided by Max.");
     // Anything else settled elsewhere says only where.
     detail["outcome"] = elsewhere(&json!({"name": "thread.updated", "data": {}}));
-    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+    let line = outcome_blocks("Q", &detail).1[2]["elements"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1355,7 +1356,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana · 3 messages, newest just now: “"), "one line per sender: {text}");
+        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost/#waiting): “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
         assert!(text.ends_with("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [Supabuild](http://localhost)._"), "{text}");
         // A question and a decision that wait are counted with the messages.

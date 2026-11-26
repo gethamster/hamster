@@ -408,9 +408,9 @@ async fn route(
     if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
         let (text, total) =
             super::prompts::waiting(state, install.id, &message.user, &grant).await?;
-        let origin = state.config.origin().trim_end_matches('/');
-        let button = (buttons(install) && !origin.is_empty() && total > 0)
-            .then_some((concat!("Open in ", studio_core::product_name!()), origin));
+        let page = super::prompts::waiting_page(state.config.origin());
+        let button = (buttons(install) && !page.is_empty() && total > 0)
+            .then_some((concat!("Open in ", studio_core::product_name!()), page.as_str()));
         install
             .provider
             .post_note(

@@ -702,7 +702,11 @@ pub(crate) fn prompt_card_blocks(
         return Vec::new();
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    let mut blocks: Vec<Value> = card_context(card).into_iter().collect();
+    // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
+    // apart from the one above it.
+    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+        .chain(card_context(card))
+        .collect();
     let mut lines = Vec::new();
     if let Some(title) = words("title") {
         lines.push(format!("*{}*", escaped(title)));
@@ -833,6 +837,7 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         .map(|title| format!("*{}*", escaped(title)))
         .unwrap_or_else(|| api::bounded_section(question));
     let blocks = vec![
+        json!({"type": "divider"}),
         json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
         json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
     ];

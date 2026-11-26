@@ -1432,6 +1432,15 @@ pub(crate) fn asks_pending(text: &str) -> bool {
     PENDING_WORDS.contains(&flat(&words).as_str())
 }
 
+/// Studio's page of what waits for the signed-in member; empty without an origin.
+pub(crate) fn waiting_page(origin: &str) -> String {
+    if origin.is_empty() {
+        String::new()
+    } else {
+        format!("{}/#waiting", origin.trim_end_matches('/'))
+    }
+}
+
 /// A member's words for one summary line: Markdown marks dropped, one line, cut at a word, then
 /// made plain, so `<!channel>` or `<@U1>` in them pings nobody.
 fn summary_quote(text: &str) -> String {
@@ -1541,12 +1550,11 @@ pub(crate) async fn waiting(
             let from = newest["from"]["name"].as_str().unwrap_or("A teammate");
             let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
                 .unwrap_or_else(|| "just now".into());
-            // A message about a thread links there; Supabuild has no page of its own for one.
+            // A message about a thread links there, any other to the member's waiting page.
             let when = match newest["thread"]["threadId"].as_str() {
-                Some(thread) if !origin.is_empty() => {
-                    format!("[{when}]({origin}/#thread={thread})")
-                }
-                _ => when,
+                _ if origin.is_empty() => when,
+                Some(thread) => format!("[{when}]({origin}/#thread={thread})"),
+                None => format!("[{when}]({})", waiting_page(origin)),
             };
             let count = match theirs.len() {
                 1 => String::new(),
@@ -1572,8 +1580,7 @@ pub(crate) async fn waiting(
         }))
         .collect::<Vec<_>>();
     lines.extend(previews.into_iter().take(SUMMARY_LINES));
-    // What is not listed, counted. Supabuild has no page that lists a member's waiting
-    // messages, so the count links Supabuild itself.
+    // What is not listed, counted, and linked to the member's waiting page.
     let unlisted: usize = senders
         .iter()
         .skip(SUMMARY_LINES)
@@ -1588,7 +1595,7 @@ pub(crate) async fn waiting(
         lines.push(if origin.is_empty() {
             format!("{and}.")
         } else {
-            format!("[{and}]({origin}).")
+            format!("[{and}]({}).", waiting_page(origin))
         });
     }
     // How to stop these, in the summary only, so cards stay short.
@@ -1757,9 +1764,10 @@ async fn render_summary(
     let (text, total) = waiting(state, install.id, &prompt.user, &grant).await?;
     let origin = state.config.origin().trim_end_matches('/').to_owned();
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
-    let (text, button) = summary_link(text, &origin, total, actions);
+    let page = waiting_page(&origin);
+    let (text, button) = summary_link(text, &page, total, actions);
     let hash = hashed(&text);
-    let button = button.then_some((concat!("Open in ", studio_core::product_name!()), origin.as_str()));
+    let button = button.then_some((concat!("Open in ", studio_core::product_name!()), page.as_str()));
     let step = summary_step(
         at.is_some(),
         prompt.detail["hash"] == hash.as_str(),
