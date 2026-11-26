@@ -33,9 +33,10 @@ const emptyChoice: Choice = {connectionId:'',modelId:''};
 const key = (scope:ProviderScope,role:ModelRole) => `${scope}:${role}`;
 const choice = (defaults:ModelDefault[],scope:ProviderScope,role:ModelRole): Choice => defaults.find(item=>item.scope===scope&&item.role===role)??emptyChoice;
 
-export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
+export function Models({onOpenProviders, scope: fixedScope, embedded = false}: {onOpenProviders:()=>void; scope?:ProviderScope; embedded?:boolean}) {
   const [settings,setSettings] = useState<ModelSettings>();
-  const [scope,setScope] = useState<ProviderScope>('personal');
+  const [selectedScope,setScope] = useState<ProviderScope>('personal');
+  const scope = fixedScope ?? selectedScope;
   const [drafts,setDrafts] = useState<Record<string,Choice>>({});
   const [error,setError] = useState('');
   const [errorRole,setErrorRole] = useState<ModelRole>();
@@ -91,23 +92,15 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
     } finally {applying.current=false;setBusy(undefined);}
   }
   const notice=settings?unusableNotice(settings.unusable,scope):'';
+  const openProvidersLabel = embedded ? 'Open connections' : 'Open Providers';
 
-  return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
-    {!settings&&<PanelContentHeader title="Models"/>}
-    {!settings&&error&&<SettingsStatus label={<span role="alert" className="text-destructive">{error}</span>} action={retryable&&<Button size="sm" variant="secondary" onClick={()=>{setError('');setLoading(true);setLoadAttempt(value=>value+1);}}>Try again</Button>}/>}
-    {loading&&<LoadingPulse label="Loading models…" />}
-    {settings&&<>
-      <PageTabs renderHeader={tabs=><PanelContentHeader title="Models" tabs={tabs}/>}
-        variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
-        {value:'personal',label:'Personal',disabled:!!busy},
-        {value:'instance',label:'Instance',disabled:!!busy},
-      ]}>
+  const content = settings && <>
       {scope==='instance'&&!settings.canManageInstance&&<SettingsStatus label="Instance defaults" description="Only an instance administrator can change these defaults." />}
       {/* Personal providers only power the member's own chats and threads; shared work uses instance providers or the installation default. */}
       {scope==='instance'&&settings.canManageInstance&&!notice&&!settings.connections.some(item=>item.scope==='instance'&&item.state==='active'&&item.selected)&&(settings.installationDefault
-        ? <SettingsStatus label="Using the installation default" description={`Team chats and other members use ${settings.installationDefault.modelId}. Personal providers apply only to their owner's chats and threads.`} action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />
-        : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>} />)}
-      {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>Open Providers</Button>:undefined} />}
+        ? <SettingsStatus label="Using the installation default" description={`Team chats and other members use ${settings.installationDefault.modelId}. Personal providers apply only to their owner's chats and threads.`} action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />
+        : <SettingsStatus label="No instance model providers" description="Personal providers apply only to their owner's chats and threads. Connect a provider with Entire instance access so team chats and other members have a model." action={<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>} />)}
+      {notice&&<SettingsStatus label="Model providers unavailable" description={notice} action={(scope==='personal'||settings.canManageInstance)?<Button variant="secondary" size="sm" onClick={onOpenProviders}>{openProvidersLabel}</Button>:undefined} />}
       <div className="grid gap-6">
         {roles.map(role=>{
           const selected=drafts[key(scope,role.id)]??emptyChoice;
@@ -128,8 +121,22 @@ export function Models({onOpenProviders}: {onOpenProviders:()=>void}) {
           busy={!!busy||!settings.canManageInstance} saving={busy==='decisions'}
           onApply={value=>{setDrafts(current=>({...current,[key('instance','decisions')]:value}));void apply('decisions',value);}}/>}
       </div>
-      </PageTabs>
-    </>}
+  </>;
+
+  return <section aria-label="Models" className="grid gap-5" aria-busy={loading||!!busy}>
+    {!settings&&!embedded&&<PanelContentHeader title="Models"/>}
+    {!settings&&error&&<SettingsStatus label={<span role="alert" className="text-destructive">{error}</span>} action={retryable&&<Button size="sm" variant="secondary" onClick={()=>{setError('');setLoading(true);setLoadAttempt(value=>value+1);}}>Try again</Button>}/>}
+    {loading&&<LoadingPulse label="Loading models…" />}
+    {settings&&(fixedScope ? <>
+      {!embedded&&<PanelContentHeader title="Models"/>}
+      {content}
+    </> : <PageTabs renderHeader={tabs=><PanelContentHeader title="Models" tabs={tabs}/>}
+        variant="tabs" ariaLabel="Model settings scope" value={scope} onChange={value=>{setScope(value);setError('');}} items={[
+        {value:'personal',label:'Personal',disabled:!!busy},
+        {value:'instance',label:'Instance',disabled:!!busy},
+      ]}>
+      {content}
+      </PageTabs>)}
   </section>;
 }
 
