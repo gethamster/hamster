@@ -1049,10 +1049,14 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     use super::super::slack::outcome_blocks;
     let mut detail = json!({"text": "Ana proposes: one queue.", "link": "https://s/#doc",
         "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
-    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
-    assert_eq!(blocks.len(), 2);
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(
+        blocks[0]["type"], "divider",
+        "each card stands apart from the one above"
+    );
     assert!(blocks.iter().all(|b| b["type"] != "actions"));
-    let line = blocks[1]["elements"][0]["text"].as_str().unwrap();
+    let line = blocks[2]["elements"][0]["text"].as_str().unwrap();
     assert!(
         line.contains("*Reject &lt;!channel&gt; &amp; co*"),
         "{line}"
@@ -1068,7 +1072,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     let decided = json!({"name": "decision.requested", "data": {"change": "accepted", "documentId": Uuid::nil(),
         "decidedBy": {"actor": "Max", "at": "2026-11-25T00:00:00Z"}}});
     detail["outcome"] = elsewhere(&decided);
-    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+    let line = outcome_blocks("Q", &detail).1[2]["elements"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1083,7 +1087,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     assert_eq!(already(&detail), "This was already decided by Max.");
     // Anything else settled elsewhere says only where.
     detail["outcome"] = elsewhere(&json!({"name": "thread.updated", "data": {}}));
-    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+    let line = outcome_blocks("Q", &detail).1[2]["elements"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -1223,7 +1227,7 @@ fn context_names_the_sender_recipients_and_message_for_chief() {
         "to": [{"memberId": "m-max", "name": "Max"}],
         "body": "missing\nplease check",
     });
-    let text = context_text("msg-1", &read);
+    let text = context_text("msg-1", &read, &[]);
     assert!(text.contains("Message id: msg-1"));
     assert!(text.contains("From: Andrew (m-andrew)"));
     assert!(text.contains("To: Max (m-max)"));
@@ -1242,7 +1246,7 @@ fn context_on_a_group_message_lists_everyone_and_tells_chief_to_ask_who_him_is()
         ],
         "body": "missing",
     });
-    let text = context_text("msg-2", &read);
+    let text = context_text("msg-2", &read, &[]);
     for name in ["Andrew", "Edwin", "Eyal", "Max"] {
         assert!(text.contains(name), "{name} missing: {text}");
     }
@@ -1355,9 +1359,9 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana, just now: “secret plans for the launch”"), "{text}");
-        assert!(text.contains("it works! &lt;!channel&gt;"), "a quote pings nobody: {text}");
+        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
+        assert!(text.ends_with(&format!("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [{name}](http://localhost)._", name = studio_core::PRODUCT_NAME)), "{text}");
         // A question and a decision that wait are counted with the messages.
         insert(&pool, install, "UBOB", &item(1)).await?;
         insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
@@ -1400,7 +1404,7 @@ async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow
         for n in 0..HOURLY as u128 {
             insert(&pool, install, "U1", &item(n)).await?;
         }
-        sqlx::query("UPDATE chat_prompts SET message_ts='1.0',conversation_id='D1'").execute(&pool).await?;
+        sqlx::query("UPDATE chat_prompts SET message_ts=id::text,conversation_id='D1'").execute(&pool).await?;
         let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
         let asked = thread_question(thread, question, true);
         let mut subscription = chat_subscription(&bob);
@@ -1498,6 +1502,19 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
     let options = item.detail["options"].as_array().unwrap().clone();
     let blocks =
         super::super::slack::prompt_card_blocks(card, Uuid::nil(), &options, "https://s/#doc");
+    assert_eq!(
+        blocks[0]["type"], "divider",
+        "a card stands apart from the one above"
+    );
+    let actions = blocks
+        .iter()
+        .position(|block| block["type"] == "actions")
+        .expect("buttons");
+    assert_eq!(
+        blocks[actions - 1]["text"]["text"],
+        format!("*{}*", card["title"].as_str().unwrap()),
+        "the decision's title sits on its buttons"
+    );
     let all = texts(&blocks);
     for label in [
         "Accept",
@@ -2109,7 +2126,7 @@ fn a_closed_message_card_links_to_supabuild() {
     // Without the link, as before: the outcome names Supabuild but opens nothing.
     detail["outcome"] = json!({"elsewhere": true, "at": 1_795_653_908});
     let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
-    assert!(!blocks[1].to_string().contains("https://"), "{}", blocks[1]);
+    assert!(!blocks[2].to_string().contains("https://"), "{}", blocks[2]);
     // The row as `post` leaves it.
     for (key, value) in posted_link(true, "https://s/#thread=1")
         .as_object()
@@ -2121,6 +2138,7 @@ fn a_closed_message_card_links_to_supabuild() {
     assert_eq!(
         json!(blocks),
         json!([
+            {"type": "divider"},
             {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text":
                 concat!(":white_check_mark: Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
@@ -2128,3 +2146,31 @@ fn a_closed_message_card_links_to_supabuild() {
     );
     assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
 }
+
+#[test]
+fn context_on_a_grouped_card_lists_the_earlier_messages_and_names_the_newest() {
+    let from = json!({"memberId": "m-ana", "name": "Ana"});
+    let read =
+        json!({"from": from, "to": [{"memberId": "m-bob", "name": "Bob"}], "body": "newest"});
+    let earlier = [
+        json!({"from": from, "body": "first\nline two"}),
+        json!({"from": from, "body": "second"}),
+    ];
+    let text = context_text("msg-3", &read, &earlier);
+    assert!(
+        text.contains("Message id: msg-3 (the newest: reply to this one)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("From Ana (m-ana):\n> first\n> line two\nFrom Ana (m-ana):\n> second"),
+        "{text}"
+    );
+    assert!(
+        text.find("second").unwrap() < text.find("> newest").unwrap(),
+        "{text}"
+    );
+    // One message alone reads as before.
+    assert!(!context_text("msg-3", &read, &[]).contains("Earlier messages"));
+}
+
+mod burst;
