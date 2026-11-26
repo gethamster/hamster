@@ -37,6 +37,8 @@ const COLUMN = {
   owner: "hidden w-12 @xl/table:table-cell @6xl/table:w-44",
   updated: "hidden w-24 @xl/table:table-cell",
   action: "w-36",
+  /** Nudge or Send for review, plus the row's ⋮. */
+  actionWithMenu: "w-48",
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
@@ -46,7 +48,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
   onAction?: (row: ThreadTableRow) => void;
   /** Rows whose person this member nudged: their Nudge is done for the day. */
   nudged?: ReadonlySet<string>;
-  /** Close and Reopen, for a row whose viewer may. The server checks again. */
+  /** Close and Reopen, in the row menu, for a row whose viewer may. The server checks again. */
   orgId?: string;
   command?: (id: string) => ThreadCommand;
   onClosed?: () => void;
@@ -68,7 +70,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
         <TableSortHead className={COLUMN.owner} direction={sort.key === "creator" ? sort.direction : undefined} onSort={() => onSort("creator")}>
           <UserRound className="size-3.5 @6xl/table:hidden" aria-hidden="true" /><span className="@max-6xl/table:sr-only">Owner</span></TableSortHead>
         <TableSortHead className={COLUMN.updated} direction={sort.key === "updated" ? sort.direction : undefined} onSort={() => onSort("updated")}>Updated</TableSortHead>
-        {hasAction && <TableHead className={COLUMN.action}><span className="sr-only">Action</span></TableHead>}
+        {hasAction && <TableHead className={hasClosure ? COLUMN.actionWithMenu : COLUMN.action}><span className="sr-only">Action</span></TableHead>}
       </TableRow>
     </TableHeader>
     {groups.map(({ label, rows }) => {
@@ -108,7 +110,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
                 {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
                   ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
                   : <Button size="xs" variant="outline" onClick={() => onAction(row)}>{ACTION_LABEL[row.action.kind]}</Button>)}
-                {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure size="xs" threadId={row.id} orgId={orgId} projectId={row.projectId}
+                {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure trigger="menu" threadId={row.id} orgId={orgId} projectId={row.projectId}
                   status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null }}
                   canClose command={command(row.id)} onDone={onClosed} />}
               </span>
