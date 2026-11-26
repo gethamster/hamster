@@ -24,6 +24,7 @@ test('a client subscription is named as the connected agent, not a paid subscrip
   assert.equal(updatesSummary(state), 'Notifications go to your connected agent');
   assert.equal(testable(state), false, 'The client feed has no Send test endpoint');
   assert.equal(updatesLast(state, time), 'Nothing delivered yet.');
+  assert.equal(updatesLast({ ...state, destinations: [{ kind: 'agent', failing: true }] }, time), 'Notifications could not reach your connected agent. Check its connection.');
 });
 
 test('a failing destination asks for a test', () => {

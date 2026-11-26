@@ -24,7 +24,9 @@ export function updatesLast(state, formatTime = at => new Date(at).toLocaleStrin
   if (!state?.destinations?.length) return '';
   if (!testable(state) && state.destinations.some(destination => destination.kind === 'slack' && destination.pending === 'link')) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
   if (!testable(state) && state.destinations.some(destination => destination.kind === 'slack' && destination.pending === 'starting')) return 'Slack direct messages are starting. Refresh to check their status.';
-  if (state.destinations.some(destination => destination.failing)) return 'The last delivery failed. Send a test to check.';
+  if (state.destinations.some(destination => destination.failing)) return testable(state)
+    ? 'The last delivery failed. Send a test to check.'
+    : 'Notifications could not reach your connected agent. Check its connection.';
   return state.lastDeliveredAt ? `Last delivered ${formatTime(state.lastDeliveredAt)}.` : 'Nothing delivered yet.';
 }
 
