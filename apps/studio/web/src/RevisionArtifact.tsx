@@ -64,7 +64,7 @@ function RunSteps({ entry, steps, selected, onSelect }: {
   const choice = (id: string | null, label: string, detail: string | null, title?: string) => <li key={id ?? "all"}>
     <Button variant={selected === id ? "secondary" : "ghost"} size="sm" aria-pressed={selected === id} title={title}
       className="h-auto w-full justify-start gap-2 py-1 text-left whitespace-normal" onClick={() => onSelect(id)}>
-      <span className="font-medium">{label}</span>{detail && <span className={meta}>{detail}</span>}
+      <span className="shrink-0 font-medium whitespace-nowrap">{label}</span>{detail && <span className={meta}>{detail}</span>}
     </Button>
   </li>;
   return <ul className="m-0 grid list-none gap-0.5 p-0" aria-label="Revisions">

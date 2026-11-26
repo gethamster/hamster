@@ -4806,6 +4806,43 @@
           "on": "test instance",
           "build": "oss-system cf3e2f98"
         }
+      },
+      {
+        "step": "revisions-in-a-row-are-one-line",
+        "title": "A proposal revised four times in a row reads as one line over MCP and in Studio; a comment breaks the run",
+        "who": "Lena",
+        "given": "The founder published a decision proposal on a seeded thread over MCP",
+        "when": "The founder revised it four times in a row (create knowledge/<documentId>/revisions), commented on the thread, then revised it once more; the founder then opened the thread in Studio at 1440 px in light and dark and at 390 px",
+        "then": "read threads/<threadId>/conversation and read threads/<threadId> each gave one revision entry, \"Local founder revised the proposal “Retry flaky deliveries twice before calling them failed” 4 times: v1 → v5\", with \"9 lines added, 5 removed; changed: Decision, Options, Consequences\", the latest revision's entryId, entryIds naming all four and revisions listing each with its own versions; then the comment, then the later revision on its own (v5 → v6). Studio showed the same two lines; View changes on the grouped line opened the changes from v1 to v5, with All 4 revisions and each revision listed, and a revision opened on its own diff. The four revisions stayed four stored entries",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry flaky deliveries twice before calling them failed",
+              "elements": [
+                "Local founder revised the proposal … 4 times: v1 → v5 · View changes",
+                "9 lines added, 5 removed; changed: Decision, Options, Consequences",
+                "Should the customer hear about it before the second retry?",
+                "Local founder revised the proposal …: v5 → v6 · View changes"
+              ],
+              "actions": [
+                "create knowledge/<documentId>/revisions?key=<key>&revision=<revision>",
+                "read threads/<threadId>/conversation",
+                "View changes"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the live-eval harness) and signed in to Studio in headless Chrome (agent-browser), on a local cargo dev stack without sandboxes",
+        "departs": "The comment between the revisions was posted by the founder rather than Marcus; any entry between two revisions breaks the run the same way.",
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. Studio's debug build ran with RUST_MIN_STACK raised (see the earlier recorded runs).",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system c2b99e95"
+        }
       }
     ]
   }
