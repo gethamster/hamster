@@ -161,7 +161,7 @@
         },
         {
           "id": "B14",
-          "label": "Ask Chief to fill in your project\u2019s knowledge",
+          "label": "Ask Chief to fill in your project’s knowledge",
           "actor": "you",
           "built": true,
           "proof": "local",
@@ -1130,6 +1130,28 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "new-activity-never-pulls-you-down"
+          }
+        },
+        {
+          "id": "E32",
+          "label": "Read whole thread titles at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "titles-keep-the-room"
+          }
+        },
+        {
+          "id": "E33",
+          "label": "A failed ask says what failed",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-failed-ask-says-what-failed"
           }
         }
       ]

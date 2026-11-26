@@ -48,7 +48,10 @@ pub async fn end_cut_titles_at_a_word_pass(pool: &PgPool) -> AppResult<u64> {
 pub async fn end_cut_titles_at_a_word(pool: PgPool) {
     match end_cut_titles_at_a_word_pass(&pool).await {
         Ok(0) => {}
-        Ok(changed) => tracing::info!(changed, "Ended thread titles cut at 85 characters at a word"),
+        Ok(changed) => tracing::info!(
+            changed,
+            "Ended thread titles cut at 85 characters at a word"
+        ),
         Err(error) => tracing::warn!(%error, "Ending cut thread titles at a word pending"),
     }
 }

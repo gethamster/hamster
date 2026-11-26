@@ -1,24 +1,37 @@
 //! Trusted host-only export for an authorized model claim.
 use super::*;
+use crate::intelligence::ExecutionContext;
 use system_sandbox_credential_relay::{Config, Primary, Source};
 use zeroize::Zeroizing;
 
-pub(crate) async fn for_call(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String>> {
-    tokio::time::timeout(std::time::Duration::from_secs(3), configured(state, row))
+/// The stored call's credential, for a claim whose scope `context` the caller has already
+/// resolved. A broker's claim gives up sooner (`model_access::permits::CLAIM_SECONDS`) and
+/// logs the step and timings; this bound is for a claim with no limit of its own.
+pub(crate) async fn for_call(
+    state: &AppState,
+    context: &ExecutionContext,
+    row: &PgRow,
+) -> AppResult<Zeroizing<String>> {
+    tokio::time::timeout(EXPORT_LIMIT, configured(state, context, row))
         .await
         .map_err(|_| unavailable())?
 }
+const EXPORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
 /// The credential authority a test's claims export from, in place of the operator's.
 #[cfg(test)]
 pub(super) static TEST_SOURCE: std::sync::Mutex<Option<std::sync::Arc<dyn Source>>> =
     std::sync::Mutex::new(None);
 
-async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String>> {
+async fn configured(
+    state: &AppState,
+    context: &ExecutionContext,
+    row: &PgRow,
+) -> AppResult<Zeroizing<String>> {
     #[cfg(test)]
     {
         let source = TEST_SOURCE.lock().unwrap().clone();
         if let Some(source) = source {
-            return from_source(state, row, &*source, 300).await;
+            return from_source(state, context, row, &*source, 300).await;
         }
     }
     let path = studio_core::env::var("STUDIO_PROVIDER_CREDENTIALS_CONFIG")
@@ -28,6 +41,7 @@ async fn configured(state: &AppState, row: &PgRow) -> AppResult<Zeroizing<String
     let primary = Primary::connect(&config).await.map_err(|_| unavailable())?;
     from_source(
         state,
+        context,
         row,
         &primary,
         config.minimum_remaining_lifetime_seconds,
@@ -38,17 +52,21 @@ fn unavailable() -> AppError {
     AppError::Unavailable("Studio cannot read the credentials for the selected model. Reconnect the provider in Settings.".into())
 }
 
+/// Exports only after the call's connection is checked against `context`, and checks it
+/// again after the export. `context` is the claim's own resolution of the call's scope:
+/// resolving it here again, twice, made the export take more than 3 s on a loaded database
+/// (Foundry, 2026-11-25), and every model call failed. The claim checks the caller's
+/// authorization once more in its transaction before it answers.
 pub(super) async fn from_source(
     state: &AppState,
+    context: &ExecutionContext,
     row: &PgRow,
     source: &dyn Source,
     lifetime: u64,
 ) -> AppResult<Zeroizing<String>> {
-    let scope: Value = row.get("scope");
     let check = async || {
-        let (_, context) = crate::intelligence::budgets::scoped(state, &scope).await?;
         let mut conn = state.pool.acquire().await?;
-        selection::authorize_call(&mut conn, &context, row).await
+        selection::authorize_call(&mut conn, context, row).await
     };
     check().await?;
     let key = match row.get::<String, _>("provider").as_str() {

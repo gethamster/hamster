@@ -696,8 +696,9 @@ pub(super) async fn observe<K: Observed>(
         }
     }
     for (_, messages) in waited {
-        // A chat prompt is one message each, so each can be answered by a reply under it.
-        if messages.len() == 1 || subscription.origin == super::chat::ORIGIN {
+        // One message is told as itself. Several are one event, for a chat subscription too: the
+        // member's direct message gets one summary (`chat::prompts`), not one post per old message.
+        if messages.len() == 1 {
             outgoing.extend(messages.into_iter().map(|(event, _)| event));
             continue;
         }

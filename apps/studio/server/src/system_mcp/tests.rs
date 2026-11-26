@@ -3358,7 +3358,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
             {"type":"session.waiting"}
         ]}))
         .expect("a failed turn has a failure line");
-        let sentence = "This installation’s model access was unavailable, so the work stopped.";
+        let sentence = "This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation.";
         assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
         sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
             .bind(thread).bind(&progress).execute(&pool).await?;

@@ -7,6 +7,7 @@ use crate::system_mcp::links;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::time::Duration;
+use studio_core::turn_failure::TurnFailure;
 use tokio::time::Instant;
 
 mod liveness;
@@ -364,19 +365,14 @@ async fn continuation(
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
-/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's text is
-/// the sentence of a refusal Studio coded for the person, or a fixed line: the event's
-/// `message` is the agent's, and may be a provider's upstream text.
+/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's error is
+/// its typed failure (`TurnFailure`): the message says what failed and what to do, and
+/// `failure` carries the code, whether sending again can help and the error id. The event's
+/// own `message` is the agent's, may be a provider's upstream text, and is never shown.
 pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
-    if let Some(failed) = turn
-        .iter()
-        .rev()
-        .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
-    {
-        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
-            .unwrap_or("Chief couldn't finish this request.");
-        return ("failed", Some(json!({"code":-32000,"message":text})));
+    if let Some(failed) = TurnFailure::latest(turn) {
+        return ("failed", Some(failed_error(&failed)));
     }
     if !requests.is_empty() {
         return ("input_required", None);
@@ -389,6 +385,16 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         Some(reply) if waiting => ("completed", Some(reply["data"]["message"].clone())),
         _ => ("working", None),
     }
+}
+
+/// The failure of a failed ask whose turn says nothing Studio can read.
+fn unknown() -> TurnFailure {
+    TurnFailure::from_event(&json!({"type":"turn.failed"})).expect("a failed turn")
+}
+
+/// A failed ask's `error`: the failure's sentence with its error id, and its machine fields.
+pub(super) fn failed_error(failed: &TurnFailure) -> Value {
+    json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
 /// What a working turn has done so far, so a client that gets `working` back still learns
@@ -593,17 +599,23 @@ fn failure(turn: &[Value], origin: &str, error: Option<Value>) -> serde_json::Ma
     fields.insert("status".into(), json!("failed"));
     fields.insert(
         "error".into(),
-        error.unwrap_or_else(
-            || json!({"code":-32000,"message":"Chief couldn't finish this request."}),
-        ),
+        error.unwrap_or_else(|| failed_error(&unknown())),
     );
     fields.insert("progress".into(), report);
     fields.insert("published".into(), json!(published(turn)));
     if !started.is_empty() {
         fields.insert("startedThreads".into(), json!(started));
     }
-    let recovery = done_recovery(&Value::Object(fields.clone()), "its turn failed")
-        .unwrap_or_else(|| ASK_AGAIN.to_owned());
+    let fresh_try_fails = fields["error"]["failure"]["retryable"] == false;
+    let recovery =
+        done_recovery(&Value::Object(fields.clone()), "its turn failed").unwrap_or_else(|| {
+            if fresh_try_fails {
+                NOT_RETRYABLE
+            } else {
+                ASK_AGAIN
+            }
+            .to_owned()
+        });
     fields["error"]["recovery"] = json!(recovery);
     fields
 }
@@ -646,6 +658,8 @@ fn done_recovery(ask: &Value, how: &str) -> Option<String> {
 
 /// For a turn that failed after Chief had worked on the ask.
 const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
+/// For a turn that failed before Chief did anything, where the same ask fails the same way.
+const NOT_RETRYABLE: &str = r#"Chief did no work on this ask, and asking again fails the same way until the cause in error.message is fixed. Tell the person error.message as written. Ask again (create discovery?key=<key>) with a new key only after they say it is fixed."#;
 /// For a turn that failed before Chief did anything.
 const ASK_AGAIN: &str = r#"Chief did no work on this ask. Ask again (create discovery?key=<key>) with a new key, or follow up in the same conversation (message discovery/<invocationId>?key=<key>)."#;
 
@@ -1521,48 +1535,93 @@ mod tests {
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
         // The sequence a Chief turn records when its model call fails. The ask's error is
-        // never the event's message (here a provider's upstream text), only a coded
-        // refusal's sentence or a fixed line.
+        // never the event's message (here a provider's upstream text): it is the typed
+        // failure's sentence, with its code, whether sending again helps and its error id.
         let failed = |data: Value| {
             status(
                 &[
                     json!({"type":"message.received"}),
                     json!({"type":"step.started"}),
                     json!({"type":"step.failed","data":data.clone()}),
-                    json!({"type":"turn.failed","data":data}),
+                    json!({"type":"turn.failed","meta":{"id":"01JDXV"},"data":data}),
                     json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
                 ],
                 &[],
             )
         };
+        let (state, error) = failed(json!({"code":"MODEL_CALL_FAILED",
+            "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"}));
+        assert_eq!(state, "failed");
+        let error = error.unwrap();
+        assert_eq!(error["code"], -32000);
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED",
-                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
-            (
-                "failed",
-                Some(json!({"code":-32000,"message":"Chief couldn't finish this request."}))
-            )
+            error["message"],
+            "A model call failed. The work before it stands. Send a message to continue. (Error 01JDXV)"
         );
+        assert_eq!(error["failure"]["code"], "model_call_failed");
+        assert_eq!(error["failure"]["errorId"], "01JDXV");
+        // Foundry, 25 November 2026: Studio could not admit the call. The ask says Studio
+        // failed, that sending it again will not help, and carries the error id.
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED",
+            "message":"Hosted model broker is unavailable.",
+            "failure":{"code":"model_call_not_started","effect":"none","retryable":false,
+                "reason":"The model call did not start.","next":"Send a message."}}));
+        let error = error.unwrap();
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Studio could not start the model call, so the model was not asked.")
+        );
+        assert_eq!(error["failure"]["retryable"], false);
         let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
-        let ask_error =
-            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
+            "details":{"personFacingReason":refused.code(),"retryable":true}}));
+        let error = error.unwrap();
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
-                "details":{"personFacingReason":refused.code(),"retryable":true}})),
-            ask_error(refused.sentence())
+            error["message"],
+            format!("{} (Error 01JDXV)", refused.sentence())
         );
+        assert_eq!(error["failure"]["code"], refused.code());
         // A failed session carries the reason the same way.
         let session = [
             json!({"type":"message.received"}),
             json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
                 "details":{"personFacingReason":refused.code()}}}),
         ];
-        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
-        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
-            ask_error(refused.sentence())
+            status(&session, &[]).1.unwrap()["message"],
+            refused.sentence()
         );
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()}));
+        assert!(
+            error.unwrap()["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(refused.sentence())
+        );
+    }
+
+    /// A failure that fails the same way again tells the agent not to ask again blindly.
+    #[test]
+    fn a_failure_that_will_not_pass_on_retry_says_so() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "failure":{"code":"model_call_not_started","retryable":false}}}),
+        ];
+        let (_, error) = status(&turn, &[]);
+        let fields = failure(&turn, "https://studio.example", error);
+        assert_eq!(fields["error"]["recovery"], NOT_RETRYABLE);
+        let retryable = [
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "failure":{"code":"model_reply_empty","retryable":true}}}),
+        ];
+        let (_, error) = status(&retryable, &[]);
+        let fields = failure(&retryable, "https://studio.example", error);
+        assert_eq!(fields["error"]["recovery"], ASK_AGAIN);
     }
 
     #[test]
@@ -1689,7 +1748,7 @@ mod tests {
         assert_eq!(state, "failed");
         assert_eq!(
             error.unwrap()["message"],
-            "Chief couldn't finish this request."
+            "Chief stopped before it finished. Send a message to continue."
         );
     }
 
@@ -1720,7 +1779,7 @@ mod tests {
         ];
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
-            "Chief couldn't finish this request."
+            "Chief stopped before it finished. Send a message to continue."
         );
     }
 

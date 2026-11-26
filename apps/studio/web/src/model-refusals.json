@@ -15,5 +15,15 @@
     "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
     "Studio can’t add this organization’s AI model connection. Ask your instance operator."
-  ]
+  ],
+  "retryable": {
+    "hosted_model_not_enrolled": false,
+    "provider_not_supported_on_hosted_transport": false,
+    "hosted_provider_transport_not_configured": false,
+    "hosted_model_not_turned_on": false,
+    "platform_connection_not_added": false,
+    "conversation_model_budget_used": true,
+    "instance_model_budget_used": true,
+    "model_request_too_large": false
+  }
 }

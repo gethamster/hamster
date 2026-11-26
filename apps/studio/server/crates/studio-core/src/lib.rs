@@ -12,3 +12,4 @@ pub mod model_access_config;
 pub mod model_access_vertex_config;
 pub mod operation_ids;
 pub mod project_bindings;
+pub mod turn_failure;

@@ -263,10 +263,14 @@ pub(crate) async fn finish_in_tx(
 ) -> AppResult<()> {
     let reason = more_coming.map(str::trim).filter(|r| !r.is_empty());
     if more_coming.is_some() && reason.is_none() {
-        return Err(AppError::Invalid("Say what is still coming in reason, or leave it out when the work is done.".into()));
+        return Err(AppError::Invalid(
+            "Say what is still coming in reason, or leave it out when the work is done.".into(),
+        ));
     }
     if reason.is_some_and(|r| r.chars().count() > 500) {
-        return Err(AppError::Invalid("Write the reason in 500 characters or fewer.".into()));
+        return Err(AppError::Invalid(
+            "Write the reason in 500 characters or fewer.".into(),
+        ));
     }
     // The newest close-out is the one that counts (`team_work/status.rs`).
     sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason) VALUES($1,$2,$3) ON CONFLICT (thread_id) DO UPDATE SET kind=EXCLUDED.kind,reason=EXCLUDED.reason,set_at=now()")

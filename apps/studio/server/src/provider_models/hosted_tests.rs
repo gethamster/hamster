@@ -202,9 +202,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         delay: false,
     };
     assert_eq!(
-        credentials::from_source(&state, &row, &source, 300)
-            .await?
-            .as_str(),
+        export(&state, &row, &source, 300).await?.as_str(),
         "fixture-key"
     );
     assert_eq!(source.calls.load(Ordering::SeqCst), 1);
@@ -216,11 +214,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(row.get::<Uuid, _>("call_id"))
         .fetch_one(&pool)
         .await?;
-    assert!(
-        credentials::from_source(&state, &foreign_permit, &source, 300)
-            .await
-            .is_err()
-    );
+    assert!(export(&state, &foreign_permit, &source, 300).await.is_err());
     sqlx::query("UPDATE model_call_permits SET tenant_id=$2 WHERE call_id=$1")
         .bind(row.get::<Uuid, _>("call_id"))
         .bind(&cfg.tenant)
@@ -230,11 +224,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(provider)
         .execute(&pool)
         .await?;
-    assert!(
-        credentials::from_source(&state, &row, &source, 300)
-            .await
-            .is_err()
-    );
+    assert!(export(&state, &row, &source, 300).await.is_err());
     sqlx::query("UPDATE provider_connections SET tenant_id=$2 WHERE id=$1")
         .bind(provider)
         .bind(registry_tenant)
@@ -243,11 +233,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", "foreign-registry");
     }
-    assert!(
-        credentials::from_source(&state, &row, &source, 300)
-            .await
-            .is_err()
-    );
+    assert!(export(&state, &row, &source, 300).await.is_err());
     unsafe {
         std::env::set_var("STUDIO_SANDBOX_ACCESS_TENANT", registry_tenant);
     }
@@ -264,11 +250,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         delay: true,
     };
     let started = std::time::Instant::now();
-    assert!(
-        credentials::from_source(&state, &row, &delayed, 300)
-            .await
-            .is_err()
-    );
+    assert!(export(&state, &row, &delayed, 300).await.is_err());
     assert!(started.elapsed() < std::time::Duration::from_secs(3));
     let claim = json!({"tenant_id":cfg.tenant,"permit":receipt["callPermit"],"route":"openrouter.chat",
         "model_id":"particle-ai/particle-1","wire_sha256":"b".repeat(64),"input_bytes":600,"max_output_tokens":100});
@@ -359,9 +341,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         delay: false,
     };
     assert!(
-        credentials::from_source(&state, &row, &during_refresh, 300)
-            .await
-            .is_err(),
+        export(&state, &row, &during_refresh, 300).await.is_err(),
         "revocation during refresh prevents key release"
     );
     assert_eq!(during_refresh.calls.load(Ordering::SeqCst), 1);
@@ -379,11 +359,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         axum::http::StatusCode::FORBIDDEN
     );
 
-    assert!(
-        credentials::from_source(&state, &row, &source, 300)
-            .await
-            .is_err()
-    );
+    assert!(export(&state, &row, &source, 300).await.is_err());
     assert_eq!(
         source.calls.load(Ordering::SeqCst),
         1,
@@ -1095,4 +1071,16 @@ async fn one_connection(pool: sqlx::PgPool) -> anyhow::Result<()> {
         assert_eq!(status, StatusCode::OK, "{lease}");
     }
     Ok(())
+}
+
+/// The credential export as a claim runs it: the claim resolves the call's scope first.
+async fn export(
+    state: &AppState,
+    row: &sqlx::postgres::PgRow,
+    source: &dyn system_sandbox_credential_relay::Source,
+    lifetime: u64,
+) -> crate::error::AppResult<zeroize::Zeroizing<String>> {
+    let (_, context) =
+        crate::intelligence::budgets::scoped(state, &row.get::<Value, _>("scope")).await?;
+    credentials::from_source(state, &context, row, source, lifetime).await
 }
