@@ -5,7 +5,6 @@
 .signal-table { table-layout: auto; }
 .signal-table th { white-space: nowrap; }
 .signal-row-title > span > .signal-mobile-time { display: none; }
-.signal-row-title > svg { flex-shrink: 0; color: var(--text-muted); }
 .signal-row-title > span { display: grid; gap: var(--space-1); min-width: 0; }
 .signal-row-title strong { font-weight: var(--weight-medium); overflow-wrap: anywhere; }
 .signal-row-title > span > span, td.signal-time-column { color: var(--text-muted); font-size: var(--text-meta); }

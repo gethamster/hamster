@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { useId, useState } from "react";
-import { Network, Send } from "lucide-react";
+import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleListboxKey } from "./listbox-keys";
 import { SearchInput } from "./SearchInput";
@@ -120,7 +120,6 @@ export function ThreadMessageAction({
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => void send(node)}
                     >
-                      <Network size={16} aria-hidden="true" />
                       <span className="thread-send-title" dir="auto">{node.title}</span>
                       {detail && <span className="thread-send-detail">{detail}</span>}
                     </button>
