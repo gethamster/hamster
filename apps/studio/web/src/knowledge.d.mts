@@ -24,3 +24,6 @@ export const DISPLAY_DEFAULTS: KnowledgeDisplay;
 export function normalizeDisplay(raw: unknown): KnowledgeDisplay;
 export function neighborDocument(ids: string[], current: string | null | undefined, step: 1 | -1): string | null;
 export function listedDocuments<T extends { type?: string | null }>(items: T[], groupByType: boolean): { label: string | null; items: T[] }[];
+export type PendingChanges = { linesAdded?: number; linesRemoved?: number; sections?: string[]; changed?: string; titleBefore?: string | null; titleAfter?: string | null };
+export function pendingChangeLines(changes?: PendingChanges | null): string[];
+export function reasonItems(reason?: string | null): string[];

@@ -1,5 +1,5 @@
 import { type CSSProperties } from "react";
-import { Activity, Copy, X } from "lucide-react";
+import { Copy, X } from "lucide-react";
 import { PanelActions } from "./components/PanelActions";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from "./components/ui/table";
@@ -22,7 +22,7 @@ export function SignalTraces({ items, selected, onOpen }: {
       const title = trace.operation || trace.trace_id;
       return <TableRow key={JSON.stringify([trace.scope, trace.environment, trace.trace_id])} data-state={trace.trace_id === selected ? "selected" : undefined} onClick={() => onOpen(trace)}>
         <TableCell><SignalRowTitle title={title} detail={[trace.service, trace.environment].filter(Boolean).join(" · ")}
-          selected={trace.trace_id === selected} onOpen={() => onOpen(trace)} icon={<Activity size={17} aria-hidden="true" />}
+          selected={trace.trace_id === selected} onOpen={() => onOpen(trace)}
           mobile={<SignalTime value={trace.timestamp} />} /></TableCell>
         <TableCell><SignalStatus value={trace.status} /></TableCell>
         <TableCell className="signal-number">{signalDuration(trace.duration_ms)}</TableCell>

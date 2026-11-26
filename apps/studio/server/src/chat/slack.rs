@@ -8,6 +8,7 @@ use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
@@ -51,7 +52,7 @@ fn manifest(app: &AppAddress) -> Value {
     json!({
         "display_information": {
             "name": app.name,
-            "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
+            "description": concat!("Ask your team's ", studio_core::product_name!(), " agent from Slack; updates come back in the same thread.")
         },
         "features": {
             "bot_user": {"display_name": app.name, "always_online": true},
@@ -687,9 +688,10 @@ fn card_context(card: &Value) -> Option<Value> {
     (!line.is_empty()).then(|| context(line))
 }
 
-/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, a bold title, the
-/// words, a quoted reason, a grey source line, then the option buttons with a button that opens
-/// `link`, and a grey hint on how to reply. Every word a person or an agent wrote is escaped.
+/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the words, a
+/// quoted reason, a grey source line, then the bold title on the option buttons and a button
+/// that opens `link`, and a grey hint on how to reply. Every word a person or an agent wrote
+/// is escaped.
 /// Empty when Slack cannot show the options, so the caller posts the text instead.
 pub(crate) fn prompt_card_blocks(
     card: &Value,
@@ -701,11 +703,13 @@ pub(crate) fn prompt_card_blocks(
         return Vec::new();
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    let mut blocks: Vec<Value> = card_context(card).into_iter().collect();
+    // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
+    // apart from the one above it. The title is the line on the buttons, so they read as this
+    // card's.
+    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+        .chain(card_context(card))
+        .collect();
     let mut lines = Vec::new();
-    if let Some(title) = words("title") {
-        lines.push(format!("*{}*", escaped(title)));
-    }
     if let Some(body) = words("body") {
         lines.push(escaped(body));
     }
@@ -722,8 +726,14 @@ pub(crate) fn prompt_card_blocks(
     if let Some(source) = words("source") {
         blocks.push(context(escaped(source)));
     }
+    if let Some(title) = words("title") {
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
+        }));
+    }
     if !link.is_empty() {
-        let label = words("open").unwrap_or("Open in Supabuild");
+        let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
         elements.push(json!({
             "type": "button", "action_id": "open_link",
             "text": {"type": "plain_text", "text": label}, "url": link,
@@ -760,15 +770,15 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     });
     let link = detail["link"].as_str().unwrap_or_default();
     let supabuild = if link.is_empty() {
-        "Supabuild".to_owned()
+        studio_core::PRODUCT_NAME.to_owned()
     } else {
-        format!("<{link}|Supabuild>")
+        format!("<{link}|{PRODUCT_NAME}>")
     };
     let when = when.unwrap_or_default();
     let open = if link.is_empty() {
         String::new()
     } else {
-        format!(" · <{link}|Open in Supabuild>")
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
     // `by` is the chat user who answered here; `name` is who decided in Supabuild.
     let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
@@ -802,6 +812,13 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             ""
         };
         format!("{mark}*{}*{when}{open}", escaped(done))
+    } else if detail["from"].is_string() && outcome["by"].is_null() {
+        // A teammate's message (or several on one card) settled away from this card: what the
+        // member did, and where, when no reply was recorded here.
+        match answer {
+            Some(answer) => format!(":white_check_mark: {answer}{when}"),
+            None => format!(":white_check_mark: Answered in {supabuild}{when}"),
+        }
     } else {
         match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
             (Some(answer), Some(user), _) => {
@@ -825,22 +842,38 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         .map(|title| format!("*{}*", escaped(title)))
         .unwrap_or_else(|| api::bounded_section(question));
     let blocks = vec![
+        json!({"type": "divider"}),
         json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
         json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
     ];
     (text, blocks)
 }
 
-/// A note with an optional link button below it: the summary of what waits.
-pub(crate) fn note_blocks(text: &str, button: Option<(&str, &str)>) -> Vec<Value> {
+/// A note with an optional link button below it: the summary of what waits. `show` is the
+/// value of a "Show them here" button that posts what waits as cards (`prompts::show_here`).
+pub(crate) fn note_blocks(
+    text: &str,
+    button: Option<(&str, &str)>,
+    show: Option<&str>,
+) -> Vec<Value> {
     let mut blocks = vec![
         json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
     ];
+    let mut elements = Vec::new();
     if let Some((label, url)) = button {
-        blocks.push(json!({"type": "actions", "elements": [{
+        elements.push(json!({
             "type": "button", "action_id": "open_link",
             "text": {"type": "plain_text", "text": label}, "url": url,
-        }]}));
+        }));
+    }
+    if let Some(value) = show {
+        elements.push(json!({
+            "type": "button", "action_id": "prompt_show",
+            "text": {"type": "plain_text", "text": "Show them here"}, "value": value,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
     }
     blocks
 }
@@ -1161,10 +1194,13 @@ mod tests {
         ))["manifest"]
             .clone();
         // Named after its instance, so several instances' apps in one workspace are told apart.
-        assert_eq!(m["display_information"]["name"], "Supabuild Edwin-org");
+        assert_eq!(
+            m["display_information"]["name"],
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
         assert_eq!(
             m["features"]["bot_user"]["display_name"],
-            "Supabuild Edwin-org"
+            concat!(studio_core::product_name!(), " Edwin-org")
         );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],

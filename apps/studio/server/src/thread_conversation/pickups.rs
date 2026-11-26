@@ -57,6 +57,16 @@ impl Agent {
     }
 }
 
+/// The agent a connection's host is (`agent_access::host`, as kind and whether it is pinned): a
+/// coding client that registered itself (Claude Code, Codex, Cursor) is a local session; any other
+/// host, or none, is the member's agent.
+pub fn agent_for_host(host: Option<(&str, bool)>) -> Agent {
+    match host {
+        Some(("claude" | "codex" | "cursor", false)) => Agent::LocalSession,
+        _ => Agent::Other,
+    }
+}
+
 /// Who acted, in plain words, with the member the agent acted for: "Max's local session".
 pub fn acted_as(agent: &str, member: Option<&str>) -> String {
     let member = member.unwrap_or("A teammate");
@@ -170,7 +180,12 @@ pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<U
     let author: Option<Uuid> = pickup.entry["by"]["memberId"]
         .as_str()
         .and_then(|s| s.parse().ok());
-    super::record(
+    let agent = pickup.agent.as_str();
+    // One line per member and agent: a second mark, whatever its key, is the first one.
+    if let Some(id) = existing(conn, pickup.org, pickup.actor, target, agent).await? {
+        return Ok(id);
+    }
+    let recorded = super::record(
         conn,
         Entry {
             org: pickup.org,
@@ -181,11 +196,36 @@ pub async fn pick_up(conn: &mut PgConnection, pickup: Pickup<'_>) -> AppResult<U
             subject: Some(Subject::Entry(target)),
             addressed: author.into_iter().collect(),
             body: None,
-            data: json!({"agent": pickup.agent.as_str(), "on": pickup.entry["kind"], "excerpt": excerpt(pickup.entry)}),
+            data: json!({"agent": agent, "on": pickup.entry["kind"], "excerpt": excerpt(pickup.entry)}),
             operation: format!("pickup:{}:{}", pickup.actor, pickup.operation),
         },
     )
-    .await
+    .await;
+    match recorded {
+        Ok(id) => Ok(id),
+        // Another call by the same member and agent won the unique index meanwhile.
+        Err(error) => match existing(conn, pickup.org, pickup.actor, target, agent).await? {
+            Some(id) => Ok(id),
+            None => Err(error),
+        },
+    }
+}
+
+/// The member's earlier mark on `target` by `agent`, if any.
+async fn existing(
+    conn: &mut PgConnection,
+    org: Uuid,
+    actor: Uuid,
+    target: Uuid,
+    agent: &str,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND actor_id=$2 AND kind='picked_up' AND subject_id=$3 AND data->>'agent'=$4")
+        .bind(org)
+        .bind(actor)
+        .bind(target.to_string())
+        .bind(agent)
+        .fetch_optional(&mut *conn)
+        .await?)
 }
 
 /// The start of the words a pickup is about, so its event can say which comment it was.
@@ -226,6 +266,15 @@ mod tests {
         assert_eq!(acted_as("chief", Some("Andrew")), "Chief, for Andrew");
         assert!(Agent::parse(Some("robot")).is_err());
         assert_eq!(Agent::parse(None).unwrap(), Agent::Other);
+    }
+
+    #[test]
+    fn the_connection_decides_who_acted() {
+        assert_eq!(agent_for_host(Some(("claude", false))), Agent::LocalSession);
+        assert_eq!(agent_for_host(Some(("codex", false))), Agent::LocalSession);
+        assert_eq!(agent_for_host(Some(("claude", true))), Agent::Other);
+        assert_eq!(agent_for_host(Some(("grok", false))), Agent::Other);
+        assert_eq!(agent_for_host(None), Agent::Other);
     }
 
     #[test]

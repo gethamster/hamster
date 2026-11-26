@@ -6,6 +6,9 @@ pub(crate) mod commands;
 pub(crate) mod join;
 #[cfg(test)]
 mod join_smoke;
+pub(crate) mod lifecycle;
+#[cfg(test)]
+mod lifecycle_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
 mod list;
@@ -31,7 +34,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-pub use list::list_threads;
+pub use list::{MAX_PAGE, list_thread_page, list_threads};
 pub(crate) use projection::{OPEN, open_questions, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;

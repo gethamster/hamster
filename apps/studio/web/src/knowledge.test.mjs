@@ -111,3 +111,15 @@ test("the list path asks for the updated order only when chosen", () => {
   assert.ok(knowledgeListPath(project, filters, { offset: 0 }, "updated").includes("sort=updated"));
   assert.ok(!knowledgeListPath(project, filters).includes("sort="));
 });
+
+test("the Changes proposed panel says what changed, title first", async () => {
+  const { pendingChangeLines, reasonItems } = await import("./knowledge.mjs");
+  assert.deepEqual(pendingChangeLines({ linesAdded: 0, linesRemoved: 0, sections: ["title"], titleBefore: "Debounced (5 s quiet)", titleAfter: "Debounced (8 s quiet)" }),
+    ["Title: “Debounced (5 s quiet)” → “Debounced (8 s quiet)”"]);
+  assert.deepEqual(pendingChangeLines({ linesAdded: 3, linesRemoved: 1, sections: ["Payload", "Opt out"] }),
+    ["Sections changed: Payload, Opt out", "3 lines added, 1 removed"]);
+  assert.deepEqual(pendingChangeLines(null), []);
+  assert.deepEqual(reasonItems("Amended: Every webhook batches.\n\nAmended: Live run.\n\nTitle: says 8 s."),
+    ["Every webhook batches.", "Live run.\n\nTitle: says 8 s."]);
+  assert.deepEqual(reasonItems("Title says 8 s."), ["Title says 8 s."]);
+});

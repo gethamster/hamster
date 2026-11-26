@@ -6,6 +6,7 @@ import { Badge } from './components/ui/badge';
 import { SettingsSection, SettingsStatus } from './components/SettingsSection';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
+import { EvidenceDialog } from './components/EvidenceDialog';
 import { SettingsSkeleton } from './components/SettingsSkeleton';
 import { Checkbox } from './components/ui/checkbox';
 import { ListToolbar } from './components/ListToolbar';
@@ -29,7 +30,6 @@ export function SlackDecisions({ orgId }: { orgId: string }) {
   const [next, setNext] = useState<ChatDecisionCursor | null>(null);
   const [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState('');
-  const [open, setOpen] = useState('');
   const [notes, setNotes] = useState<Record<string, string>>({});
   const mounted = useRef(true);
 
@@ -80,8 +80,11 @@ export function SlackDecisions({ orgId }: { orgId: string }) {
     </div>
   </div>;
 
+  const labelActions = (decision: ChatDecision) => labelsFor(decision).map(option => <Button key={option.value} size="sm" disabled={busy === decision.id}
+    variant={decision.label?.label === option.value ? 'default' : 'outline'} aria-pressed={decision.label?.label === option.value}
+    onClick={() => choose(decision, option.value)}>{option.text}</Button>);
+
   const row = (decision: ChatDecision) => {
-    const expanded = open === decision.id;
     const score = decision.engageP === null ? null : `Score ${decision.engageP.toFixed(2)}${decision.thresholds ? ` of ${decision.thresholds.engage.toFixed(2)} needed` : ''}`;
     return <DetailRow key={decision.id} icon={<MessageSquare size={16} />}
       title={<span className="line-clamp-2 whitespace-pre-line">{decision.excerpt || 'No message text kept'}</span>}
@@ -92,22 +95,20 @@ export function SlackDecisions({ orgId }: { orgId: string }) {
         <span className="block text-xs">{when(decision.createdAt)}</span>
       </>}
       actions={<div role="group" aria-label="Label" className="flex flex-wrap justify-end gap-2">
-        {labelsFor(decision).map(option => <Button key={option.value} size="sm" disabled={busy === decision.id}
-          variant={decision.label?.label === option.value ? 'default' : 'outline'} aria-pressed={decision.label?.label === option.value}
-          onClick={() => choose(decision, option.value)}>{option.text}</Button>)}
-        <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setOpen(expanded ? '' : decision.id)}>{expanded ? 'Hide' : 'Details'}</Button>
-      </div>}
-      panel={expanded && <div className="grid gap-3 text-sm">
-        <pre className="whitespace-pre-wrap break-words font-sans">{decision.excerpt}</pre>
-        {decision.post?.text && <p><b>The note:</b> {decision.post.text}</p>}
-        {decision.failure && <p><b>Failure:</b> {decision.failure}</p>}
-        {decision.candidates.length > 0 && <div><b>Knowledge it found</b>
-          <ul className="mt-1 grid gap-1">{decision.candidates.map(c => <li key={c.id}>{c.title} <Badge>{c.standing}</Badge> <span className="text-muted-foreground">score {c.score.toFixed(1)}</span></li>)}</ul></div>}
-        <label className="grid gap-1">Note for the next review
-          <Input maxLength={1000} value={notes[decision.id] ?? decision.label?.note ?? ''} onChange={event => setNotes({ ...notes, [decision.id]: event.target.value })} />
-          <span className="text-xs text-muted-foreground">Saved with the label you choose.</span>
-        </label>
-        {decision.label && <p className="text-muted-foreground">{labelText(decision.label.label)}{decision.label.labelledByName ? `, by ${decision.label.labelledByName}` : ''}, {when(decision.label.labelledAt)}.</p>}
+        {labelActions(decision)}
+        <EvidenceDialog label="Decision details" triggerLabel="Details">
+          <pre className="whitespace-pre-wrap break-words font-sans">{decision.excerpt}</pre>
+          {decision.post?.text && <p><b>The note:</b> {decision.post.text}</p>}
+          {decision.failure && <p><b>Failure:</b> {decision.failure}</p>}
+          {decision.candidates.length > 0 && <div><b>Knowledge it found</b>
+            <ul className="mt-1 grid gap-1">{decision.candidates.map(c => <li key={c.id}>{c.title} <Badge>{c.standing}</Badge> <span className="text-muted-foreground">score {c.score.toFixed(1)}</span></li>)}</ul></div>}
+          <label className="grid gap-1">Note for the next review
+            <Input maxLength={1000} value={notes[decision.id] ?? decision.label?.note ?? ''} onChange={event => setNotes({ ...notes, [decision.id]: event.target.value })} />
+            <span className="text-xs text-muted-foreground">Saved with the label you choose.</span>
+          </label>
+          {decision.label && <p className="text-muted-foreground">{labelText(decision.label.label)}{decision.label.labelledByName ? `, by ${decision.label.labelledByName}` : ''}, {when(decision.label.labelledAt)}.</p>}
+          <div role="group" aria-label="Label decision" className="flex flex-wrap gap-2">{labelActions(decision)}</div>
+        </EvidenceDialog>
       </div>} />;
   };
 

@@ -139,7 +139,10 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
-  likely match. Its `involved` lists the members and the local sessions on it.
+  likely match. Its `involved` lists the members and the local sessions on it. Done
+  threads are normal matches: work within a Done thread's brief (a fix, polish, a
+  follow-up) joins it, and joining reopens it. Each listed thread says what new work
+  does with it in `newWork`.
 - **Open changes:** `read changes?state=available,pending,held`.
 - **Open proposals:** `read decisions` and `search knowledge?q=<words>` (proposed
   standing).
@@ -154,6 +157,11 @@ Then:
   with one line on what this session works on as body. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
+- **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not
+  join it. Offer to ask Chief for a new thread, as below, and name the Closed thread
+  (its title and link) in the ask so the new thread follows from it. Its owner or a
+  project admin can reopen it instead, with a reason. After joining the new thread,
+  record what it follows from: `update threads/<newThreadId>/origin?thread=<closedThreadId>`.
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
@@ -221,7 +229,7 @@ raise it once, when the work is done (step 4).
 **Say when you act on a teammate's comment.** When you act on a comment or a teammate
 message on the thread (fold it into a revision, change code for it, answer it, or decide not
 to act on it), record that you picked it up:
-`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>`, with
 no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
 event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
 "Picked up by <developer>'s local session" then shows under the comment, and only its author
@@ -246,6 +254,12 @@ lists documents in `published`, put each on the thread with
   and what is only suspected, linked to related decisions and code. A lesson applies as
   soon as it is published: later threads it matches, in delivery sandboxes and local
   sessions, get it with its text. Then mark it saved.
+- **Fixing a published document.** A typo, a number the body already says or the title,
+  when the meaning stays the same, is a wording fix: send it as an amendment
+  (`create knowledge/<documentId>/amendments`), which applies at once on accepted guidance
+  when the developer may approve. Anything that changes the meaning is a revision and waits
+  for a decision. Give each change its own reason, never appended to the rationale
+  ([notes](references/notes.md#revising-a-document)).
 - **Real design choices** (two reasonable options, and the choice changes how others
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)), published with the thread. When the planned work
@@ -267,6 +281,13 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)).
+- **Reach your developer yourself, never through Chief.** To ask the developer something, get
+  their feedback or show them where the work stands, ask them in this session, and put progress
+  and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
+  Orca), report to it. Never send a Discovery ask whose purpose is "ask the developer", "get
+  their feedback" or "bring back an answer": Chief does not relay it, and a question it would
+  ask piles up in their list long after you have gone. The session hooks point it out after
+  such an ask.
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its

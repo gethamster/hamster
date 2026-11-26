@@ -1,4 +1,5 @@
 import { ThreadQuestions } from "./ThreadArtifactList";
+import { FollowsFrom, ThreadClosure } from "./ThreadClosure";
 import { ThreadWork } from "./ThreadWork";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief } from "./work-summary-text.mjs";
@@ -577,7 +578,7 @@ export function Detail({
   const workBody = <>
           {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           {view === "journey" && (
-            <PageContent align="start">
+            <PageContent>
             <Journey
               showHeading={false}
               thread={thread}
@@ -632,7 +633,7 @@ export function Detail({
           )}
           {view === "handoff" && (
             <PageContent>
-            <section className="handoff-card">
+            <section className="handoff-card mx-auto w-full">
               <PanelContentHeader title="Use in your assistant" />
               <p>
                 Copy the thread into your assistant, then bring its response
@@ -713,10 +714,13 @@ export function Detail({
                     <PanelOpenIcon size={17} aria-hidden="true" />
                   </Button>
                 )}
+                {conversation.id === thread.id && <ThreadClosure threadId={thread.id} orgId={thread.orgId} projectId={thread.projectId}
+                  status={thread.teamWork?.attention?.status} canClose={thread.closure?.canClose} command={command} />}
                 {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
           />
+          {conversation.id === thread.id && <FollowsFrom from={thread.followsFrom} />}
           {!pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">

@@ -37,10 +37,10 @@ export function ChatLink({ token }: { token: string }) {
   const back = <Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button>;
   return <div className="app-shell"><PageShell screenKey="chat-link"><PageContent spacing="responsive">
     <PanelContentHeader title={offer ? `Link your ${offer.provider} account` : 'Link a chat account'} actions={back} />
-    {linked ? <p role="status">Linked. Go back to {offer?.provider} and send your question again.</p>
+    {linked ? <p role="status">Linked. Go back to {offer?.provider} and send your message again.</p>
       : error ? <p role="alert" className="text-destructive">{error}</p>
       : !offer ? <LoadingPulse label="Loading the link…" />
-      : <div className="grid gap-4 max-w-xl">
+      : <div className="mx-auto grid w-full max-w-xl gap-4">
         <p>{offer.provider} user <b>{offer.userName ?? offer.externalUserId}</b> in workspace <b>{offer.workspaceName ?? offer.workspaceId}</b> will ask your team's agent as you, <b>{session.user.email}</b>, in the project <b>{offer.projectName}</b>.</p>
         <p className="text-sm text-muted-foreground">Confirm only if you opened this link from your own {offer.provider} account. You can end this later by revoking the {offer.provider} connection under your agent connections.</p>
         <div><Button disabled={busy} onClick={() => void confirm()}>{busy ? 'Linking…' : `Link my ${offer.provider} account`}</Button></div>

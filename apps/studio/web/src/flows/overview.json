@@ -969,6 +969,28 @@
           }
         },
         {
+          "id": "E38",
+          "label": "A title fix to accepted guidance applies at once",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "a-title-fix-applies-at-once"
+          }
+        },
+        {
+          "id": "E39",
+          "label": "Changes proposed says what changes, who and why",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "changes-proposed-says-what-changes"
+          }
+        },
+        {
           "id": "E10",
           "label": "Ask a teammate on the idea’s thread",
           "actor": "teammate",
@@ -1255,6 +1277,39 @@
           }
         },
         {
+          "id": "E37",
+          "label": "A question is one short line with options",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-question-is-one-line-with-options"
+          }
+        },
+        {
+          "id": "E38",
+          "label": "A stale question ends itself",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-stale-question-ends-itself"
+          }
+        },
+        {
+          "id": "E39",
+          "label": "Your session asks you itself, not through Chief",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-session-asks-its-own-person"
+          }
+        },
+        {
           "id": "E33",
           "label": "A failed ask says what failed",
           "actor": "system",
@@ -1266,7 +1321,7 @@
           }
         },
         {
-          "id": "E37",
+          "id": "E40",
           "label": "Chief reads knowledge files where they are",
           "actor": "system",
           "built": true,

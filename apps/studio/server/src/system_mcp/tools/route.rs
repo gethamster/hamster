@@ -108,7 +108,11 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
         Verb::Create,
         &[Seg::Lit("source"), Seg::Lit("export")],
         None,
-        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild, or pastes it in chat for the body",
+        concat!(
+            "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in ",
+            studio_core::product_name!(),
+            ", or pastes it in chat for the body"
+        ),
     ),
     (
         Verb::Delete,
@@ -137,7 +141,10 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
         Verb::Create,
         &[Seg::Lit("secrets")],
         None,
-        "read with path variables, then give the person its connectUrl to add the secret in Supabuild",
+        concat!(
+            "read with path variables, then give the person its connectUrl to add the secret in ",
+            studio_core::product_name!()
+        ),
     ),
     (
         Verb::Update,
@@ -344,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 134] = [
+pub(super) static ROUTES: [Route; 138] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -649,6 +656,41 @@ pub(super) static ROUTES: [Route; 134] = [
             "threads.finish",
         )
     },
+    // Close and Reopen: the only statuses set by hand, by the thread's owner or a project admin,
+    // with a reason (decision 3b0dca1d; `workspace::lifecycle`).
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("reason", "reason"),
+            Query::Text("replacedBy", "replacedBy"),
+        ],
+        requires: Some("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("closure")],
+            "threads.close",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("reopening")],
+            "threads.reopen",
+        )
+    },
+    // The thread this one follows from. Setting it again to the same thread changes nothing.
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("thread", "followsFrom")],
+        requires: Some("thread"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("origin")],
+            "threads.follow",
+        )
+    },
     // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
         verb: Verb::Update,
@@ -949,7 +991,11 @@ pub(super) static ROUTES: [Route; 134] = [
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("content"),
-        query: &[REVISION, Query::Text("respondsTo", "respondsTo")],
+        query: &[
+            REVISION,
+            Query::Text("respondsTo", "respondsTo"),
+            Query::Text("reason", "reason"),
+        ],
         requires: Some("revision"),
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("revisions")],
@@ -1026,6 +1072,21 @@ pub(super) static ROUTES: [Route; 134] = [
         ..base(
             &[Seg::Lit("changes"), CHANGE, Seg::Lit("reviewers")],
             "changes.reviewers.add",
+        )
+    },
+    // Taking a reviewer off records it once per key. Someone who is not a reviewer is unchanged.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("changes"),
+                CHANGE,
+                Seg::Lit("reviewers"),
+                MEMBER,
+                Seg::Lit("removal"),
+            ],
+            "changes.reviewers.remove",
         )
     },
     Route {
@@ -1923,7 +1984,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Revise an existing document, keeping its id, with create knowledge/<documentId>/revisions?key=<key>&revision=<revision> and its full new OKF Markdown as body; never publish a copy at a new path. Fix the wording of an accepted or proposed document with create knowledge/<documentId>/amendments?key=<key>&revision=<revision> and its edits as body. Make any change that needs judgment through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Revise an existing document, keeping its id, with create knowledge/<documentId>/revisions?key=<key>&revision=<revision> and its full new OKF Markdown as body; never publish a copy at a new path. Fix the wording or title of an accepted or proposed document with create knowledge/<documentId>/amendments?key=<key>&revision=<revision> and its edits as body; on accepted guidance a fix by a person who may approve applies at once. Make any change that needs judgment through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

@@ -1183,6 +1183,10 @@ pub struct Delegate {
     /// joins the thread. Omit it to start delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_delivery: Option<bool>,
+    /// The thread this new thread follows from: set it when the request is new work for a
+    /// Closed thread, so the new thread links back to it. Omit it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows_from: Option<String>,
 }
 /// A scoped adjustment to delivery already underway, with a stable retry identity.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1191,6 +1195,17 @@ pub struct ThreadMessage {
     pub thread_id: String,
     pub operation_id: String,
     pub message: String,
+}
+/// A teammate's comment or thread message this agent acted on, marked "Picked up by" it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommentPickup {
+    /// The thread the comment is on. A delivery sandbox's own thread needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The comment's or message's entryId from the thread's conversation.
+    pub entry_id: String,
+    pub operation_id: String,
 }
 /// Stop existing delivery through its owning lifecycle, preserving its history.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

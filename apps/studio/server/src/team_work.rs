@@ -508,6 +508,46 @@ pub(crate) async fn add_source_changes(
         Vec::new()
     });
     show_changes(status, changes, &addresses, &submissions);
+    let named = crate::thread_conversation::reviewer_ids(&state.pool, org, thread)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%thread, %error, "Thread change reviewers could not be read");
+            std::collections::HashMap::new()
+        });
+    mark_named_reviewer(status, actor, &named);
+}
+
+/// A named reviewer who did not raise the change is `forReviewer` on that change, as this
+/// member reads it. Approval cards use that, not who can merge.
+fn mark_named_reviewer(
+    status: &mut Value,
+    actor: Uuid,
+    named: &std::collections::HashMap<String, Vec<Uuid>>,
+) {
+    let actor_id = actor.to_string();
+    let mark = |change: &mut Value| {
+        let Some(id) = change["id"].as_str() else {
+            return;
+        };
+        let own = change["requestedById"].as_str() == Some(actor_id.as_str());
+        let asked = named
+            .get(id)
+            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        if asked && !own {
+            change["forReviewer"] = json!(true);
+        }
+    };
+    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+        mark(change);
+    }
+    if let Some(changes) = status
+        .get_mut("sourceChanges")
+        .and_then(Value::as_array_mut)
+    {
+        for change in changes {
+            mark(change);
+        }
+    }
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
@@ -543,6 +583,7 @@ fn show_changes(
 /// who approved it.
 struct Submitter {
     head: String,
+    requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
     approved_by: Option<String>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -558,7 +599,7 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -566,6 +607,7 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
         .into_iter()
         .map(|row| Submitter {
             head: row.get("head_sha"),
+            requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
@@ -596,6 +638,9 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         else {
             continue;
         };
+        if let Some(id) = submission.requested_by_id {
+            change["requestedById"] = json!(id);
+        }
         if let Some(name) = &submission.requested_by {
             change["requestedBy"] = json!(name);
         }
@@ -717,6 +762,9 @@ async fn admit_external(
             "comment": comment,
             "execute": access.allows("execute"),
         });
+        // The thread this one follows from (decision 3b0dca1d), when the member can read it.
+        status["followsFrom"] =
+            crate::workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?;
         if !comment {
             status["yourAccess"]["note"] = json!(
                 "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."
@@ -1170,6 +1218,26 @@ async fn stop_in_tx(
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
     let ending = Ending::Stopped { by: actor, reason };
     end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
+/// still runs. An open change stays for its own review: merging or rejecting it is not a Close.
+pub(crate) async fn stop_for_close_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let lifecycle: Option<String> =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match lifecycle {
+        Some(state) if !ended(&state) => {
+            stop_in_tx(tx, actor, thread, Some("The thread was closed")).await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Why delivery work ended for good.
@@ -1859,14 +1927,20 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
         } else {
-            if ended(&lifecycle) {
+            // Done reopens when a question is asked. Closed does not, and failed work still cannot ask.
+            if crate::workspace::lifecycle::closed_as(&mut tx, thread).await?.is_some() {
+                return Err(AppError::Conflict(
+                    "This thread is closed. Reopen it before asking a question.".into(),
+                ));
+            }
+            if lifecycle == "failed" {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).execute(&mut *tx).await?;
         }
-        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','stopped') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)").bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         // Ended work keeps what it last read, as a question is refused above.
@@ -2049,6 +2123,55 @@ async fn admit_native_message(
 /// Replays return the same thread.
 /// Delivery inherits its project team; the originating Chief conversation stays private.
 pub(crate) async fn delegate(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
+    // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
+    let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| AppError::Invalid("followsFrom must be a thread id.".into()))?,
+        ),
+        None => None,
+    };
+    let mut receipt = delegate_thread(state, context, args).await?;
+    if let (Some(from), Some(thread)) = (
+        follows_from,
+        receipt["threadId"]
+            .as_str()
+            .and_then(|t| t.parse::<Uuid>().ok()),
+    ) {
+        let creator: Uuid = sqlx::query_scalar("SELECT creator_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+        // As the member who asked: they must be able to read the thread it follows from. A refusal
+        // leaves the started thread as it is and says why in the receipt.
+        let followed = crate::workspace::execute_command(
+            state,
+            creator,
+            thread,
+            crate::workspace::Command {
+                operation_id: format!("follow:{thread}:{from}"),
+                expected_version: None,
+                action: "follow".into(),
+                payload: json!({"threadId": from}),
+            },
+        )
+        .await;
+        receipt["followsFrom"] = match followed {
+            Ok(_) => crate::workspace::lifecycle::follows_from(state, creator, thread).await?,
+            Err(error) => json!({"recorded": false, "reason": error.to_string()}),
+        };
+    }
+    Ok(receipt)
+}
+
+async fn delegate_thread(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,
@@ -3203,6 +3326,7 @@ mod tests {
         let submissions = [
             Submitter {
                 head: "542a63f8".into(),
+                requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: None,
                 approved_at: None,
@@ -3215,6 +3339,7 @@ mod tests {
             },
             Submitter {
                 head: "6f795290".into(),
+                requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
@@ -3232,6 +3357,7 @@ mod tests {
         ];
         attribute(&mut changes, &submissions);
         assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["requestedById"], Uuid::nil().to_string());
         assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
         // The thread page's timeline places and names the change by these.

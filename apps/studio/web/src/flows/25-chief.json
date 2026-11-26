@@ -70,6 +70,51 @@
    "falsifier": "The question can still be answered, waits forever as awaiting recovery, or comes back after she replied or dismissed it"
   },
   {
+   "id": "a-question-is-one-line-with-options",
+   "label": "One-line question",
+   "title": "A question from Chief is one short line with real options",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Cmd+K lists the waiting question by its own line with Needs you; the preview and the conversation show that line, its options as buttons and Details collapsed."
+    }
+   ],
+   "given": "Lena's bot asked Chief for work that needs her choice",
+   "when": "Chief asks her, and she opens Cmd+K or the conversation",
+   "then": "the question is one line of at most 140 characters with two to four options; anything more sits under Details and links; Cmd+K shows the line itself with Needs you, and an option answers it in place",
+   "falsifier": "A question pastes a report, has no options, or Cmd+K shows only \"Conversation with Chief · Needs you\""
+  },
+  {
+   "id": "a-stale-question-ends-itself",
+   "label": "Stale question ends",
+   "title": "A question ends itself when its work moves on",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "The question shows once as ended with its reason and Dismiss; it leaves Needs you."
+    }
+   ],
+   "given": "Chief asked Lena about a thread, and then that thread was closed out, a change was raised or merged on it, or what it asked about is gone",
+   "when": "she opens Cmd+K or the conversation, or her bot reads discovery or decisions",
+   "then": "the question has ended with its reason in plain words and the step (reply to carry on, or dismiss it), no longer counts as Needs you, and an answer returns gone",
+   "falsifier": "The question still counts as Needs you, shows \"A source changed or is no longer accessible.\" under an answer box, or can still be answered"
+  },
+  {
+   "id": "a-session-asks-its-own-person",
+   "label": "No relay",
+   "title": "A local session asks its own person itself, not through Chief",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief answers a relay ask with where to ask instead, and asks Lena nothing."
+    }
+   ],
+   "given": "Lena's local coding session wants her feedback on screenshots before raising its change",
+   "when": "it asks Chief to ask her",
+   "then": "Chief asks no question: it answers that the session should ask her in its own session, comment on the thread and report to its coordinator; the session's hooks say the same after such an ask",
+   "falsifier": "Chief turns the relay into a question that waits in Lena's list"
+  },
+  {
    "id": "a-failed-ask-says-what-failed",
    "label": "Failed ask",
    "title": "A failed ask says what failed, whether trying again helps, and its error id",
@@ -280,6 +325,96 @@
      "at": "2026-11-26",
      "on": "test instance",
      "build": "oss-system 994bfb17"
+    }
+   },
+   {
+    "step": "a-question-is-one-line-with-options",
+    "title": "Chief asked one line with two options; Cmd+K showed the line with Needs you",
+    "who": "Lena",
+    "given": "A record thread Chief opened, \"Signals page gets a friendlier name\"",
+    "when": "the harness asked Chief to publish a proposal for the new name and to check with the founder between Pulse and Radar first; the founder opened Cmd+K and the conversation at 1440 and 390 px, light and dark",
+    "then": "Chief asked \"Which name should the decision proposal recommend for the Signals page?\" (72 characters) with Pulse and Radar and its background in context; read discovery titled it \"Asked you: …\" and listed the line and options under question; Cmd+K's row read the question with Needs you, the preview and the conversation showed the line, Pulse and Radar as buttons and Details collapsed",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Search",
+       "by": "Studio",
+       "title": "Which name should the decision proposal recommend for the Signals page?",
+       "elements": [
+        "Needs you",
+        "Details"
+       ],
+       "actions": [
+        "Pulse",
+        "Radar"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance"
+    }
+   },
+   {
+    "step": "a-stale-question-ends-itself",
+    "title": "Closing out the thread ended the waiting question with its reason",
+    "who": "Lena",
+    "given": "The question above waiting, its first ask linking the thread",
+    "when": "the harness closed the thread out as done, read discovery?waiting=true, the ask and decisions, and answered the question; the founder opened Cmd+K and the conversation",
+    "then": "nothing waited any more; the ask and decisions listed the question as ended (thread_done) with \"Its thread was closed out as done since, so this question no longer needs an answer.\" and \"Reply below to carry on, or dismiss it.\"; the answer returned gone; Cmd+K read Ended and the conversation showed the question once with that line and Dismiss",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "Chief asked: Which name should the decision proposal recommend for the Signals page?",
+       "elements": [
+        "Its thread was closed out as done since, so this question no longer needs an answer. Reply below to carry on, or dismiss it."
+       ],
+       "actions": [
+        "Dismiss"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance"
+    }
+   },
+   {
+    "step": "a-session-asks-its-own-person",
+    "title": "Chief redirected a relay ask and asked nothing",
+    "who": "Lena",
+    "given": "The same record thread",
+    "when": "the harness, as the founder's own agent, asked Chief to ask the founder for feedback on six screenshots before the change was raised and to bring back the answer",
+    "then": "the ask completed with no question: \"Please ask the founder for their feedback directly in your own session rather than through this conversation. Share progress and screenshots as a comment on the thread … and report to your coordinator when one runs your session.\"",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "create discovery",
+       "elements": [
+        "status completed",
+        "no inputRequests"
+       ],
+       "actions": [
+        "create discovery"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance"
     }
    },
    {

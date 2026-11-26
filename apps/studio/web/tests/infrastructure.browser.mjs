@@ -20,6 +20,12 @@ let readFailure;
 let writeFailure;
 let holdRead;
 let savedReadFailure = false;
+let selectionReadFailure;
+let selectionWriteFailure;
+let selectionReadGate;
+let selectionWriteGate;
+const selectionWrites = [];
+const buildProviders = [{ id: 'linux', name: 'Linux builder', state: 'active' }, { id: 'mac', name: 'Mac builder', state: 'active' }, { id: 'retired', name: 'Old builder', state: 'error' }];
 await page.route('**/api/**', route => reply(route, []));
 await page.route('**/auth/session', route => reply(route, {
   user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
@@ -50,16 +56,26 @@ await page.route('**/api/v1/infrastructure/networks/*/revoke', route => {
   connections = { ...connections, networks: [] };
   return reply(route, {});
 });
-await page.route('**/api/v1/organizations/org/projects/project/build-connection', route => {
-  if (route.request().method() === 'PUT') selected = route.request().postDataJSON().connectionIds;
-  return reply(route, { connectionId: selected[0] ?? null, connectionIds: selected, connections: [{ id: 'builder', name: 'Mac builder', state: 'active' }] });
+await page.route('**/api/v1/organizations/*/projects/*/build-connection', async route => {
+  if (route.request().method() === 'PUT') {
+    const input = route.request().postDataJSON();
+    assert.deepEqual(Object.keys(input), ['connectionIds']);
+    selectionWrites.push(input.connectionIds);
+    if (selectionWriteGate) await selectionWriteGate;
+    if (selectionWriteFailure) return reply(route, { error: selectionWriteFailure.error }, selectionWriteFailure.code);
+    selected = input.connectionIds;
+  } else {
+    if (selectionReadGate) await selectionReadGate;
+    if (selectionReadFailure) return reply(route, { error: selectionReadFailure.error }, selectionReadFailure.code);
+  }
+  return reply(route, { connectionId: selected[0] ?? null, connectionIds: selected, connections: buildProviders });
 });
 const open = name => page.goto(`${server.resolvedUrls.local[0]}#settings/${name}`);
 async function capture(name) {
-  const destination = process.env.SETTINGS_INFRA_SCREENSHOTS;
+  const destination = name.startsWith('project-build') ? process.env.SETTINGS_BUILD_SCREENSHOTS : process.env.SETTINGS_INFRA_SCREENSHOTS;
   if (!destination) return;
   await mkdir(destination, { recursive: true });
-  for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'dark']]) {
+  for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light'], [390, 'dark']]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.evaluate(async theme => {
       const { setAppearance } = await import('/src/appearance.mjs');
@@ -153,14 +169,106 @@ try {
   await page.getByText('Connect a network before adding a build provider', { exact: true }).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Add provider', exact: true }).isDisabled(), true);
   await capture('build-missing-network');
-  await page.goto(`${server.resolvedUrls.local[0]}tests/infrastructure.html`);
-  await page.getByRole('combobox', { name: 'Add build provider', exact: true }).click();
+  // Project Build reuses the shared settings card and header action; every mutation saves the ordered IDs.
+  let releaseSelectionRead;
+  selectionReadGate = new Promise(resolve => { releaseSelectionRead = resolve; });
+  await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html#settings/projects/project-1/build`);
+  const providers = page.getByRole('region', { name: 'Build providers', exact: true });
+  const addProvider = () => providers.getByRole('button', { name: 'Add provider', exact: true });
+  await providers.getByRole('status').getByText('Loading build providers…', { exact: true }).waitFor();
+  assert.equal(await addProvider().isDisabled(), true);
+  selectionReadFailure = { code: 503, error: 'Build providers are temporarily unavailable.' };
+  releaseSelectionRead(); selectionReadGate = undefined;
+  await providers.getByRole('alert').filter({ hasText: selectionReadFailure.error }).waitFor();
+  selectionReadFailure = undefined;
+  await providers.getByRole('button', { name: 'Try again', exact: true }).click();
+  await providers.getByText('Installation default', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Build', exact: true }).count(), 1, 'The project page owns one heading');
+  await capture('project-build-default');
+  await addProvider().click();
+  const selectionForm = providers.getByRole('form', { name: 'Add build provider', exact: true });
+  assert.equal(await addProvider().count(), 0);
+  const picker = selectionForm.getByRole('combobox', { name: 'Provider', exact: true });
+  const add = selectionForm.getByRole('button', { name: 'Add', exact: true });
+  assert.equal(await add.isDisabled(), true);
+  await picker.click();
+  assert.equal(await page.getByRole('option', { name: 'Old builder', exact: true }).count(), 0, 'Disconnected providers cannot be newly selected');
+  await page.getByRole('option', { name: 'Linux builder', exact: true }).click();
+  await capture('project-build-add');
+  await selectionForm.getByRole('button', { name: 'Cancel', exact: true }).click();
+  assert.deepEqual(selectionWrites, [], 'Cancelling does not alter the project selection');
+  await addProvider().click();
+  await picker.click(); await page.getByRole('option', { name: 'Linux builder', exact: true }).click();
+  let releaseSelectionWrite;
+  selectionWriteGate = new Promise(resolve => { releaseSelectionWrite = resolve; });
+  await add.click();
+  const adding = selectionForm.getByRole('button', { name: 'Adding…', exact: true });
+  await adding.waitFor();
+  assert.equal(await adding.isDisabled(), true);
+  assert.equal(await picker.isDisabled(), true);
+  assert.equal(await selectionForm.getByRole('button', { name: 'Cancel', exact: true }).isDisabled(), true);
+  assert.equal(await providers.getAttribute('aria-busy'), 'true');
+  releaseSelectionWrite(); selectionWriteGate = undefined;
+  await selectionForm.waitFor({ state: 'detached' });
+  assert.deepEqual(selected, ['linux']);
+  assert.equal(await providers.getByRole('button', { name: 'Move Linux builder earlier', exact: true }).count(), 0, 'A single provider needs no reorder controls');
+  await capture('project-build-single');
+  await addProvider().click();
+  await picker.click();
+  assert.equal(await page.getByRole('option', { name: 'Linux builder', exact: true }).count(), 0, 'Selected providers cannot be added twice');
   await page.getByRole('option', { name: 'Mac builder', exact: true }).click();
-  await page.getByRole('button', { name: 'Remove Mac builder', exact: true }).waitFor();
-  assert.deepEqual(selected, ['builder']);
-  await page.getByRole('button', { name: 'Remove Mac builder', exact: true }).click();
-  await page.getByRole('button', { name: 'Remove Mac builder', exact: true }).waitFor({ state: 'detached' });
+  selectionWriteFailure = { code: 500, error: 'The provider selection could not be saved.' };
+  await add.click();
+  await selectionForm.getByRole('alert').filter({ hasText: selectionWriteFailure.error }).waitFor();
+  assert.deepEqual(selected, ['linux'], 'A failed addition preserves the last confirmed order');
+  assert.equal(await picker.textContent(), 'Mac builder');
+  selectionWriteFailure = undefined;
+  await add.click();
+  await selectionForm.waitFor({ state: 'detached' });
+  assert.deepEqual(selected, ['linux', 'mac']);
+  assert.equal(await providers.getByRole('button', { name: 'Move Linux builder earlier', exact: true }).isDisabled(), true);
+  assert.equal(await providers.getByRole('button', { name: 'Move Mac builder later', exact: true }).isDisabled(), true);
+  selectionWriteFailure = { code: 500, error: 'The provider order could not be saved.' };
+  await providers.getByRole('button', { name: 'Move Mac builder earlier', exact: true }).click();
+  await providers.getByRole('alert').filter({ hasText: selectionWriteFailure.error }).waitFor();
+  assert.deepEqual(selected, ['linux', 'mac'], 'A failed reorder preserves the confirmed priority');
+  selectionWriteFailure = undefined;
+  selectionWriteGate = new Promise(resolve => { releaseSelectionWrite = resolve; });
+  await providers.getByRole('button', { name: 'Move Mac builder earlier', exact: true }).click();
+  assert.equal(await providers.getByRole('button', { name: 'Move Mac builder earlier', exact: true }).isDisabled(), true);
+  assert.equal(await providers.getByRole('button', { name: 'Remove Linux builder', exact: true }).isDisabled(), true);
+  assert.equal(await addProvider().isDisabled(), true);
+  releaseSelectionWrite(); selectionWriteGate = undefined;
+  await providers.getByRole('listitem').first().getByText('Mac builder', { exact: true }).waitFor();
+  assert.deepEqual(selected, ['mac', 'linux']);
+  assert.equal(await providers.getByRole('listitem').first().getByText('Priority 1', { exact: true }).isVisible(), true);
+  await capture('project-build-priority');
+  selectionWriteFailure = { code: 500, error: 'The provider could not be removed.' };
+  await providers.getByRole('button', { name: 'Remove Mac builder', exact: true }).click();
+  await providers.getByRole('alert').filter({ hasText: selectionWriteFailure.error }).waitFor();
+  assert.deepEqual(selected, ['mac', 'linux']);
+  selectionWriteFailure = undefined;
+  await providers.getByRole('button', { name: 'Remove Mac builder', exact: true }).click();
+  await providers.getByRole('button', { name: 'Remove Mac builder', exact: true }).waitFor({ state: 'detached' });
+  await providers.getByRole('button', { name: 'Remove Linux builder', exact: true }).click();
+  await providers.getByText('Installation default', { exact: true }).waitFor();
   assert.deepEqual(selected, []);
+  selected = ['retired'];
+  await page.reload();
+  await providers.getByText('Connection failed', { exact: true }).waitFor();
+  await providers.getByRole('button', { name: 'Remove Old builder', exact: true }).waitFor();
+  selectionWriteFailure = { code: 403, error: 'You no longer have permission to change build providers.' };
+  await providers.getByRole('button', { name: 'Remove Old builder', exact: true }).click();
+  await providers.getByRole('alert').filter({ hasText: selectionWriteFailure.error }).waitFor();
+  assert.equal(await providers.getByRole('listitem').count(), 0, 'A write refusal replaces stale settings');
+  assert.equal(await addProvider().count(), 0);
+  assert.equal(await providers.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
+  selectionWriteFailure = undefined;
+  selectionReadFailure = { code: 403, error: 'You no longer have access to build providers.' };
+  await page.reload();
+  await providers.getByRole('alert').filter({ hasText: selectionReadFailure.error }).waitFor();
+  assert.equal(await addProvider().count(), 0);
+  assert.equal(await providers.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS infrastructure loading/retry/refusal, empty/form states, uncertain identity, saved-but-stale feedback, creation payloads, capacity edit, native fields, connection health, missing network, and ordered provider selection.');
 } finally {

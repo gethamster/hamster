@@ -77,10 +77,13 @@ fn the_live_card_has_title_status_fields_buttons_and_timeline() {
     assert!(json.contains("4e19a60") && !json.contains("4e19a603c"));
     assert!(json.contains("<@U1>") && json.contains("Add export to CSV"));
     assert!(json.contains("Review the change") && json.contains("\"primary\""));
-    assert!(json.contains("notice_open") && json.contains("Open in Supabuild"));
+    assert!(
+        json.contains("notice_open")
+            && json.contains(concat!("Open in ", studio_core::product_name!()))
+    );
     assert!(json.contains("Working <!date^1700000000^") && json.contains(" · In review"));
     assert!(
-        !json.contains("Open in Supabuild: https"),
+        !json.contains(concat!("Open in ", studio_core::product_name!(), ": https")),
         "summary leaked: {json}"
     );
     let short = super::card(

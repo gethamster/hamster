@@ -17,11 +17,12 @@ import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs
 import { runAction } from './run-action';
 import { useRefreshOnReturn } from './hooks/useRefreshOnReturn';
 import type { ProviderConnection } from './provider-connections';
+import { ArrowDown, ArrowUp } from 'lucide-react';
 
 type Kind = 'networks' | 'builds';
 const path = (kind: Kind) => `/api/v1/infrastructure/${kind}`;
 const connectionStates = { active: 'Connected', pending: 'Connecting…', error: 'Connection failed', revoking: 'Disconnecting…' };
-export function Infrastructure({ kind, onOpenNetworks }: { kind: Kind; onOpenNetworks?: () => void }) {
+export function Infrastructure({ kind, heading, onOpenNetworks }: { kind: Kind; heading?: string; onOpenNetworks?: () => void }) {
   const [rows, setRows] = useState<ProviderConnection[]>([]);
   const [networks, setNetworks] = useState<ProviderConnection[]>([]);
   const operation = useRef(crypto.randomUUID());
@@ -49,7 +50,7 @@ export function Infrastructure({ kind, onOpenNetworks }: { kind: Kind; onOpenNet
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [removing, setRemoving] = useState<string>();
-  const title = kind === 'networks' ? 'Networks' : 'Build providers';
+  const title = heading ?? (kind === 'networks' ? 'Networks' : 'Build providers');
   const reload = useCallback(async (signal?: AbortSignal) => {
     const [data, available] = await Promise.all([
       request<{ connections: ProviderConnection[] }>(path(kind), { signal }),
@@ -189,33 +190,82 @@ function ProviderCapacity({row, saved, onCancel}: {row:ProviderConnection;saved:
 }
 
 type BuildSelection = {connectionId:string|null;connectionIds?:string[];connections:{id:string;name:string;state?:string}[]};
-export function BuildConnection({ org, project }: { org: string; project: string }) {
+export function BuildConnection({ org, project, heading = 'Build providers' }: { org: string; project: string; heading?: string }) {
   const endpoint = `/api/v1/organizations/${encodeURIComponent(org)}/projects/${encodeURIComponent(project)}/build-connection`;
   const [data, setData] = useState<BuildSelection | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [error, setError] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [retryable, setRetryable] = useState(false);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { let alive = true; void request<BuildSelection>(endpoint).then(next => { if (alive) setData(next); }, e => { if (alive) setError(userMessage(e)); }); return () => { alive = false; }; }, [endpoint]);
+  const [adding, setAdding] = useState(false);
+  const [provider, setProvider] = useState('');
+  const errorId = useId();
+  const controller = useRef<AbortController | null>(null);
+  const saving = useRef(false);
+  const load = useCallback(async (signal: AbortSignal) => {
+    setLoading(true); setLoadError('');
+    try {
+      const next = await request<BuildSelection>(endpoint, { signal });
+      if (!signal.aborted) { setData(next); setRetryable(false); }
+    } catch (failure) {
+      if (!signal.aborted) { setLoadError(userMessage(failure)); setRetryable(isTransientError(failure)); }
+    } finally { if (!signal.aborted) setLoading(false); }
+  }, [endpoint]);
+  useEffect(() => {
+    const current = new AbortController(); controller.current = current;
+    setData(null); setAdding(false); setProvider(''); setError(''); setBusy(false); saving.current = false;
+    void load(current.signal);
+    return () => current.abort();
+  }, [load]);
   const selected = data?.connectionIds ?? (data?.connectionId ? [data.connectionId] : []);
-  async function change(connectionIds:string[]) {
-    setBusy(true); setError('');
-    try { setData(await request(endpoint, {method:'PUT',body:JSON.stringify({connectionIds})})); }
-    catch(e) {setError(userMessage(e));} finally {setBusy(false);}
+  const available = (data?.connections ?? []).filter(connection => !selected.includes(connection.id) && (!connection.state || connection.state === 'active'));
+  function cancel() { setAdding(false); setProvider(''); setError(''); }
+  async function change(connectionIds: string[]) {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted || saving.current) return;
+    saving.current = true; setBusy(true); setError('');
+    try {
+      const next = await request<BuildSelection>(endpoint, { method: 'PUT', body: JSON.stringify({ connectionIds }), signal });
+      if (!signal.aborted) { setData(next); cancel(); }
+    } catch (failure) {
+      if (!signal.aborted) {
+        if (isAccessRefusal(failure)) { setData(null); setAdding(false); setLoadError(userMessage(failure)); setRetryable(false); }
+        else setError(userMessage(failure));
+      }
+    } finally { if (!signal.aborted) { saving.current = false; setBusy(false); } }
   }
-  function move(index:number, direction:number) {
+  function move(index: number, direction: number) {
+    if (index + direction < 0 || index + direction >= selected.length) return;
     const next = [...selected];
-    [next[index],next[index + direction]] = [next[index + direction],next[index]];
+    [next[index], next[index + direction]] = [next[index + direction], next[index]];
     void change(next);
   }
-  return <div className="grid gap-3" aria-label="Build providers" aria-busy={busy}>
-    <ol className="grid gap-2">{selected.map((id,index) => {
-      const connection = data?.connections.find(connection => connection.id === id);
-      return <li key={id} className="flex flex-wrap items-center gap-2"><span className="mr-auto">{connection?.name ?? 'Disconnected provider'}{connection?.state && connection.state !== 'active' ? ' (disconnected)' : ''}</span>
-        <Button size="sm" variant="ghost" disabled={busy || index === 0} aria-label={`Move ${connection?.name ?? 'provider'} earlier`} onClick={() => move(index,-1)}>Up</Button>
-        <Button size="sm" variant="ghost" disabled={busy || index === selected.length - 1} aria-label={`Move ${connection?.name ?? 'provider'} later`} onClick={() => move(index,1)}>Down</Button>
-        <Button size="sm" variant="secondary" disabled={busy} aria-label={`Remove ${connection?.name ?? 'provider'}`} onClick={() => void change(selected.filter(value => value !== id))}>Remove</Button>
-      </li>;
-    })}</ol>
-    <Choice label="Add build provider" empty={selected.length ? 'Choose provider' : 'Installation default'} disabled={busy || !data || selected.length >= 32} value="" onValueChange={id => {if(id) void change([...selected,id]);}} items={(data?.connections ?? []).filter(connection => !selected.includes(connection.id) && (!connection.state || connection.state === 'active'))} />
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-  </div>;
+  return <section className="grid min-w-0 gap-5" aria-label="Build providers" aria-busy={busy || loading}>
+    <PanelContentHeader title={heading} actions={(!loadError || data) && <PanelAddAction label="Add provider" open={adding} disabled={busy || loading || !data || (!adding && (!available.length || selected.length >= 32))} onToggle={() => { if (adding) cancel(); else { setError(''); setAdding(true); } }} />} />
+    {loadError && <div className="grid justify-items-start gap-3"><p role="alert" className="text-sm text-destructive">{loadError}</p>{retryable && <Button variant="secondary" size="sm" disabled={loading} onClick={() => { if (controller.current) void load(controller.current.signal); }}>Try again</Button>}</div>}
+    {loading && !data && <SettingsSkeleton label="Loading build providers…" rows={1} />}
+    {adding && <form aria-label="Add build provider" aria-describedby={error ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (provider) void change([...selected, provider]); }}>
+      <Choice label="Provider" empty="Choose provider" disabled={busy} value={provider} onValueChange={setProvider} items={available} />
+      {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
+      <SettingsActions busy={busy} disabled={!provider} submitLabel="Add" busyLabel="Adding…" onCancel={cancel} />
+    </form>}
+    {!!selected.length && <>
+      <DividedList card>{selected.map((id, index) => {
+        const connection = data?.connections.find(connection => connection.id === id);
+        const name = connection?.name ?? 'Disconnected provider';
+        const status = connection?.state && connection.state !== 'active' ? connectionStates[connection.state as keyof typeof connectionStates] ?? 'Disconnected' : !connection ? 'Disconnected' : '';
+        const meta = [selected.length > 1 ? `Priority ${index + 1}` : '', status].filter(Boolean).join(' · ');
+        return <DetailRow key={id} title={name} meta={meta} actions={<>
+          {selected.length > 1 && <>
+            <Button type="button" size="icon-sm" variant="ghost" disabled={busy || index === 0} aria-label={`Move ${name} earlier`} title="Higher priority" onClick={() => move(index, -1)}><ArrowUp aria-hidden="true" /></Button>
+            <Button type="button" size="icon-sm" variant="ghost" disabled={busy || index === selected.length - 1} aria-label={`Move ${name} later`} title="Lower priority" onClick={() => move(index, 1)}><ArrowDown aria-hidden="true" /></Button>
+          </>}
+          <Button type="button" size="sm" variant="ghost" disabled={busy} aria-label={`Remove ${name}`} onClick={() => void change(selected.filter(value => value !== id))}>Remove</Button>
+        </>} />;
+      })}</DividedList>
+    </>}
+    {data && !selected.length && !adding && <SettingsStatus label="Installation default" description={!available.length ? 'No build providers are available for this project.' : undefined} />}
+    {error && !adding && <p role="alert" className="text-sm text-destructive">{error}</p>}
+  </section>;
 }

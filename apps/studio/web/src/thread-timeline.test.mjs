@@ -177,6 +177,19 @@ const talked = {
   ],
 };
 
+test('Close and Reopen show on the thread with who and why; other outcomes stay off it', () => {
+  const closed = { ...talked, conversation: [
+    { entryId: 'o1', kind: 'outcome', at: '2026-11-24T10:00:00Z', summary: 'Edwin closed the thread as finished: Shipped', by: { memberId: 'ed', name: 'Edwin' }, to: [], data: { state: 'closed', closedAs: 'finished', reason: 'Shipped' } },
+    { entryId: 'o2', kind: 'outcome', at: '2026-11-24T11:00:00Z', summary: 'Edwin reopened the thread: Bug came back', by: { memberId: 'ed', name: 'Edwin' }, to: [], data: { state: 'reopened', reason: 'Bug came back' } },
+    { entryId: 'o3', kind: 'outcome', at: '2026-11-24T12:00:00Z', summary: 'Edwin marked the thread finished', by: { memberId: 'ed', name: 'Edwin' }, to: [], data: { state: 'finished' } },
+  ] };
+  const lines = timelineEvents(closed).filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(lines.map(event => [event.actor, event.text]), [
+    ['Edwin', 'Edwin closed the thread as finished: Shipped'],
+    ['Edwin', 'Edwin reopened the thread: Bug came back'],
+  ]);
+});
+
 test('a proposal brought to the thread names who brought it and who it waits on', () => {
   const proposed = timelineEvents(talked).find(event => event.key.startsWith('proposal:d1'));
   assert.equal(proposed.text, 'Max proposed a decision');

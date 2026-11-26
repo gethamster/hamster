@@ -48,7 +48,7 @@ async function open(path, routes = {}) {
   await page.route('**/auth/session/end', route => routes.signOut ? routes.signOut(route) : reply(route, {}));
   await page.route('**/api/v1/identity/me/providers', route => reply(route, { providers: [{ id: 'github', name: 'GitHub', connected: true }] }));
   await page.route('**/api/v1/identity/me/account', route => reply(route, { accountId: 'fixture-account-id' }));
-  await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 8, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
+  await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 12, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
   await page.route('**/api/v1/identity/me/password', route => {
     if (route.request().method() === 'POST' && routes.password) return routes.password(route);
     return reply(route, { configured: routes.passwordConfigured ?? true });
@@ -99,7 +99,7 @@ try {
     assert.equal(await password.getAttribute('aria-describedby'), await refusal.getAttribute('id'));
     assert.equal(await page.getByRole('alert').count(), 1);
     assert.equal(await toastWith(page, sentence).count(), 0);
-    const requirements = refusal.getByText('At least 8 characters.', { exact: true });
+    const requirements = refusal.getByText('At least 12 characters.', { exact: true });
     assert.equal(await requirements.isVisible(), true);
     assert.equal(await requirements.evaluate(element =>
       element.classList.contains('text-muted-foreground')), true);
@@ -108,7 +108,7 @@ try {
       && element.selectionStart === 0 && element.selectionEnd === element.value.length
       && element.value.length === 5), true);
 
-    await password.fill('Valid-retry');
+    await password.fill('Valid-retry-password');
     assert.equal(await refusal.count(), 0);
     if (configured) assert.equal(await current.evaluate(element => element.value.length > 0), true);
 

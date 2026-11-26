@@ -300,7 +300,12 @@ fn buttons(change: &str, data: &Value) -> Vec<ActionsChild> {
         ));
     }
     if let Some(url) = words(&data["studioUrl"]) {
-        buttons.push(link("notice_open", url, "Open in Supabuild", None));
+        buttons.push(link(
+            "notice_open",
+            url,
+            concat!("Open in ", studio_core::product_name!()),
+            None,
+        ));
     }
     buttons
 }

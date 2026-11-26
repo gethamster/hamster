@@ -91,9 +91,47 @@ pub(in crate::source::changes) async fn submission_status(
     );
     if change.state == "pending" {
         let heads = heads(&binding, &[&binding.base_branch, &change.branch]).await?;
-        let head_moved = heads.get(&change.branch) != Some(&change.head_sha);
-        if head_moved || heads.get(&binding.base_branch) != Some(&base) {
-            super::stale(&mut change, head_moved)?;
+        let current_head = heads.get(&change.branch).map(String::as_str);
+        let current_base = heads.get(&binding.base_branch).map(String::as_str);
+        let head_moved = current_head != Some(change.head_sha.as_str());
+        let base_moved = current_base != Some(base.as_str());
+        // The change read settles a raised change from its merge (`against_base`). This
+        // read does too, so a clean base move stays approvable and a conflict does not.
+        if super::raised(&change) && !head_moved && base_moved {
+            let landing = super::landing_without_download(
+                state,
+                &binding,
+                repository,
+                current_base.unwrap_or(base.as_str()),
+                &change.head_sha,
+            )
+            .await;
+            if landing.is_none() {
+                return submission(state, org, project, id, true).await;
+            }
+            super::against_base(
+                state,
+                org,
+                project,
+                id,
+                &mut change,
+                head_moved,
+                base_moved,
+                landing,
+            )
+            .await?;
+        } else if head_moved || base_moved {
+            super::against_base(
+                state,
+                org,
+                project,
+                id,
+                &mut change,
+                head_moved,
+                base_moved,
+                None,
+            )
+            .await?;
         }
     }
     Ok(change)

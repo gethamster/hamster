@@ -33,17 +33,41 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
     let section = crate::system_mcp::tools::entity_section("feedback").unwrap();
     for rule in [
         "`feedback/supabuild?kind=broken\\|confusing\\|missing\\|idea",
-        "Reports the person's words about Supabuild itself",
-        "also when they ask to tell Hamster, the Supabuild team or support about it",
-        "A tool or Supabuild report gets no reply.",
-        "They do not have to ask for a report: when they say Supabuild is not working for them, for example \"help, it won't let me sign in\", report it in their words",
+        concat!(
+            "Reports the person's words about ",
+            studio_core::product_name!(),
+            " itself"
+        ),
+        "also when they ask to tell Hamster, its team or support about it",
+        concat!(
+            "A tool or ",
+            studio_core::product_name!(),
+            " report gets no reply."
+        ),
+        concat!(
+            "They do not have to ask for a report: when they say ",
+            studio_core::product_name!(),
+            " is not working for them, for example \"help, it won't let me sign in\", report it in their words"
+        ),
         "Never ask for a password, code or token.",
         "A charge or a security problem needs an answer, so it is not a report",
-        "say in the body which part of Supabuild it is about, in the person's words",
+        concat!(
+            "say in the body which part of ",
+            studio_core::product_name!(),
+            " it is about, in the person's words"
+        ),
         "`create feedback/tools` only for your own trouble with these tools",
-        "The `category` on project feedback does not send anything to the people who run this Supabuild installation",
+        concat!(
+            "The `category` on project feedback does not send anything to the people who run this ",
+            studio_core::product_name!(),
+            " installation"
+        ),
         "`feedback/tools?kind=broken\\|confusing\\|missing\\|idea",
-        "Reports a problem with these tools to the people who run this Supabuild installation",
+        concat!(
+            "Reports a problem with these tools to the people who run this ",
+            studio_core::product_name!(),
+            " installation"
+        ),
         "Describe the tool problem and what you expected, with the error word for word; leave out private conversation, credentials, customer data, and project details.",
         "The same report within a day is recorded once",
     ] {
@@ -59,7 +83,11 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
         for call in [
             "`create feedback/tools`",
             "Use `create feedback` when the",
-            "`create feedback/supabuild` for their\nwords about Supabuild itself.",
+            concat!(
+                "`create feedback/supabuild` for their\nwords about ",
+                studio_core::product_name!(),
+                " itself."
+            ),
         ] {
             assert!(rules.contains(call), "{call}");
         }
@@ -226,32 +254,57 @@ fn the_receipt_says_where_the_report_went() {
     let places = [
         (
             maintenance_receipt(id, false),
-            "The people who run this Supabuild installation have this report in their maintenance project. They decide whether to start work.",
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report in their maintenance project. They decide whether to start work."
+            ),
             false,
         ),
         (
             maintenance_receipt(id, true),
-            "The people who run this Supabuild installation have this report in their maintenance project, and have started work on it.",
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report in their maintenance project, and have started work on it."
+            ),
             false,
         ),
         (
             transport_receipt(id, Some("queued")),
-            "This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.",
+            concat!(
+                "This report is waiting to be sent to the people who run this ",
+                studio_core::product_name!(),
+                " installation. Delivery is not confirmed."
+            ),
             true,
         ),
         (
             transport_receipt(id, Some("leased")),
-            "This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.",
+            concat!(
+                "This report is waiting to be sent to the people who run this ",
+                studio_core::product_name!(),
+                " installation. Delivery is not confirmed."
+            ),
             true,
         ),
         (
             transport_receipt(id, Some("complete")),
-            "The people who run this Supabuild installation have this report.",
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report."
+            ),
             false,
         ),
         (
             transport_receipt(id, Some("unknown")),
-            "Supabuild cannot confirm that the people who run this Supabuild installation have this report.",
+            concat!(
+                studio_core::product_name!(),
+                " cannot confirm that the people who run this ",
+                studio_core::product_name!(),
+                " installation have this report."
+            ),
             true,
         ),
         (
@@ -266,8 +319,11 @@ fn the_receipt_says_where_the_report_went() {
         ),
     ];
     let status = " Read feedback/<feedbackId> in the same project for its status.";
-    let help =
-        " Also tell them: \"For help, contact the people who run this Supabuild installation.\"";
+    let help = concat!(
+        " Also tell them: \"For help, contact the people who run this ",
+        studio_core::product_name!(),
+        " installation.\""
+    );
     for (receipt, place, changing) in places {
         let status = if changing { status } else { "" };
         // Only the person's own report that nobody else has points them to help.

@@ -96,7 +96,7 @@ async fn publish_new(
                 return Ok(receipt(*existing, path, head));
             }
             return Err(AppError::Conflict(format!(
-                "{path} already exists as document {existing}. Revise it instead of publishing a copy: read knowledge/{existing}, then create knowledge/{existing}/revisions?key=<key>&revision=<revision> with its full new text. Nothing changed."
+                "{path} already exists as document {existing}. Revise it instead of publishing a copy: read knowledge/{existing}, then fix wording or the title with create knowledge/{existing}/amendments?key=<key>&revision=<revision>, or make a real change with create knowledge/{existing}/revisions?key=<key>&revision=<revision> and its full new text. Nothing changed."
             )));
         }
         if base.iter().any(|f| f.0 == id) {

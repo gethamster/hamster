@@ -611,7 +611,7 @@ impl Authorization {
             return Err(AppError::Forbidden);
         }
         let (project, scope, sources, versions) = self.query_scopes(org, action)?;
-        let visible:Vec<Uuid>=sqlx::query_scalar("WITH requested AS MATERIALIZED (SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.id=ANY($2) AND r.kind=ANY($5) AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project')) AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version) OR EXISTS(WITH RECURSIVE a AS (SELECT r.id,r.parent_id,ARRAY[r.id] seen UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT 1 FROM a WHERE a.id=$7))) SELECT r.id FROM requested r WHERE authz_permission_valid($1,$3,r.id,$4,false,ARRAY[]::uuid[])").bind(org).bind(&ids).bind(actor).bind(action).bind(RESOURCE_KINDS).bind(project).bind(scope).bind(sources).bind(versions).fetch_all(&mut *conn).await?;
+        let visible:Vec<Uuid>=sqlx::query_scalar("WITH requested AS MATERIALIZED (SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.id=ANY($2) AND r.kind=ANY($5) AND ($6::uuid IS NULL OR r.project_id=$6 OR (r.id=$6 AND r.kind='project')) AND ($7::uuid IS NULL OR EXISTS(SELECT 1 FROM unnest($8::uuid[],$9::bigint[]) s(id,version) WHERE s.id=r.id AND s.version=r.version) OR EXISTS(WITH RECURSIVE a AS (SELECT r.id,r.parent_id,ARRAY[r.id] seen UNION ALL SELECT p.id,p.parent_id,a.seen||p.id FROM resources p JOIN a ON p.id=a.parent_id WHERE p.org_id=$1 AND NOT p.id=ANY(a.seen) AND cardinality(a.seen)<128) SELECT 1 FROM a WHERE a.id=$7))) SELECT p.id FROM authz_permitted_resources($1,$3,ARRAY(SELECT id FROM requested),$4) p(id)").bind(org).bind(&ids).bind(actor).bind(action).bind(RESOURCE_KINDS).bind(project).bind(scope).bind(sources).bind(versions).fetch_all(&mut *conn).await?;
         let visible: std::collections::HashSet<Uuid> = visible.into_iter().collect();
         Ok(ids.into_iter().filter(|id| visible.contains(id)).collect())
     }
@@ -1175,6 +1175,8 @@ pub(crate) async fn tier_role(
         })
 }
 
+#[cfg(test)]
+mod listing_smoke;
 #[cfg(test)]
 mod smoke;
 #[cfg(test)]
