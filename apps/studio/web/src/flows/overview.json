@@ -969,7 +969,7 @@
           }
         },
         {
-          "id": "E38",
+          "id": "E40",
           "label": "A title fix to accepted guidance applies at once",
           "actor": "teammate-bot",
           "built": true,
@@ -980,7 +980,7 @@
           }
         },
         {
-          "id": "E39",
+          "id": "E41",
           "label": "Changes proposed says what changes, who and why",
           "actor": "teammate",
           "built": true,
