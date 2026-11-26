@@ -8,27 +8,31 @@ import { NOTIFICATION_COPY, NotificationLevel, type NotificationProfile } from '
 import { userMessage } from './api-errors.mjs';
 
 /** The member's own Slack notification profile: the setting `/hamster dm off|on` writes. Hidden when the organization has no Slack app that sends direct messages. */
-export function SlackDirectMessages({ orgId }: { orgId: string }) {
+export function SlackDirectMessages({ orgId, onChanged }: { orgId: string; onChanged?: () => void }) {
   const [state, setState] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
   const mounted = useRef(false);
+  const generation = useRef(0);
 
   useEffect(() => {
     mounted.current = true;
+    const current = ++generation.current;
+    setState(null); setFailure(''); setBusy(false);
     const controller = new AbortController();
-    loadSlackDirectMessages(orgId, controller.signal).then(next => { if (mounted.current) setState(next); }).catch(() => undefined);
+    loadSlackDirectMessages(orgId, controller.signal).then(next => { if (mounted.current && !controller.signal.aborted && current === generation.current) setState(next); }).catch(() => undefined);
     return () => { mounted.current = false; controller.abort(); };
   }, [orgId]);
 
   async function choose(profile: NotificationProfile) {
+    const current = ++generation.current;
     setBusy(true); setFailure('');
     try {
       const next = await chooseSlackDirectMessages(orgId, profile);
-      if (mounted.current) setState(next);
+      if (mounted.current && current === generation.current) { setState(next); onChanged?.(); }
     } catch (error) {
-      if (mounted.current) setFailure(userMessage(error));
-    } finally { if (mounted.current) setBusy(false); }
+      if (mounted.current && current === generation.current) setFailure(userMessage(error));
+    } finally { if (mounted.current && current === generation.current) setBusy(false); }
   }
 
   if (!state?.installed) return null;

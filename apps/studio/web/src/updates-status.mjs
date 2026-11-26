@@ -16,7 +16,7 @@ export function updatesWhere(state) {
   const destinations = state?.destinations ?? [];
   if (!destinations.length) return state?.declined ? 'Notifications are off' : 'Notifications aren’t set up';
   const live = destinations.filter(destination => destination.profile !== 'none');
-  if (!live.length) return 'Nowhere. Notifications are off.';
+  if (!live.length) return 'Notifications are off';
   const names = [...new Set(live.map(place))];
   return `Notifications go to ${names.join(', ')}`;
 }
@@ -28,13 +28,18 @@ export function updatesSummary(state) {
 
 /** When the last update arrived, or that none has yet. */
 export function updatesLast(state, formatTime = at => new Date(at).toLocaleString()) {
-  if (!state?.destinations?.length) return '';
-  if (!testable(state) && state.destinations.some(destination => destination.kind === 'slack' && destination.pending === 'link')) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
-  if (!testable(state) && state.destinations.some(destination => destination.kind === 'slack' && destination.pending === 'starting')) return 'Slack direct messages are starting. Refresh to check their status.';
-  if (state.destinations.some(destination => destination.failing)) return testable(state)
+  const destinations = (state?.destinations ?? []).filter(destination => destination.profile !== 'none');
+  if (!destinations.length) return '';
+  const enabled = { ...state, destinations };
+  if (!testable(enabled) && destinations.some(destination => destination.kind === 'slack' && destination.pending === 'link')) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
+  if (!testable(enabled) && destinations.some(destination => destination.kind === 'slack' && destination.pending === 'starting')) return 'Slack direct messages are starting. Refresh to check their status.';
+  if (destinations.some(destination => destination.failing)) return testable(enabled)
     ? 'The last delivery failed. Send a test to check.'
     : 'Notifications could not reach your connected agent. Check its connection.';
-  return state.lastDeliveredAt ? `Last delivered ${formatTime(state.lastDeliveredAt)}.` : 'Nothing delivered yet.';
+  const last = destinations.every(destination => destination.lastDeliveryAt !== undefined)
+    ? destinations.map(destination => destination.lastDeliveryAt).filter(Boolean).sort().at(-1)
+    : state.lastDeliveredAt;
+  return last ? `Last delivered ${formatTime(last)}.` : 'Nothing delivered yet.';
 }
 
 /** The outcome of Send test, one sentence per destination. */
@@ -48,7 +53,7 @@ export function testOutcome(result) {
   return { ok: tests.some(test => test.delivered), text: lines.join(' ') };
 }
 
-/** Whether any destination can take a test now: a Slack choice waiting for its link cannot. */
+/** Manual tests deliberately bypass notification profiles; a Slack choice awaiting its link cannot take one. */
 export function testable(state) {
   return (state?.destinations ?? []).some(destination => (destination.kind === 'webhook' || destination.kind === 'slack') && !destination.pending);
 }
