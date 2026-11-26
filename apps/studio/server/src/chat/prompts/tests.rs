@@ -1051,7 +1051,10 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
         "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
     let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     assert_eq!(blocks.len(), 3);
-    assert_eq!(blocks[0]["type"], "divider", "each card stands apart from the one above");
+    assert_eq!(
+        blocks[0]["type"], "divider",
+        "each card stands apart from the one above"
+    );
     assert!(blocks.iter().all(|b| b["type"] != "actions"));
     let line = blocks[2]["elements"][0]["text"].as_str().unwrap();
     assert!(
@@ -1358,7 +1361,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
         assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
-        assert!(text.ends_with("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [Supabuild](http://localhost)._"), "{text}");
+        assert!(text.ends_with(&format!("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [{name}](http://localhost)._", name = studio_core::PRODUCT_NAME)), "{text}");
         // A question and a decision that wait are counted with the messages.
         insert(&pool, install, "UBOB", &item(1)).await?;
         insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
@@ -1499,6 +1502,19 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
     let options = item.detail["options"].as_array().unwrap().clone();
     let blocks =
         super::super::slack::prompt_card_blocks(card, Uuid::nil(), &options, "https://s/#doc");
+    assert_eq!(
+        blocks[0]["type"], "divider",
+        "a card stands apart from the one above"
+    );
+    let actions = blocks
+        .iter()
+        .position(|block| block["type"] == "actions")
+        .expect("buttons");
+    assert_eq!(
+        blocks[actions - 1]["text"]["text"],
+        format!("*{}*", card["title"].as_str().unwrap()),
+        "the decision's title sits on its buttons"
+    );
     let all = texts(&blocks);
     for label in [
         "Accept",
@@ -1887,7 +1903,8 @@ fn document_review_activity(
         "body": "Take a look when you can.",
     });
     if review {
-        data["reviewWith"] = json!({"tool": "read", "arguments": {"path": format!("knowledge/{document}")}});
+        data["reviewWith"] =
+            json!({"tool": "read", "arguments": {"path": format!("knowledge/{document}")}});
     }
     if decide {
         data["decideWith"] = json!({"tool": "update"});
@@ -1898,24 +1915,36 @@ fn document_review_activity(
 #[test]
 fn a_document_review_request_becomes_a_review_prompt_not_a_proposal() {
     let document = Uuid::new_v4();
-    let asked = items(&document_review_activity(document, "rev-1", true, false, "document"));
+    let asked = items(&document_review_activity(
+        document, "rev-1", true, false, "document",
+    ));
     assert_eq!(asked.len(), 1);
     assert_eq!(
         (asked[0].kind, asked[0].target, asked[0].request.as_str()),
         ("review", document, "rev-1")
     );
     assert_eq!(asked[0].detail["options"], json!([]));
-    assert_eq!(asked[0].detail["card"]["context"], "Review for you · asked by Ana");
+    assert_eq!(
+        asked[0].detail["card"]["context"],
+        "Review for you · asked by Ana"
+    );
     assert_eq!(asked[0].detail["card"]["hint"], "Reply with a comment");
-    assert!(asked[0].detail["card"]["quote"]
-        .as_str()
-        .is_some_and(|n| n.contains("when you can")));
+    assert!(
+        asked[0].detail["card"]["quote"]
+            .as_str()
+            .is_some_and(|n| n.contains("when you can"))
+    );
 }
 
 #[test]
 fn a_decider_gets_no_review_card_from_thread_activity() {
     let document = Uuid::new_v4();
-    assert!(items(&document_review_activity(document, "rev-1", true, true, "document")).is_empty());
+    assert!(
+        items(&document_review_activity(
+            document, "rev-1", true, true, "document"
+        ))
+        .is_empty()
+    );
     let decision = json!({"name": "decision.requested", "data": {"change": "requested",
         "documentId": document, "revision": "rev-1", "summary": "Ana proposes: one queue.",
         "decideWith": {"tool": "update"}}});
@@ -1925,7 +1954,12 @@ fn a_decider_gets_no_review_card_from_thread_activity() {
 #[test]
 fn other_thread_activity_is_never_a_prompt_or_a_notice() {
     let document = Uuid::new_v4();
-    assert!(items(&document_review_activity(document, "rev-1", false, false, "document")).is_empty());
+    assert!(
+        items(&document_review_activity(
+            document, "rev-1", false, false, "document"
+        ))
+        .is_empty()
+    );
     let change = document_review_activity(document, "rev-1", true, false, "change");
     assert!(items(&change).is_empty());
     let kinds = ["message", "shared", "joined", "comment"];
@@ -1953,7 +1987,11 @@ fn a_decision_outcome_closes_an_open_review_prompt_too() {
     let document = Uuid::new_v4();
     let closed = settles(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "documentId": document}}));
-    assert!(closed.iter().any(|(k, t, o)| *k == "review" && *t == document && o.is_none()));
+    assert!(
+        closed
+            .iter()
+            .any(|(k, t, o)| *k == "review" && *t == document && o.is_none())
+    );
 }
 
 #[tokio::test]
@@ -2064,7 +2102,10 @@ async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
         let install = app(&pool, &bob).await?;
         link(&pool, install, "UBOB", &bob).await?;
         let document = Uuid::new_v4();
-        let item = items(&document_review_activity(document, "rev-1", true, false, "document")).remove(0);
+        let item = items(&document_review_activity(
+            document, "rev-1", true, false, "document",
+        ))
+        .remove(0);
         insert(&pool, install, "UBOB", &item).await?;
         let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
@@ -2085,7 +2126,7 @@ fn a_closed_message_card_links_to_supabuild() {
     // Without the link, as before: the outcome names Supabuild but opens nothing.
     detail["outcome"] = json!({"elsewhere": true, "at": 1_795_653_908});
     let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
-    assert!(!blocks[1].to_string().contains("https://"), "{}", blocks[1]);
+    assert!(!blocks[2].to_string().contains("https://"), "{}", blocks[2]);
     // The row as `post` leaves it.
     for (key, value) in posted_link(true, "https://s/#thread=1")
         .as_object()
@@ -2097,6 +2138,7 @@ fn a_closed_message_card_links_to_supabuild() {
     assert_eq!(
         json!(blocks),
         json!([
+            {"type": "divider"},
             {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text":
                 concat!(":white_check_mark: Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},

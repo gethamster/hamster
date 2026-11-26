@@ -433,8 +433,9 @@ fn a_summary_line_quotes_plain_words_cut_at_a_word() {
     assert!(quoted.chars().count() <= SUMMARY_QUOTE_CHARS + 3);
     assert_eq!(
         summary_quote("> quoted\n# title\nline"),
-        "“quoted title line”"
+        "“quoted\ntitle\nline”"
     );
+    assert_eq!(summary_quote("one\ntwo\nthree\nfour"), "“one\ntwo\nthree…”");
 }
 
 /// A reply under a grouped card: Chief gets every message on it, with the newest as the one to

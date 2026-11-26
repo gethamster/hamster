@@ -13,7 +13,6 @@
 //! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
 //!   wait. `/hamster dm off` stops them, and the app's setting is off until an admin turns it on.
 //!   An unlinked chat user gets nothing.
-use studio_core::PRODUCT_NAME;
 use super::{Install, Message, install, worker};
 use crate::{
     AppState, agent_access,
@@ -24,6 +23,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// New prompts one member gets in an hour.
@@ -286,14 +286,18 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
             let Some(document) = uuid(&data["about"]["id"]) else {
                 return Vec::new();
             };
-            let named = data["about"]["title"].as_str().or(data["data"]["title"].as_str());
+            let named = data["about"]["title"]
+                .as_str()
+                .or(data["data"]["title"].as_str());
             let (title, body) = headline(named.unwrap_or("A proposal"));
             let context = match data["by"]["name"].as_str().map(flat) {
                 Some(by) => format!("Review for you · asked by {by}"),
                 None => "Review for you".to_owned(),
             };
             let note = data["body"].as_str().map(preview).filter(|n| !n.is_empty());
-            let revision = data["data"]["revision"].as_str().or(data["revision"].as_str());
+            let revision = data["data"]["revision"]
+                .as_str()
+                .or(data["revision"].as_str());
             vec![Item {
                 kind: "review",
                 target: document,
@@ -490,8 +494,10 @@ pub(crate) fn notice(event: &Value) -> Option<Item> {
     let summary = data["summary"].as_str().unwrap_or_default().trim();
     let id = event["eventId"].as_str().unwrap_or_default();
     // Thread activity reaches chat only as a review request (`items`), never as a notice.
-    if matches!(event["name"].as_str(), Some("webhook.test" | "thread.activity"))
-        || summary.is_empty()
+    if matches!(
+        event["name"].as_str(),
+        Some("webhook.test" | "thread.activity")
+    ) || summary.is_empty()
         || id.is_empty()
     {
         return None;
@@ -518,8 +524,12 @@ pub(crate) fn notice(event: &Value) -> Option<Item> {
 }
 
 /// What a Send test direct message says.
-pub(crate) const TEST_TEXT: &str =
-    concat!(studio_core::product_name!(), " test: your ", studio_core::product_name!(), " updates arrive here as direct messages. Nothing else happened.");
+pub(crate) const TEST_TEXT: &str = concat!(
+    studio_core::product_name!(),
+    " test: your ",
+    studio_core::product_name!(),
+    " updates arrive here as direct messages. Nothing else happened."
+);
 
 /// Send test: one direct message to the member's linked Slack account in this organization,
 /// posted now so the caller learns whether Slack took it. `None` when Slack does not reach them.
@@ -617,7 +627,8 @@ pub(crate) async fn record(
             item.detail["options"] = json!([]);
             item.detail["freeform"] = json!(false);
             item.detail["card"]["hint"] = json!("");
-            item.detail["card"]["open"] = json!(concat!("Answer in ", studio_core::product_name!()));
+            item.detail["card"]["open"] =
+                json!(concat!("Answer in ", studio_core::product_name!()));
         }
         insert(&state.pool, install, &user, &item).await?;
     }
@@ -1428,7 +1439,7 @@ const SUMMARY_SETTLE_SECONDS: i32 = 3;
 const SUMMARY_REFRESH_MINUTES: i32 = 5;
 /// How many items a summary previews.
 const SUMMARY_LINES: usize = 5;
-/// A summary line quotes this much of the newest message, cut at a word.
+/// A summary line quotes this much of the newest message, or three lines, cut at a word.
 const SUMMARY_QUOTE_CHARS: usize = 280;
 pub(crate) const CAUGHT_UP: &str = "All caught up ✓";
 
@@ -1471,32 +1482,43 @@ fn message_link(origin: &str, read: &Value) -> String {
     }
 }
 
-/// A member's words for one summary line: Markdown marks dropped, one line, cut at a word, then
-/// made plain, so `<!channel>` or `<@U1>` in them pings nobody.
+/// A member's words for one summary line: Markdown marks dropped, at most [`PREVIEW_LINES`]
+/// lines and [`SUMMARY_QUOTE_CHARS`] characters, cut at a word, then made plain, so
+/// `<!channel>` or `<@U1>` in them pings nobody.
 fn summary_quote(text: &str) -> String {
-    let plain: String = text
-        .chars()
-        .filter(|c| !matches!(c, '*' | '_' | '`' | '~'))
+    let lines: Vec<String> = text
+        .lines()
+        .filter_map(|line| {
+            let plain: String = line
+                .chars()
+                .filter(|c| !matches!(c, '*' | '_' | '`' | '~'))
+                .collect();
+            let plain = flat(plain.trim_start_matches(['#', '>', ' ']));
+            (!plain.is_empty()).then_some(plain)
+        })
         .collect();
-    let plain = flat(
-        &plain
-            .lines()
-            .map(|line| line.trim_start_matches(['#', '>', ' ']))
-            .collect::<Vec<_>>()
-            .join(" "),
-    );
-    let cut = if plain.chars().count() <= SUMMARY_QUOTE_CHARS {
-        plain
-    } else {
-        let head: String = plain.chars().take(SUMMARY_QUOTE_CHARS).collect();
-        format!(
-            "{}…",
-            head[..head.rfind(' ').unwrap_or(head.len())].trim_end_matches([',', '.', ';', ':'])
-        )
-    };
+    let mut more = lines.len() > PREVIEW_LINES;
+    let mut shown = lines
+        .into_iter()
+        .take(PREVIEW_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if shown.chars().count() > SUMMARY_QUOTE_CHARS {
+        let head: String = shown.chars().take(SUMMARY_QUOTE_CHARS).collect();
+        let end = head.rfind([' ', '\n']).unwrap_or(head.len());
+        shown = head[..end]
+            .trim_end()
+            .trim_end_matches([',', '.', ';', ':'])
+            .to_owned();
+        more = true;
+    }
+    if more {
+        shown.push('…');
+    }
     format!(
         "“{}”",
-        cut.replace('&', "&amp;")
+        shown
+            .replace('&', "&amp;")
             .replace('<', "&lt;")
             .replace('>', "&gt;")
     )
@@ -1512,7 +1534,7 @@ fn counted(count: usize, more: bool, one: &str, many: &str) -> Option<String> {
 }
 
 /// What waits for the member now, as (Markdown text, how many items): counts by kind and up to
-/// [`SUMMARY_LINES`] one-line previews. Teammate messages are read as the member (`grant`), so
+/// [`SUMMARY_LINES`] previews. Teammate messages are read as the member (`grant`), so
 /// the text holds only what they can read now; it is never stored. Questions, decisions and
 /// changes to approve are the member's own open prompts.
 pub(crate) async fn waiting(
@@ -1630,9 +1652,9 @@ pub(crate) async fn waiting(
     // How to stop these, in the summary only, so cards stay short.
     // ponytail: links Supabuild itself until the member's own Slack settings page has an address.
     let supabuild = if origin.is_empty() {
-        "Supabuild".to_owned()
+        PRODUCT_NAME.to_owned()
     } else {
-        format!("[Supabuild]({origin})")
+        format!("[{PRODUCT_NAME}]({origin})")
     };
     lines.push(format!(
         "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
@@ -1795,7 +1817,10 @@ async fn render_summary(
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
     let (text, button) = summary_link(text, &origin, total, actions);
     let hash = hashed(&text);
-    let button = button.then_some((concat!("Open in ", studio_core::product_name!()), origin.as_str()));
+    let button = button.then_some((
+        concat!("Open in ", studio_core::product_name!()),
+        origin.as_str(),
+    ));
     let step = summary_step(
         at.is_some(),
         prompt.detail["hash"] == hash.as_str(),
@@ -2002,8 +2027,13 @@ pub(crate) async fn answer(
                 Given::Text(text) if !text.trim().is_empty() => text.trim().to_owned(),
                 _ => return Ok("Reply in this thread with your comment.".into()),
             };
-            worker::run(state, grant, "knowledge.comment",
-                json!({"operationId": operation, "id": prompt.target, "body": comment})).await
+            worker::run(
+                state,
+                grant,
+                "knowledge.comment",
+                json!({"operationId": operation, "id": prompt.target, "body": comment}),
+            )
+            .await
         }
         // The summary names many items; none of them is answered by a reply under it.
         "overflow" => return Ok(in_supabuild("Open a message to answer it", origin)),
@@ -2067,7 +2097,12 @@ async fn decide(
 ) -> AppResult<Value> {
     let Ok(asked) = Uuid::parse_str(&prompt.request) else {
         return Err(AppError::Invalid(
-            concat!("Open the proposal in ", studio_core::product_name!(), " to decide it.").into(),
+            concat!(
+                "Open the proposal in ",
+                studio_core::product_name!(),
+                " to decide it."
+            )
+            .into(),
         ));
     };
     // A decision names the project's current knowledge revision, which moves with every other
@@ -2121,8 +2156,11 @@ async fn decide(
 }
 
 /// Why a proposal is not decided from a message that shows an older text of it.
-const CHANGED: &str =
-    concat!("This proposal changed after this message was sent. Open it in ", studio_core::product_name!(), " to decide it.");
+const CHANGED: &str = concat!(
+    "This proposal changed after this message was sent. Open it in ",
+    studio_core::product_name!(),
+    " to decide it."
+);
 
 /// Closes an open prompt and records what settled it, for [`show_next`] to show on its
 /// message. Returns whether this call closed it.
