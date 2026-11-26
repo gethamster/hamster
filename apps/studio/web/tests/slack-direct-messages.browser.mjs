@@ -1,5 +1,6 @@
 // UI fixture: the member's own Slack direct-message switch in Settings > Agents.
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -16,6 +17,8 @@ const path = '/api/v1/organizations/org-1/chat/slack/direct-messages';
 let state = { installed: true, linked: false, enabled: false, adminEnabled: false };
 let puts = [];
 let putFailure = null;
+let updates = { setUp: false, declined: false, destinations: [], lastDeliveredAt: null, slack: null };
+let updateTests = 0;
 
 try {
   await page.route('**/api/**', route => reply(route, []));
@@ -26,7 +29,11 @@ try {
   }));
   await page.route('**/api/v1/git-connections', route => reply(route, { connections: [], gitUrl: 'https://studio.example.test/git' }));
   await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [] }));
-  await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, { setUp: false, declined: false, destinations: [], lastDeliveredAt: null, slack: null }));
+  await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, updates));
+  await page.route('**/api/v1/organizations/org-1/updates/tests', route => {
+    assert.equal(route.request().method(), 'POST'); updateTests++;
+    return reply(route, { tests: [{ kind: 'webhook', host: 'hooks.example.test', delivered: true }], summary: 'Test sent.' });
+  });
   await page.route(`**${path}`, route => {
     if (route.request().method() === 'PUT') {
       puts.push(route.request().postDataJSON());
@@ -35,7 +42,7 @@ try {
     }
     return reply(route, state);
   });
-  const row = () => page.getByRole('checkbox', { name: 'Slack direct messages' });
+  const row = () => page.getByRole('switch', { name: 'Slack direct messages' });
   const open = async () => { await page.goto(`${server.resolvedUrls.local[0]}#settings/agents`); await page.reload(); await page.getByText('Slack direct messages', { exact: true }).waitFor(); };
 
   // Not linked: says so, and the switch cannot be turned.
@@ -66,9 +73,44 @@ try {
   // No Slack app: no row.
   state = { installed: false, linked: false, enabled: false, adminEnabled: false };
   await page.reload();
-  await page.getByText('Updates go to', { exact: false }).waitFor();
+  await page.getByText('Notifications aren’t set up', { exact: false }).waitFor();
   assert.equal(await page.getByText('Slack direct messages', { exact: true }).count(), 0);
 
+  const instruction = 'Ask your agent to set up notifications.';
+  await page.getByText(instruction, { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Nowhere/).count(), 0);
+  const capture = async name => {
+    const directory = process.env.SETTINGS_NOTIFICATION_SCREENSHOTS;
+    if (!directory) return;
+    await mkdir(directory, { recursive: true });
+    for (const [width, theme] of [[1280, 'light'], [390, 'dark']]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+      await page.getByText(name === 'off' ? 'Notifications are off' : name === 'configured' ? 'Notifications go to a webhook at hooks.example.test' : 'Notifications aren’t set up', { exact: true }).scrollIntoViewIfNeeded();
+      await page.evaluate(() => Promise.all(document.getAnimations().filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity).map(animation => animation.finished.catch(() => undefined))));
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await page.screenshot({ path: `${directory}/${name}-${width}-${theme}.png`, animations: 'disabled' });
+    }
+  };
+  await capture('not-configured');
+  updates = { ...updates, declined: true };
+  await page.reload();
+  await page.getByText('Notifications are off', { exact: true }).waitFor();
+  assert.equal(await page.getByText(instruction, { exact: true }).count(), 0, 'A decline does not prompt setup again');
+  assert.equal(await page.getByRole('button', { name: 'Send test', exact: true }).count(), 0);
+  await capture('off');
+  updates = { ...updates, setUp: true, declined: false, destinations: [{ kind: 'webhook', host: 'hooks.example.test' }] };
+  await page.reload();
+  await page.getByText('Notifications go to a webhook at hooks.example.test', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Send test', exact: true }).click();
+  await page.getByRole('status').filter({ hasText: 'Sent a test to the webhook at hooks.example.test. Check that it arrived.' }).waitFor();
+  assert.equal(updateTests, 1);
+  await capture('configured');
+  updates = { ...updates, destinations: [{ kind: 'agent' }] };
+  await page.reload();
+  await page.getByText('Notifications go to your connected agent', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Send test', exact: true }).count(), 0);
+  assert.equal(await page.getByText(/In Slack, send/).count(), 0);
   assert.deepEqual(errors, []);
   console.log('PASS Slack direct messages switch: unlinked says so, own choice is sent, a refusal shows, admin-off is said, no app hides it');
 } finally {

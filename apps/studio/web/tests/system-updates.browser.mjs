@@ -103,16 +103,19 @@ try {
   assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
   await capture('updates-default');
   assert.equal(await page.getByText('a'.repeat(64), { exact: true }).count(), 0, 'Diagnostics start collapsed');
-  const disclosureStyle = await disclosure.evaluate(node => ({ background: getComputedStyle(node).backgroundColor, width: node.getBoundingClientRect().width, parent: node.parentElement.getBoundingClientRect().width }));
-  assert.equal(disclosureStyle.background, 'rgba(0, 0, 0, 0)', 'Ordinary detail disclosure is unfilled');
-  assert.ok(Math.abs(disclosureStyle.width - disclosureStyle.parent) < 1, 'The ordinary disclosure spans the content column');
+  const disclosureUrl = page.url();
   await disclosure.focus(); await page.keyboard.press('Enter');
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true', 'Enter expands the disclosure');
+  const detailsDialog = page.getByRole('dialog', { name: 'Release details', exact: true });
+  await detailsDialog.waitFor();
+  assert.equal(page.url(), disclosureUrl, 'Release details opens a separate viewer without changing the Settings route');
   assert.equal(detailReads, 0, 'Disabled remote details are not fetched');
-  const configuration = page.locator('[aria-label="Installed configuration"]');
+  const configuration = detailsDialog.locator('[aria-label="Installed configuration"]');
   await configuration.getByText('a'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('studio.release-details', { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1);
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
+  assert.equal(await disclosure.evaluate(element => document.activeElement === element), true, 'Closing details returns focus to its button');
   await chooseAndSave(track, 'Early release');
   await settled();
   assert.deepEqual(submitted, { action: 'track', track: 'early-release' });
@@ -141,16 +144,19 @@ try {
   await settled();
   assert.deepEqual(submitted, { action: 'schedule', schedule: { enabled: true, minute_utc: 270 } });
   await chooseAndSave(policy, 'Automatic'); await settled();
+  await disclosure.click();
   detailsEnabled = true;
   await configuration.getByText('Enabled', { exact: true }).waitFor();
   detailsFailure = { code: 500, error: 'Release details are unavailable.' };
-  await disclosure.click();
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   await disclosure.click();
   await toastWith(page, detailsFailure.error).waitFor();
-  assert.equal(await disclosure.isVisible(), true, 'A failed details read keeps the report and its button');
+  assert.equal(await detailsDialog.isVisible(), true, 'A failed details read keeps the viewer open');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed details read toasts and leaves no inline alert');
   detailsFailure = undefined;
-  await disclosure.click();
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/v1/system/release-details') && response.status() === 200),
     disclosure.click(),
@@ -170,7 +176,7 @@ try {
   await page.getByText('b'.repeat(64), { exact: true }).waitFor({ state: 'detached' });
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   await configuration.getByText('Disabled', { exact: true }).waitFor();
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'true', 'Local diagnostics stay available when remote details are disabled');
+  assert.equal(await detailsDialog.isVisible(), true, 'Local diagnostics stay available in the viewer when remote details are disabled');
   supportedActions = ['check', 'track', 'automatic'];
   status.automatic_updates = false; status.schedule.enabled = false;
   status.available = { release_id: 'r2', catalog_sha256: 'd'.repeat(64), versions: { studio: '1.0.1' }, no_change: false };
@@ -186,8 +192,11 @@ try {
   await disclosure.click();
   await configuration.getByText('c'.repeat(64), { exact: true }).waitFor();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 0, 'Unavailable flags are not reported as disabled');
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   assert.equal(await track.isVisible(), true, 'Feature metadata failure does not remove update controls');
   assert.equal(detailReads, 2, 'Unavailable feature metadata never loads remote details');
+  await disclosure.click();
   featureFailure = false;
   await page.getByText('Release features are unavailable.', { exact: true }).waitFor({ state: 'detached' });
   featureFailure = true;
@@ -195,6 +204,8 @@ try {
   await painted();
   assert.equal(await configuration.getByText('Disabled', { exact: true }).count(), 1, 'A failed features poll keeps the flags on screen');
   assert.equal(await page.getByRole('alert').count(), 0, 'A failed features poll with flags on screen shows nothing');
+  await page.keyboard.press('Escape');
+  await detailsDialog.waitFor({ state: 'hidden' });
   featureFailure = false;
   const failedStatusRead = code => page.waitForResponse(response => response.url().endsWith('/api/v1/system/updates') && response.request().method() === 'GET' && response.status() === code);
   actionFailure = 'The updater refused the request.';
@@ -272,7 +283,7 @@ try {
   await page.reload(); await track.waitFor();
   assert.equal(await page.getByText('Update completed.', { exact: true }).count(), 0, 'Reloading a completed update remains quiet');
   assert.deepEqual(errors, []);
-  console.log('PASS direct track/policy saves, deferred nightly time save, accepted preference failure, header action, ordinary disclosure, user-triggered transient install completion, track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, uncertain action feedback, silent polls, refusals, first-load failures and a sign-in wait shown as information');
+  console.log('PASS direct track/policy saves, deferred nightly time save, accepted preference failure, header action, separate scrollable details viewer, user-triggered transient install completion, track selection, automatic/manual policy, hosted action limits, installed-track hold, flag-gated release details, action toasts, uncertain action feedback, silent polls, refusals, first-load failures and a sign-in wait shown as information');
 } finally {
   await browser.close();
   await server.close();

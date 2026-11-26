@@ -229,7 +229,7 @@ raise it once, when the work is done (step 4).
 **Say when you act on a teammate's comment.** When you act on a comment or a teammate
 message on the thread (fold it into a revision, change code for it, answer it, or decide not
 to act on it), record that you picked it up:
-`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>`, with
 no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
 event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
 "Picked up by <developer>'s local session" then shows under the comment, and only its author
@@ -254,6 +254,12 @@ lists documents in `published`, put each on the thread with
   and what is only suspected, linked to related decisions and code. A lesson applies as
   soon as it is published: later threads it matches, in delivery sandboxes and local
   sessions, get it with its text. Then mark it saved.
+- **Fixing a published document.** A typo, a number the body already says or the title,
+  when the meaning stays the same, is a wording fix: send it as an amendment
+  (`create knowledge/<documentId>/amendments`), which applies at once on accepted guidance
+  when the developer may approve. Anything that changes the meaning is a revision and waits
+  for a decision. Give each change its own reason, never appended to the rationale
+  ([notes](references/notes.md#revising-a-document)).
 - **Real design choices** (two reasonable options, and the choice changes how others
   build) go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)), published with the thread. When the planned work
@@ -275,6 +281,13 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)).
+- **Reach your developer yourself, never through Chief.** To ask the developer something, get
+  their feedback or show them where the work stands, ask them in this session, and put progress
+  and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
+  Orca), report to it. Never send a Discovery ask whose purpose is "ask the developer", "get
+  their feedback" or "bring back an answer": Chief does not relay it, and a question it would
+  ask piles up in their list long after you have gone. The session hooks point it out after
+  such an ask.
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its

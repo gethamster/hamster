@@ -586,6 +586,23 @@ class ProgressTest(Base):
         self.shared("discovery?key=d1")
         self.assertNotIn("last-shared", self.fields())
 
+    def test_start_says_never_to_reach_the_developer_through_chief(self):
+        self.assertIn("Never send a Discovery ask to reach your own developer", self.context())
+
+    def test_a_discovery_ask_that_relays_to_the_developer_is_called_out(self):
+        sh(self.repo, "git", "config", "user.name", "Max Tuzzolino")
+        ask = lambda body, reply='{"invocationId":"i1"}': self.post(
+            tool_name="mcp__foundry__create",
+            tool_input={"path": "discovery?key=d1", "body": body}, tool_response=reply)
+        text = ask(f"On the thread (https://x/#thread={THREAD}), please ask Max for his "
+                   "feedback on the screenshots before the change is raised.")
+        self.assertIn("reads as a message to your own developer", text)
+        self.assertIn("ask them here, share progress as a comment", text)
+        self.assertIn("own developer", ask("Please pass this to the SRE bot and bring back its answer."))
+        self.assertIsNone(ask("Open a thread for this idea with no delivery sandbox."))
+        self.assertIsNone(ask("Please ask Max for feedback.",
+                              reply='{"error":{"code":"forbidden","status":403}}'))
+
     def test_a_commit_nudges_once_for_a_progress_comment_not_a_change(self):
         self.work()
         self.commit("a.rs")

@@ -6,7 +6,7 @@ import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { LoadingPulse } from './components/LoadingPulse';
-import { EvidenceDisclosure } from './components/EvidenceDisclosure';
+import { EvidenceDialog } from './components/EvidenceDialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { singleFlight } from './single-flight.mjs';
@@ -197,7 +197,7 @@ export function SystemUpdates() {
         {runningPhase && status?.phase !== 'checking' && <p>Studio may reconnect while its service updates. You can return to Settings to see the result.</p>}
       </div>}
       {phaseFailure && !preferencePending && <p role="alert" className="text-sm text-destructive">{phaseFailure}</p>}
-      {(manifestDigest || artifacts.length > 0 || features?.flags['studio.release-details']) && <EvidenceDisclosure label="Release details" onOpenChange={open => {
+      {(manifestDigest || artifacts.length > 0 || features?.flags['studio.release-details']) && <EvidenceDialog label="Release details" onOpenChange={open => {
         if (open && features?.flags['studio.release-details'] === true && !details && !loadingDetails) void loadDetails();
       }}>
         <DividedList as="div" role="group" card aria-label="Installed configuration">
@@ -213,7 +213,7 @@ export function SystemUpdates() {
         {loadingDetails && <LoadingPulse label="Loading artifact digests…" />}
         {details && <DividedList as="div" card aria-label="Artifact digests">{Object.entries(details.artifact_digests).map(([component, digest]) => <SettingsRow key={component} label={component} description={<span className="break-all">{digest}</span>} />)}</DividedList>}
         {detailsError && <p role="alert" className="text-sm text-destructive">{detailsError}</p>}
-      </EvidenceDisclosure>}
+      </EvidenceDialog>}
       {supports('schedule') ? <form className={formClass} aria-describedby={formError?.form === 'policy' ? 'update-policy-error' : undefined} onSubmit={event => { event.preventDefault(); savePolicy(); }}>
         <Choice label="Update policy" items={policies} value={policy} disabled={busy} onValueChange={value => {
           const next = value as UpdatePolicy; setPolicy(next); setDirty(true); savePolicy(next);

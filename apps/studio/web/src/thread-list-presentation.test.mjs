@@ -46,6 +46,14 @@ test("the server's status names the label, reason and action of a root thread", 
   assert.equal(result.status, 'Waiting on Bo');
   assert.equal(result.action.kind, 'nudge');
 });
+test('waiting context keeps every name and the full question instead of the short status detail', () => {
+  const names = ['Ada Lovelace', 'Bo Tester', 'Cy Reviewer', 'Dee Owner'];
+  const message = 'Which option should we ship? '.repeat(8);
+  const status = { key: 'waiting', label: 'Waiting on Ada Lovelace, Bo Tester and 2 others', detail: 'Question: Which option…',
+    waitingOn: { id: 'u', members: names.map((name, id) => ({ id: String(id), name })) }, action: null };
+  const result = threadListPresentation(row, {}, { ...owner, teamWork: { attention: { status, waitingFor: { message } } } });
+  assert.equal(result.statusContext, `Waiting on ${names.join(', ')} · ${message}`);
+});
 test('each status key sorts into one of five groups, shown in a fixed order', () => {
   assert.deepEqual(['needs_you', 'failed', 'waiting', 'in_progress', 'idle', 'not_started', 'done', 'closed', 'stopped'].map(statusGroup),
     ['Needs you', 'Needs you', 'Waiting on others', 'In progress', 'In progress', 'In progress', 'Done', 'Closed', 'Closed']);

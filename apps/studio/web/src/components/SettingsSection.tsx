@@ -16,33 +16,40 @@ export function SettingsSection({ label, description, actions, className, childr
   const id = useId();
   return <section {...props} data-slot="settings-section" aria-labelledby={label ? id : undefined}
     className={cn("grid min-w-0 gap-2", className)}>
-    {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset) max-sm:px-1">
+    {(label || actions) && <div className="flex min-h-(--height-control) min-w-0 items-center justify-between gap-3 px-(--card-inset)">
       {label && <h3 id={id} className="m-0 min-w-0 text-sm font-medium text-muted-foreground">{label}</h3>}
       {actions && <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2">{actions}</div>}
     </div>}
-    {description && <p className="m-0 mb-1 px-(--card-inset) text-xs text-muted-foreground max-sm:px-1">{description}</p>}
+    {description && <SettingsNote className="mb-1 text-xs">{description}</SettingsNote>}
     {children}
   </section>;
 }
 
+/** Supporting text outside a Settings card, aligned with its row content and section heading. */
+export function SettingsNote({ className, ...props }: ComponentPropsWithoutRef<"p">) {
+  return <p {...props} data-slot="settings-note" className={cn("m-0 px-(--card-inset) text-sm text-muted-foreground", className)} />;
+}
+
 /** One setting inside a card: label and optional description on the left, its control at the end. The control drops
  * under the label when the card is narrow. `children` spans the row below, for confirmations. */
-export function SettingsRow({ label, description, htmlFor, control, children }: {
+export function SettingsRow({ label, description, htmlFor, control, controlLayout = "responsive", children }: {
   label: ReactNode;
   description?: ReactNode;
   /** Id of the control, so the label names it. */
   htmlFor?: string;
   control?: ReactNode;
+  /** Compact controls such as switches can stay beside a wrapping label at every width. */
+  controlLayout?: "responsive" | "inline";
   children?: ReactNode;
 }) {
   const labelClass = "wrap-anywhere text-foreground";
   return <div data-slot="settings-row" data-settings-row="" className="@container grid min-h-(--card-row-min) min-w-0 content-center gap-3 px-(--card-inset) py-3 text-sm">
-    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-4 gap-y-2">
-      <div className="grid min-w-0 flex-1 basis-48 gap-0.5">
+    <div className={cn("flex min-w-0 items-center justify-between gap-x-4 gap-y-2", controlLayout === "responsive" && "flex-wrap")}>
+      <div className={cn("grid min-w-0 flex-1 gap-0.5", controlLayout === "responsive" && "basis-48")}>
         {htmlFor ? <label className={labelClass} htmlFor={htmlFor}>{label}</label> : <div className={labelClass}>{label}</div>}
         {description && <div className="text-xs text-muted-foreground wrap-anywhere">{description}</div>}
       </div>
-      {control && <div className="ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 @max-md:ml-0 @max-md:basis-full @max-md:justify-start">{control}</div>}
+      {control && <div className={cn("ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2", controlLayout === "responsive" ? "@max-md:ml-0 @max-md:basis-full @max-md:justify-start" : "shrink-0")}>{control}</div>}
     </div>
     {children && <div className="grid min-w-0 gap-3 [&_p]:m-0">{children}</div>}
   </div>;

@@ -16,8 +16,18 @@ export type ChiefConversation = {
   waiting: number;
   endedQuestions: number;
   state: "waiting" | "ended" | "active";
+  /** The first question waiting for the member's answer, as one line with its options. */
+  question?: WaitingQuestion | null;
 };
-export type EndedQuestion = { requestId: string; prompt: string; endedAt?: string | null };
+export type WaitingQuestion = {
+  requestId: string;
+  question: string;
+  options: { id: string; label: string }[];
+  allowFreeform: boolean;
+  links: { label: string; url: string }[];
+};
+/** A question that ended unanswered, with why (`reason`) and what the person can do (`step`). */
+export type EndedQuestion = { requestId: string; prompt: string; question?: string; ending?: string; reason?: string; step?: string; endedAt?: string | null };
 
 /** The member's Chief conversations in the project, newest first, reloaded when `revision` moves. */
 export function useChiefConversations(orgId: string, projectId: string, active: boolean, revision: number) {

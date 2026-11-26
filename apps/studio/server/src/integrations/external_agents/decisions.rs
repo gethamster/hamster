@@ -128,6 +128,8 @@ pub(super) async fn overview(
         groups.get_mut(group).expect("known group").push(item);
     }
 
+    // A question whose work moved on ends before anything counts it as waiting.
+    crate::intelligence::presentation::end_stale_questions(state, actor, org).await;
     // Candidate IDs only. The stored question view rechecks ownership or the live private route and
     // projects only that recipient's requests; never serialize another person's ask.
     let candidates = sqlx::query(&format!("SELECT DISTINCT c.id,c.creator_id FROM agent_conversations c JOIN intelligence_native_inputs i ON i.conversation_id=c.id WHERE c.org_id=$1 AND c.project_id=$2 AND c.creation_operation LIKE 'mcp-invocation-%' AND i.state='pending' AND (c.creator_id=$3 OR i.respondent_id=$3) AND NOT {} ORDER BY c.id", crate::integrations::conversations::questions::DISMISSED))
@@ -144,7 +146,8 @@ pub(super) async fn overview(
             groups.get_mut("mine").expect("known group").push(json!({
                 "id":format!("{id}/{request_id}"),"kind":"question","state":"ended",
                 "invocationId":id,"requestId":request_id,"title":question["prompt"],"prompt":question["prompt"],
-                "summary":"Its conversation's session ended, so this question can no longer be answered.",
+                "question":question["question"],"ending":question["ending"],
+                "summary":question["reason"],"step":question["step"],
                 "readWith":call("read",format!("discovery/{id}")),
                 "followUpWith":call("message",format!("discovery/{id}?key=<key>")),
                 "dismissWith":call("update",format!("discovery/{id}/requests/{request_id}/dismissal")),

@@ -1,5 +1,5 @@
 // @ts-check
-/** @import { ConversationNode, ConversationRow, ThreadSummary } from "./thread-shapes" */
+/** @import { ConversationNode, ConversationRow, ThreadSummary, ThreadStatus } from "./thread-shapes" */
 /** The rows the threads page lists: each thread's own row. A thread's documents, prototypes, releases and
  * discussions open inside it, never as rows of their own: Threads shows only threads.
  * @template {{ id: string, ownerId: string, parentId: string | null }} T
@@ -35,7 +35,8 @@ export function descriptionLine(value, title) {
  * Rows without real context get no description rather than a generic line.
  * @param {ConversationRow} row
  * @param {ConversationNode} node
- * @param {ThreadSummary} owner */
+ * @param {ThreadSummary} owner
+ * @returns {{ description: string, status: string, statusKey?: string, detail: string, action: ThreadStatus["action"], statusContext?: string }} */
 export function threadListPresentation(row, node, owner) {
   const kind = row.object?.kind;
   const candidates = row.parentId
@@ -48,7 +49,13 @@ export function threadListPresentation(row, node, owner) {
   // The server's status (`team_work/status.rs`) names root threads' state, reason and action. An older
   // server sends none: the label then comes from the attention's stage and state.
   const server = row.parentId ? undefined : owner.teamWork?.attention?.status;
-  if (server) return { description, status: server.label, statusKey: server.key, detail: server.detail ?? '', action: server.action ?? null };
+  if (server) {
+    const names = (server.waitingOn?.members ?? [server.waitingOn]).map(person => person?.name).filter(Boolean);
+    const waitingLabel = names.length ? `Waiting on ${names.join(', ')}` : server.label;
+    const context = owner.teamWork.attention.waitingFor?.message || server.detail;
+    return { description, status: server.label, statusKey: server.key, detail: server.detail ?? '', action: server.action ?? null,
+      ...(server.key === 'waiting' ? { statusContext: [waitingLabel, context].filter(Boolean).join(' · ') } : {}) };
+  }
   return { description, status: statusLabel(row, owner, kind, teamWorkAction), statusKey: undefined, detail: '', action: null };
 }
 

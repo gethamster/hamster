@@ -26,16 +26,23 @@ const step = entry => ({
   entryId: entry.entryId, at: entry.at, from: entry.data?.from ?? null, to: entry.data?.to ?? null, changed: entry.data?.changed ?? null,
   documentId: entry.data?.documentId ?? entry.about?.id ?? null, revision: entry.data?.revision ?? null,
   previousDocumentId: entry.data?.previousDocumentId ?? null, previousRevision: entry.data?.previousRevision ?? null,
+  body: entry.body ?? null,
 });
+
+/** "3 lines added, 1 removed; changed: Payload", or "title changed" when only the title did, as the server says it. */
+export function changedLine(added, removed, sections) {
+  if (added + removed === 0 && sections.length === 1 && sections[0] === 'title') return 'title changed';
+  return `${added} lines added, ${removed} removed${sections.length ? `; changed: ${sections.join(', ')}` : ''}`;
+}
 
 /** "Max revised the proposal “Plan” 3 times: v1 → v4", as the server says it (`summary`). */
 function runSummary(entry, times) {
   const by = entry.by?.name ?? 'Someone';
   const title = entry.about?.title ? ` “${entry.about.title}”` : '';
   const asked = entry.data?.respondsTo?.by ? `, answering ${entry.data.respondsTo.by}` : '';
-  return entry.data?.pending === true
-    ? `${by} proposed changes to${title} ${times} times${asked}`
-    : `${by} revised the proposal${title} ${times} times: v${entry.data?.from ?? 1} → v${entry.data?.to ?? times + 1}${asked}`;
+  if (entry.data?.pending === true) return `${by} proposed changes to${title} ${times} times${asked}`;
+  if (entry.data?.amended === true) return `${by} fixed the wording of${title} ${times} times${asked}`;
+  return `${by} revised the proposal${title} ${times} times: v${entry.data?.from ?? 1} → v${entry.data?.to ?? times + 1}${asked}`;
 }
 
 /** A run of two or more revisions as one entry: summed lines, the sections any step changed. */
@@ -48,9 +55,13 @@ function told(run) {
     ...last.data, from: first.data?.from, previousRevision: first.data?.previousRevision ?? null,
     previousDocumentId: first.data?.previousDocumentId ?? null, respondsTo: first.data?.respondsTo ?? null,
     linesAdded: added, linesRemoved: removed, sections,
-    changed: `${added} lines added, ${removed} removed${sections.length ? `; changed: ${sections.join(', ')}` : ''}`,
+    changed: changedLine(added, removed, sections),
   };
-  const entry = { ...last, data, since: first.at, entryIds: run.map(item => item.entryId), revisions: run.map(step) };
+  const titleBefore = run.map(item => item.data?.titleBefore).find(value => typeof value === 'string');
+  if (titleBefore !== undefined) data.titleBefore = titleBefore;
+  // Every revision's change note stays on the line, oldest first, each once.
+  const notes = [...new Set(run.map(item => item.body).filter(note => typeof note === 'string' && note.trim()))];
+  const entry = { ...last, ...(notes.length ? { body: notes.join('\n\n') } : {}), data, since: first.at, entryIds: run.map(item => item.entryId), revisions: run.map(step) };
   return { ...entry, summary: runSummary(entry, run.length) };
 }
 

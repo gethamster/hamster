@@ -8,7 +8,8 @@ export function DetailRow({ icon, title, meta, actions, children, panel, truncat
   icon?: ReactNode; title: ReactNode; meta?: ReactNode; actions?: ReactNode; children?: ReactNode; panel?: ReactNode; truncateTitle?: boolean;
 }) {
   const hasIcon = Boolean(icon);
-  return <Item size="sm" role="listitem" render={<li />} className="detail-row @container items-start gap-y-2 rounded-none p-2">
+  const hasDetails = Boolean(meta || children);
+  return <Item size="sm" role="listitem" render={<li />} className={cn("detail-row @container gap-y-2 rounded-none p-2", hasDetails ? "items-start" : "items-center")}>
     {hasIcon && <ItemMedia className="h-5 w-5 text-muted-foreground">{icon}</ItemMedia>}
     <ItemContent className="min-w-0 basis-0">
       <ItemTitle className={truncateTitle ? "list-row-title block w-full truncate" : "list-row-title line-clamp-none w-full wrap-anywhere"} title={truncateTitle && typeof title === "string" ? title : undefined}>{title}</ItemTitle>

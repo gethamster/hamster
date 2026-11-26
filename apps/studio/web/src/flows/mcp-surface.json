@@ -11504,6 +11504,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "E40": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A title or wording amendment that keeps the meaning, from someone who may approve, applies to accepted guidance at once; the version keeps its reason and the thread shows the change to its followers.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "a-title-fix-applies-at-once"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E41": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A pending version of accepted guidance shows what it changes (title, sections, lines), who proposed it and their reason, with the full diff on request.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "changes-proposed-says-what-changes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E36": {
         "moves": [
           {
@@ -11517,6 +11557,66 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "a-burst-is-one-call"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E37": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief asks one line of at most 140 characters with two to four options; the tool refuses a longer question and Chief asks again. Search and the conversation show the line, its links and its options as buttons, with no Details.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-question-is-one-line-with-options"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E38": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Before anything counts what waits for the person, a question whose thread moved on (a change raised or merged, the thread closed out or stopped) or whose subject is gone ends with its reason; answering returns gone.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-stale-question-ends-itself"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E39": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "An ask from the person's own agent that only relays a question, a feedback request or a report to them gets no question: Chief says to ask in the session, comment on the thread and report to the coordinator.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-session-asks-its-own-person"
               }
             ]
           }
@@ -11993,6 +12093,26 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E42": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When knowledge search or the live lists are too slow, Chief refreshes its copy of the team's knowledge and reads the files itself, at the paths its file tools use or, in a shell command, at the same path without the workspace prefix.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "chief-reads-knowledge-files-when-search-is-slow"
               }
             ]
           }

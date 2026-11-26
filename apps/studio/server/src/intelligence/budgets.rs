@@ -89,6 +89,8 @@ pub(crate) async fn scoped(
 
 /// This entry point is only mounted on the authenticated native broker, never model tools.
 pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResult<Value> {
+    // The agent's budget callbacks are model admission: they run on its own connections.
+    let state = &crate::model_access::admission_pool::state(state);
     if let Some(result) =
         crate::provider_models::budgets::try_execute(state, capability, &args).await?
     {
