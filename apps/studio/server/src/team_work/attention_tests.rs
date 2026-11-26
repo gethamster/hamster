@@ -1115,9 +1115,10 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
     let parked = "restarts stopped after 8 failed tries; last cause: agent did not answer";
     let stopped = lost(parked, false);
     assert!(
-        stopped.starts_with(
-            "Supabuild stopped trying to restart the delivery environment after 8 tries."
-        ),
+        stopped.starts_with(concat!(
+            studio_core::product_name!(),
+            " stopped trying to restart the delivery environment after 8 tries."
+        )),
         "{stopped}"
     );
     assert!(
@@ -1136,7 +1137,11 @@ fn a_thread_the_owner_stopped_restarting_says_so() {
     for reason in ["sandbox deleted", "starting with no boot in progress"] {
         assert_eq!(
             lost(reason, false),
-            "The delivery environment stopped serving; Supabuild is recovering it."
+            concat!(
+                "The delivery environment stopped serving; ",
+                studio_core::product_name!(),
+                " is recovering it."
+            )
         );
         let signals = Signals {
             environment: Some("lost".into()),

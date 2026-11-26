@@ -67,9 +67,9 @@ fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: Supabuild lacks something the task needs. idea: anything else the person or you would improve."},
+            "kind": {"type":"string","enum":KINDS,"description":concat!("broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: ", studio_core::product_name!(), " lacks something the task needs. idea: anything else the person or you would improve.")},
             "body": {"type":"string","minLength":1,"maxLength":TEXT_MAX,"pattern":"\\S","description":"What happened, in plain words: what you called it with, what it did, and why that blocked or misled you."},
-            "tool": {"type":"string","maxLength":200,"description":"The Supabuild tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
+            "tool": {"type":"string","maxLength":200,"description":concat!("The ", studio_core::product_name!(), " tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability.")},
             "expected": text("What you expected the tool to do instead."),
             "error": text("The error the tool returned, word for word, if any."),
             "image": {
@@ -236,7 +236,7 @@ pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
     {
         return Err(mcp_apps::invalid(
             CALL,
-            "body is empty. Say what the person said about Supabuild.",
+            concat!("body is empty. Say what the person said about ", studio_core::product_name!(), "."),
         ));
     }
     let input: SupabuildInput = mcp_apps::checked(CALL, INPUT.as_ref(), arguments)?;
@@ -380,7 +380,7 @@ async fn record_report(
     if recent >= PER_HOUR {
         let subject = match report.about {
             About::Tool => "these tools",
-            About::Product => "Supabuild",
+            About::Product => studio_core::PRODUCT_NAME,
         };
         return Err(AppError::TooMany(format!(
             "You have sent {PER_HOUR} reports about {subject} in the last hour."
@@ -627,23 +627,23 @@ pub(super) fn discovery_intake(
 fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
     let (place, changing) = match (receipt["destination"].as_str(), receipt["status"].as_str()) {
         (Some("maintenance"), Some("started")) => (
-            "The people who run this Supabuild installation have this report in their maintenance project, and have started work on it.",
+            concat!("The people who run this ", studio_core::product_name!(), " installation have this report in their maintenance project, and have started work on it."),
             false,
         ),
         (Some("maintenance"), _) => (
-            "The people who run this Supabuild installation have this report in their maintenance project. They decide whether to start work.",
+            concat!("The people who run this ", studio_core::product_name!(), " installation have this report in their maintenance project. They decide whether to start work."),
             false,
         ),
         (Some("hosted_operators"), Some("queued")) => (
-            "This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.",
+            concat!("This report is waiting to be sent to the people who run this ", studio_core::product_name!(), " installation. Delivery is not confirmed."),
             true,
         ),
         (Some("hosted_operators"), Some("delivered")) => (
-            "The people who run this Supabuild installation have this report.",
+            concat!("The people who run this ", studio_core::product_name!(), " installation have this report."),
             false,
         ),
         (Some("hosted_operators"), Some("not_confirmed")) => (
-            "Supabuild cannot confirm that the people who run this Supabuild installation have this report.",
+            concat!(studio_core::product_name!(), " cannot confirm that the people who run this ", studio_core::product_name!(), " installation have this report."),
             true,
         ),
         _ => (KEPT_HERE, false),
@@ -668,7 +668,7 @@ fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
 /// sentence, so a hosted report the relay refused for good says it too.
 fn local_help(receipt: &Value, about: About) -> Option<&'static str> {
     (about == About::Product && receipt["destination"] == "installation").then_some(
-        "Also tell them: \"For help, contact the people who run this Supabuild installation.\"",
+        concat!("Also tell them: \"For help, contact the people who run this ", studio_core::product_name!(), " installation.\""),
     )
 }
 
