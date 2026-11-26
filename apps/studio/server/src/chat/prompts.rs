@@ -707,6 +707,17 @@ const SEEN: [&str; 8] = [
     ":+1:",
 ];
 
+/// Whether `text` only acknowledges a message.
+fn is_seen(text: &str) -> bool {
+    SEEN.contains(
+        &text
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase()
+            .as_str(),
+    )
+}
+
 /// The option a typed reply names: its number, or its label.
 fn chosen(options: &[Value], text: &str) -> Option<String> {
     let text = text.trim();
@@ -790,22 +801,21 @@ pub(crate) async fn answer(
             )
             .await
         }
+        // A typed reply that is more than "seen" goes to Chief (`reply`), never word for word.
         "message" => {
             let Given::Text(text) = given else {
                 return Ok("Reply in this thread to answer.".into());
             };
-            let ack = SEEN.contains(
-                &text
-                    .trim()
-                    .trim_end_matches(['.', '!'])
-                    .to_lowercase()
-                    .as_str(),
-            );
-            let mut args = json!({"operationId": operation, "messageId": prompt.target});
-            if !ack {
-                args["body"] = json!(text);
+            if !is_seen(&text) {
+                return Ok("Reply in this thread and I will pass it to Chief.".into());
             }
-            worker::run(state, grant, "messages.respond", args).await
+            worker::run(
+                state,
+                grant,
+                "messages.respond",
+                json!({"operationId": operation, "messageId": prompt.target}),
+            )
+            .await
         }
         "proposal" => {
             let picked = match &given {
@@ -832,7 +842,11 @@ pub(crate) async fn answer(
             let answered =
                 json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
             settle(&state.pool, prompt.id, "answered", answered).await?;
-            Ok(RECORDED.into())
+            Ok(if prompt.kind == "message" {
+                "Marked as seen.".into()
+            } else {
+                RECORDED.into()
+            })
         }
         Err(AppError::Conflict(_)) => {
             settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
@@ -1029,6 +1043,11 @@ pub(crate) async fn reply(
         Correlated::NotYours => "This question is for someone else.".to_owned(),
         Correlated::Open(_) => {
             let prompt = prompt.expect("an open prompt was found");
+            // A reply under a teammate's message is for Chief, as the replier: it decides who
+            // gets what (`message_context`). Only "seen" marks the message seen here.
+            if prompt.kind == "message" && !is_seen(&message.text) {
+                return Ok(None);
+            }
             let sentence = answer(
                 state,
                 grant,
@@ -1042,6 +1061,78 @@ pub(crate) async fn reply(
         }
     };
     Ok(Some(outcome))
+}
+
+/// What Chief needs to act on a reply under a teammate's message prompt: the message's id,
+/// sender, recipients and words, read as the replier. `None` when the reply is not under an open
+/// message prompt, or the replier cannot read the message.
+pub(crate) async fn message_context(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+) -> AppResult<Option<String>> {
+    if !message.in_thread {
+        return Ok(None);
+    }
+    let Some(prompt) = in_thread(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if prompt.kind != "message"
+        || correlate(Some(&prompt), &message.user) != Correlated::Open(prompt.id)
+    {
+        return Ok(None);
+    }
+    let read = match worker::run(
+        state,
+        grant,
+        "messages.get",
+        json!({"messageId": prompt.target}),
+    )
+    .await
+    {
+        Ok(read) => read,
+        Err(AppError::NotFound | AppError::Forbidden | AppError::ForbiddenBecause(_)) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    Ok(Some(context_text(&prompt.target.to_string(), &read)))
+}
+
+/// The context text for Chief, from a `messages.get` result.
+fn context_text(id: &str, read: &Value) -> String {
+    let who = |p: &Value| {
+        format!(
+            "{} ({})",
+            p["name"].as_str().unwrap_or("someone"),
+            p["memberId"].as_str().unwrap_or_default()
+        )
+    };
+    let recipients = read["to"]
+        .as_array()
+        .map(|to| to.iter().map(who).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+    format!(
+        "Context: the person is replying in chat to a teammate message waiting for them.\n\
+         Message id: {id}\nFrom: {}\nTo: {recipients}\nMessage:\n> {}\n\n\
+         Decide from the person's words: reply to the message (its sender and the other recipients \
+         get the reply), send a message to a named teammate, or do what they ask. When a word such \
+         as \"him\" or \"them\" could mean more than one person, ask who is meant before you send \
+         anything. Do not repeat the message back as the reply.\n\nThe person's reply:",
+        who(&read["from"]),
+        read["body"]
+            .as_str()
+            .unwrap_or_default()
+            .replace('\n', "\n> "),
+    )
 }
 
 /// An ask that started in a chat thread goes on once its question there is answered: the

@@ -575,12 +575,12 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             .await?;
             anyhow::Ok(prompt(&row))
         };
-        // Carol replies with her own grant: the operation refuses her, and the prompt stays open.
+        // Carol marks it seen with her own grant: the operation refuses her, and the prompt stays open.
         let refused = answer(
             &state,
             &carol,
             &read().await?,
-            Given::Text("Looks fine".into()),
+            Given::Text("seen".into()),
             "chat:e1",
         )
         .await?;
@@ -594,16 +594,72 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             correlate(Some(&read().await?), "UCAROL"),
             Correlated::NotYours
         );
-        // Bob answers: his reply goes to Ana as his, through messages.respond.
+        // Typed words that are not "seen" are never sent word for word: the answer step asks for
+        // Chief (`reply` lets the turn go on), and the message stays open.
+        let passed = answer(
+            &state,
+            &bob,
+            &read().await?,
+            Given::Text("send her an update saying hi".into()),
+            "chat:e2",
+        )
+        .await?;
+        assert_eq!(passed, "Reply in this thread and I will pass it to Chief.");
+        assert_eq!(read().await?.state, "open");
+        let sent_back: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(message)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(sent_back, 0);
+        // Chief gets the message, its sender and recipients as context, read as the replier.
+        let reply_by = |user: &str| Message {
+            conversation: "D1".into(),
+            thread: "1700000000.000100".into(),
+            user: user.into(),
+            text: "send her an update saying hi".into(),
+            in_thread: true,
+            direct: true,
+            mention: false,
+            mentions_other: false,
+        };
+        sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1700000000.000100' WHERE target_id=$1")
+            .bind(message)
+            .execute(&pool)
+            .await?;
+        let installed = crate::chat::Install {
+            id: install,
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: String::new(),
+            project_id: None,
+            app_version: 5,
+        };
+        let context = message_context(&state, &installed, &reply_by("UBOB"), &bob)
+            .await?
+            .expect("a reply under an open message prompt has context");
+        assert!(
+            context.contains(&format!("Message id: {message}")),
+            "{context}"
+        );
+        assert!(context.contains("From: Ana"), "{context}");
+        assert!(context.contains("Can you review?"), "{context}");
+        // Another member's reply under Bob's prompt gets none.
+        assert!(
+            message_context(&state, &installed, &reply_by("UCAROL"), &carol)
+                .await?
+                .is_none()
+        );
+        // "seen" marks it seen: it says so, not that an answer was recorded.
         let done = answer(
             &state,
             &bob,
             &read().await?,
-            Given::Text("Looks fine".into()),
-            "chat:e2",
+            Given::Text("thanks".into()),
+            "chat:e3",
         )
         .await?;
-        assert_eq!(done, "I recorded your answer.");
+        assert_eq!(done, "Marked as seen.");
         assert_eq!(read().await?.state, "answered");
         let recipient: String = sqlx::query_scalar(
             "SELECT state FROM team_message_recipients WHERE message_id=$1 AND recipient_id=$2",
@@ -612,13 +668,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
         .bind(bob.actor_id)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(recipient, "replied");
-        let reply_from: Uuid =
-            sqlx::query_scalar("SELECT sender_id FROM team_messages WHERE reply_to=$1")
-                .bind(message)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(reply_from, bob.actor_id);
+        assert_eq!(recipient, "acknowledged");
         // The same reply again is already answered.
         assert_eq!(correlate(Some(&read().await?), "UBOB"), Correlated::Settled);
         Ok(())
@@ -1108,4 +1158,51 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     detail["buttons"] = json!(false);
     assert!(text(&detail, None).contains("\n1. Region 1\n"));
     assert!(text(&detail, None).contains("\n7. Region 7\n"));
+}
+
+#[test]
+fn context_names_the_sender_recipients_and_message_for_chief() {
+    let read = json!({
+        "from": {"memberId": "m-andrew", "name": "Andrew"},
+        "to": [{"memberId": "m-max", "name": "Max"}],
+        "body": "missing\nplease check",
+    });
+    let text = context_text("msg-1", &read);
+    assert!(text.contains("Message id: msg-1"));
+    assert!(text.contains("From: Andrew (m-andrew)"));
+    assert!(text.contains("To: Max (m-max)"));
+    assert!(text.contains("> missing\n> please check"));
+    assert!(text.ends_with("The person's reply:"));
+}
+
+#[test]
+fn context_on_a_group_message_lists_everyone_and_tells_chief_to_ask_who_him_is() {
+    let read = json!({
+        "from": {"memberId": "m-andrew", "name": "Andrew"},
+        "to": [
+            {"memberId": "m-edwin", "name": "Edwin"},
+            {"memberId": "m-eyal", "name": "Eyal"},
+            {"memberId": "m-max", "name": "Max"},
+        ],
+        "body": "missing",
+    });
+    let text = context_text("msg-2", &read);
+    for name in ["Andrew", "Edwin", "Eyal", "Max"] {
+        assert!(text.contains(name), "{name} missing: {text}");
+    }
+    assert!(text.contains("ask who is meant before you send"));
+}
+
+#[test]
+fn only_seen_words_acknowledge_a_message() {
+    for text in ["ok", "Thanks!", " got it. ", "👍"] {
+        assert!(is_seen(text), "{text}");
+    }
+    for text in [
+        "send him an update saying hi",
+        "looks fine",
+        "tell Andrew thanks",
+    ] {
+        assert!(!is_seen(text), "{text}");
+    }
 }

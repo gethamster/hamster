@@ -490,7 +490,7 @@ async fn route(
                 state,
                 &grant,
                 "chief.start",
-                json!({"idempotencyKey": key, "message": super::addressee::ask_text(state, install, &message).await}),
+                json!({"idempotencyKey": key, "message": chief_text(state, install, &message, &grant).await?}),
             )
             .await?;
             let invocation = started["invocationId"]
@@ -533,7 +533,7 @@ async fn route(
                 state,
                 &grant,
                 "chief.start",
-                json!({"idempotencyKey": key, "message": super::addressee::ask_text(state, install, &message).await}),
+                json!({"idempotencyKey": key, "message": chief_text(state, install, &message, &grant).await?}),
             )
             .await?;
             let invocation = started["invocationId"]
@@ -554,6 +554,23 @@ async fn route(
         }
     }
     Ok(true)
+}
+
+/// The text of a new Chief turn: the speaker's words, led by the teammate message they reply
+/// to when they reply under one (`prompts::message_context`).
+async fn chief_text(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+) -> AppResult<String> {
+    let text = super::addressee::ask_text(state, install, message).await;
+    Ok(
+        match super::prompts::message_context(state, install, message, grant).await? {
+            Some(context) => format!("{context}\n{text}"),
+            None => text,
+        },
+    )
 }
 
 /// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
