@@ -74,15 +74,17 @@ async fn reserve_owned(
 ) -> AppResult<Value> {
     let step = Step::new("read the request");
     let started = std::time::Instant::now();
-    let reserved = reserve_steps(
-        state,
-        cfg,
-        args,
-        native_deadline,
-        selection,
-        coding_path,
-        &step,
-    )
+    let reserved = admission_pool::when_unlocked(|| {
+        reserve_steps(
+            state,
+            cfg,
+            args,
+            native_deadline,
+            selection,
+            coding_path,
+            &step,
+        )
+    })
     .await;
     if started.elapsed() >= SLOW_CLAIM {
         tracing::warn!(
@@ -135,6 +137,7 @@ async fn reserve_steps(
     let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
     step.at("check the caller's authorization and the connection");
     let mut tx = state.pool.begin().await?;
+    admission_pool::bound_waits(&mut tx).await?;
     scoped
         .authz
         .check_in_tx(
