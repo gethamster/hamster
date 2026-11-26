@@ -12000,6 +12000,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E37": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When knowledge search or the live lists are too slow, Chief refreshes its copy of the team's knowledge and reads the files itself, at the paths its file tools use or, in a shell command, at the same path without the workspace prefix.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "chief-reads-knowledge-files-when-search-is-slow"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E32": {
         "moves": [
           {
