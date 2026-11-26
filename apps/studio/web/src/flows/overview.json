@@ -817,6 +817,83 @@
             "file": "27-grok-coordinates.json",
             "step": "review-the-screenshots-before-raising"
           }
+        },
+        {
+          "id": "D62",
+          "label": "The delivery sandbox posts its own progress",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-session-posts-its-own-progress"
+          }
+        },
+        {
+          "id": "D63",
+          "label": "A comment with hashes or paths goes back",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-comment-that-breaks-the-rules-goes-back"
+          }
+        },
+        {
+          "id": "D64",
+          "label": "The delivery proposes a design choice and carries on",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-design-choice-goes-up-and-the-work-carries-on"
+          }
+        },
+        {
+          "id": "D65",
+          "label": "The delivery saves what cost it time as a lesson",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-lesson-is-saved-as-it-happens"
+          }
+        },
+        {
+          "id": "D66",
+          "label": "The delivery raises its own change",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-sandbox-raises-its-own-change"
+          }
+        },
+        {
+          "id": "D67",
+          "label": "Unchecked work keeps the thread at More coming",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "unchecked-work-keeps-the-thread-open"
+          }
+        },
+        {
+          "id": "D68",
+          "label": "A blocked delivery asks one short line",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-blocked-question-is-one-short-line"
+          }
         }
       ]
     },
