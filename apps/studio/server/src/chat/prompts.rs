@@ -272,6 +272,31 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                 None => Vec::new(),
             }
         }
+        // A proposal shared with this member for review: a reply posts one comment. Accept and
+        // reject stay on the decider's own card, so a decider gets none of this.
+        ("thread.activity", "review_requested")
+            if acts("reviewWith") && !acts("decideWith") && data["about"]["kind"] == "document" =>
+        {
+            let Some(document) = uuid(&data["about"]["id"]) else {
+                return Vec::new();
+            };
+            let named = data["about"]["title"].as_str().or(data["data"]["title"].as_str());
+            let (title, body) = headline(named.unwrap_or("A proposal"));
+            let context = match data["by"]["name"].as_str().map(flat) {
+                Some(by) => format!("Review for you · asked by {by}"),
+                None => "Review for you".to_owned(),
+            };
+            let note = data["body"].as_str().map(preview).filter(|n| !n.is_empty());
+            let revision = data["data"]["revision"].as_str().or(data["revision"].as_str());
+            vec![Item {
+                kind: "review",
+                target: document,
+                request: revision.unwrap_or_default().to_owned(),
+                detail: json!({"text": summary, "link": link, "options": [], "freeform": true,
+                    "card": {"context": context, "title": title, "body": body, "quote": note,
+                        "hint": "Reply with a comment"}}),
+            }]
+        }
         // Link only: approval stays the person's own, in Studio or on a card.
         ("thread.updated", "submitted") if data["sourceChange"]["canApprove"] == true => {
             match uuid(&data["threadId"]) {
@@ -388,6 +413,7 @@ pub(crate) fn settles(event: &Value) -> Vec<(&'static str, Uuid, Option<Vec<Stri
         "decision.requested" if change != "requested" => {
             if let Some(document) = target("documentId") {
                 closed.push(("proposal", document, None));
+                closed.push(("review", document, None));
             }
         }
         _ => {}
@@ -449,7 +475,11 @@ pub(crate) fn notice(event: &Value) -> Option<Item> {
     let data = &event["data"];
     let summary = data["summary"].as_str().unwrap_or_default().trim();
     let id = event["eventId"].as_str().unwrap_or_default();
-    if event["name"] == "webhook.test" || summary.is_empty() || id.is_empty() {
+    // Thread activity reaches chat only as a review request (`items`), never as a notice.
+    if matches!(event["name"].as_str(), Some("webhook.test" | "thread.activity"))
+        || summary.is_empty()
+        || id.is_empty()
+    {
         return None;
     }
     let target = ["threadId", "invocationId", "documentId", "messageId"]
@@ -555,7 +585,9 @@ pub(crate) async fn record(
         items.push(notice);
     }
     for mut item in items {
-        if started_in_chat(&state.pool, install, &item).await? {
+        if started_in_chat(&state.pool, install, &item).await?
+            || decides(&state.pool, install, &user, &item).await?
+        {
             continue;
         }
         if studio_started(&state.pool, subscription.grant_id, &item).await? {
@@ -618,6 +650,18 @@ async fn started_in_chat(pool: &sqlx::PgPool, install: Uuid, item: &Item) -> App
         .bind(item.target)
         .fetch_one(pool)
         .await?)
+}
+
+/// A review request to a member who was asked to decide the same proposal: their decision
+/// card already takes a reply, so the review card is not sent too.
+// ponytail: catches the usual order (the decision ask comes first); a review that arrives
+// before the decision ask still posts.
+async fn decides(pool: &sqlx::PgPool, install: Uuid, user: &str, item: &Item) -> AppResult<bool> {
+    if item.kind != "review" {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='proposal' AND target_id=$3)")
+        .bind(install).bind(user).bind(item.target).fetch_one(pool).await?)
 }
 
 /// An ask the member started in Studio's own chat: they may answer there, so its prompt waits
@@ -1138,16 +1182,17 @@ pub(crate) async fn waiting(
     .await?;
     let messages = read["messages"].as_array().cloned().unwrap_or_default();
     let more = !read["nextOffset"].is_null();
-    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT kind,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND kind IN ('thread_question','discovery_input','proposal','approval') ORDER BY created_at DESC")
+    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT kind,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND kind IN ('thread_question','discovery_input','proposal','review','approval') ORDER BY created_at DESC")
         .bind(install).bind(user).fetch_all(&state.pool).await?;
     let of = |kinds: &[&str]| {
         rows.iter()
             .filter(|(kind, _)| kinds.contains(&kind.as_str()))
             .count()
     };
-    let (questions, decisions, approvals) = (
+    let (questions, decisions, reviews, approvals) = (
         of(&["thread_question", "discovery_input"]),
         of(&["proposal"]),
+        of(&["review"]),
         of(&["approval"]),
     );
     let total = messages.len() + rows.len();
@@ -1158,6 +1203,7 @@ pub(crate) async fn waiting(
         counted(messages.len(), more, "message", "messages"),
         counted(questions, false, "question", "questions"),
         counted(decisions, false, "decision", "decisions"),
+        counted(reviews, false, "review", "reviews"),
         counted(approvals, false, "change to approve", "changes to approve"),
     ]
     .into_iter()
@@ -1190,6 +1236,7 @@ pub(crate) async fn waiting(
         .chain(rows.iter().map(|(kind, detail)| {
             let what = match kind.as_str() {
                 "proposal" => "Decision",
+                "review" => "Review",
                 "approval" => "Change to approve",
                 _ => "Question",
             };
@@ -1543,6 +1590,16 @@ pub(crate) async fn answer(
                 shown = format!("{shown}: {rationale}");
             }
             decide(state, grant, prompt, action, rationale, operation).await
+        }
+        // One comment on the proposal, as the member, keyed by the reply's event: a second
+        // delivery of the same reply adds nothing.
+        "review" => {
+            let comment = match &given {
+                Given::Text(text) if !text.trim().is_empty() => text.trim().to_owned(),
+                _ => return Ok("Reply in this thread with your comment.".into()),
+            };
+            worker::run(state, grant, "knowledge.comment",
+                json!({"operationId": operation, "id": prompt.target, "body": comment})).await
         }
         // The summary names many items; none of them is answered by a reply under it.
         "overflow" => return Ok(in_supabuild("Open a message to answer it", origin)),
