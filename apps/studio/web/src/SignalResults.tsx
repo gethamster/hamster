@@ -33,17 +33,15 @@ export function SignalMore({ hasMore, loadingMore, moreError, next }: {
   </div>;
 }
 
-export function SignalRowTitle({ title, detail, selected, onOpen, icon, mobile }: {
+export function SignalRowTitle({ title, detail, selected, onOpen, mobile }: {
   title: string;
   detail?: string;
   selected: boolean;
   onOpen: () => void;
-  icon?: ReactNode;
   mobile?: ReactNode;
 }) {
   return <TableTitle className="signal-row-title h-auto whitespace-normal" onClick={onOpen}
     aria-label={`Open ${title}`} aria-current={selected ? "true" : undefined}>
-    {icon}
     <span><strong>{title}</strong>{detail && <span>{detail}</span>}{mobile && <span className="signal-mobile-time">{mobile}</span>}</span>
   </TableTitle>;
 }
