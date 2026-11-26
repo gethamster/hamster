@@ -58,6 +58,7 @@ pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod mine;
 pub mod notice;
 pub mod prompts;
 pub mod setup;
@@ -903,6 +904,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(app::router())
         .merge(update::router())
         .merge(link::router())
+        .merge(mine::router())
 }
 
 /// A Slack DM to member `actor` from the app, when their Slack is linked and DMs are on (the
