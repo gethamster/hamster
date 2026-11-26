@@ -41,10 +41,13 @@ pins), then its configured provider, then its registered name (`registered_kind`
   or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
   with every app. An event itself carries no images.
-- **Grok Bot and Codex: tool text.** The model reads the tool result (JSON text, plus a plain next-step line for a
-  thread, `server.rs` `with_walkthrough`) and writes its own reply. Codex registers by name and is never pinned
-  (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too. Unpinned hosts
-  get no card actions (`decides`). Grok Bot also hears MCP Events
+- **Grok Bot and Codex: the card tools and the view, unpinned.** Both are in `CARD_KINDS`, so they get the seven
+  card tools and the view like any card host; whether a card is drawn is the host's call. Codex registers by name and
+  is never pinned (`registered_kind`); Grok Bot registers as Cursor, and over a loopback callback it is unpinned too.
+  Unpinned hosts get no routing paragraph and no card actions (`decides`). Grok Bot's desktop app has an MCP Apps
+  host behind its own feature gate, and its backend decides per chat whether a connector's view is shown; when it
+  is not, the model reads the tool result (JSON text, plus a plain next-step line for a thread, `server.rs`
+  `with_walkthrough`) and writes its own reply. Grok Bot also hears MCP Events
   ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md), Qualification).
 
 ## Decisions, and why
