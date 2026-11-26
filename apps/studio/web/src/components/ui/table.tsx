@@ -99,6 +99,9 @@ const TableCell: React.FC<React.TdHTMLAttributes<HTMLTableCellElement>> = ({
   <td
     className={cn(
       'h-11 p-2 align-middle last:text-right only:text-left [&>[role=checkbox]]:translate-y-[2px]',
+      // Content never spills into the next column: a pill, button or label in a cell is at most as wide as the cell, and what still runs past it is clipped
+      // (with a margin that keeps focus rings), not drawn over the next column.
+      '[&>*]:max-w-full overflow-clip [overflow-clip-margin:4px]',
       'group-data-[responsive=stacked]/table:@max-xl/table:h-auto group-data-[responsive=stacked]/table:@max-xl/table:p-0 group-data-[responsive=stacked]/table:@max-xl/table:text-xs group-data-[responsive=stacked]/table:@max-xl/table:first:w-full group-data-[responsive=stacked]/table:@max-xl/table:first:text-sm group-data-[responsive=stacked]/table:@max-xl/table:last:ml-auto',
       className,
     )}
