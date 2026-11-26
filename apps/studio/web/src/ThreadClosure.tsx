@@ -1,9 +1,12 @@
 import { useState } from "react";
+import { Menu } from "@base-ui/react/menu";
+import { MoreVertical } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { request, type ThreadCommand } from "./api";
+import { ActionMenuContent } from "./components/ActionMenuContent";
 import type { ThreadStatus } from "./thread-shapes";
 
 type Reason = "finished" | "replaced" | "dropped";
@@ -17,13 +20,16 @@ export function FollowsFrom({ from }: { from?: { id: string; title: string } | n
 
 /**
  * Close or Reopen: the only statuses set by hand, offered to the thread's owner or a project admin
- * (`canClose`; the server checks it again). Both take a reason.
+ * (`canClose`; the server checks it again). Both take a reason. The thread page shows a button.
+ * A list row keeps the same dialog behind its overflow menu.
  */
-export function ThreadClosure({ threadId, orgId, projectId, status, canClose, command, onDone, size = "sm" }: {
+export function ThreadClosure({ threadId, orgId, projectId, status, canClose, command, onDone, size = "sm", trigger = "button" }: {
   threadId: string; orgId?: string; projectId?: string | null; status?: ThreadStatus; canClose?: boolean;
   command: ThreadCommand; onDone?: () => void;
-  /** `xs` on a list row; `sm` on the thread page. */
+  /** Button size on the thread page. */
   size?: "xs" | "sm";
+  /** `menu` is the list row's ⋮. It opens this same dialog. */
+  trigger?: "button" | "menu";
 }) {
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState<Reason>("finished");
@@ -56,8 +62,18 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
   }
 
   const ready = closed ? note.trim().length > 0 : reason !== "replaced" || replacedBy !== "";
+  const label = closed ? "Reopen" : "Close";
+  const openDialog = () => { setError(null); setOpen(true); };
   return <>
-    <Button variant="outline" size={size} onClick={() => { setError(null); setOpen(true); }}>{closed ? "Reopen" : "Close"}</Button>
+    {trigger === "menu" ? <Menu.Root>
+      <Menu.Trigger render={<Button variant="ghost" size="icon-sm" className="text-muted-foreground hover:text-foreground" />}
+        aria-label="Thread actions" title="Thread actions">
+        <MoreVertical size={16} aria-hidden="true" />
+      </Menu.Trigger>
+      <ActionMenuContent label="Thread actions" side="bottom" align="end">
+        <Menu.Item className="action-menu-item" onClick={openDialog}>{label}</Menu.Item>
+      </ActionMenuContent>
+    </Menu.Root> : <Button variant="outline" size={size} onClick={openDialog}>{label}</Button>}
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
