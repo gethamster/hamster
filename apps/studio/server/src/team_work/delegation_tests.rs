@@ -791,5 +791,38 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     assert_eq!(outcomes, 1);
     assert_eq!(observed_state(&pool, thread).await?, "stopped");
+
+    // A call that created its thread and ended before the start finished: the thread is
+    // listed as started, and the retry returns it whatever model key it now carries.
+    let retried = invocation(&state, &chief, "retried-invocation").await?;
+    let retried_conversation = retried.context.conversation_id.expect("Chief conversation");
+    let orphan = crate::workspace::create_thread_in_context(
+        &state,
+        owner,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Nudge idle threads".into(),
+            operation_id: format!(
+                "delegate-thread:{}",
+                invocation_operation(retried_conversation)
+            ),
+            attachment_ids: vec![],
+        },
+        Some(project),
+    )
+    .await?;
+    let orphan: Uuid = serde_json::from_value(orphan["id"].clone())?;
+    assert_eq!(
+        started_by(&pool, org, retried_conversation).await?,
+        vec![orphan]
+    );
+    let again = delegate_as(
+        &state,
+        &retried,
+        json!({"operationId":"another-key","title":"Nudge idle threads","message":"Nudge idle threads","startDelivery":false}),
+    )
+    .await?;
+    assert_eq!(again["threadId"], json!(orphan), "{again}");
     Ok(())
 }

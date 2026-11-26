@@ -2174,7 +2174,7 @@ pub(crate) async fn delegate(
     );
     // One thread per invocation: a retry, a reworded call or a second dispatch returns the
     // thread the invocation already started, whatever it now says.
-    if let Some(thread) = started_by(&state.pool, grant.org_id, conversation)
+    if let Some(thread) = delegated_by(&state.pool, grant.org_id, conversation)
         .await?
         .first()
     {
@@ -2235,15 +2235,34 @@ pub(crate) fn invocation_operation(conversation: Uuid) -> String {
     format!("invocation-{conversation}")
 }
 
-/// The threads a Discovery invocation (its conversation) started, oldest first: delivery work
-/// names it in `team_delegations`, a record-only thread in its `thread.origin` event.
+/// The threads a Discovery invocation (its conversation) delegated to completion, oldest
+/// first: delivery work names it in `team_delegations`, a record-only thread in its
+/// `thread.origin` event. A delegation that returns one of these is a replay.
+async fn delegated_by(pool: &sqlx::PgPool, org: Uuid, conversation: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT thread_id FROM (SELECT thread_id,created_at FROM team_delegations WHERE conversation_id=$1 UNION ALL SELECT resource_id,created_at FROM audit_events WHERE org_id=$2 AND action='thread.origin' AND data->>'conversationId'=$1::text AND resource_id IS NOT NULL) o ORDER BY created_at,thread_id")
+        .bind(conversation).bind(org).fetch_all(pool).await?)
+}
+
+/// Every thread the invocation started, oldest first: those it delegated to completion and
+/// a thread it created whose start did not finish (its create operation is the invocation's
+/// own key). A retry resumes that thread's start rather than creating another.
 pub(crate) async fn started_by(
     pool: &sqlx::PgPool,
     org: Uuid,
     conversation: Uuid,
 ) -> AppResult<Vec<Uuid>> {
-    Ok(sqlx::query_scalar("SELECT thread_id FROM (SELECT thread_id,created_at FROM team_delegations WHERE conversation_id=$1 UNION ALL SELECT resource_id,created_at FROM audit_events WHERE org_id=$2 AND action='thread.origin' AND data->>'conversationId'=$1::text AND resource_id IS NOT NULL) o ORDER BY created_at,thread_id")
-        .bind(conversation).bind(org).fetch_all(pool).await?)
+    let mut threads = delegated_by(pool, org, conversation).await?;
+    let created: Vec<Uuid> = sqlx::query_scalar("SELECT (result->>'id')::uuid FROM commands WHERE org_id=$1 AND operation_id=$2 AND kind='thread_create' AND state='complete' AND result->>'id' IS NOT NULL")
+        .bind(org)
+        .bind(format!("delegate-thread:{}", invocation_operation(conversation)))
+        .fetch_all(pool)
+        .await?;
+    for thread in created {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    Ok(threads)
 }
 
 /// The state Studio observes for a thread the invocation started: its delivery work's state,
