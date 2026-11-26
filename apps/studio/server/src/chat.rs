@@ -66,6 +66,7 @@ pub mod slack;
 pub mod update;
 pub mod worker;
 
+use studio_core::PRODUCT_NAME;
 use crate::{AppState, error::AppResult};
 use axum::http::HeaderMap;
 use serde_json::Value;
@@ -872,7 +873,7 @@ fn app_name(origin: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default();
-    format!("Supabuild {shown}")
+    format!("{PRODUCT_NAME} {shown}")
 }
 
 /// The instance's own word in the app's name: the first label of its host.

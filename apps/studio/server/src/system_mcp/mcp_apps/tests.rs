@@ -741,7 +741,7 @@ fn decide_proposal_is_app_only() {
     let model_text = [
         crate::system_mcp::server::INSTRUCTIONS,
         ROUTING,
-        tools::ONTOLOGY,
+        &tools::ONTOLOGY,
     ]
     .into_iter()
     .chain(Card::ALL.into_iter().map(Card::description));
@@ -778,7 +778,7 @@ fn change_actions_are_app_only_and_fit_their_output_schema() {
     let model_text: Vec<&str> = [
         crate::system_mcp::server::INSTRUCTIONS,
         ROUTING,
-        tools::ONTOLOGY,
+        &tools::ONTOLOGY,
     ]
     .into_iter()
     .chain(Card::ALL.into_iter().map(Card::description))

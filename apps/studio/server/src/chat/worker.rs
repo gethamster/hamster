@@ -4,6 +4,7 @@
 //! Two short steps, so no claim is held while Chief works: `next_event` starts or continues an
 //! ask as the linked member and records the thread in `chat_asks`; `next_answer` reads each
 //! open ask and posts its answer once.
+use studio_core::PRODUCT_NAME;
 use super::{Install, Message, channels, install};
 use crate::{
     AppState, agent_access,
@@ -313,7 +314,7 @@ async fn route(
                 &message,
                 "Did you mean to ask me?",
                 super::Button::Action {
-                    label: "Ask Supabuild",
+                    label: concat!("Ask ", studio_core::product_name!()),
                     value: &format!("{ASK_NAMED}{event_id}"),
                 },
             )
@@ -409,7 +410,7 @@ async fn route(
             super::prompts::waiting(state, install.id, &message.user, &grant).await?;
         let origin = state.config.origin().trim_end_matches('/');
         let button = (buttons(install) && !origin.is_empty() && total > 0)
-            .then_some(("Open in Supabuild", origin));
+            .then_some((concat!("Open in ", studio_core::product_name!()), origin));
         install
             .provider
             .post_note(
@@ -834,7 +835,7 @@ fn intro(provider: super::Provider) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default();
-    format!("Hi, I am your team's agent. {how}, and I answer with your own Supabuild access.")
+    format!("Hi, I am your team's agent. {how}, and I answer with your own {PRODUCT_NAME} access.")
 }
 
 /// Records that `user` got the introduction. `true` only the first time, per install.
@@ -1259,7 +1260,7 @@ fn answer(result: &Value) -> String {
                 .as_str()
                 .map(str::trim)
                 .filter(|title| !title.is_empty())
-                .unwrap_or("open it in Supabuild")
+                .unwrap_or(concat!("open it in ", studio_core::product_name!()))
                 .chars()
                 .filter(|c| !"[]()<>\\`*_|~".contains(*c) && !c.is_control())
                 .take(150)

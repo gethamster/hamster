@@ -3,6 +3,7 @@
 pub mod api;
 pub mod verify;
 
+use studio_core::PRODUCT_NAME;
 use super::{AppAddress, Connected, Created, Credentials, Inbound, Message};
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
@@ -51,7 +52,7 @@ fn manifest(app: &AppAddress) -> Value {
     json!({
         "display_information": {
             "name": app.name,
-            "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
+            "description": concat!("Ask your team's ", studio_core::product_name!(), " agent from Slack; updates come back in the same thread.")
         },
         "features": {
             "bot_user": {"display_name": app.name, "always_online": true},
@@ -723,7 +724,7 @@ pub(crate) fn prompt_card_blocks(
         blocks.push(context(escaped(source)));
     }
     if !link.is_empty() {
-        let label = words("open").unwrap_or("Open in Supabuild");
+        let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
         elements.push(json!({
             "type": "button", "action_id": "open_link",
             "text": {"type": "plain_text", "text": label}, "url": link,
@@ -760,15 +761,15 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     });
     let link = detail["link"].as_str().unwrap_or_default();
     let supabuild = if link.is_empty() {
-        "Supabuild".to_owned()
+        studio_core::PRODUCT_NAME.to_owned()
     } else {
-        format!("<{link}|Supabuild>")
+        format!("<{link}|{PRODUCT_NAME}>")
     };
     let when = when.unwrap_or_default();
     let open = if link.is_empty() {
         String::new()
     } else {
-        format!(" · <{link}|Open in Supabuild>")
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
     };
     // `by` is the chat user who answered here; `name` is who decided in Supabuild.
     let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {

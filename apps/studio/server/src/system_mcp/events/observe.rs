@@ -3,6 +3,7 @@
 //! `read knowledge/<documentId>`) to a comparable key, derives the changes between two keys,
 //! and shapes the delivered payload. Agent-written text is untrusted content: it is marked as
 //! such and truncated.
+use studio_core::PRODUCT_NAME;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -851,7 +852,7 @@ pub fn finish_summary(data: &mut Value) {
     if summary.contains(url) {
         return;
     }
-    data["summary"] = json!(format!("{summary} Open in Supabuild: {url}"));
+    data["summary"] = json!(format!("{summary} Open in {PRODUCT_NAME}: {url}"));
 }
 
 type Facts = (String, bool, String, Option<(&'static str, Value)>);
