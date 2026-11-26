@@ -70,6 +70,7 @@ use crate::{AppState, error::AppResult};
 use axum::http::HeaderMap;
 use serde_json::Value;
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// The chat providers Studio has an adapter for.
@@ -394,13 +395,14 @@ impl Provider {
         }
     }
 
-    /// Prompt: posts to `user` in their direct conversation with the app: `section` above a
-    /// button for each of `options` when given, and `text` (the full prompt, options numbered)
+    /// Prompt: posts to `user` in their direct conversation with the app (under `thread` when
+    /// given): `section` above a button for each of `options` when given, and `text` (the full prompt, options numbered)
     /// where buttons do not show. Returns the conversation and the message's id there.
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
+        thread: Option<&str>,
         text: &str,
         section: &str,
         prompt: Uuid,
@@ -414,13 +416,33 @@ impl Provider {
                     .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
                     .filter(|blocks| !blocks.is_empty())
                     .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
-                slack::api::post_blocks(&install.token, user, None, text, blocks).await
+                slack::api::post_blocks(&install.token, user, thread, text, blocks).await
+            }
+        }
+    }
+
+    /// Prompt: replaces a card that has no options (a teammate's messages) at `ts`.
+    async fn update_prompt(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        text: &str,
+        card: &Value,
+        link: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::prompt_card_blocks(card, Uuid::nil(), &[], link);
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks)
+                    .await
+                    .map(drop)
             }
         }
     }
 
     /// Summary: posts `text` in `channel` (a user id opens the app's DM with them), under `thread`
-    /// when given, with a link `button` (label, URL) when given. Returns the conversation and the message's id there.
+    /// when given, with a link `button` (label, URL) and a "Show them here" `show` value when given. Returns the conversation and the message's id there.
     async fn post_note(
         self,
         install: &Install,
@@ -428,10 +450,11 @@ impl Provider {
         thread: Option<&str>,
         text: &str,
         button: Option<(&str, &str)>,
+        show: Option<&str>,
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::note_blocks(text, button);
+                let blocks = slack::note_blocks(text, button, show);
                 slack::api::post_blocks(&install.token, channel, thread, text, blocks).await
             }
         }
@@ -445,10 +468,11 @@ impl Provider {
         ts: &str,
         text: &str,
         button: Option<(&str, &str)>,
+        show: Option<&str>,
     ) -> AppResult<bool> {
         match self {
             Provider::Slack => {
-                let blocks = slack::note_blocks(text, button);
+                let blocks = slack::note_blocks(text, button, show);
                 slack::api::update_blocks(&install.token, conversation, ts, text, blocks).await
             }
         }
@@ -872,7 +896,7 @@ fn app_name(origin: &str) -> String {
         .next()
         .map(|c| c.to_uppercase().chain(chars).collect())
         .unwrap_or_default();
-    format!("Supabuild {shown}")
+    format!("{PRODUCT_NAME} {shown}")
 }
 
 /// The instance's own word in the app's name: the first label of its host.
@@ -915,16 +939,22 @@ mod tests {
     fn the_app_name_capitalizes_the_instance_word_only_for_display() {
         assert_eq!(
             app_name("https://staging.tryhamster.dev"),
-            "Supabuild Staging"
+            concat!(studio_core::product_name!(), " Staging")
         );
         assert_eq!(
             app_name("https://Edwin-org.tryhamster.dev"),
-            "Supabuild Edwin-org"
+            concat!(studio_core::product_name!(), " Edwin-org")
         );
-        assert_eq!(app_name("not a url"), "Supabuild Studio");
+        assert_eq!(
+            app_name("not a url"),
+            concat!(studio_core::product_name!(), " Studio")
+        );
         // Slack allows 35 characters; the label is cut at 20, so the name is at most 30.
         let long = app_name("https://abcdefghijklmnopqrstuvwxyz0123.example.dev");
-        assert_eq!(long, "Supabuild Abcdefghijklmnopqrst");
+        assert_eq!(
+            long,
+            concat!(studio_core::product_name!(), " Abcdefghijklmnopqrst")
+        );
         assert!(long.chars().count() <= 35);
         // The stored label, used to recognize mentions, stays as the host wrote it.
         assert_eq!(app_label("https://staging.tryhamster.dev"), "staging");

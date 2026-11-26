@@ -5,6 +5,7 @@
 //! is stopped by its owner and woken by the next Chief message (ADR 0007).
 use super::*;
 use hmac::{Hmac, Mac};
+use studio_core::PRODUCT_NAME;
 
 const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
 const WAKING: &str = "The team workspace is waking; retry shortly.";
@@ -238,7 +239,7 @@ pub(super) fn start_failed(
     if let Some((tries, cause)) = super::minion::stopped_restarting(lost_reason.unwrap_or_default())
     {
         return AppError::WorkspaceStartFailed(format!(
-            "Supabuild stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
         ));
     }
     let reason = match class {

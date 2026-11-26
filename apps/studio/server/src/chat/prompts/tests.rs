@@ -62,10 +62,11 @@ fn only_items_the_member_can_act_on_become_prompts() {
     let approval = items(&submitted(true));
     assert_eq!(approval[0].kind, "approval");
     assert_eq!(approval[0].detail["link"], "https://s/#releases");
-    assert!(
-        text(&approval[0].detail, None)
-            .ends_with("Decide this in [Supabuild](https://s/#releases).")
-    );
+    assert!(text(&approval[0].detail, None).ends_with(concat!(
+        "Decide this in [",
+        studio_core::product_name!(),
+        "](https://s/#releases)."
+    )));
     // Progress and other changes are never prompts.
     assert!(items(&json!({"name": "thread.updated", "data": {"change": "progress", "threadId": thread, "answerWith": {}}})).is_empty());
 }
@@ -77,9 +78,11 @@ fn a_prompt_reads_with_numbered_options_and_how_to_answer() {
     let shown = text(&detail, None);
     assert!(shown.contains("\n1. Alpha\n2. Beta"), "{shown}");
     assert!(
-        shown.ends_with(
-            "\nReply in this thread with the number of your choice, or [open it in Supabuild](https://s/x)."
-        ),
+        shown.ends_with(concat!(
+            "\nReply in this thread with the number of your choice, or [open it in ",
+            studio_core::product_name!(),
+            "](https://s/x)."
+        )),
         "{shown}"
     );
     let options = detail["options"].as_array().unwrap();
@@ -100,15 +103,20 @@ fn a_prompt_reads_with_numbered_options_and_how_to_answer() {
 /// A prompt hides the Studio URL behind link text, also when the event's sentence carried it.
 #[test]
 fn a_prompt_links_supabuild_without_showing_the_url() {
+    use studio_core::PRODUCT_NAME;
     let link = "http://s/#thread=1";
     let question = text(
-        &json!({"text": format!("“T” needs your answer: “Go?” Open in Supabuild: {link}"),
+        &json!({"text": format!("“T” needs your answer: “Go?” Open in {PRODUCT_NAME}: {link}"),
             "link": link, "options": [], "freeform": true}),
         None,
     );
     assert_eq!(
         question,
-        "“T” needs your answer: “Go?”\nReply in this thread to answer, or [open it in Supabuild](http://s/#thread=1)."
+        concat!(
+            "“T” needs your answer: “Go?”\nReply in this thread to answer, or [open it in ",
+            studio_core::product_name!(),
+            "](http://s/#thread=1)."
+        )
     );
     let proposal = text(
         &json!({"text": "Ana proposes X.", "link": link, "options": [], "freeform": false}),
@@ -116,16 +124,22 @@ fn a_prompt_links_supabuild_without_showing_the_url() {
     );
     assert_eq!(
         proposal,
-        "Ana proposes X.\nDecide this in [Supabuild](http://s/#thread=1)."
+        concat!(
+            "Ana proposes X.\nDecide this in [",
+            studio_core::product_name!(),
+            "](http://s/#thread=1)."
+        )
     );
     let free = text(
         &json!({"text": "Pick", "link": link, "options": [{"id": "a", "label": "A"}], "freeform": true}),
         None,
     );
     assert!(
-        free.ends_with(
-            "with a number or your own answer, or [open it in Supabuild](http://s/#thread=1)."
-        ),
+        free.ends_with(concat!(
+            "with a number or your own answer, or [open it in ",
+            studio_core::product_name!(),
+            "](http://s/#thread=1)."
+        )),
         "{free}"
     );
     let unlinked = text(
@@ -136,7 +150,11 @@ fn a_prompt_links_supabuild_without_showing_the_url() {
     // What Slack shows in a notification, and beside blocks: the labels, never the URL.
     assert_eq!(
         crate::chat::slack::api::plain(&question),
-        "“T” needs your answer: “Go?”\nReply in this thread to answer, or open it in Supabuild."
+        concat!(
+            "“T” needs your answer: “Go?”\nReply in this thread to answer, or open it in ",
+            studio_core::product_name!(),
+            "."
+        )
     );
 }
 
@@ -145,12 +163,23 @@ fn a_prompt_links_supabuild_without_showing_the_url() {
 fn a_reply_without_a_studio_link_leaves_the_link_out() {
     assert_eq!(
         in_supabuild("Decide this", "https://s/x"),
-        "Decide this in [Supabuild](https://s/x)."
+        concat!(
+            "Decide this in [",
+            studio_core::product_name!(),
+            "](https://s/x)."
+        )
     );
-    assert_eq!(in_supabuild("Decide this", ""), "Decide this in Supabuild.");
+    assert_eq!(
+        in_supabuild("Decide this", ""),
+        concat!("Decide this in ", studio_core::product_name!(), ".")
+    );
     assert_eq!(
         in_supabuild("More items wait for you. Open them", ""),
-        "More items wait for you. Open them in Supabuild."
+        concat!(
+            "More items wait for you. Open them in ",
+            studio_core::product_name!(),
+            "."
+        )
     );
 }
 
@@ -436,9 +465,9 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         let install = app(&pool, &bob).await?;
         link(&pool, install, "U1", &bob).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4, "one per event");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "one per event");
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4, "added once");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "added once");
         assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
         assert_eq!(
             subscriptions(&pool, &bob).await?,
@@ -475,7 +504,7 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         assert!(prompts(&pool).await?.is_empty());
         set_dm(&pool, install, "U1", true).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4);
+        assert_eq!(subscriptions(&pool, &bob).await?, 5);
         // An admin turns the app's setting off: every member's subscriptions end.
         set_enabled(&pool, install, false).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 0);
@@ -523,7 +552,7 @@ async fn postgres_an_unlinked_member_gets_nothing_and_a_lapsed_link_is_told_once
         // Linked, then the connection expires: the link ends, one "link again" is recorded.
         link(&pool, install, "U1", &bob).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4);
+        assert_eq!(subscriptions(&pool, &bob).await?, 5);
         sqlx::query(
             "UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1",
         )
@@ -581,12 +610,12 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             .await?;
             anyhow::Ok(prompt(&row))
         };
-        // Carol replies with her own grant: the operation refuses her, and the prompt stays open.
+        // Carol marks it seen with her own grant: the operation refuses her, and the prompt stays open.
         let refused = answer(
             &state,
             &carol,
             &read().await?,
-            Given::Text("Looks fine".into()),
+            Given::Text("seen".into()),
             "chat:e1",
         )
         .await?;
@@ -600,16 +629,72 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             correlate(Some(&read().await?), "UCAROL"),
             Correlated::NotYours
         );
-        // Bob answers: his reply goes to Ana as his, through messages.respond.
+        // Typed words that are not "seen" are never sent word for word: the answer step asks for
+        // Chief (`reply` lets the turn go on), and the message stays open.
+        let passed = answer(
+            &state,
+            &bob,
+            &read().await?,
+            Given::Text("send her an update saying hi".into()),
+            "chat:e2",
+        )
+        .await?;
+        assert_eq!(passed, "Reply in this thread and I will pass it to Chief.");
+        assert_eq!(read().await?.state, "open");
+        let sent_back: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM team_messages WHERE reply_to=$1")
+                .bind(message)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(sent_back, 0);
+        // Chief gets the message, its sender and recipients as context, read as the replier.
+        let reply_by = |user: &str| Message {
+            conversation: "D1".into(),
+            thread: "1700000000.000100".into(),
+            user: user.into(),
+            text: "send her an update saying hi".into(),
+            in_thread: true,
+            direct: true,
+            mention: false,
+            mentions_other: false,
+        };
+        sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1700000000.000100' WHERE target_id=$1")
+            .bind(message)
+            .execute(&pool)
+            .await?;
+        let installed = crate::chat::Install {
+            id: install,
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: String::new(),
+            project_id: None,
+            app_version: 5,
+        };
+        let context = message_context(&state, &installed, &reply_by("UBOB"), &bob)
+            .await?
+            .expect("a reply under an open message prompt has context");
+        assert!(
+            context.contains(&format!("Message id: {message}")),
+            "{context}"
+        );
+        assert!(context.contains("From: Ana"), "{context}");
+        assert!(context.contains("Can you review?"), "{context}");
+        // Another member's reply under Bob's prompt gets none.
+        assert!(
+            message_context(&state, &installed, &reply_by("UCAROL"), &carol)
+                .await?
+                .is_none()
+        );
+        // "seen" marks it seen: it says so, not that an answer was recorded.
         let done = answer(
             &state,
             &bob,
             &read().await?,
-            Given::Text("Looks fine".into()),
-            "chat:e2",
+            Given::Text("thanks".into()),
+            "chat:e3",
         )
         .await?;
-        assert_eq!(done, "I recorded your answer.");
+        assert_eq!(done, "Marked as seen.");
         assert_eq!(read().await?.state, "answered");
         let recipient: String = sqlx::query_scalar(
             "SELECT state FROM team_message_recipients WHERE message_id=$1 AND recipient_id=$2",
@@ -618,13 +703,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
         .bind(bob.actor_id)
         .fetch_one(&pool)
         .await?;
-        assert_eq!(recipient, "replied");
-        let reply_from: Uuid =
-            sqlx::query_scalar("SELECT sender_id FROM team_messages WHERE reply_to=$1")
-                .bind(message)
-                .fetch_one(&pool)
-                .await?;
-        assert_eq!(reply_from, bob.actor_id);
+        assert_eq!(recipient, "acknowledged");
         // The same reply again is already answered.
         assert_eq!(correlate(Some(&read().await?), "UBOB"), Correlated::Settled);
         Ok(())
@@ -889,7 +968,11 @@ fn a_proposal_asks_accept_or_reject_and_the_recommended_option_stays_primary() {
     assert_eq!(asked[0].detail["options"][1]["style"], "danger");
     let shown = text(&asked[0].detail, None);
     assert!(
-        shown.ends_with("Reply in this thread with accept or reject and your reason, or [open it in Supabuild](https://s/#doc)."),
+        shown.ends_with(concat!(
+            "Reply in this thread with accept or reject and your reason, or [open it in ",
+            studio_core::product_name!(),
+            "](https://s/#doc)."
+        )),
         "{shown}"
     );
     // A Discovery option keeps primary and danger; Slack knows no "default" style.
@@ -966,10 +1049,14 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     use super::super::slack::outcome_blocks;
     let mut detail = json!({"text": "Ana proposes: one queue.", "link": "https://s/#doc",
         "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
-    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
-    assert_eq!(blocks.len(), 2);
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(
+        blocks[0]["type"], "divider",
+        "each card stands apart from the one above"
+    );
     assert!(blocks.iter().all(|b| b["type"] != "actions"));
-    let line = blocks[1]["elements"][0]["text"].as_str().unwrap();
+    let line = blocks[2]["elements"][0]["text"].as_str().unwrap();
     assert!(
         line.contains("*Reject &lt;!channel&gt; &amp; co*"),
         "{line}"
@@ -985,23 +1072,31 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     let decided = json!({"name": "decision.requested", "data": {"change": "accepted", "documentId": Uuid::nil(),
         "decidedBy": {"actor": "Max", "at": "2026-11-25T00:00:00Z"}}});
     detail["outcome"] = elsewhere(&decided);
-    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+    let line = outcome_blocks("Q", &detail).1[2]["elements"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
     assert!(
-        line.contains("*Accepted* by Max in <https://s/#doc|Supabuild>"),
+        line.contains(concat!(
+            "*Accepted* by Max in <https://s/#doc|",
+            studio_core::product_name!(),
+            ">"
+        )),
         "{line}"
     );
     assert_eq!(already(&detail), "This was already decided by Max.");
     // Anything else settled elsewhere says only where.
     detail["outcome"] = elsewhere(&json!({"name": "thread.updated", "data": {}}));
-    let line = outcome_blocks("Q", &detail).1[1]["elements"][0]["text"]
+    let line = outcome_blocks("Q", &detail).1[2]["elements"][0]["text"]
         .as_str()
         .unwrap()
         .to_owned();
     assert!(
-        line.starts_with(":white_check_mark: Answered in <https://s/#doc|Supabuild>"),
+        line.starts_with(concat!(
+            ":white_check_mark: Answered in <https://s/#doc|",
+            studio_core::product_name!(),
+            ">"
+        )),
         "{line}"
     );
 }
@@ -1084,7 +1179,11 @@ fn with_buttons_the_text_drops_the_numbered_list_and_says_how_else_to_answer() {
     detail["buttons"] = json!(true);
     assert_eq!(
         text(&detail, None),
-        "Ana proposes: one queue.\nOr reply in this thread with accept or reject and a reason. [Open in Supabuild](https://s/#doc)"
+        concat!(
+            "Ana proposes: one queue.\nOr reply in this thread with accept or reject and a reason. [Open in ",
+            studio_core::product_name!(),
+            "](https://s/#doc)"
+        )
     );
     // Without buttons (an old app, or the notification text) the options stay numbered.
     detail["buttons"] = json!(false);
@@ -1106,7 +1205,11 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     let section = text(&detail, None);
     assert_eq!(
         section,
-        "Which region?\nOr reply in this thread with your own answer. [Open in Supabuild](https://s/#t)"
+        concat!(
+            "Which region?\nOr reply in this thread with your own answer. [Open in ",
+            studio_core::product_name!(),
+            "](https://s/#t)"
+        )
     );
     let blocks = super::super::slack::prompt_blocks(&section, Uuid::nil(), &options);
     assert_eq!(blocks[1]["elements"][0]["type"], "static_select");
@@ -1115,6 +1218,53 @@ fn a_menu_prompt_shows_no_numbered_list_in_its_section_but_the_fallback_text_doe
     detail["buttons"] = json!(false);
     assert!(text(&detail, None).contains("\n1. Region 1\n"));
     assert!(text(&detail, None).contains("\n7. Region 7\n"));
+}
+
+#[test]
+fn context_names_the_sender_recipients_and_message_for_chief() {
+    let read = json!({
+        "from": {"memberId": "m-andrew", "name": "Andrew"},
+        "to": [{"memberId": "m-max", "name": "Max"}],
+        "body": "missing\nplease check",
+    });
+    let text = context_text("msg-1", &read, &[]);
+    assert!(text.contains("Message id: msg-1"));
+    assert!(text.contains("From: Andrew (m-andrew)"));
+    assert!(text.contains("To: Max (m-max)"));
+    assert!(text.contains("> missing\n> please check"));
+    assert!(text.ends_with("The person's reply:"));
+}
+
+#[test]
+fn context_on_a_group_message_lists_everyone_and_tells_chief_to_ask_who_him_is() {
+    let read = json!({
+        "from": {"memberId": "m-andrew", "name": "Andrew"},
+        "to": [
+            {"memberId": "m-edwin", "name": "Edwin"},
+            {"memberId": "m-eyal", "name": "Eyal"},
+            {"memberId": "m-max", "name": "Max"},
+        ],
+        "body": "missing",
+    });
+    let text = context_text("msg-2", &read, &[]);
+    for name in ["Andrew", "Edwin", "Eyal", "Max"] {
+        assert!(text.contains(name), "{name} missing: {text}");
+    }
+    assert!(text.contains("ask who is meant before you send"));
+}
+
+#[test]
+fn only_seen_words_acknowledge_a_message() {
+    for text in ["ok", "Thanks!", " got it. ", "👍"] {
+        assert!(is_seen(text), "{text}");
+    }
+    for text in [
+        "send him an update saying hi",
+        "looks fine",
+        "tell Andrew thanks",
+    ] {
+        assert!(!is_seen(text), "{text}");
+    }
 }
 
 // --- the summary of what waits ---
@@ -1209,9 +1359,9 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana, just now: “secret plans for the launch”"), "{text}");
-        assert!(text.contains("it works! &lt;!channel&gt;"), "a quote pings nobody: {text}");
+        assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
+        assert!(text.ends_with(&format!("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [{name}](http://localhost)._", name = studio_core::PRODUCT_NAME)), "{text}");
         // A question and a decision that wait are counted with the messages.
         insert(&pool, install, "UBOB", &item(1)).await?;
         insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
@@ -1254,7 +1404,7 @@ async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow
         for n in 0..HOURLY as u128 {
             insert(&pool, install, "U1", &item(n)).await?;
         }
-        sqlx::query("UPDATE chat_prompts SET message_ts='1.0',conversation_id='D1'").execute(&pool).await?;
+        sqlx::query("UPDATE chat_prompts SET message_ts=id::text,conversation_id='D1'").execute(&pool).await?;
         let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
         let asked = thread_question(thread, question, true);
         let mut subscription = chat_subscription(&bob);
@@ -1304,7 +1454,8 @@ fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
-        all.contains("Open in Supabuild") && all.contains("https://s/#m"),
+        all.contains(concat!("Open in ", studio_core::product_name!()))
+            && all.contains("https://s/#m"),
         "{all}"
     );
     assert!(
@@ -1351,11 +1502,24 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
     let options = item.detail["options"].as_array().unwrap().clone();
     let blocks =
         super::super::slack::prompt_card_blocks(card, Uuid::nil(), &options, "https://s/#doc");
+    assert_eq!(
+        blocks[0]["type"], "divider",
+        "a card stands apart from the one above"
+    );
+    let actions = blocks
+        .iter()
+        .position(|block| block["type"] == "actions")
+        .expect("buttons");
+    assert_eq!(
+        blocks[actions - 1]["text"]["text"],
+        format!("*{}*", card["title"].as_str().unwrap()),
+        "the decision's title sits on its buttons"
+    );
     let all = texts(&blocks);
     for label in [
         "Accept",
         "Reject",
-        "Open in Supabuild",
+        concat!("Open in ", studio_core::product_name!()),
         "Why: Quiet DMs matter.",
     ] {
         assert!(all.contains(label), "{label}: {all}");
@@ -1406,11 +1570,13 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         super::super::slack::prompt_card_blocks(card, Uuid::nil(), &[], "https://s/#releases");
     let all = texts(&blocks);
     assert!(
-        all.contains("Review in Supabuild") && all.contains("https://s/#releases"),
+        all.contains(concat!("Review in ", studio_core::product_name!()))
+            && all.contains("https://s/#releases"),
         "{all}"
     );
     assert!(
-        !all.contains("Approve") && !all.contains("Decide this in Supabuild"),
+        !all.contains("Approve")
+            && !all.contains(concat!("Decide this in ", studio_core::product_name!())),
         "{all}"
     );
     assert!(blocks.iter().any(|b| b["type"] == "actions"));
@@ -1519,7 +1685,12 @@ fn an_older_app_gets_the_summary_link_as_text() {
     assert_eq!(
         summary_link("2 wait".into(), origin, 2, false),
         (
-            "2 wait\n[Open in Supabuild](https://studio.example)".into(),
+            concat!(
+                "2 wait\n[Open in ",
+                studio_core::product_name!(),
+                "](https://studio.example)"
+            )
+            .into(),
             false
         )
     );
@@ -1610,7 +1781,11 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(item.request, "evt_1");
     assert_eq!(
         text(&item.detail, None),
-        "Checkout totals finished.\n[Open in Supabuild](https://acme.example/#thread=1)"
+        concat!(
+            "Checkout totals finished.\n[Open in ",
+            studio_core::product_name!(),
+            "](https://acme.example/#thread=1)"
+        )
     );
     assert!(
         notice(&json!({"eventId": "evt_2", "name": "webhook.test", "data": {"summary": "x"}}))
@@ -1646,7 +1821,7 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 4, "Bob's own opt-in");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "Bob's own opt-in");
         assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
         let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
         assert_eq!(shown["setUp"], true, "{shown}");
@@ -1711,6 +1886,236 @@ fn a_notice_is_a_compact_card() {
     assert!(short.detail["card"]["body"].is_null());
 }
 
+fn document_review_activity(
+    document: Uuid,
+    revision: &str,
+    review: bool,
+    decide: bool,
+    about_kind: &str,
+) -> Value {
+    let mut data = json!({
+        "change": "review_requested",
+        "summary": "Ana asked you to review One queue.",
+        "studioUrl": "https://s/#doc",
+        "about": {"kind": about_kind, "id": document, "title": "One queue"},
+        "data": {"revision": revision},
+        "by": {"name": "Ana"},
+        "body": "Take a look when you can.",
+    });
+    if review {
+        data["reviewWith"] =
+            json!({"tool": "read", "arguments": {"path": format!("knowledge/{document}")}});
+    }
+    if decide {
+        data["decideWith"] = json!({"tool": "update"});
+    }
+    json!({"name": "thread.activity", "eventId": "evt_review", "data": data})
+}
+
+#[test]
+fn a_document_review_request_becomes_a_review_prompt_not_a_proposal() {
+    let document = Uuid::new_v4();
+    let asked = items(&document_review_activity(
+        document, "rev-1", true, false, "document",
+    ));
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        (asked[0].kind, asked[0].target, asked[0].request.as_str()),
+        ("review", document, "rev-1")
+    );
+    assert_eq!(asked[0].detail["options"], json!([]));
+    assert_eq!(
+        asked[0].detail["card"]["context"],
+        "Review for you · asked by Ana"
+    );
+    assert_eq!(asked[0].detail["card"]["hint"], "Reply with a comment");
+    assert!(
+        asked[0].detail["card"]["quote"]
+            .as_str()
+            .is_some_and(|n| n.contains("when you can"))
+    );
+}
+
+#[test]
+fn a_decider_gets_no_review_card_from_thread_activity() {
+    let document = Uuid::new_v4();
+    assert!(
+        items(&document_review_activity(
+            document, "rev-1", true, true, "document"
+        ))
+        .is_empty()
+    );
+    let decision = json!({"name": "decision.requested", "data": {"change": "requested",
+        "documentId": document, "revision": "rev-1", "summary": "Ana proposes: one queue.",
+        "decideWith": {"tool": "update"}}});
+    assert_eq!(items(&decision)[0].kind, "proposal");
+}
+
+#[test]
+fn other_thread_activity_is_never_a_prompt_or_a_notice() {
+    let document = Uuid::new_v4();
+    assert!(
+        items(&document_review_activity(
+            document, "rev-1", false, false, "document"
+        ))
+        .is_empty()
+    );
+    let change = document_review_activity(document, "rev-1", true, false, "change");
+    assert!(items(&change).is_empty());
+    let kinds = ["message", "shared", "joined", "comment"];
+    for kind in kinds {
+        let mut data = json!({
+            "change": kind, "summary": "Something happened.", "studioUrl": "https://s/#t",
+            "reviewWith": {"tool": "read"},
+        });
+        if kind == "message" {
+            data["answerWith"] = json!({"tool": "update"});
+        }
+        let event = json!({"name": "thread.activity", "eventId": "evt_x", "data": data});
+        assert!(items(&event).is_empty(), "{kind}");
+        assert!(notice(&event).is_none(), "{kind} must not DM as an update");
+    }
+    let unaddressed = json!({"name": "thread.activity", "eventId": "evt_u",
+        "data": {"change": "review_requested", "summary": "Ana asked Bob to review.",
+            "about": {"kind": "document", "id": document}}});
+    assert!(items(&unaddressed).is_empty());
+    assert!(notice(&unaddressed).is_none());
+}
+
+#[test]
+fn a_decision_outcome_closes_an_open_review_prompt_too() {
+    let document = Uuid::new_v4();
+    let closed = settles(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "documentId": document}}));
+    assert!(
+        closed
+            .iter()
+            .any(|(k, t, o)| *k == "review" && *t == document && o.is_none())
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_review_reply_posts_one_comment_and_settles_the_prompt() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_review", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let ana = events::reviewer(&state, &bob).await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "UANA", &ana).await?;
+        let document = events::propose(&state, &olga, "one-queue", "Use one queue").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap();
+        let event = document_review_activity(document, revision, true, false, "document");
+        let item = items(&event).remove(0);
+        insert(&pool, install, "UANA", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DANA',message_ts='1.0' WHERE external_user_id='UANA'")
+            .execute(&pool).await?;
+        let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE external_user_id='UANA'"))
+            .fetch_one(&pool).await?;
+        let prompt = prompt(&row);
+        assert_eq!(prompt.kind, "review");
+        assert_eq!(prompt.state, "open");
+        let empty = answer(&state, &ana, &prompt, Given::Text("   ".into()), "chat:e0").await?;
+        assert_eq!(empty, "Reply in this thread with your comment.");
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM chat_prompts WHERE id=$1")
+            .bind(prompt.id).fetch_one(&pool).await?, "open");
+        let done = answer(&state, &ana, &prompt, Given::Text("Prefer two queues.".into()), "chat:e1").await?;
+        assert_eq!(done, RECORDED);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM chat_prompts WHERE id=$1")
+            .bind(prompt.id).fetch_one(&pool).await?, "answered");
+        let comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE kind='comment' AND subject_kind='document' AND subject_id=$1::text AND actor_id=$2",
+        )
+        .bind(document)
+        .bind(ana.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(comments, 1);
+        // The same operation id does not add a second comment if the prompt were still open.
+        sqlx::query("UPDATE chat_prompts SET state='open' WHERE id=$1").bind(prompt.id).execute(&pool).await?;
+        let again = answer(&state, &ana, &prompt, Given::Text("Prefer two queues.".into()), "chat:e1").await?;
+        assert_eq!(again, RECORDED);
+        let comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE kind='comment' AND subject_kind='document' AND subject_id=$1::text AND actor_id=$2",
+        )
+        .bind(document)
+        .bind(ana.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(comments, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_document_review_is_recorded_once_and_not_as_a_notice() -> anyhow::Result<()> {
+    use crate::system_mcp::events::updates;
+    studio_db::test_util::isolated("chat_prompt_review_record", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let ana = events::reviewer(&state, &bob).await?;
+        let install = app(&pool, &bob).await?;
+        set_enabled(&pool, install, false).await?;
+        link(&pool, install, "UANA", &ana).await?;
+        updates::choose(&pool, ana.org_id, ana.actor_id, "slack").await?;
+        let document = Uuid::new_v4();
+        let event = document_review_activity(document, "rev-1", true, false, "document");
+        let subscription = Subscription {
+            id: "sub_review".into(),
+            grant_id: ana.id,
+            event: "thread.activity".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+            batch: false,
+        };
+        record(&state, &subscription, &event.to_string()).await?;
+        record(&state, &subscription, &event.to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            [("review".to_owned(), "open".to_owned())],
+            "one review row"
+        );
+        let joined = json!({"name": "thread.activity", "eventId": "evt_j",
+            "data": {"change": "joined", "summary": "Ana joined the thread.", "threadId": Uuid::new_v4()}});
+        record(&state, &subscription, &joined.to_string()).await?;
+        assert_eq!(prompts(&pool).await?.len(), 1, "joins do not become notices");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_review_summary", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let document = Uuid::new_v4();
+        let item = items(&document_review_activity(
+            document, "rev-1", true, false, "document",
+        ))
+        .remove(0);
+        insert(&pool, install, "UBOB", &item).await?;
+        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        assert_eq!(total, 1);
+        assert!(text.contains("1 review"), "{text}");
+        assert!(text.contains("Review:"), "{text}");
+        Ok(())
+    })
+    .await
+}
+
 /// A posted card keeps the link its button opens, so a message card closed after an answer in
 /// Supabuild links there, like every other outcome.
 #[test]
@@ -1721,7 +2126,7 @@ fn a_closed_message_card_links_to_supabuild() {
     // Without the link, as before: the outcome names Supabuild but opens nothing.
     detail["outcome"] = json!({"elsewhere": true, "at": 1_795_653_908});
     let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
-    assert!(!blocks[1].to_string().contains("https://"), "{}", blocks[1]);
+    assert!(!blocks[2].to_string().contains("https://"), "{}", blocks[2]);
     // The row as `post` leaves it.
     for (key, value) in posted_link(true, "https://s/#thread=1")
         .as_object()
@@ -1733,10 +2138,39 @@ fn a_closed_message_card_links_to_supabuild() {
     assert_eq!(
         json!(blocks),
         json!([
+            {"type": "divider"},
             {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
             {"type": "context", "elements": [{"type": "mrkdwn", "text":
-                ":white_check_mark: Answered in <https://s/#thread=1|Supabuild> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>"}]},
+                concat!(":white_check_mark: Answered in <https://s/#thread=1|", studio_core::product_name!(), "> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>")}]},
         ])
     );
     assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
 }
+
+#[test]
+fn context_on_a_grouped_card_lists_the_earlier_messages_and_names_the_newest() {
+    let from = json!({"memberId": "m-ana", "name": "Ana"});
+    let read =
+        json!({"from": from, "to": [{"memberId": "m-bob", "name": "Bob"}], "body": "newest"});
+    let earlier = [
+        json!({"from": from, "body": "first\nline two"}),
+        json!({"from": from, "body": "second"}),
+    ];
+    let text = context_text("msg-3", &read, &earlier);
+    assert!(
+        text.contains("Message id: msg-3 (the newest: reply to this one)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("From Ana (m-ana):\n> first\n> line two\nFrom Ana (m-ana):\n> second"),
+        "{text}"
+    );
+    assert!(
+        text.find("second").unwrap() < text.find("> newest").unwrap(),
+        "{text}"
+    );
+    // One message alone reads as before.
+    assert!(!context_text("msg-3", &read, &[]).contains("Earlier messages"));
+}
+
+mod burst;

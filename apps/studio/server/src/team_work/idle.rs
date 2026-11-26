@@ -14,8 +14,8 @@ const EVERY: std::time::Duration = std::time::Duration::from_secs(600);
 const NEWLY_IDLE_WITHIN: &str = "14 days";
 const BATCH: i64 = 200;
 
-/// Threads quiet for 24 hours, not finished, closed out or set by hand since, with some sign of
-/// work, and not yet told about for this stretch.
+/// Threads quiet for 24 hours, not finished, closed out or Closed, with some sign of work, and not
+/// yet told about for this stretch.
 fn candidates() -> String {
     let last = format!(
         "GREATEST(r.updated_at,COALESCE(w.updated_at,r.updated_at),COALESCE((SELECT max(e.created_at) FROM thread_activity e WHERE e.thread_id=r.id AND e.kind IN ({})),r.updated_at))",
@@ -27,7 +27,7 @@ fn candidates() -> String {
          AND (n.thread_id IS NULL OR n.notified_at<{last}) AND COALESCE(w.state,'') NOT IN ('completed','stopped','failed') \
          AND (w.thread_id IS NOT NULL OR EXISTS(SELECT 1 FROM thread_activity e WHERE e.thread_id=r.id AND e.kind IN ({kinds})) OR EXISTS(SELECT 1 FROM workspace_artifacts a WHERE a.thread_id=r.id)) \
          AND NOT EXISTS(SELECT 1 FROM thread_closeouts c WHERE c.thread_id=r.id) \
-         AND NOT EXISTS(SELECT 1 FROM thread_status_overrides o WHERE o.thread_id=r.id AND o.set_at>={last}) \
+         AND NOT EXISTS(SELECT 1 FROM thread_closures k WHERE k.thread_id=r.id AND k.state='closed') \
          ORDER BY {last} DESC LIMIT {BATCH}",
         kinds = super::attention::WORK_KINDS
     )

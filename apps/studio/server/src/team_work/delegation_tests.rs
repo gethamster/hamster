@@ -586,5 +586,23 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let capped = native(&state, &approver.context, "team.get", json!({})).await?;
     assert_eq!(capped["truncated"], json!(true), "{capped}");
     assert_eq!(capped["threads"].as_array().map(Vec::len), Some(20));
+
+    // followsFrom (studio-agent-api L14): new work for an earlier thread starts a thread linked
+    // back to it; a value that is not a thread id is refused before any thread starts.
+    let bad = delegate_as(&state, &approver, json!({"operationId":"follow-bad","title":"Follow up","message":"More work.","startDelivery":false,"followsFrom":"not-a-thread"})).await;
+    assert!(matches!(bad, Err(AppError::Invalid(_))), "{bad:?}");
+    let followed = delegate_as(&state, &approver, json!({"operationId":"follow-up","title":"Follow up on the README","message":"More README work.","startDelivery":false,"followsFrom":thread})).await?;
+    assert_eq!(followed["followsFrom"]["id"], json!(thread), "{followed}");
+    let linked: Option<Uuid> =
+        sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
+            .bind(serde_json::from_value::<Uuid>(
+                followed["threadId"].clone(),
+            )?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(linked, Some(thread));
+    // A second new thread can follow from the same thread: each link is its own request.
+    let again = delegate_as(&state, &approver, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
+    assert_eq!(again["followsFrom"]["id"], json!(thread), "{again}");
     Ok(())
 }

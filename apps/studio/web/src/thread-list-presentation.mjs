@@ -6,9 +6,9 @@
  * @param {T[]} rows */
 export const threadRows = (rows) => rows.filter((row) => row.id === row.ownerId && row.parentId === null);
 /** The groups the list sorts its statuses into, in the order it shows them. */
-export const STATUS_GROUPS = ['Needs you', 'Waiting on others', 'In progress', 'Done'];
+export const STATUS_GROUPS = ['Needs you', 'Waiting on others', 'In progress', 'Done', 'Closed'];
 /** @type {Record<string, string>} */
-const GROUP_OF = { needs_you: 'Needs you', failed: 'Needs you', waiting: 'Waiting on others', in_progress: 'In progress', idle: 'In progress', not_started: 'In progress', done: 'Done', stopped: 'Done' };
+const GROUP_OF = { needs_you: 'Needs you', failed: 'Needs you', waiting: 'Waiting on others', in_progress: 'In progress', idle: 'In progress', not_started: 'In progress', done: 'Done', closed: 'Closed', stopped: 'Closed' };
 /** The group a status key belongs to; a key this build does not know reads as In progress.
  * @param {string | undefined} key */
 export const statusGroup = (key) => GROUP_OF[key ?? ''] ?? 'In progress';
@@ -69,7 +69,8 @@ function statusLabel(row, owner, kind, teamWorkAction) {
   // The server's state key (`workspace::state_key`) says how the work ended; no stage text is matched.
   // An older server sends none: a Done state then reads Done.
   const key = owner.teamWork?.attention?.key;
-  if (key === 'stopped') return 'Stopped';
+  // Closed replaced Stopped (decision 3b0dca1d); an older server still sends `stopped`.
+  if (key === 'stopped') return 'Closed';
   return key === 'done' || row.state === 'Done' ? 'Done' : 'Open';
 
 }

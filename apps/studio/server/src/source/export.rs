@@ -113,7 +113,7 @@ pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Ur
     if url.scheme().starts_with("http") && (!url.username().is_empty() || url.password().is_some())
     {
         return Err(AppError::Invalid(
-            "The address has a user name or password. Remove it and enter only the repository's HTTPS address, for example https://gitlab.com/team/app.git. Enter the access token in Supabuild, not in the address.".into(),
+            concat!("The address has a user name or password. Remove it and enter only the repository's HTTPS address, for example https://gitlab.com/team/app.git. Enter the access token in ", studio_core::product_name!(), ", not in the address.").into(),
         ));
     }
     let scheme =
@@ -136,8 +136,15 @@ pub(super) fn parse_remote(remote: &str, development: bool) -> AppResult<url::Ur
 /// host name must have a domain. A host name's addresses are checked by `vetted` when the
 /// access token is saved.
 pub(super) fn public_host(url: &url::Url, development: bool) -> AppResult<()> {
-    let refused =
-        || AppError::Invalid("Supabuild cannot reach this address. Use a public Git host.".into());
+    let refused = || {
+        AppError::Invalid(
+            concat!(
+                studio_core::product_name!(),
+                " cannot reach this address. Use a public Git host."
+            )
+            .into(),
+        )
+    };
     let public = match url.host().ok_or_else(refused)? {
         url::Host::Domain(host) => {
             development || (!host.eq_ignore_ascii_case("localhost") && host.contains('.'))
