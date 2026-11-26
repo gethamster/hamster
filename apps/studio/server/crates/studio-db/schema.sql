@@ -4811,7 +4811,7 @@ ALTER TABLE ONLY public.chat_mutes
 --
 
 ALTER TABLE public.chat_prompts
-    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'approval'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text]))) NOT VALID;
+    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'review'::text, 'approval'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text]))) NOT VALID;
 
 --
 -- Name: chat_prompts chat_prompts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
