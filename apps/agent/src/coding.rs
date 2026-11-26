@@ -1004,7 +1004,11 @@ impl Supervisor {
             "cancel_failed"
         } else if turn.generation != self.generation && turn.exit_code.is_none() {
             "interrupted"
-        } else if summary.error || turn.exit_code.is_some_and(|c| c != 0) {
+        } else if summary.error
+            || turn.exit_code.is_some_and(|c| c != 0)
+            // A process ended by a signal has no exit code and did not finish.
+            || turn.exit_signal.is_some()
+        {
             "failed"
         } else if turn.exit_code.is_none() && turn.exit_signal.is_none() {
             "exited_unobserved"
@@ -1687,6 +1691,45 @@ mod tests {
         assert_eq!(
             failure_reason(None, Some(1), None, false),
             "The session's process exited with code 1 and printed no error."
+        );
+    }
+
+    #[test]
+    fn a_turn_ended_by_a_signal_failed() {
+        use super::{Attempt, Harness, Supervisor, Turn};
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 1);
+        let attempt = Attempt {
+            attempt_id: "att-killed".into(),
+            harness: Harness::Codex,
+            native_session_id: None,
+            turns: 1,
+        };
+        s.write(&s.attempt_dir("att-killed").join("attempt.json"), &attempt)
+            .unwrap();
+        // Launched directly, a killed process has a signal and no exit code.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        s.write(
+            &s.turn_path("att-killed", 1),
+            &Turn {
+                pid: Some(pid),
+                generation: 1,
+                exit_signal: Some(9),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let seen = s.inspect("att-killed").unwrap();
+        assert_eq!(seen["state"], "failed");
+        assert!(
+            seen["lastError"]
+                .as_str()
+                .is_some_and(|error| error.contains("signal 9")),
+            "{seen}"
         );
     }
 
