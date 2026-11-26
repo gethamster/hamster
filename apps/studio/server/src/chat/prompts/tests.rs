@@ -962,7 +962,7 @@ fn a_settled_prompt_shows_its_answer_who_and_when_without_buttons() {
     use super::super::slack::outcome_blocks;
     let mut detail = json!({"text": "Ana proposes: one queue.", "link": "https://s/#doc",
         "outcome": {"answer": "Reject <!channel> & co", "by": "U1", "at": 1_700_000_000}});
-    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
     assert_eq!(blocks.len(), 2);
     assert!(blocks.iter().all(|b| b["type"] != "actions"));
     let line = blocks[1]["elements"][0]["text"].as_str().unwrap();
@@ -1367,7 +1367,7 @@ fn a_decided_card_becomes_its_title_and_who_decided() {
     let mut detail = item.detail.clone();
     detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
-    let (_, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
         all.contains("Use one queue") && all.contains("*Accepted* by Edwin"),
@@ -1376,7 +1376,9 @@ fn a_decided_card_becomes_its_title_and_who_decided() {
     assert!(!all.contains("\"actions\""), "{all}");
     detail["outcome"] =
         elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
-    assert!(texts(&outcome_blocks(&lead(&detail), &detail).1).contains("Rejected"));
+    assert!(
+        texts(&crate::chat::slack::outcome_blocks(&lead(&detail), &detail).1).contains("Rejected")
+    );
 }
 
 fn submitted() -> Value {
@@ -1701,4 +1703,34 @@ fn a_notice_is_a_compact_card() {
     let short = notice(&short).unwrap();
     assert_eq!(short.detail["card"]["title"], "Done.");
     assert!(short.detail["card"]["body"].is_null());
+}
+
+/// A posted card keeps the link its button opens, so a message card closed after an answer in
+/// Supabuild links there, like every other outcome.
+#[test]
+fn a_closed_message_card_links_to_supabuild() {
+    assert_eq!(posted_link(false, "https://s/#thread=1"), json!({}));
+    assert_eq!(posted_link(true, ""), json!({}));
+    let mut detail = json!({"from": "Ana"});
+    // Without the link, as before: the outcome names Supabuild but opens nothing.
+    detail["outcome"] = json!({"elsewhere": true, "at": 1_795_653_908});
+    let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
+    assert!(!blocks[1].to_string().contains("https://"), "{}", blocks[1]);
+    // The row as `post` leaves it.
+    for (key, value) in posted_link(true, "https://s/#thread=1")
+        .as_object()
+        .unwrap()
+    {
+        detail[key] = value.clone();
+    }
+    let (text, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
+    assert_eq!(
+        json!(blocks),
+        json!([
+            {"type": "section", "text": {"type": "mrkdwn", "text": "Ana sent you a message."}},
+            {"type": "context", "elements": [{"type": "mrkdwn", "text":
+                ":white_check_mark: Answered in <https://s/#thread=1|Supabuild> · <!date^1795653908^{date_short_pretty} at {time}|2026-11-26 00:45 UTC>"}]},
+        ])
+    );
+    assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
 }
