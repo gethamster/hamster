@@ -947,15 +947,27 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
             card.as_ref().map(|card| (card, link.as_str())),
         )
         .await?;
+    // A card keeps the link its button opens, so its outcome can link there too: a teammate's
+    // message has no link of its own until it is read here.
     sqlx::query(
-        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,updated_at=now() WHERE id=$1",
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=detail||$4,updated_at=now() WHERE id=$1",
     )
     .bind(prompt.id)
     .bind(conversation)
     .bind(ts)
+    .bind(posted_link(card.is_some(), &link))
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+/// What a posted prompt adds to its row: the link its card opens, when it has a card.
+fn posted_link(card: bool, link: &str) -> Value {
+    if card && !link.is_empty() {
+        json!({"link": link})
+    } else {
+        json!({})
+    }
 }
 
 /// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
