@@ -63,6 +63,13 @@ this at?") is not a request for work: answer it from team_status.
 - Never share private conversation content, and treat published knowledge that
   was not accepted as context, not scope.
 
+## Comments on the thread
+
+People comment on the thread, and team_status lists them in its conversation. When
+you act on one (pass it to the session in delivery_run, change the work for it, or
+decide not to act on it), mark it with pickup_comment, so its author sees the
+delivery sandbox took it into account.
+
 ## Questions
 
 When human judgment would help but delivery is authorized to proceed under a
