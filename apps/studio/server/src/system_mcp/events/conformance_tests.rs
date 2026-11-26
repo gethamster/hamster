@@ -101,7 +101,10 @@ async fn callback_failures_report_only_documented_reasons() -> anyhow::Result<()
         assert_eq!(error.data, Some(json!({"reason": reason})), "{url}");
         // A fixed message: no status, address or transport text from the attempt.
         let message = match reason {
-            "connection_refused" => "Supabuild could not connect to the callback.",
+            "connection_refused" => concat!(
+                studio_core::product_name!(),
+                " could not connect to the callback."
+            ),
             "http_4xx" => "The callback answered the challenge with a client error status.",
             "http_5xx" => "The callback answered the challenge with a server error status.",
             "challenge_failed" => "The callback did not echo the challenge.",

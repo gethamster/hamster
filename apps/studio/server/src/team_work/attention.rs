@@ -3,6 +3,7 @@
 //! The most actionable reason wins. A thread reads "Needs you" only when a
 //! human action is required and the viewer is someone who can take it;
 //! queued, starting and running work reads as in progress.
+use studio_core::PRODUCT_NAME;
 use super::*;
 use asked::Asked;
 
@@ -496,10 +497,10 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
 fn parked(s: &Signals) -> Option<String> {
     let (tries, cause) = super::minion::stopped_restarting(s.lost_reason.as_deref()?)?;
     Some(if s.wake_requested {
-        "Supabuild is trying to restart the delivery environment again, as you asked.".to_owned()
+        concat!(studio_core::product_name!(), " is trying to restart the delivery environment again, as you asked.").to_owned()
     } else {
         format!(
-            "Supabuild stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
         )
     })
 }
@@ -515,7 +516,7 @@ fn environment(s: &Signals) -> Option<Value> {
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
-        "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
+        "lost" => concat!("The delivery environment stopped serving; ", studio_core::product_name!(), " is recovering it.").to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }

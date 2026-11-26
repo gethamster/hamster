@@ -7,6 +7,7 @@
 //! against that operation's own strict schema. Tool names, paths and the ontology are the
 //! public contract; keep them stable. A new capability is a new route on a noun path, never a new
 //! tool or verb (`.agents/skills/system-mcp-routes`).
+use studio_core::PRODUCT_NAME;
 use crate::error::AppError;
 use axum::response::IntoResponse;
 use serde_json::{Value, json};
@@ -14,7 +15,9 @@ use std::sync::LazyLock;
 
 /// The contract an agent reads: every path, what each verb does on it, and the rules. An
 /// installation the account site does not manage serves it without `SCOPE` (`whole`).
-pub const ONTOLOGY: &str = include_str!("ontology.md");
+/// `{productName}` in the file is the product name people read.
+pub static ONTOLOGY: LazyLock<String> =
+    LazyLock::new(|| include_str!("ontology.md").replace("{productName}", PRODUCT_NAME));
 pub const ONTOLOGY_URI: &str = "system://ontology";
 
 /// The two sentences, on one line of the ontology's opening and first in the instructions,
@@ -26,7 +29,7 @@ pub const SCOPE: &str = "People, invitations and instance-wide role grants here 
     one the person means, ask before inviting someone or changing their access.";
 
 /// `ONTOLOGY` and `INDEX` as an installation the account site does not manage serves them.
-static UNMANAGED: LazyLock<String> = LazyLock::new(|| without_scope(ONTOLOGY));
+static UNMANAGED: LazyLock<String> = LazyLock::new(|| without_scope(&ONTOLOGY));
 static UNMANAGED_INDEX: LazyLock<String> = LazyLock::new(|| without_scope(&INDEX));
 
 fn without_scope(text: &str) -> String {
@@ -35,7 +38,7 @@ fn without_scope(text: &str) -> String {
 
 /// The whole ontology as this installation serves it: `managed` by the account site or not.
 pub fn whole(managed: bool) -> &'static str {
-    if managed { ONTOLOGY } else { &UNMANAGED }
+    if managed { &ONTOLOGY } else { &UNMANAGED }
 }
 
 /// The `read /` index as this installation serves it: `managed` by the account site or not.
@@ -83,23 +86,23 @@ impl Verb {
     fn description(self) -> &'static str {
         match self {
             Verb::Search => {
-                "Search Supabuild by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON."
+                concat!("Search ", studio_core::product_name!(), " by path: published knowledge by words (knowledge?q=…), the guidance a feature request must follow (knowledge/context, with the request as body), the team's terms a text names (vocabulary?q=…), or your own private facts by words (memory?q=…). Use this when the person asks what the team knows or decided about a topic, what a planned change must follow, or which words the team uses. Returns the matches as JSON.")
             }
             Verb::Read => {
-                r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in Supabuild by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a Supabuild link where the item has one."#
+                concat!(r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#, studio_core::product_name!(), r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#, studio_core::product_name!(), r#" link where the item has one."#)
             }
             Verb::Create => {
-                "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in Supabuild by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy (knowledge/<documentId>/revisions?key=<key>&revision=<revision>, with its full new OKF Markdown as body), fix the wording of an accepted or proposed document with targeted edits (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about Supabuild itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it."
+                concat!("Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in ", studio_core::product_name!(), " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy (knowledge/<documentId>/revisions?key=<key>&revision=<revision>, with its full new OKF Markdown as body), fix the wording of an accepted or proposed document with targeted edits (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ", studio_core::product_name!(), " itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it.")
             }
             Verb::Update => concat!(
                 "Move shared work forward by recording the person's decisions and answering outstanding questions. Read the current item first and preserve its context. ",
-                "Change something that exists in Supabuild by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in Supabuild, or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). ",
+                concat!("Change something that exists in ", studio_core::product_name!(), " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ", studio_core::product_name!(), ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). "),
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
-                ". Returns the result as JSON, with a Supabuild link where the item has one."
+                concat!(". Returns the result as JSON, with a ", studio_core::product_name!(), " link where the item has one.")
             ),
             Verb::Delete => {
-                "Cancel or remove something in Supabuild by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet."
+                concat!("Cancel or remove something in ", studio_core::product_name!(), " by path: stop a thread's delivery for good (threads/<threadId>?key=<key>; it takes no more messages and its delivery sandbox is scheduled for deletion), cancel a Discovery ask (discovery/<invocationId>), revoke an invitation or a role grant, forget one of your private facts (memory/<factId>?key=<key>&version=<n>), or stop this connection's event webhook (webhook). Use this when the person asks to stop a thread, cancel an ask, forget a fact or stop their webhook. A finished ask comes back unchanged, and an ask still working or waiting for input returns a conflict, because a running ask can't be cancelled yet.")
             }
             Verb::Message => {
                 "Send a message by path, with the message as body: send exact words to a teammate (teammates/<memberId>, with consent before an access request), steer a thread's delivery sandbox (threads/<threadId>) or follow up a finished Discovery ask (discovery/<invocationId>), so the work continues with the context it has. Use this when the person wants to message a teammate, guide work already under way or ask a follow-up. Each call carries ?key=<key>, so a retry with the same key applies once."
@@ -110,12 +113,12 @@ impl Verb {
     /// A person-readable name, shown by clients that list tools.
     fn title(self) -> &'static str {
         match self {
-            Verb::Create => "Create in Supabuild",
-            Verb::Read => "Read from Supabuild",
-            Verb::Update => "Update in Supabuild",
-            Verb::Delete => "Delete from Supabuild",
-            Verb::Search => "Search Supabuild",
-            Verb::Message => "Message a Supabuild agent",
+            Verb::Create => concat!("Create in ", studio_core::product_name!()),
+            Verb::Read => concat!("Read from ", studio_core::product_name!()),
+            Verb::Update => concat!("Update in ", studio_core::product_name!()),
+            Verb::Delete => concat!("Delete from ", studio_core::product_name!()),
+            Verb::Search => concat!("Search ", studio_core::product_name!()),
+            Verb::Message => concat!("Message a ", studio_core::product_name!(), " agent"),
         }
     }
 
@@ -1030,7 +1033,7 @@ fn validator(operation: &str) -> &'static jsonschema::Validator {
 fn section(title: &str) -> &'static str {
     let heading = format!("## {title}\n");
     let Some(start) = ONTOLOGY.find(&heading) else {
-        return ONTOLOGY;
+        return &ONTOLOGY;
     };
     let end = ONTOLOGY[start + heading.len()..]
         .find("\n## ")
@@ -1304,7 +1307,7 @@ pub(super) fn failure(error: AppError) -> (u16, String) {
     let status = error.into_response().status().as_u16();
     let message = match status {
         501 | 503 => message,
-        500.. => "Supabuild could not complete this request.".into(),
+        500.. => concat!(studio_core::product_name!(), " could not complete this request.").into(),
         _ => message,
     };
     (status, message)
@@ -1398,7 +1401,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("not_found", _) if route.entity() == "memory" => "Check the factId with search memory?q=<words> or read memory. Memory is private: only your own facts are visible.".into(),
         // Sign-in attempts live in the server process, so a restart (such as a release
         // rollout) drops them along with any code already pasted.
-        ("not_found", _) if route.entity() == "providers" => "This sign-in no longer exists, for example because Supabuild restarted. Tell the person the sign-in has to start again, call update providers/subscription again, and send the new authorizationUrl. A code from the old sign-in does not work.".into(),
+        ("not_found", _) if route.entity() == "providers" => concat!("This sign-in no longer exists, for example because ", studio_core::product_name!(), " restarted. Tell the person the sign-in has to start again, call update providers/subscription again, and send the new authorizationUrl. A code from the old sign-in does not work.").into(),
         ("not_found", _) if ["knowledge.attach", "knowledge.create"].contains(&route.operation) => "Check the thread's ID with read threads and the document's ID with read knowledge. Only threads you can read in this connector's project are visible; a document is published before it goes on a thread.".into(),
         ("not_found", _) if route.entity() == "changes" => "Check the changeId with read changes. Only this project's changes in repositories the member can read are visible.".into(),
         ("not_found", _) if ["variables", "secrets"].contains(&route.entity()) => "Check the ID and kind with read variables. A plain variable's paths start with variables/<variableId>, a secret's with secrets/<secretId>. Only this project's variables and secrets are visible.".into(),
@@ -1407,7 +1410,7 @@ fn refusal(route: &Route, status: u16, message: &str) -> Value {
         ("conflict", _) if route.operation == DECIDE_OPERATION => "Nothing changed. Read knowledge/<documentId> for the current decision and revision. Only if the person intends to revise that decision, submit their action with the reviewed revision and a new key.".into(),
         ("conflict", _) if route.entity() == "changes" => "Nothing changed. Read changes/<changeId> (or read changes) for its current id, state, headSha and blockers, then call again with that exact head, or a new key if this one named a different change.".into(),
         ("conflict", _) if route.entity() == "feedback" => "Retry with the original report and trace ID, or use a new key for a new report.".into(),
-        ("conflict", _) if route.entity() == "source" => "Nothing changed. Do what the message says in Supabuild, then read source again.".into(),
+        ("conflict", _) if route.entity() == "source" => concat!("Nothing changed. Do what the message says in ", studio_core::product_name!(), ", then read source again.").into(),
         ("conflict", _) if route.entity() == "memory" => "The fact changed since you read it. Find its current version with search memory?q=<words> or read memory, then retry with that version, or a new key if this one named a different change.".into(),
         ("conflict", _) if ["variables", "secrets"].contains(&route.entity()) => "Nothing changed. Read variables for the current id, kind and revision, then call again with that revision. A secret is removed with secrets/<secretId>/removal. A create with a new name needs a new key.".into(),
         ("conflict", _) => "Read the current state (read threads/<threadId>, read discovery/<invocationId> or read knowledge/<documentId>) and retry with up-to-date input, or a new key if this one named a different change.".into(),
@@ -1498,7 +1501,7 @@ pub fn thread_next_step(status: &Value) -> String {
             .filter_map(|item| link(&item["studioUrl"]))
             .collect::<Vec<_>>();
         return with_links(format!(
-            "Review the Thread’s {} repository changes in Supabuild. {}",
+            "Review the Thread’s {} repository changes in {PRODUCT_NAME}. {}",
             changes.len(),
             links.join(" ")
         ));
@@ -1535,12 +1538,12 @@ pub fn thread_next_step(status: &Value) -> String {
     // anyone else who can approve.
     match change["state"].as_str() {
         Some("pending") if change["canApprove"] == true => with_links(format!(
-            "The change is awaiting your approval — approve and merge it with {}, or in Supabuild: {review}",
+            "The change is awaiting your approval — approve and merge it with {}, or in {PRODUCT_NAME}: {review}",
             act("approval")
         )),
         Some("pending") if change["access"]["approve"] == true => attention(),
         Some("pending") if change["provider"] == "github" => with_links(format!(
-            "The change is awaiting approval by an admin of this instance in Supabuild: {review}"
+            "The change is awaiting approval by an admin of this instance in {PRODUCT_NAME}: {review}"
         )),
         Some("pending") => with_links(format!(
             "The change is awaiting approval by someone with merge access: {review}"
@@ -1552,22 +1555,22 @@ pub fn thread_next_step(status: &Value) -> String {
         }),
         Some("held") => attention(),
         Some("available") if delivered && change["canReview"] == true => with_links(format!(
-            "Delivered. The change is ready to submit for review — submit it with {}, or in Supabuild: {review}",
+            "Delivered. The change is ready to submit for review — submit it with {}, or in {PRODUCT_NAME}: {review}",
             act("submission")
         )),
         Some("available") if delivered => with_links(format!(
             "Delivered. The change waits for someone with write access to Git to submit it: {review}"
         )),
         _ if delivered => format!(
-            "{}{unread} Supabuild: {studio}",
+            "{}{unread} {PRODUCT_NAME}: {studio}",
             with_links("Delivered.".into())
         ),
         _ => {
             let attention = &status["attention"];
             let label = link(&attention["state"]).unwrap_or("Working");
             match link(&attention["stage"]) {
-                Some(stage) => format!("{label}: {stage}.{unread} Supabuild: {studio}"),
-                None => format!("{label}.{unread} Supabuild: {studio}"),
+                Some(stage) => format!("{label}: {stage}.{unread} {PRODUCT_NAME}: {studio}"),
+                None => format!("{label}.{unread} {PRODUCT_NAME}: {studio}"),
             }
         }
     }
@@ -1665,7 +1668,7 @@ pub fn with_waiting_work_offer(result: &mut Value, help: &Value) {
         return;
     };
     let text = format!(
-        "## Updates while this work runs\n\nThis connection does not receive Supabuild updates, so you cannot tell the person when this work finishes or needs them after your turn ends. Do not say you will tell them later or that you are watching. Unless the person already answered this offer in this conversation, ask it now, while they wait, and follow suggestion.howToAsk and suggestion in this result:\n\n> {ask}\n\nIf they say no or this host cannot receive updates, tell them to ask you, or open the Supabuild link, to see where it stands.\n"
+        "## Updates while this work runs\n\nThis connection does not receive {PRODUCT_NAME} updates, so you cannot tell the person when this work finishes or needs them after your turn ends. Do not say you will tell them later or that you are watching. Unless the person already answered this offer in this conversation, ask it now, while they wait, and follow suggestion.howToAsk and suggestion in this result:\n\n> {ask}\n\nIf they say no or this host cannot receive updates, tell them to ask you, or open the {PRODUCT_NAME} link, to see where it stands.\n"
     );
     if let Some(content) = result["content"].as_array_mut() {
         content.push(json!({"type": "text", "text": text}));
