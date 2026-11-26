@@ -324,7 +324,7 @@ pub async fn execute(
 }
 
 /// The signed-in member's own row in the organization.
-async fn member(state: &AppState, user: &CurrentUser, org: Uuid) -> AppResult<Uuid> {
+pub(crate) async fn member(state: &AppState, user: &CurrentUser, org: Uuid) -> AppResult<Uuid> {
     let active: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM memberships WHERE org_id=$1 AND user_id=$2 AND active)",
     )
