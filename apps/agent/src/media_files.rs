@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-const ROOT: &str = "/workspace/media";
+pub const ROOT: &str = "/workspace/media";
 /// What the last sync placed, kept outside the tree Chief reads.
 const STATE: &str = "/workspace/media-copy.json";
 /// An item file is at most a 50 MiB video; a part is about 1.4 MB.

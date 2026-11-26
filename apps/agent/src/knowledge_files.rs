@@ -16,9 +16,9 @@ const STATE: &str = "/workspace/knowledge-copy.json";
 /// On-disk knowledge (ADR 0007): the exact published revision, read-only by
 /// convention, and this conversation's draft tree. Chief reads both with its
 /// file tools; System publishes and accepts.
-const PUBLISHED: &str = "/workspace/knowledge/published";
-const DRAFTS: &str = "/workspace/knowledge/drafts";
-const MAP: &str = "/workspace/knowledge/MAP.md";
+pub const PUBLISHED: &str = "/workspace/knowledge/published";
+pub const DRAFTS: &str = "/workspace/knowledge/drafts";
+pub const MAP: &str = "/workspace/knowledge/MAP.md";
 /// Studio's limits for one published revision; drafts are refused before they exceed them.
 const MAX_FILES: usize = 2048;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
