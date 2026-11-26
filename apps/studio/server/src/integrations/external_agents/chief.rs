@@ -562,6 +562,37 @@ fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
         .collect()
 }
 
+/// Every thread the invocation started, each with its Studio link and the state Studio
+/// observes now. Studio's own records of what the invocation started come first, in the order
+/// it started them; a `create_thread` result of the turn that they do not hold follows, so a
+/// thread is listed once whichever way it is known. A tool result is what the call saw, not
+/// what exists: reading only it reported one thread while eight had been created.
+pub(crate) async fn observed_threads(
+    state: &AppState,
+    org: Uuid,
+    invocation: Uuid,
+    turn: &[Value],
+    origin: &str,
+) -> AppResult<Vec<Value>> {
+    let mut started = Vec::new();
+    for thread in crate::team_work::started_by(&state.pool, org, invocation).await? {
+        started.push(json!({
+            "threadId": thread,
+            "state": crate::team_work::observed_state(&state.pool, thread).await?,
+            "studioUrl": links::thread(origin, &thread.to_string()),
+        }));
+    }
+    for reported in started_threads(turn, origin) {
+        if !started
+            .iter()
+            .any(|s| s["threadId"] == reported["threadId"])
+        {
+            started.push(reported);
+        }
+    }
+    Ok(started)
+}
+
 /// Documents a turn published, from the results of its `knowledge_files` calls that published.
 /// A saved draft (`published: false`) has no `publication` and is not one. One entry per
 /// document, from the turn's latest publication of it, in the order the turn first published
@@ -778,10 +809,7 @@ pub(crate) async fn invocation(
             value["result"] = result(reply.unwrap_or(Value::Null), state.config.origin());
             value["published"] = json!(published(events));
             // The delivery runs on after this answer: the client offers updates now.
-            let started = started_threads(events, state.config.origin());
-            if !started.is_empty() {
-                value["startedThreads"] = json!(started);
-            }
+            // `startedThreads` is filled below, from what the invocation started.
         }
         _ => {
             let facts =
@@ -823,6 +851,13 @@ pub(crate) async fn invocation(
                     value["pollAfterMs"] = json!(POLL_AFTER_MS);
                 }
             }
+        }
+    }
+    if matches!(value["status"].as_str(), Some("completed" | "failed")) {
+        let started =
+            observed_threads(state, grant.org_id, id, events, state.config.origin()).await?;
+        if !started.is_empty() {
+            value["startedThreads"] = json!(started);
         }
     }
     Ok(value)

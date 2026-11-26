@@ -624,6 +624,8 @@ async fn execute_observed(
 }
 
 mod chief;
+#[cfg(test)]
+pub(crate) use chief::observed_threads;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{

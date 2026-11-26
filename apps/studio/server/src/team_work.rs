@@ -1124,6 +1124,7 @@ pub(crate) async fn member_stop(
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
+    reason: Option<&str>,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     // The organization's authorization lock comes before the thread's, as for a client.
@@ -1135,7 +1136,7 @@ pub(crate) async fn member_stop(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    stop_in_tx(&mut tx, actor, thread, None).await?;
+    stop_in_tx(&mut tx, actor, thread, reason).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1152,12 +1153,14 @@ async fn stop_in_tx(
     thread: Uuid,
     reason: Option<&str>,
 ) -> AppResult<()> {
-    let lifecycle: String =
+    let lifecycle: Option<String> =
         sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
             .bind(thread)
             .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
+            .await?;
+    let Some(lifecycle) = lifecycle else {
+        return stop_workless(tx, actor, thread, reason).await;
+    };
     match lifecycle.as_str() {
         "stopped" => return Ok(()),
         "completed" => {
@@ -1170,6 +1173,33 @@ async fn stop_in_tx(
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
     let ending = Ending::Stopped { by: actor, reason };
     end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Stops a thread that was created but never given a work record: no delivery sandbox, no
+/// conversation, no work. There is nothing to end, so the stop is its recorded outcome, with
+/// who stopped it and why, and the thread reads as stopped (`attention::projections_in_tx`).
+/// The same stop twice records it once. A thread with a legacy Run keeps its own stop.
+async fn stop_workless(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+    reason: Option<&str>,
+) -> AppResult<()> {
+    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=$1) OR NOT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND kind='thread')")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    if legacy {
+        return Err(AppError::NotFound);
+    }
+    let stopped: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM thread_activity WHERE thread_id=$1 AND kind='outcome' AND data->>'state'='stopped')")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    if stopped {
+        return Ok(());
+    }
+    crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(actor), reason).await
 }
 
 /// Why delivery work ended for good.
@@ -1964,7 +1994,7 @@ pub(crate) async fn stop_native(
             operation_id: format!("chief:{conversation}:{op}"),
             expected_version: None,
             action: "stop".into(),
-            payload: json!({}),
+            payload: json!({"reason": stop_reason(args)?}),
         },
     )
     .await?;
@@ -2054,8 +2084,11 @@ pub(crate) async fn delegate(
     args: &Value,
 ) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let op = text(args, "operationId", 128)?;
-    crate::integrations::operations::validate_operation(op)?;
+    // The invocation is the conversation, and Studio owns its operation identity. A key the
+    // model chose varied with its wording and with every retry (a title-derived key, an
+    // incrementing suffix), so each call created a thread; whatever `operationId` it sends
+    // is not read.
+    let op = &invocation_operation(conversation);
     let title = text(args, "title", 200)?;
     let message = text(args, "message", 12000)?;
     // Without scopeId, System drafts the scope from this request (see below).
@@ -2139,13 +2172,13 @@ pub(crate) async fn delegate(
                 .as_bytes()
         )
     );
-    if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
-        .bind(conversation).bind(op).fetch_optional(&state.pool).await?
+    // One thread per invocation: a retry, a reworded call or a second dispatch returns the
+    // thread the invocation already started, whatever it now says.
+    if let Some(thread) = started_by(&state.pool, grant.org_id, conversation)
+        .await?
+        .first()
     {
-        if row.get::<String, _>("request_sha256") != fingerprint {
-            return Err(AppError::Conflict("This delegation operation already started other work.".into()));
-        }
-        return receipt(state, row.get("thread_id"), true).await;
+        return receipt(state, *thread, true).await;
     }
     if !start_delivery {
         return record_only(state, &grant, conversation, op, title).await;
@@ -2190,10 +2223,35 @@ pub(crate) async fn delegate(
         .bind(&binding)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
+    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
         .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
     tx.commit().await?;
     receipt(state, thread, false).await
+}
+
+/// The operation identity of everything one Discovery invocation delegates. It is built from
+/// the invocation alone, so a retry, a reworded call and a re-dispatch share it.
+pub(crate) fn invocation_operation(conversation: Uuid) -> String {
+    format!("invocation-{conversation}")
+}
+
+/// The threads a Discovery invocation (its conversation) started, oldest first: delivery work
+/// names it in `team_delegations`, a record-only thread in its `thread.origin` event.
+pub(crate) async fn started_by(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT thread_id FROM (SELECT thread_id,created_at FROM team_delegations WHERE conversation_id=$1 UNION ALL SELECT resource_id,created_at FROM audit_events WHERE org_id=$2 AND action='thread.origin' AND data->>'conversationId'=$1::text AND resource_id IS NOT NULL) o ORDER BY created_at,thread_id")
+        .bind(conversation).bind(org).fetch_all(pool).await?)
+}
+
+/// The state Studio observes for a thread the invocation started: its delivery work's state,
+/// `stopped` for a thread stopped without ever having work, and `record` for one that is
+/// only the record of its idea.
+pub(crate) async fn observed_state(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<String> {
+    Ok(sqlx::query_scalar("SELECT COALESCE((SELECT state FROM team_work WHERE thread_id=$1),CASE WHEN EXISTS(SELECT 1 FROM thread_activity WHERE thread_id=$1 AND kind='outcome' AND data->>'state'='stopped') THEN 'stopped' ELSE 'record' END)")
+        .bind(thread).fetch_one(pool).await?)
 }
 
 /// The accepted scope's knowledge binding and the delivery task bound to it: the steps
@@ -2414,13 +2472,14 @@ async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Va
         .bind(thread)
         .fetch_optional(&state.pool)
         .await?;
+    let record_state = observed_state(&state.pool, thread).await?;
     let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
     Ok(match row {
         Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
             "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
             "startDelivery":true,"replayed":replayed}),
         // A thread opened as a record only has no delivery work.
-        None => json!({"threadId":thread,"state":"record","studioUrl":studio_url,
+        None => json!({"threadId":thread,"state":record_state,"studioUrl":studio_url,
             "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
     })
 }
@@ -3191,6 +3250,19 @@ pub(crate) fn observed_failure(history: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The delegation identity comes from the invocation alone: no wording, retry or
+    /// model-chosen key changes it, and two invocations never share one.
+    #[test]
+    fn delegation_operation_is_stable_per_invocation() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(invocation_operation(first), invocation_operation(first));
+        assert_ne!(invocation_operation(first), invocation_operation(second));
+        assert!(
+            crate::integrations::operations::validate_operation(&invocation_operation(first))
+                .is_ok()
+        );
+    }
 
     /// Foundry, 11 November 2026: a member pushed commits to a thread's branch and approved
     /// their own review. The thread said "no edits" and its status showed a merged change
