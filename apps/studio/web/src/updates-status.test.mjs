@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRODUCT_NAME } from './product-name.mjs';
-import { testable, testOutcome, updatesLast, updatesSummary } from './updates-status.mjs';
+import { testable, testOutcome, updatesLast, updatesSummary, updatesWhere } from './updates-status.mjs';
 
 const time = () => '8:24 PM';
 
@@ -43,6 +43,12 @@ test('a Slack choice waiting for its link says how to link and takes no test', (
   assert.equal(testable(state), false);
   assert.equal(updatesLast(state, time), `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`);
   assert.equal(testable({ destinations: [{ kind: 'webhook', host: 'h' }, { kind: 'slack', pending: 'link' }] }), true);
+});
+
+test('every destination profile none says notifications are off', () => {
+  assert.equal(updatesWhere({ destinations: [{ kind: 'slack', profile: 'none' }, { kind: 'webhook', host: 'h', profile: 'none' }, { kind: 'agent', profile: 'none' }] }), 'Nowhere. Notifications are off.');
+  assert.equal(updatesWhere({ destinations: [{ kind: 'slack', profile: 'none' }, { kind: 'webhook', host: 'h', profile: 'balanced' }] }), 'Notifications go to a webhook at h');
+  assert.equal(updatesSummary({ destinations: [], declined: false }), 'Notifications aren’t set up');
 });
 
 test('a linked Slack destination that is starting does not ask to link again', () => {
