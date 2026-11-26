@@ -5,7 +5,6 @@ import { Braces, KeyRound } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { Textarea } from './components/ui/textarea';
-import { EvidenceDisclosure } from './components/EvidenceDisclosure';
 import { PanelAddAction } from './components/PanelAddAction';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
@@ -99,7 +98,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
             consumers: checked ? [...form.consumers, consumer.value] : form.consumers.filter(value => value !== consumer.value) })} />{consumer.label}
         </label>)}</div>} />
       {form.consumers.some(value => ['build', 'publication', 'deployment'].includes(value)) && <p className="text-sm text-muted-foreground">Release values apply when Releases settings are saved.</p>}
-      {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new delivery environment starts.</p>}
+      {form.consumers.includes('delivery') && <p className="text-sm text-muted-foreground">Delivery values apply when a new thread environment starts.</p>}
       {error && errorTarget === 'variables' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
       <SettingsActions busy={busy} submitLabel={secret ? 'Save secret' : 'Save variable'} onCancel={() => { setForm(null); setError(''); }} />
     </form>}
@@ -108,23 +107,27 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
     {!!records?.length && <DividedList card>{[...records].sort((a, b) => a.environment.localeCompare(b.environment) || a.name.localeCompare(b.name)).map(record =>
       <DetailRow key={record.id} icon={record.kind === 'secret' ? <KeyRound size={16} /> : <Braces size={16} />} title={record.name}
         meta={`${record.environment || 'Project default'} · ${record.consumers.length ? record.consumers.map(value => consumers.find(consumer => consumer.value === value)?.label).join(', ') : 'No consumers'}`}
-        actions={(record.kind === 'variable' || secretsAvailable) && <><Button variant="ghost" size="sm" disabled={busy} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
-          <Button variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
+        actions={<><Button variant="ghost" size="sm" disabled={busy || record.kind === 'secret' && !secretsAvailable}
+          aria-describedby={record.kind === 'secret' ? `${errorId}-${record.id}` : undefined} onClick={() => begin(record)}>{record.kind === 'secret' ? 'Replace' : 'Edit'}</Button>
+          <Button variant="ghost" size="sm" disabled={busy || record.kind === 'secret' && !secretsAvailable}
+            aria-describedby={record.kind === 'secret' && !secretsAvailable ? `${errorId}-${record.id}` : undefined}
+            aria-expanded={deleting === record.id} onClick={() => setDeleting(deleting === record.id ? null : record.id)}>Delete</Button></>}
         panel={deleting === record.id && <ConfirmInline label={`Delete ${record.name}`} message={`Delete ${record.name}? You cannot undo this.`} confirmLabel="Delete" busy={busy}
           onConfirm={() => void act(() => remove(record), '', 'variables:delete')} onCancel={() => setDeleting(null)} />}>
-        {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
+        {record.kind === 'variable' ? <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>
+          : <p id={`${errorId}-${record.id}`} className="text-sm text-muted-foreground">Secret values are never shown.{!secretsAvailable && ' The secret store is unavailable, so this secret cannot be replaced or deleted.'}</p>}
       </DetailRow>)}</DividedList>}
     </SettingsSection>
-    {(deliveryEnvironment || previewLinks) && <EvidenceDisclosure label="Delivery"><div className="grid gap-3">
+    {(deliveryEnvironment || previewLinks) && <SettingsSection label="Thread environments" className="gap-3">
     {deliveryEnvironment && <form className={formClass} aria-describedby={error && errorTarget === 'delivery' ? errorId : undefined} onSubmit={event => { event.preventDefault(); void act(async () => {
       const saved = await saveDeliveryVariableEnvironment(orgId, projectId, environmentName, deliveryEnvironment.revision);
       if (mounted.current) { setDeliveryEnvironment(saved); setEnvironmentName(saved.name); }
     }, 'Delivery environment saved.', undefined, 'delivery'); }}>
-      <Field label="Delivery environment"><Input value={environmentName} placeholder="Project default"
+      <Field label="Variable environment"><Input value={environmentName} placeholder="Project default"
         maxLength={128} pattern="[a-zA-Z0-9_.-]*" disabled={busy} list={`delivery-environments-${projectId}`}
         onChange={event => setEnvironmentName(event.target.value)} /></Field>
       <datalist id={`delivery-environments-${projectId}`}>{[...new Set(records?.map(record => record.environment).filter(Boolean) ?? [])].sort().map(name => <option key={name} value={name} />)}</datalist>
-      <p className="text-sm text-muted-foreground">Used when a new delivery environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
+      <p className="text-sm text-muted-foreground">Used when a new thread environment starts. Leave empty for project defaults. Values in the selected environment override defaults by name.</p>
       {error && errorTarget === 'delivery' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
       <SettingsActions busy={busy} disabled={environmentName === deliveryEnvironment.name} submitLabel="Save environment" />
     </form>}
@@ -139,6 +142,6 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         : ' Not available: this installation runs no preview service.')}</p>
       {error && errorTarget === 'preview' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
     </div></div>}
-    </div></EvidenceDisclosure>}
+    </SettingsSection>}
   </div>;
 }

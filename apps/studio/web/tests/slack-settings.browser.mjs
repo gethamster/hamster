@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 
-// Settings → Integrations → Slack against a mocked Studio: each state of an organization's app,
+// Settings → Organization → Agents → Slack against a mocked Studio: each state of an organization's app,
 // what the token form sends, that an app Studio made needs no Verify step, and where Update goes.
 const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
 await server.listen();
@@ -41,7 +41,7 @@ async function run(theme) {
   });
   const slack = page.getByRole('region', { name: 'Slack', exact: true });
   const shot = async name => { if (process.env.SLACK_SETTINGS_SCREENSHOTS) await slack.screenshot({ path: `${process.env.SLACK_SETTINGS_SCREENSHOTS}/${name}-${theme}.png` }); };
-  const open = async () => { await page.goto(`${base}#settings/integrations`); await page.reload(); await slack.waitFor(); };
+  const open = async () => { await page.goto(`${base}#settings/organization-agents`); await page.reload(); await slack.waitFor(); };
   try {
     // Not connected: one token, with the page that makes it one click away.
     await open();
@@ -145,9 +145,9 @@ async function run(theme) {
 
     // Revisit: the last answer shows at once, and the read refreshes it in the background.
     await page.goto(`${base}#settings/organization`);
-    await page.getByRole('heading', { name: 'Integrations' }).waitFor({ state: 'detached' });
+    await page.getByRole('heading', { name: 'Agents', exact: true }).waitFor({ state: 'detached' });
     install = { ...installed, linkedPeople: 5 };
-    await page.goto(`${base}#settings/integrations`);
+    await page.goto(`${base}#settings/organization-agents`);
     await slack.getByText('2 people linked').waitFor({ timeout: 800 });
     assert.equal(await slack.locator('[data-slot=settings-skeleton]').count(), 0, 'a revisit shows cached Slack settings, not a skeleton');
     await slack.getByText('5 people linked').waitFor({ timeout: 6000 });

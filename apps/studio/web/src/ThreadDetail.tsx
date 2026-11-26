@@ -578,7 +578,7 @@ export function Detail({
   const workBody = <>
           {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           {view === "journey" && (
-            <PageContent align="start">
+            <PageContent>
             <Journey
               showHeading={false}
               thread={thread}
@@ -633,7 +633,7 @@ export function Detail({
           )}
           {view === "handoff" && (
             <PageContent>
-            <section className="handoff-card">
+            <section className="handoff-card mx-auto w-full">
               <PanelContentHeader title="Use in your assistant" />
               <p>
                 Copy the thread into your assistant, then bring its response

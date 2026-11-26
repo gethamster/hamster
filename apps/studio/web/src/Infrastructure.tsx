@@ -21,7 +21,7 @@ import type { ProviderConnection } from './provider-connections';
 type Kind = 'networks' | 'builds';
 const path = (kind: Kind) => `/api/v1/infrastructure/${kind}`;
 const connectionStates = { active: 'Connected', pending: 'Connecting…', error: 'Connection failed', revoking: 'Disconnecting…' };
-export function Infrastructure({ kind, onOpenNetworks }: { kind: Kind; onOpenNetworks?: () => void }) {
+export function Infrastructure({ kind, heading, onOpenNetworks }: { kind: Kind; heading?: string; onOpenNetworks?: () => void }) {
   const [rows, setRows] = useState<ProviderConnection[]>([]);
   const [networks, setNetworks] = useState<ProviderConnection[]>([]);
   const operation = useRef(crypto.randomUUID());
@@ -49,7 +49,7 @@ export function Infrastructure({ kind, onOpenNetworks }: { kind: Kind; onOpenNet
   const [busy, setBusy] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [removing, setRemoving] = useState<string>();
-  const title = kind === 'networks' ? 'Networks' : 'Build providers';
+  const title = heading ?? (kind === 'networks' ? 'Networks' : 'Build providers');
   const reload = useCallback(async (signal?: AbortSignal) => {
     const [data, available] = await Promise.all([
       request<{ connections: ProviderConnection[] }>(path(kind), { signal }),
