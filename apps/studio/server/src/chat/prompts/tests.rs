@@ -1355,9 +1355,9 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
-        assert!(text.contains("• Ana, just now: “secret plans for the launch”"), "{text}");
-        assert!(text.contains("it works! &lt;!channel&gt;"), "a quote pings nobody: {text}");
+        assert!(text.contains("• Ana · 3 messages, newest just now: “"), "one line per sender: {text}");
         assert!(!text.contains("only for Carol"), "{text}");
+        assert!(text.ends_with("_Stop these: `/hamster dm off`, or turn off Slack direct messages in [Supabuild](http://localhost)._"), "{text}");
         // A question and a decision that wait are counted with the messages.
         insert(&pool, install, "UBOB", &item(1)).await?;
         insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
@@ -1400,7 +1400,7 @@ async fn postgres_past_the_hourly_limit_items_go_to_one_live_summary() -> anyhow
         for n in 0..HOURLY as u128 {
             insert(&pool, install, "U1", &item(n)).await?;
         }
-        sqlx::query("UPDATE chat_prompts SET message_ts='1.0',conversation_id='D1'").execute(&pool).await?;
+        sqlx::query("UPDATE chat_prompts SET message_ts=id::text,conversation_id='D1'").execute(&pool).await?;
         let (thread, question) = (Uuid::new_v4(), Uuid::new_v4());
         let asked = thread_question(thread, question, true);
         let mut subscription = chat_subscription(&bob);
@@ -2103,3 +2103,5 @@ fn a_closed_message_card_links_to_supabuild() {
     );
     assert!(text.starts_with("Ana sent you a message.\n"), "{text}");
 }
+
+mod burst;

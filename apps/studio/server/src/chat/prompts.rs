@@ -238,11 +238,16 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                 return Vec::new();
             };
             let from = data["from"]["name"].as_str().unwrap_or("A teammate");
+            // The sender's member id groups their messages into one card (`post_messages`).
+            let mut detail = json!({"from": from, "link": link, "options": [], "freeform": true});
+            if let Some(sender) = data["from"]["memberId"].as_str() {
+                detail["sender"] = json!(sender);
+            }
             vec![Item {
                 kind: "message",
                 target: message,
                 request: String::new(),
-                detail: json!({"from": from, "link": link, "options": [], "freeform": true}),
+                detail,
             }]
         }
         // Accept or reject from chat, at the revision the event names: `decideWith` says this
@@ -435,6 +440,14 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
         };
         if let Some(name) = data["decidedBy"]["actor"].as_str() {
             outcome["name"] = json!(name);
+        }
+    }
+    // A teammate's message: replied to, or only seen.
+    if event["name"] == "message.updated" {
+        match data["yourState"].as_str() {
+            Some("replied") => outcome["answer"] = json!("Replied"),
+            Some("acknowledged") => outcome["answer"] = json!("Seen"),
+            _ => {}
         }
     }
     // A change to approve: how it ended, whoever ended it.
@@ -699,12 +712,22 @@ pub(crate) async fn insert(
     if sent {
         return Ok(Inserted::Again);
     }
-    // The sweep runs alone, so the count and the insert do not race another sweep.
-    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ? 'quiet' AND created_at>now()-interval '1 hour'")
+    // The limit counts top-level posts: a sender's messages on one card (posted or still
+    // waiting for the quiet window) are one, and a message that joins a sender's open or waiting
+    // card is never capped. The sweep runs alone, so the count and the insert do not race.
+    let sender = (item.kind == "message")
+        .then(|| item.detail["sender"].as_str())
+        .flatten();
+    let joins: bool = match sender {
+        Some(sender) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND NOT detail ? 'quiet' AND detail->>'sender'=$3)")
+            .bind(install).bind(user).bind(sender).fetch_one(pool).await?,
+        None => false,
+    };
+    let recent: i64 = sqlx::query_scalar("SELECT count(DISTINCT CASE WHEN message_ts IS NOT NULL THEN message_ts WHEN kind='message' AND detail ? 'sender' THEN 's:'||(detail->>'sender') ELSE id::text END) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ?| array['quiet','follow'] AND created_at>now()-interval '1 hour'")
         .bind(install).bind(user).fetch_one(pool).await?;
     // Past the limit the item is still recorded, so it is counted and closed like any other,
     // but `quiet`: it gets no post of its own.
-    let capped = recent >= HOURLY;
+    let capped = !joins && recent >= HOURLY;
     let mut detail = item.detail.clone();
     if capped {
         detail["quiet"] = json!(true);
@@ -861,13 +884,40 @@ fn prompt(row: &sqlx::postgres::PgRow) -> Prompt {
     }
 }
 
+/// A sender's teammate messages are one card: it posts once this long passes with no new
+/// message from them, and never later than [`BURST_MAX_SECONDS`] after the first.
+const BURST_QUIET_SECONDS: i32 = 45;
+const BURST_MAX_SECONDS: i32 = 120;
+/// Message cards wait while the member's own ask in their DM runs, at most this long, so its
+/// answer is not buried.
+const ASK_HOLD_SECONDS: i32 = 180;
+
+/// When an unposted teammate message row `p` is due. Only the oldest unposted row of a sender
+/// is ever picked, and [`post_messages`] takes the rest with it. A follow-up under the sender's
+/// open card, or a row [`show_here`] asked for, skips the quiet window. Questions and decisions
+/// are never held.
+static MESSAGE_DUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let same = "q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='message' AND q.state='open' AND q.detail->>'sender'=p.detail->>'sender'";
+    format!(
+        "(p.kind<>'message' OR (\
+         NOT EXISTS(SELECT 1 FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=p.install_id AND l.external_user_id=p.external_user_id AND a.conversation_id LIKE 'D%' AND a.state IN ('working','posting') AND a.stopped_at IS NULL AND a.started_at>now()-make_interval(secs=>{ASK_HOLD_SECONDS})) \
+         AND (p.detail->>'sender' IS NULL OR (\
+           NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND q.created_at<p.created_at) \
+           AND (p.detail ? 'now' OR p.created_at<=now()-make_interval(secs=>{BURST_MAX_SECONDS}) \
+             OR EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NOT NULL) \
+             OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND q.created_at>now()-make_interval(secs=>{BURST_QUIET_SECONDS})))))))"
+    )
+});
+
 /// Posts the next prompt that has no message yet. Returns whether there was one.
 pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
-    // A prompt whose posts keep failing ends, so it is not tried for ever.
-    sqlx::query("UPDATE chat_prompts SET state='closed',updated_at=now() WHERE state='open' AND message_ts IS NULL AND attempts>=$1 AND NOT detail ?| array['quiet','summary']")
+    // A prompt whose posts keep failing ends, so it is not tried for ever. A sender's messages
+    // end with it: they were tried with it.
+    sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
         .bind(MAX_POSTS).execute(&state.pool).await?;
     let Some(row) = sqlx::query(&format!(
-        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}"
+        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}",
+        *MESSAGE_DUE
     ))
     .fetch_optional(&state.pool)
     .await?
@@ -936,6 +986,10 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
         if prompt.kind == "overflow" {
             let text = in_supabuild("More items wait for you. Open them", &origin);
             (text.clone(), text, Vec::new())
+        } else if prompt.kind == "message"
+            && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+        {
+            return post_messages(state, &install, prompt, connection, &origin).await;
         } else {
             let body = if prompt.kind == "message" {
                 match message_read(state, connection, prompt.target).await? {
@@ -985,6 +1039,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
         .post_prompt(
             &install,
             &prompt.user,
+            None,
             &text,
             &section,
             prompt.id,
@@ -1015,6 +1070,41 @@ fn posted_link(card: bool, link: &str) -> Value {
     }
 }
 
+/// The summary's button value that posts what waits as cards ([`show_here`]).
+const SHOW: &str = "show";
+
+/// "Show them here" on the summary: what it counts only in Supabuild gets a card in the DM.
+/// Items past the hourly limit lose `quiet`; messages that waited before the link get a row,
+/// read as the member (`grant`). Both skip the quiet window but keep one card per sender.
+/// Returns how many items will post.
+pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<u64> {
+    let mut added = sqlx::query("UPDATE chat_prompts SET detail=(detail-'quiet')||'{\"now\":true}',attempts=0,updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND message_ts IS NULL AND detail ? 'quiet'")
+        .bind(summary.install).bind(&summary.user)
+        .execute(&state.pool).await?.rows_affected();
+    let read = worker::run(
+        state,
+        grant,
+        "messages.list",
+        json!({"state": "pending", "limit": 50}),
+    )
+    .await?;
+    for message in read["messages"].as_array().into_iter().flatten() {
+        let Some(id) = uuid(&message["messageId"]) else {
+            continue;
+        };
+        let from = message["from"]["name"].as_str().unwrap_or("A teammate");
+        let mut detail =
+            json!({"from": from, "link": "", "options": [], "freeform": true, "now": true});
+        if let Some(sender) = message["from"]["memberId"].as_str() {
+            detail["sender"] = json!(sender);
+        }
+        added += sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,$3,'message',$4,'',$5) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4()).bind(summary.install).bind(&summary.user).bind(id).bind(&detail)
+            .execute(&state.pool).await?.rows_affected();
+    }
+    Ok(added)
+}
+
 /// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
 /// with its buttons gone. Returns whether there was one. Tried once: a message Slack will not
 /// update keeps its buttons, and a click on it is told the prompt is settled.
@@ -1030,18 +1120,30 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     };
     let prompt = prompt(&row);
     let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
+    // A card that holds several messages keeps its look while any of them is still open: the
+    // last one to settle shows the outcome.
+    let (open, on_card): (Option<bool>, i64) = sqlx::query_as("SELECT bool_or(state='open'),count(*) FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
+        .bind(prompt.install).bind(&conversation).bind(&ts).bind(&prompt.user)
+        .fetch_one(&state.pool).await?;
+    if open == Some(true) {
+        return Ok(true);
+    }
+    if on_card > 1 {
+        // One edit for the card, not one per message on it.
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
+            .bind(prompt.install).bind(&conversation).bind(&ts).bind(&prompt.user)
+            .execute(&state.pool).await?;
+    }
     let Some(install) = install(state, prompt.install).await? else {
         return Ok(true);
     };
+    let question = match prompt.detail["from"].as_str() {
+        Some(from) if on_card > 1 => format!("{from} sent you {on_card} messages."),
+        _ => lead(&prompt.detail),
+    };
     if let Err(error) = install
         .provider
-        .show_outcome(
-            &install,
-            &conversation,
-            &ts,
-            &lead(&prompt.detail),
-            &prompt.detail,
-        )
+        .show_outcome(&install, &conversation, &ts, &question, &prompt.detail)
         .await
     {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt outcome not shown");
@@ -1079,6 +1181,169 @@ fn message_card(detail: &Value, read: &Value) -> Value {
     })
 }
 
+/// The most messages one card quotes; older ones are counted in "+N more".
+const CARD_MESSAGES: usize = 8;
+
+/// One card for a sender's messages, oldest first, each quoted as its own preview. `more`
+/// counts messages under the card in its Slack thread. The card opens the thread the messages
+/// are about when they share one, else Supabuild.
+fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> (Value, String) {
+    let newest = messages.last().unwrap_or(&Value::Null);
+    let mut card = message_card(detail, newest);
+    let shown = &messages[messages.len().saturating_sub(CARD_MESSAGES)..];
+    card["quote"] = json!(
+        shown
+            .iter()
+            .map(|read| preview(read["body"].as_str().unwrap_or_default()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let extra = messages.len() - shown.len() + more;
+    if extra > 0 {
+        card["source"] = json!(format!("+{extra} more"));
+    }
+    let thread = newest["thread"]["threadId"].as_str();
+    let link = match thread {
+        Some(thread) if messages.iter().all(|m| m["thread"]["threadId"] == thread) => {
+            format!("{origin}/#thread={thread}")
+        }
+        _ => origin.to_owned(),
+    };
+    (card, link)
+}
+
+/// Posts a sender's waiting messages as one card ([`MESSAGE_DUE`] picked the oldest). While
+/// their earlier card is still open, the new ones go under it in its thread, which pings
+/// nobody, and the card is edited to count them. Every body is read as the member now.
+async fn post_messages(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    connection: Uuid,
+    origin: &str,
+) -> AppResult<()> {
+    let sender = prompt.detail["sender"].as_str();
+    let mut rows = vec![(prompt.id, prompt.target)];
+    if let Some(sender) = sender {
+        // This try counts for them too, so no other worker posts them meanwhile.
+        let more: Vec<(Uuid, Uuid)> = sqlx::query_as("UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id IN (SELECT id FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND message_ts IS NULL AND NOT detail ? 'quiet' AND detail->>'sender'=$3 AND id<>$4 FOR UPDATE SKIP LOCKED) RETURNING id,target_id")
+            .bind(install.id).bind(&prompt.user).bind(sender).bind(prompt.id)
+            .fetch_all(&state.pool).await?;
+        rows.extend(more);
+    }
+    let mut reads = Vec::new();
+    for (id, target) in rows {
+        match message_read(state, connection, target).await? {
+            Some(read) => reads.push((id, read)),
+            // Answered elsewhere, or no longer readable: nothing to ask.
+            None => {
+                close(&state.pool, id, "closed").await?;
+            }
+        }
+    }
+    if reads.is_empty() {
+        return Ok(());
+    }
+    reads.sort_by_key(|(_, read)| at(&read["sentAt"]));
+    let ids: Vec<Uuid> = reads.iter().map(|(id, _)| *id).collect();
+    let messages: Vec<Value> = reads.into_iter().map(|(_, read)| read).collect();
+    let (card, link) = group_card(&prompt.detail, &messages, origin, 0);
+    let text = card_text(&card);
+    let open: Option<(String, String)> = match sender {
+        Some(sender) => sqlx::query_as("SELECT conversation_id,message_ts FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND detail->>'sender'=$3 ORDER BY created_at DESC LIMIT 1")
+            .bind(install.id).bind(&prompt.user).bind(sender)
+            .fetch_optional(&state.pool).await?,
+        None => None,
+    };
+    let (conversation, ts) = match &open {
+        Some((conversation, ts)) => {
+            install
+                .provider
+                .post_prompt(
+                    install,
+                    conversation,
+                    Some(ts),
+                    &text,
+                    &text,
+                    prompt.id,
+                    &[],
+                    Some((&card, &link)),
+                )
+                .await?;
+            (conversation.clone(), ts.clone())
+        }
+        None => {
+            install
+                .provider
+                .post_prompt(
+                    install,
+                    &prompt.user,
+                    None,
+                    &text,
+                    &text,
+                    prompt.id,
+                    &[],
+                    Some((&card, &link)),
+                )
+                .await?
+        }
+    };
+    // A reply under the card finds every message on it by the card's own id.
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=CASE WHEN $4 THEN detail||'{\"follow\":true}' ELSE detail END,updated_at=now() WHERE id=ANY($1)")
+        .bind(&ids).bind(&conversation).bind(&ts).bind(open.is_some())
+        .execute(&state.pool).await?;
+    if open.is_some()
+        && let Err(error) = refresh_card(
+            state,
+            install,
+            connection,
+            &prompt.user,
+            &conversation,
+            &ts,
+            origin,
+        )
+        .await
+    {
+        tracing::warn!(prompt = %prompt.id, %error, "chat message card not updated");
+    }
+    Ok(())
+}
+
+/// Edits a sender's card in place to count the messages added under it ("+1 more"). Nothing of
+/// the card is stored: its messages are read again as the member.
+async fn refresh_card(
+    state: &AppState,
+    install: &Install,
+    connection: Uuid,
+    user: &str,
+    conversation: &str,
+    ts: &str,
+    origin: &str,
+) -> AppResult<()> {
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as("SELECT target_id,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND conversation_id=$3 AND message_ts=$4 ORDER BY created_at")
+        .bind(install.id).bind(user).bind(conversation).bind(ts)
+        .fetch_all(&state.pool).await?;
+    let more = rows.iter().filter(|(_, d)| d["follow"] == true).count();
+    let mut messages = Vec::new();
+    for (target, _) in rows.iter().filter(|(_, d)| d["follow"] != true) {
+        if let Some(read) = message_get(state, connection, *target).await? {
+            messages.push(read);
+        }
+    }
+    let Some((_, detail)) = rows.first() else {
+        return Ok(());
+    };
+    if messages.is_empty() {
+        return Ok(());
+    }
+    messages.sort_by_key(|read| at(&read["sentAt"]));
+    let (card, link) = group_card(detail, &messages, origin, more);
+    install
+        .provider
+        .update_prompt(install, conversation, ts, &card_text(&card), &card, &link)
+        .await
+}
+
 /// The question a prompt asked, without its options or how to answer.
 pub(crate) fn lead(detail: &Value) -> String {
     if let Some(title) = detail["card"]["title"].as_str() {
@@ -1103,14 +1368,25 @@ async fn message_read(
     connection: Uuid,
     message: Uuid,
 ) -> AppResult<Option<Value>> {
+    Ok(message_get(state, connection, message)
+        .await?
+        .filter(|read| read["yourState"] == "pending"))
+}
+
+/// A teammate's message, read as the member, whatever its state. `None` when they cannot read it.
+async fn message_get(
+    state: &AppState,
+    connection: Uuid,
+    message: Uuid,
+) -> AppResult<Option<Value>> {
     let grant = match agent_access::home_grant(state, connection).await {
         Ok(grant) => grant,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
         Err(error) => return Err(error),
     };
     match worker::run(state, &grant, "messages.get", json!({"messageId": message})).await {
-        Ok(read) if read["yourState"] == "pending" => Ok(Some(read)),
-        Ok(_) | Err(AppError::NotFound | AppError::Forbidden) => Ok(None),
+        Ok(read) => Ok(Some(read)),
+        Err(AppError::NotFound | AppError::Forbidden) => Ok(None),
         Err(error) => Err(error),
     }
 }
@@ -1128,7 +1404,8 @@ const SUMMARY_SETTLE_SECONDS: i32 = 3;
 const SUMMARY_REFRESH_MINUTES: i32 = 5;
 /// How many items a summary previews.
 const SUMMARY_LINES: usize = 5;
-const SUMMARY_QUOTE_CHARS: usize = 80;
+/// A summary line quotes this much of the newest message, cut at a word.
+const SUMMARY_QUOTE_CHARS: usize = 280;
 pub(crate) const CAUGHT_UP: &str = "All caught up ✓";
 
 /// The words a member types in the DM to see what waits. Anything else goes to the agent.
@@ -1153,6 +1430,37 @@ pub(crate) fn asks_pending(text: &str) -> bool {
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
         .collect();
     PENDING_WORDS.contains(&flat(&words).as_str())
+}
+
+/// A member's words for one summary line: Markdown marks dropped, one line, cut at a word, then
+/// made plain, so `<!channel>` or `<@U1>` in them pings nobody.
+fn summary_quote(text: &str) -> String {
+    let plain: String = text
+        .chars()
+        .filter(|c| !matches!(c, '*' | '_' | '`' | '~'))
+        .collect();
+    let plain = flat(
+        &plain
+            .lines()
+            .map(|line| line.trim_start_matches(['#', '>', ' ']))
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let cut = if plain.chars().count() <= SUMMARY_QUOTE_CHARS {
+        plain
+    } else {
+        let head: String = plain.chars().take(SUMMARY_QUOTE_CHARS).collect();
+        format!(
+            "{}…",
+            head[..head.rfind(' ').unwrap_or(head.len())].trim_end_matches([',', '.', ';', ':'])
+        )
+    };
+    format!(
+        "“{}”",
+        cut.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    )
 }
 
 fn counted(count: usize, more: bool, one: &str, many: &str) -> Option<String> {
@@ -1213,25 +1521,40 @@ pub(crate) async fn waiting(
     let verb = if total == 1 { "waits" } else { "wait" };
     let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
     let now = chrono::Utc::now();
-    // A member's words: cut first, then made plain, so `<!channel>` or `<@U1>` in them pings nobody.
-    let quoted = |text: &str| {
-        let cut = cut_to(&flat(text), SUMMARY_QUOTE_CHARS);
-        format!(
-            "“{}”",
-            cut.replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;")
-        )
-    };
-    let previews = messages
+    let origin = state.config.origin().trim_end_matches('/');
+    // One line per sender, newest message first (the list's order), and one per open item.
+    let mut senders: Vec<(&str, Vec<&Value>)> = Vec::new();
+    for m in &messages {
+        let from = m["from"]["memberId"]
+            .as_str()
+            .or(m["from"]["name"].as_str())
+            .unwrap_or_default();
+        match senders.iter_mut().find(|(who, _)| *who == from) {
+            Some((_, theirs)) => theirs.push(m),
+            None => senders.push((from, vec![m])),
+        }
+    }
+    let previews = senders
         .iter()
-        .map(|m| {
-            let from = m["from"]["name"].as_str().unwrap_or("A teammate");
-            let when = crate::system_mcp::events::message::sent_ago(&m["sentAt"], now)
+        .map(|(_, theirs)| {
+            let newest = theirs[0];
+            let from = newest["from"]["name"].as_str().unwrap_or("A teammate");
+            let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
                 .unwrap_or_else(|| "just now".into());
+            // A message about a thread links there; Supabuild has no page of its own for one.
+            let when = match newest["thread"]["threadId"].as_str() {
+                Some(thread) if !origin.is_empty() => {
+                    format!("[{when}]({origin}/#thread={thread})")
+                }
+                _ => when,
+            };
+            let count = match theirs.len() {
+                1 => String::new(),
+                n => format!(" · {n} messages, newest"),
+            };
             format!(
-                "• {from}, {when}: {}",
-                quoted(m["body"].as_str().unwrap_or_default())
+                "• {from}{count} {when}: {}",
+                summary_quote(newest["body"].as_str().unwrap_or_default())
             )
         })
         .chain(rows.iter().map(|(kind, detail)| {
@@ -1241,12 +1564,43 @@ pub(crate) async fn waiting(
                 "approval" => "Change to approve",
                 _ => "Question",
             };
-            format!("• {what}: {}", quoted(&lead(detail)))
-        }));
-    lines.extend(previews.take(SUMMARY_LINES));
-    if total > SUMMARY_LINES || more {
-        lines.push("And more.".to_owned());
+            let quote = summary_quote(&lead(detail));
+            match detail["link"].as_str().filter(|link| !link.is_empty()) {
+                Some(link) => format!("• [{what}]({link}): {quote}"),
+                None => format!("• {what}: {quote}"),
+            }
+        }))
+        .collect::<Vec<_>>();
+    lines.extend(previews.into_iter().take(SUMMARY_LINES));
+    // What is not listed, counted. Supabuild has no page that lists a member's waiting
+    // messages, so the count links Supabuild itself.
+    let unlisted: usize = senders
+        .iter()
+        .skip(SUMMARY_LINES)
+        .map(|(_, theirs)| theirs.len())
+        .sum::<usize>()
+        + rows
+            .len()
+            .saturating_sub(SUMMARY_LINES.saturating_sub(senders.len()));
+    if unlisted > 0 || more {
+        let plus = if more { "+" } else { "" };
+        let and = format!("And {unlisted}{plus} more");
+        lines.push(if origin.is_empty() {
+            format!("{and}.")
+        } else {
+            format!("[{and}]({origin}).")
+        });
     }
+    // How to stop these, in the summary only, so cards stay short.
+    // ponytail: links Supabuild itself until the member's own Slack settings page has an address.
+    let supabuild = if origin.is_empty() {
+        "Supabuild".to_owned()
+    } else {
+        format!("[Supabuild]({origin})")
+    };
+    lines.push(format!(
+        "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
+    ));
     Ok((lines.join("\n"), total))
 }
 
@@ -1265,7 +1619,7 @@ pub(crate) async fn summary_next(state: &AppState) -> AppResult<bool> {
     let Some(row) = sqlx::query(&format!(
         "UPDATE chat_prompts c SET detail=detail-'dirty',attempts=attempts+1 WHERE id=(SELECT id FROM chat_prompts WHERE kind='overflow' AND detail @> '{{\"summary\":true}}' AND attempts<{MAX_POSTS} AND ((detail @> '{{\"dirty\":true}}' AND updated_at<=now()-make_interval(secs=>{SUMMARY_SETTLE_SECONDS})) OR (message_ts IS NOT NULL AND (detail->>'total')::int>0 AND updated_at<=now()-make_interval(mins=>{SUMMARY_REFRESH_MINUTES}))) ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
          RETURNING {PROMPT},conversation_id,message_ts, \
-         (message_ts IS NOT NULL AND (to_timestamp(message_ts::float8)<now()-make_interval(hours=>{SUMMARY_HOURS}) OR (SELECT count(*) FROM chat_prompts p WHERE p.install_id=c.install_id AND p.external_user_id=c.external_user_id AND p.id<>c.id AND p.message_ts IS NOT NULL AND p.conversation_id=c.conversation_id AND p.message_ts::float8>c.message_ts::float8)>{SUMMARY_POSTS})) AS stale"
+         (message_ts IS NOT NULL AND (to_timestamp(message_ts::float8)<now()-make_interval(hours=>{SUMMARY_HOURS}) OR (SELECT count(DISTINCT p.message_ts) FROM chat_prompts p WHERE p.install_id=c.install_id AND p.external_user_id=c.external_user_id AND p.id<>c.id AND p.message_ts IS NOT NULL AND p.conversation_id=c.conversation_id AND p.message_ts::float8>c.message_ts::float8)>{SUMMARY_POSTS})) AS stale"
     ))
     .fetch_optional(&state.pool)
     .await?
@@ -1413,20 +1767,23 @@ async fn render_summary(
         total,
         prompt.detail["total"].as_u64().unwrap_or(0),
     );
+    // What waits can come here as cards, one per sender.
+    let show_value = format!("{}:{SHOW}", prompt.id);
+    let show = (total > 0 && actions).then_some(show_value.as_str());
     let mut posted = None;
     match (step, &at) {
         (SummaryStep::Keep, _) => {}
         (SummaryStep::Edit, Some((conversation, ts))) => {
             if !install
                 .provider
-                .update_note(&install, conversation, ts, &text, button)
+                .update_note(&install, conversation, ts, &text, button, show)
                 .await?
                 && total > 0
             {
                 posted = Some(
                     install
                         .provider
-                        .post_note(&install, &prompt.user, None, &text, button)
+                        .post_note(&install, &prompt.user, None, &text, button, show)
                         .await?,
                 );
             }
@@ -1435,7 +1792,7 @@ async fn render_summary(
             posted = Some(
                 install
                     .provider
-                    .post_note(&install, &prompt.user, None, &text, button)
+                    .post_note(&install, &prompt.user, None, &text, button, show)
                     .await?,
             );
             if let Some((conversation, ts)) = &at
@@ -2002,6 +2359,12 @@ pub(crate) async fn click(
     };
     if prompt.state != "open" {
         worker::tell(install, &message, &already(&prompt.detail)).await?;
+        return Ok(true);
+    }
+    if prompt.kind == "overflow" && click.option == SHOW {
+        if show_here(state, &grant, &prompt).await? == 0 {
+            worker::tell(install, &message, "Everything that waits is already here.").await?;
+        }
         return Ok(true);
     }
     let sentence = answer(

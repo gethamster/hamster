@@ -803,6 +803,13 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             ""
         };
         format!("{mark}*{}*{when}{open}", escaped(done))
+    } else if detail["from"].is_string() && outcome["by"].is_null() {
+        // A teammate's message (or several on one card) settled away from this card: what the
+        // member did, not where.
+        format!(
+            ":white_check_mark: {}{when}",
+            answer.unwrap_or_else(|| "*Answered*".to_owned())
+        )
     } else {
         match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
             (Some(answer), Some(user), _) => {
@@ -832,16 +839,31 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     (text, blocks)
 }
 
-/// A note with an optional link button below it: the summary of what waits.
-pub(crate) fn note_blocks(text: &str, button: Option<(&str, &str)>) -> Vec<Value> {
+/// A note with an optional link button below it: the summary of what waits. `show` is the
+/// value of a "Show them here" button that posts what waits as cards (`prompts::show_here`).
+pub(crate) fn note_blocks(
+    text: &str,
+    button: Option<(&str, &str)>,
+    show: Option<&str>,
+) -> Vec<Value> {
     let mut blocks = vec![
         json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
     ];
+    let mut elements = Vec::new();
     if let Some((label, url)) = button {
-        blocks.push(json!({"type": "actions", "elements": [{
+        elements.push(json!({
             "type": "button", "action_id": "open_link",
             "text": {"type": "plain_text", "text": label}, "url": url,
-        }]}));
+        }));
+    }
+    if let Some(value) = show {
+        elements.push(json!({
+            "type": "button", "action_id": "prompt_show",
+            "text": {"type": "plain_text", "text": "Show them here"}, "value": value,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
     }
     blocks
 }

@@ -1,0 +1,393 @@
+//! One card per sender burst: the quiet window, the 2-minute cap, follow-ups under the open
+//! card, the hold while the member's own ask runs, and "Show them here".
+use super::*;
+
+type Calls = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
+
+/// A Slack API that answers every post and edit, and keeps what it was sent.
+async fn stub_slack() -> (String, Calls) {
+    let calls = Calls::default();
+    let seen = calls.clone();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+        let seen = seen.clone();
+        async move {
+            let method = uri.path().trim_start_matches('/').to_owned();
+            // Slack's API takes a form: each field, with `blocks` read back as JSON.
+            let sent: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+                Value::Object(
+                    url::form_urlencoded::parse(body.as_bytes())
+                        .map(|(k, v)| {
+                            let v = match k.as_ref() {
+                                "blocks" => serde_json::from_str(&v).unwrap_or(Value::Null),
+                                _ => Value::String(v.to_string()),
+                            };
+                            (k.to_string(), v)
+                        })
+                        .collect(),
+                )
+            });
+            let n = {
+                let mut calls = seen.lock().unwrap();
+                calls.push((method, sent));
+                calls.len()
+            };
+            axum::Json(json!({"ok": true, "channel": "D1", "ts": format!("{n}.000100")}))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (url, calls)
+}
+
+/// The test app's token reference, in the form the secret store reads.
+async fn readable_token(pool: &sqlx::PgPool, install: Uuid) -> anyhow::Result<()> {
+    sqlx::query("UPDATE chat_installs SET token_reference=$2 WHERE id=$1")
+        .bind(install)
+        .bind(format!("system-project-{install}-{}", Uuid::new_v4()))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// The app's bot token comes from a stand-in for the secret CLI.
+fn fake_secret_cli() -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("chat-burst-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("gcloud");
+    std::fs::write(&path, "#!/bin/sh\nprintf xoxb-test\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+fn received(message: Uuid, from: &Grant, name: &str) -> String {
+    json!({"name": "message.updated", "data": {"change": "received", "messageId": message,
+        "from": {"name": name, "memberId": from.actor_id}, "answerWith": {"tool": "update"}}})
+    .to_string()
+}
+
+async fn send(
+    state: &AppState,
+    from: &Grant,
+    to: &Grant,
+    key: &str,
+    body: &str,
+) -> anyhow::Result<Uuid> {
+    let sent = worker::run(
+        state,
+        from,
+        "messages.send",
+        json!({"operationId": key, "body": body, "memberId": to.actor_id}),
+    )
+    .await?;
+    Ok(Uuid::parse_str(sent["messageId"].as_str().unwrap())?)
+}
+
+/// Moves every row of `target`, or all rows, `seconds` into the past.
+async fn age(pool: &sqlx::PgPool, target: Option<Uuid>, seconds: i32) -> anyhow::Result<()> {
+    sqlx::query("UPDATE chat_prompts SET created_at=created_at-make_interval(secs=>$2) WHERE $1::uuid IS NULL OR target_id=$1")
+        .bind(target).bind(seconds).execute(pool).await?;
+    Ok(())
+}
+
+async fn card_of(pool: &sqlx::PgPool, target: Uuid) -> anyhow::Result<(Option<String>, Value)> {
+    Ok(
+        sqlx::query_as("SELECT message_ts,detail FROM chat_prompts WHERE target_id=$1")
+            .bind(target)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+fn posts(calls: &Calls) -> Vec<Value> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "chat.postMessage")
+        .map(|(_, b)| b.clone())
+        .collect()
+}
+
+fn edits(calls: &Calls) -> Vec<Value> {
+    calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(m, _)| m == "chat.update")
+        .map(|(_, b)| b.clone())
+        .collect()
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_senders_burst_is_one_card_and_a_follow_up_goes_under_it() -> anyhow::Result<()>
+{
+    let (url, calls) = stub_slack().await;
+    let cli = fake_secret_cli();
+    // SAFETY: database smokes run one at a time, before any other thread reads the environment.
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+        std::env::set_var("STUDIO_SLACK_API_URL", &url);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+    }
+    studio_db::test_util::isolated("chat_prompt_burst", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        readable_token(&pool, install).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let mut sent = Vec::new();
+        for (n, body) in ["the link test passes now", "missing", "can you check the settings page too?"].iter().enumerate() {
+            let message = send(&state, &ana, &bob, &format!("m{n}"), body).await?;
+            record(&state, &chat_subscription(&bob), &received(message, &ana, "Ana")).await?;
+            sent.push(message);
+        }
+        assert_eq!(card_of(&pool, sent[0]).await?.1["sender"], ana.actor_id.to_string());
+        // Inside the quiet window nothing posts.
+        assert!(!post_next(&state).await?, "the burst is still going");
+        // 45 seconds after the newest, the three post as one card.
+        age(&pool, None, 50).await?;
+        assert!(post_next(&state).await?);
+        assert!(!post_next(&state).await?, "the other two went with the first");
+        let posted = posts(&calls);
+        assert_eq!(posted.len(), 1, "{posted:?}");
+        let blocks = posted[0]["blocks"].to_string();
+        for body in ["the link test passes now", "missing", "can you check the settings page too?"] {
+            assert!(blocks.contains(body), "{body} missing from {blocks}");
+        }
+        assert!(posted[0].get("thread_ts").is_none_or(Value::is_null));
+        let card = card_of(&pool, sent[0]).await?.0.expect("posted");
+        for message in &sent[1..] {
+            assert_eq!(card_of(&pool, *message).await?.0.as_deref(), Some(card.as_str()));
+        }
+        // A fourth message while the card is open goes under it at once, and the card counts it.
+        let fourth = send(&state, &ana, &bob, "m3", "one more thing").await?;
+        record(&state, &chat_subscription(&bob), &received(fourth, &ana, "Ana")).await?;
+        assert!(post_next(&state).await?, "a follow-up skips the quiet window");
+        let posted = posts(&calls);
+        assert_eq!(posted.len(), 2);
+        assert_eq!(posted[1]["thread_ts"], card.as_str(), "{}", posted[1]);
+        let (ts, detail) = card_of(&pool, fourth).await?;
+        assert_eq!((ts.as_deref(), detail["follow"].clone()), (Some(card.as_str()), json!(true)));
+        let edited = edits(&calls);
+        assert_eq!(edited.len(), 1);
+        assert_eq!(edited[0]["ts"], card.as_str());
+        assert!(edited[0]["blocks"].to_string().contains("+1 more"), "{}", edited[0]);
+        // One message answered elsewhere: the card keeps its look while others wait.
+        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Seen\"}}' WHERE target_id=$1")
+            .bind(sent[0]).execute(&pool).await?;
+        assert!(show_next(&state).await?);
+        assert_eq!(edits(&calls).len(), 1, "no collapse while the card has open messages");
+        // The last one settles: the card shows the outcome once.
+        sqlx::query("UPDATE chat_prompts SET state='closed',detail=detail||'{\"outcome\":{\"elsewhere\":true,\"answer\":\"Replied\"}}' WHERE state='open' AND kind='message'")
+            .execute(&pool).await?;
+        while show_next(&state).await? {}
+        let edited = edits(&calls);
+        assert_eq!(edited.len(), 2, "{edited:?}");
+        let shown = edited[1]["blocks"].to_string();
+        assert!(shown.contains("Ana sent you 4 messages.") && shown.contains("Replied"), "{shown}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_burst_timing_cap_and_the_hold_while_an_ask_runs() -> anyhow::Result<()> {
+    // SAFETY: database smokes run one at a time. No Slack here: a post fails fast, after the
+    // row is picked, which is what these checks count.
+    let cli = fake_secret_cli();
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+        std::env::set_var("STUDIO_SLACK_API_URL", "http://127.0.0.1:9");
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+    }
+    studio_db::test_util::isolated("chat_prompt_burst_timing", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install = app(&pool, &ana).await?;
+        readable_token(&pool, install).await?;
+        let link_id = link(&pool, install, "UBOB", &bob).await?;
+        let picked = || async {
+            let attempts: Vec<i32> = sqlx::query_scalar("SELECT attempts FROM chat_prompts ORDER BY created_at").fetch_all(&pool).await?;
+            anyhow::Ok(attempts)
+        };
+        let first = send(&state, &ana, &bob, "m0", "first").await?;
+        record(&state, &chat_subscription(&bob), &received(first, &ana, "Ana")).await?;
+        // Ana keeps writing: each message 30 seconds after the last, so the quiet window never
+        // passes. Two minutes after the first, the card is due anyway.
+        age(&pool, Some(first), 100).await?;
+        let second = send(&state, &ana, &bob, "m1", "second").await?;
+        record(&state, &chat_subscription(&bob), &received(second, &ana, "Ana")).await?;
+        assert!(!post_next(&state).await?, "100 s after the first, 0 s after the newest");
+        age(&pool, Some(first), 30).await?;
+        assert!(post_next(&state).await?, "the 2-minute cap");
+        assert_eq!(picked().await?, vec![1, 1], "the second went with the first");
+
+        // While Bob's own ask in his DM runs, a new card waits, at most 3 minutes.
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'D1','9.1',$2,$3,'e')")
+            .bind(install).bind(link_id).bind(Uuid::new_v4()).execute(&pool).await?;
+        let third = send(&state, &ana, &bob, "m2", "third").await?;
+        record(&state, &chat_subscription(&bob), &received(third, &ana, "Ana")).await?;
+        age(&pool, None, 200).await?;
+        assert!(!post_next(&state).await?, "held while Bob's ask runs");
+        // A question is never held.
+        insert(&pool, install, "UBOB", &item(7)).await?;
+        assert!(post_next(&state).await?, "a question posts during the ask");
+        sqlx::query("UPDATE chat_asks SET started_at=now()-interval '4 minutes'").execute(&pool).await?;
+        assert!(post_next(&state).await?, "the hold ends after 3 minutes");
+        // An ask in a channel does not hold the DM.
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        sqlx::query("UPDATE chat_asks SET started_at=now(),conversation_id='C1'").execute(&pool).await?;
+        record(&state, &chat_subscription(&bob), &received(third, &ana, "Ana")).await?;
+        age(&pool, None, 60).await?;
+        assert!(post_next(&state).await?);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_show_them_here_gives_what_waited_a_card_per_sender() -> anyhow::Result<()> {
+    // SAFETY: database smokes run one at a time.
+    let cli = fake_secret_cli();
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+        std::env::set_var("STUDIO_SLACK_API_URL", "http://127.0.0.1:9");
+        std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &cli);
+        std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+    }
+    studio_db::test_util::isolated("chat_prompt_show_here", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let carol = roleplay_eval::teammate(&state, &ana, "Carol").await?;
+        let install = app(&pool, &ana).await?;
+        readable_token(&pool, install).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        // Waited before the link: the summary only, no rows.
+        send(&state, &ana, &bob, "a1", "from Ana").await?;
+        send(&state, &ana, &bob, "a2", "Ana again").await?;
+        send(&state, &carol, &bob, "c1", "from Carol").await?;
+        let digest = json!({"name": "message.updated", "data": {"change": "waiting", "count": 3}});
+        record(&state, &chat_subscription(&bob), &digest.to_string()).await?;
+        // A question past the hourly limit is quiet.
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,'UBOB','thread_question',$3,'q','{\"quiet\":true}')")
+            .bind(Uuid::new_v4()).bind(install).bind(Uuid::from_u128(9)).execute(&pool).await?;
+        let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE kind='overflow'")).fetch_one(&pool).await?;
+        assert_eq!(show_here(&state, &bob, &prompt(&row)).await?, 4);
+        // Again: nothing new.
+        assert_eq!(show_here(&state, &bob, &prompt(&row)).await?, 0);
+        let senders: Vec<Option<String>> = sqlx::query_scalar("SELECT detail->>'sender' FROM chat_prompts WHERE kind='message' ORDER BY detail->>'sender'").fetch_all(&pool).await?;
+        assert_eq!(senders.iter().flatten().collect::<std::collections::HashSet<_>>().len(), 2);
+        // No quiet window: one pick per sender and one for the question.
+        let mut picked = 0;
+        while post_next(&state).await? {
+            picked += 1;
+        }
+        assert_eq!(picked, 3, "Ana's card, Carol's card and the question");
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
+    let read = |n: usize, thread: &str| {
+        json!({"from": {"name": "Ana"}, "body": format!("note {n}"), "thread": {"threadId": thread, "title": "Login"},
+            "sentAt": format!("2026-11-26T00:00:{n:02}Z")})
+    };
+    let messages: Vec<Value> = (0..10).map(|n| read(n, "t1")).collect();
+    let (card, link) = group_card(&json!({}), &messages, "https://s", 1);
+    let quote = card["quote"].as_str().unwrap();
+    assert_eq!(quote.lines().count(), CARD_MESSAGES);
+    assert!(
+        quote.starts_with("note 2\n") && quote.ends_with("note 9"),
+        "{quote}"
+    );
+    assert_eq!(card["source"], "+3 more");
+    assert_eq!(link, "https://s/#thread=t1");
+    // Messages about different threads open Supabuild itself.
+    let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s", 0);
+    assert_eq!(link, "https://s");
+    assert!(card.get("source").is_none());
+}
+
+#[test]
+fn a_message_names_its_sender_and_how_it_was_settled() {
+    let event = json!({"name": "message.updated", "data": {"change": "received", "messageId": Uuid::nil(),
+        "from": {"name": "Ana", "memberId": "m-ana"}, "answerWith": {"tool": "update"}}});
+    assert_eq!(items(&event)[0].detail["sender"], "m-ana");
+    let settled = |state: &str| {
+        elsewhere(&json!({"name": "message.updated", "data": {"messageId": Uuid::nil(), "yourState": state}}))["answer"].clone()
+    };
+    assert_eq!(settled("replied"), "Replied");
+    assert_eq!(settled("acknowledged"), "Seen");
+}
+
+/// The hourly limit counts cards: a sender's burst is one, and a message that joins a sender's
+/// card is never quiet.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_hourly_limit_counts_cards_not_messages() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_burst_cap", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        let message = |n: u128, sender: &str| Item {
+            kind: "message",
+            target: Uuid::from_u128(1000 + n),
+            request: String::new(),
+            detail: json!({"from": sender, "sender": sender}),
+        };
+        for n in 0..(HOURLY - 1) as u128 {
+            assert_eq!(insert(&pool, install, "U1", &item(n)).await?, Inserted::New);
+        }
+        for n in 0..5 {
+            assert_eq!(
+                insert(&pool, install, "U1", &message(n, "ana")).await?,
+                Inserted::New,
+                "Ana's burst is one card"
+            );
+        }
+        // The limit is reached: another sender's first message is quiet, Ana's next is not.
+        assert_eq!(
+            insert(&pool, install, "U1", &message(9, "carol")).await?,
+            Inserted::Capped
+        );
+        assert_eq!(
+            insert(&pool, install, "U1", &message(6, "ana")).await?,
+            Inserted::New
+        );
+        assert_eq!(
+            insert(&pool, install, "U1", &item(500)).await?,
+            Inserted::Capped
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn a_summary_line_quotes_plain_words_cut_at_a_word() {
+    assert_eq!(
+        summary_quote("**Heads up** <!channel> `code`"),
+        "“Heads up &lt;!channel&gt; code”"
+    );
+    let long = "word ".repeat(80);
+    let quoted = summary_quote(&long);
+    assert!(quoted.ends_with("word…”"), "{quoted}");
+    assert!(quoted.chars().count() <= SUMMARY_QUOTE_CHARS + 3);
+    assert_eq!(
+        summary_quote("> quoted\n# title\nline"),
+        "“quoted title line”"
+    );
+}
