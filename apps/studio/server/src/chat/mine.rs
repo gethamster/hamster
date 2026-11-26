@@ -129,6 +129,20 @@ mod tests {
             assert!(matches!(set(&state, ana.org_id, ana.actor_id, true).await, Err(AppError::Invalid(_))));
             assert!(matches!(set(&state, bob.org_id, ana.actor_id, true).await, Err(AppError::Invalid(_))));
             assert!(!sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+            // Off ends the member's chat subscriptions, so a sender is not told a DM went out
+            // (`reach` reads those subscriptions); on from Studio starts them again.
+            let chat_subscriptions = || async {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat'")
+                    .bind(bob.id).fetch_one(&pool).await
+            };
+            crate::system_mcp::events::chat::ensure(&state).await?;
+            set(&state, bob.org_id, bob.actor_id, true).await?;
+            crate::system_mcp::events::chat::ensure(&state).await?;
+            assert!(chat_subscriptions().await? > 0);
+            set(&state, bob.org_id, bob.actor_id, false).await?;
+            assert_eq!(chat_subscriptions().await?, 0, "Studio off ends them at once");
+            crate::system_mcp::events::chat::ensure(&state).await?;
+            assert_eq!(chat_subscriptions().await?, 0, "and the sweep does not restart them");
             // The admin's setting shows through when it is off.
             super::super::prompts::set_enabled(&pool, install, false).await?;
             assert_eq!(view(&state, bob.org_id, bob.actor_id).await?["adminEnabled"], false);
