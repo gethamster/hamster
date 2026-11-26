@@ -10570,6 +10570,106 @@
         "findings": [],
         "otherPaths": []
       },
+      "D55": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Right after onboarding connects the instance, the account MCP has your bot, when it is Grok Bot desktop, offer once to become your coordinator; \"always allow\" for its commands stays optional.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "offer-the-coordinator-in-onboarding"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D56": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your bot reads help, which points a Grok Bot to the coordinator skill, then reads the instance's agent-kit steps for Grok Bot and saves the coordinator skill; the agent kit goes on your computer, never on your bot's own.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "grok-bot-gets-the-coordinator-skill"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D57": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Your bot picks the project and the idea's thread, joins it, reads its guidance and posts the brief there before any coding agent starts.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "the-brief-goes-on-the-thread-first"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D58": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "Claude Code on your computer, started with a prompt that names the thread, reads the brief, joins the thread with its branch and posts its progress there.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "a-worker-joins-and-posts-progress"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D59": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "you",
+            "surface": "bot",
+            "text": "Your bot shows you the coding agent's screenshots from the thread; only after you approve does the coding agent push and raise one change, and your bot never merges it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "27-grok-coordinates.json",
+                "step": "review-the-screenshots-before-raising"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D47": {
         "moves": [
           {

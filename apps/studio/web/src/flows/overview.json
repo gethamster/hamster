@@ -739,6 +739,62 @@
             "file": "19-local-dev.json",
             "step": "a-local-session-starts-from-the-threads-guidance"
           }
+        },
+        {
+          "id": "D55",
+          "label": "Your bot offers to coordinate your coding",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "offer-the-coordinator-in-onboarding"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D56",
+          "label": "Your bot gets the coordinator skill",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "grok-bot-gets-the-coordinator-skill"
+          }
+        },
+        {
+          "id": "D57",
+          "label": "Your bot writes the brief on the thread first",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "the-brief-goes-on-the-thread-first"
+          }
+        },
+        {
+          "id": "D58",
+          "label": "A coding agent on your computer joins and reports",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "a-worker-joins-and-posts-progress"
+          }
+        },
+        {
+          "id": "D59",
+          "label": "Approve the screenshots before it is raised",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "review-the-screenshots-before-raising"
+          }
         }
       ]
     },
