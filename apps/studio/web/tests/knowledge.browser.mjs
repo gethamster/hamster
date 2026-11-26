@@ -371,6 +371,9 @@ try{
   await page.getByRole('group',{name:'Group knowledge'}).waitFor({state:'detached'});
   await page.locator('.knowledge-table-title').nth(3).waitFor();
   assert.equal(await page.locator('.knowledge-card').count(),0,'no card view');
+  const marks={'Keep internal services private':'lucide-scale','Project':'lucide-book-open','Local development notes':'lucide-file-text'};
+  for(const [title,mark] of Object.entries(marks))
+    assert.equal(await page.getByRole('button',{name:title,exact:true}).locator(`.knowledge-icon svg.${mark}`).count(),1,`${title} carries the shared mark for its type`);
   for(const row of await page.locator('.knowledge-table-title').all()) {
     assert.equal(await row.locator('.knowledge-icon').count(),1,'the type icon stays beside its title');
     assert.equal(await row.locator('.knowledge-excerpt').count(),1,'each row shows an excerpt');
