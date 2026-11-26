@@ -53,8 +53,12 @@ async fn own_link(
 async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
     let installed = crate::system_mcp::events::updates::slack_available(&state.pool, org).await?;
     Ok(match own_link(state, org, member).await? {
-        Some((_, _, enabled, admin_enabled)) => json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled}),
-        None => json!({"installed": installed, "linked": false, "enabled": false, "adminEnabled": false}),
+        Some((_, _, enabled, admin_enabled)) => {
+            json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled})
+        }
+        None => {
+            json!({"installed": installed, "linked": false, "enabled": false, "adminEnabled": false})
+        }
     })
 }
 
@@ -93,7 +97,13 @@ mod tests {
     use super::*;
     use crate::system_mcp::events::tests as events;
 
-    async fn link(pool: &sqlx::PgPool, install: Uuid, user: &str, actor: Uuid, connection: Uuid) -> anyhow::Result<()> {
+    async fn link(
+        pool: &sqlx::PgPool,
+        install: Uuid,
+        user: &str,
+        actor: Uuid,
+        connection: Uuid,
+    ) -> anyhow::Result<()> {
         sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
             .bind(Uuid::new_v4()).bind(install).bind(user).bind(actor).bind(connection).execute(pool).await?;
         Ok(())
@@ -101,7 +111,8 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-    async fn postgres_a_member_switches_only_their_own_slack_direct_messages() -> anyhow::Result<()> {
+    async fn postgres_a_member_switches_only_their_own_slack_direct_messages() -> anyhow::Result<()>
+    {
         studio_db::test_util::isolated("chat_dm_switch", |pool| async move {
             let state = events::state_for(pool.clone()).await?;
             let bob = events::member(&state, "Bob").await?;
