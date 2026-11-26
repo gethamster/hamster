@@ -863,7 +863,10 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     sync_conversation(state, conversation).await?;
     // A busy instance is rarely idle: title one waiting conversation every so often anyway.
     static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % BACKFILL_EVERY == 0 {
+    if TICKS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(BACKFILL_EVERY)
+    {
         super::summary::backfill_one(&state.pool).await?;
     }
     Ok(true)
