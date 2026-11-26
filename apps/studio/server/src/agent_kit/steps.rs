@@ -1,7 +1,11 @@
-//! `read agent-kit[?client=claude-code|codex]`: the manifest plus the steps a person's own agent
-//! runs to install, update, remove and check the kit for one client. The steps live here, on the
-//! instance that serves the kit, so they always describe the kit this instance serves; the
-//! account MCP only decides when to offer them.
+//! `read agent-kit[?client=claude-code|codex|grok-bot]`: the manifest plus the steps a person's
+//! own agent runs to install, update, remove and check the kit for one client. The steps live
+//! here, on the instance that serves the kit, so they always describe the kit this instance
+//! serves; the account MCP only decides when to offer them.
+//!
+//! `grok-bot` is a coordinator, not a coder (decision `grok-bots-coordinate-local-coding-agents`):
+//! its steps add the coordinator skill to Grok Bot itself and set up a coder client on the
+//! person's computer through Grok Bot's access to it.
 
 use serde_json::{Value, json};
 
@@ -12,20 +16,24 @@ use crate::{
 };
 
 pub const READ: &str = "agent_kit.get";
-const HOME: &str = "~/.hamster-oss/agent-kit";
+pub(super) const HOME: &str = "~/.hamster-oss/agent-kit";
+const GROK_BOT: &str = "grok-bot";
 
 pub fn read(state: &AppState, args: &Value) -> AppResult<Value> {
     let kit = super::kit(state);
     let client = match args["client"].as_str().map(str::trim) {
         None | Some("") => None,
-        Some(client @ ("claude-code" | "codex")) => Some(client),
+        Some(client @ ("claude-code" | "codex" | GROK_BOT)) => Some(client),
         Some(_) => {
             return Err(AppError::Invalid(
-                "Use client claude-code or codex, as in read agent-kit?client=claude-code.".into(),
+                "Use client claude-code, codex or grok-bot, as in read agent-kit?client=claude-code.".into(),
             ));
         }
     };
-    Ok(result(kit, client))
+    Ok(match client {
+        Some(GROK_BOT) => super::coordinator::result(kit),
+        client => result(kit, client),
+    })
 }
 
 pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
@@ -38,6 +46,11 @@ pub(super) fn result(kit: &Kit, client: Option<&str>) -> Value {
         }),
     };
     out["client"] = json!(client);
+    if client.is_none() {
+        out["coordinator"] = json!(
+            "Grok Bot desktop coordinates coding agents and never codes: it reads agent-kit?client=grok-bot."
+        );
+    }
     out["folder"] = json!(format!("{HOME}/{}", kit.version));
     out["steps"] = steps;
     out["guidance"] = json!(
@@ -181,7 +194,7 @@ fn client_steps(kit: &Kit, client: &str) -> Value {
     })
 }
 
-fn step(name: &str, run: Option<&str>, detail: &str) -> Value {
+pub(super) fn step(name: &str, run: Option<&str>, detail: &str) -> Value {
     match run {
         Some(run) => json!({"step": name, "run": run, "detail": detail}),
         None => json!({"step": name, "detail": detail}),

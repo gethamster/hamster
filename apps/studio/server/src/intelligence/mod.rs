@@ -744,8 +744,13 @@ async fn native_operation_inner(
     // A delegation receipt references only the thread this call created. A vocabulary
     // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
     // linked artifact; the isolated run conversation cites nothing, so it records no
-    // context sources (ADR 0012).
+    // context sources (ADR 0012). `knowledge.read` mirrors the whole readable knowledge
+    // tree into the conversation's working copy; it cites nothing. Studio filters it to
+    // files the caller can read on every call, and Chief reads the copy with file tools
+    // that record no sources either. Counting each mirrored file as a source refused every
+    // knowledge_files call once a project's tree passed the per-result source limit.
     if input.capability != "team.delegate"
+        && input.capability != "knowledge.read"
         && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
     {
         sources::capture(&state, &context, &result).await?;

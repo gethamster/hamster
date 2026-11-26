@@ -21,6 +21,7 @@ use uuid::Uuid;
 pub(crate) mod operations;
 pub(crate) mod pickups;
 pub(crate) mod quiet;
+pub(crate) mod runs;
 
 /// The event a member's connection subscribes to for the threads they follow.
 pub const EVENT: &str = "thread.activity";
@@ -854,10 +855,15 @@ pub fn summary(entry: &Value) -> String {
                 .as_str()
                 .map(|who| format!(", answering {who}"))
                 .unwrap_or_default();
+            // A run of revisions told as one line (`runs`) says how many it covers.
+            let times = match entry["revisions"].as_array().map_or(1, Vec::len) {
+                1 => String::new(),
+                n => format!(" {n} times"),
+            };
             if data["pending"] == true {
-                format!("{by} proposed changes to{title}{asked}")
+                format!("{by} proposed changes to{title}{times}{asked}")
             } else {
-                format!("{by} revised the proposal{title}: v{from} → v{to}{asked}")
+                format!("{by} revised the proposal{title}{times}: v{from} → v{to}{asked}")
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
@@ -891,6 +897,23 @@ pub fn summary(entry: &Value) -> String {
                 _ => "raised",
             };
             format!("{by} {verb} the change{title}")
+        }
+        // A burst told as one entry (`runs`) counts its images and videos.
+        "media" if data["images"].is_number() => {
+            let count = |n: u64, one: &str, many: &str| match n {
+                0 => None,
+                1 => Some(one.to_owned()),
+                n => Some(format!("{n} {many}")),
+            };
+            let what = [
+                count(data["images"].as_u64().unwrap_or(0), "an image", "images"),
+                count(data["videos"].as_u64().unwrap_or(0), "a video", "videos"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" and ");
+            format!("{by} added {what} to the thread")
         }
         "media" => {
             let what = match data["kind"].as_str() {

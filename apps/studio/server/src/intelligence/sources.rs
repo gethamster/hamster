@@ -9,6 +9,9 @@ use sqlx::Row;
 use uuid::Uuid;
 mod retained;
 
+/// Most records one call's result, or one conversation, may cite as context sources.
+const SOURCE_LIMIT: usize = 250;
+
 fn references(value: &Value, ids: &mut std::collections::BTreeSet<Uuid>) {
     match value {
         Value::Array(items) => {
@@ -49,8 +52,11 @@ pub async fn capture(
     };
     let mut ids = std::collections::BTreeSet::new();
     references(result, &mut ids);
-    if ids.len() > 250 {
-        return Err(AppError::Invalid("Narrow the requested context.".into()));
+    if ids.len() > SOURCE_LIMIT {
+        return Err(AppError::Invalid(format!(
+            "This result cites {} records. One call can cite at most {SOURCE_LIMIT}. Ask for fewer records, for example one document, a smaller page or a narrower search.",
+            ids.len()
+        )));
     }
     let mut tx = state.pool.begin().await?;
     for resource in ids {
@@ -73,10 +79,10 @@ pub async fn capture(
     .bind(conversation)
     .fetch_one(&mut *tx)
     .await?;
-    if count > 250 {
-        return Err(AppError::Invalid(
-            "Start a new conversation to keep context bounded.".into(),
-        ));
+    if count > SOURCE_LIMIT as i64 {
+        return Err(AppError::Invalid(format!(
+            "This conversation now cites {count} records. One conversation can cite at most {SOURCE_LIMIT}. Start a new conversation to continue."
+        )));
     }
     tx.commit().await?;
     Ok(())

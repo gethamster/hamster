@@ -13,6 +13,7 @@ import { displayTitle } from './display-title.mjs';
 import { splitFrontmatter } from './markdown.mjs';
 import { knowledgeHash } from './knowledge.mjs';
 import { kindLabel, kindWithArticle, knowledgeKind } from './knowledge-kind.mjs';
+import { revisionRuns } from './revision-runs.mjs';
 
 const valid = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
 const changeHref = (projectId, id) => projectId ? `#releases?${new URLSearchParams({ project: projectId, change: id })}` : null;
@@ -236,10 +237,11 @@ function waitingOn(entry) {
  * What people did around the thread that no other line shows, attributed: someone added or
  * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
  * and the exchange it answers), a review request, a document shared, and a proposal rejected or retired. Joins,
- * changes, acceptances and outcomes have their own lines above; messages are bubbles.
+ * changes, acceptances and outcomes have their own lines above; messages are bubbles. Back-to-back
+ * revisions of one document by one person are one line (`revisionRuns`).
  */
 function conversation(thread) {
-  return (thread.conversation ?? []).filter(entry => entry && valid(entry.at)).flatMap(entry => {
+  return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap(entry => {
     const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
     switch (entry.kind) {
       case 'participant_added':

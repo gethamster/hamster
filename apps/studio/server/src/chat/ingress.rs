@@ -193,17 +193,68 @@ async fn run_command(
     if call.workspace.as_deref().is_some_and(|w| w != workspace) {
         return Ok(StatusCode::UNAUTHORIZED.into_response());
     }
-    let reply = super::command::run(
-        state,
-        provider,
-        install,
-        org,
-        &call.conversation,
-        &call.user,
-        &call.text,
-    )
-    .await?;
+    let run = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            super::command::run(
+                &state,
+                provider,
+                install,
+                org,
+                &call.conversation,
+                &call.user,
+                &call.text,
+            )
+            .await
+        })
+    };
+    let reply = match in_time(COMMAND_WAIT, run).await {
+        Ok(done) => done.map_err(|error| {
+            crate::error::AppError::Unavailable(format!("The command stopped ({error})."))
+        })??,
+        // The provider shows an error after about three seconds. A command that reads as the
+        // member (`pending`) can take longer: it answers now, and its answer replaces this.
+        Err(running) => {
+            let Some(later) = call.later else {
+                return Ok(Json(provider.private_reply(&running.await.map_err(|error| {
+                    crate::error::AppError::Unavailable(format!("The command stopped ({error})."))
+                })??))
+                .into_response());
+            };
+            tokio::spawn(async move {
+                let text = match running.await {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%org, %error, "chat command not run");
+                        "I could not run that command. Try again in a moment.".into()
+                    }
+                    Err(error) => {
+                        tracing::error!(%org, %error, "chat command stopped");
+                        "I could not run that command. Try again in a moment.".into()
+                    }
+                };
+                if let Err(error) = provider.late_reply(&later, &text).await {
+                    tracing::warn!(%org, %error, "chat command answer not sent");
+                }
+            });
+            "One moment. The answer will show here.".to_owned()
+        }
+    };
     Ok(Json(provider.private_reply(&reply)).into_response())
+}
+
+/// How long a command may take before the person gets a first reply instead of its answer.
+const COMMAND_WAIT: Duration = Duration::from_millis(2000);
+
+/// The task's result when it ends within `limit`; otherwise the task, still running.
+async fn in_time<T>(
+    limit: Duration,
+    mut task: tokio::task::JoinHandle<T>,
+) -> Result<Result<T, tokio::task::JoinError>, tokio::task::JoinHandle<T>> {
+    match tokio::time::timeout(limit, &mut task).await {
+        Ok(done) => Ok(done),
+        Err(_) => Err(task),
+    }
 }
 
 /// The URL a provider posts events to for this organization. It stays the same when an admin
@@ -390,6 +441,24 @@ async fn verification_secret(install: Uuid, reference: &str) -> AppResult<String
 
 #[cfg(test)]
 mod tests {
+    /// A command that ends in time answers itself; a slower one is handed back still running,
+    /// so the person gets a first reply and its answer follows.
+    #[tokio::test]
+    async fn a_slow_command_is_handed_back_running() {
+        use std::time::Duration;
+        let quick = tokio::spawn(async { "done" });
+        let done = super::in_time(Duration::from_secs(5), quick).await;
+        assert_eq!(done.ok().unwrap().unwrap(), "done");
+        let slow = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            "late"
+        });
+        let Err(running) = super::in_time(Duration::from_millis(5), slow).await else {
+            panic!("a slow command must not block the first reply");
+        };
+        assert_eq!(running.await.unwrap(), "late");
+    }
+
     #[test]
     fn request_url_names_provider_and_organization() {
         assert_eq!(
