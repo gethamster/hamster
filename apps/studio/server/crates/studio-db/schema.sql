@@ -2603,6 +2603,21 @@ CREATE TABLE public.member_github_accounts (
 );
 
 --
+-- Name: member_notification_profiles; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_notification_profiles (
+    org_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    target text NOT NULL,
+    profile text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT member_notification_profiles_profile_check CHECK ((profile = ANY (ARRAY['all'::text, 'balanced'::text, 'none'::text]))),
+    CONSTRAINT member_notification_profiles_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 64)))
+);
+
+
+--
 -- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5636,6 +5651,14 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: member_notification_profiles member_notification_profiles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_notification_profiles
+    ADD CONSTRAINT member_notification_profiles_pkey PRIMARY KEY (org_id, member_id, target);
+
 
 --
 -- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9116,6 +9139,22 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_notification_profiles member_notification_profiles_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_notification_profiles
+    ADD CONSTRAINT member_notification_profiles_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: member_notification_profiles member_notification_profiles_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_notification_profiles
+    ADD CONSTRAINT member_notification_profiles_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
 
 --
 -- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
