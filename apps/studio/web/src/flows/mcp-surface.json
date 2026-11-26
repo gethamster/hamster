@@ -11570,7 +11570,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Chief asks one line of at most 140 characters with two to four options; the tool refuses a longer question and Chief asks again. Search and the conversation show the line, its options as buttons and Details collapsed.",
+            "text": "Chief asks one line of at most 140 characters with two to four options; the tool refuses a longer question and Chief asks again. Search and the conversation show the line, its links and its options as buttons, with no Details.",
             "id": "move-1",
             "references": [
               {

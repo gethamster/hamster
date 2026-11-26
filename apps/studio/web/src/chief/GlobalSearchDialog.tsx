@@ -83,7 +83,7 @@ function useChanges(orgId: string, projectId: string, open: boolean) {
   return items;
 }
 
-/** A waiting question in the preview: its line, options that answer it in place, and Details. */
+/** A waiting question in the preview: its line, its links and options that answer it in place. */
 function WaitingQuestion({ orgId, conversation, onAnswered }: { orgId: string; conversation: ChiefConversation; onAnswered: () => void }) {
   const intelligence = useIntelligence(orgId, undefined, conversation.id, { poll: false });
   if (!intelligence.loaded) return <p className="m-0 text-sm font-medium">{conversation.question?.question}</p>;

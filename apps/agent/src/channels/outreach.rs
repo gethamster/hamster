@@ -33,7 +33,7 @@ pub async fn prepare(client: StudioClient, args: Value) -> anyhow::Result<Value>
 
 /// The longest question line a person reads in their list: one line, a choice they can make.
 pub const QUESTION_MAX_CHARS: u64 = 140;
-/// The background shown collapsed under the question.
+/// Background for agents that read the question; Studio shows people only its line, links and options.
 pub const CONTEXT_MAX_CHARS: u64 = 600;
 const OPTION_LABEL_MAX_CHARS: u64 = 60;
 
@@ -62,7 +62,7 @@ pub fn ask_question_definition() -> adam::ToolDefinition {
         json!({
             "type": "string",
             "maxLength": CONTEXT_MAX_CHARS,
-            "description": format!("Optional background, at most {CONTEXT_MAX_CHARS} characters, shown collapsed under the question. Link to the thread or screenshots in links instead of describing them."),
+            "description": format!("Optional background, at most {CONTEXT_MAX_CHARS} characters, for agents that read the question. People in Studio see only the question, its links and its options, so put what they need to choose in those. Link to the thread or screenshots in links instead of describing them."),
         }),
     );
     properties.insert(
