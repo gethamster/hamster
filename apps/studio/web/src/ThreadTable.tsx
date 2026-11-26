@@ -55,12 +55,14 @@ const COLUMN = {
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
-export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatus }: {
+export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatus, nudged }: {
   groups: ThreadTableGroup[]; sort: ThreadSort; onSort: (key: ThreadSort["key"]) => void; onOpen: (id: string) => void;
   /** A row's action button was pressed. */
   onAction?: (row: ThreadTableRow) => void;
   /** A member chose a status for a row by hand; `null` hands it back to the thread. */
   onSetStatus?: (row: ThreadTableRow, status: string | null) => void;
+  /** Rows whose person this member nudged: their Nudge is done for the day. */
+  nudged?: ReadonlySet<string>;
 }) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -114,7 +116,9 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
               {updated.short && <time dateTime={row.updatedAt} title={updated.full}>{updated.short}</time>}
             </TableCell>
             {hasAction && <TableCell className="text-right @max-xl/table:empty:hidden">
-              {row.action && onAction && <Button size="xs" variant="outline" onClick={event => { event.stopPropagation(); onAction(row); }}>{ACTION_LABEL[row.action.kind]}</Button>}
+              {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
+                ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
+                : <Button size="xs" variant="outline" onClick={event => { event.stopPropagation(); onAction(row); }}>{ACTION_LABEL[row.action.kind]}</Button>)}
             </TableCell>}
           </TableRow>;
         })}

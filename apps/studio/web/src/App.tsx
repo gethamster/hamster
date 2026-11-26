@@ -10,6 +10,8 @@ import { acceptedThreadObservations, mergeThreadList, newerThread, summaryOf } f
 import { pollActivity } from "./activity-poll.mjs";
 import type { ConversationNode, ThreadDetail, ThreadSummary } from "./thread-shapes";
 import { THREAD_SLOT } from "./thread-shapes";
+import { RowActionDialog, type Compose } from "./RowActionDialog";
+import { runAction } from "./run-action";
 import { ThreadTable, type ThreadSort, type ThreadTableRow } from "./ThreadTable";
 import { EmptyList } from "./components/EmptyList";
 import { ThreadInbox } from "./ThreadInbox";
@@ -138,8 +140,9 @@ function WorkspaceApp() {
   const [filter,setFilter] = useState<string[]>([]);
   const [group,setGroupState] = useState(()=>readThreadGroup(window.localStorage));
   const setGroup=(value:string)=>{setGroupState(value);saveThreadGroup(window.localStorage,value);};
-  // The outcome of a list row's Nudge or Send for review, said above the list.
-  const [rowNotice,setRowNotice] = useState<{message:string;failed:boolean}|null>(null);
+  // The message a list row's Nudge or Send for review is about to send, and the rows nudged since the list loaded.
+  const [compose,setCompose] = useState<Compose|null>(null);
+  const [nudged,setNudged] = useState<ReadonlySet<string>>(new Set());
   const [owners,setOwners] = useState<string[]>([]);
   const [sort,setSort] = useState<ThreadSort>({key:"updated",direction:"desc"});
   const [selected,setSelected] = useState<string|null>(()=>new URLSearchParams(window.location.hash.slice(1)).get("thread"));
@@ -412,29 +415,35 @@ function WorkspaceApp() {
   function sortBy(key:ThreadSort["key"]){setSort(current=>current.key===key?{key,direction:current.direction==="asc"?"desc":"asc"}:{key,direction:key==="updated"?"desc":"asc"});}
   const grouped:Map<string,ListItem[]>=visible.reduce((result:Map<string,ListItem[]>,item)=>{const label=group==="Status"?statusGroup(item.statusKey):"";result.set(label,[...(result.get(label)||[]),item]);return result;},new Map());
   const groupLabels=group==="Status"?statusGroupOrder(grouped):[...grouped.keys()];
-  /** Nudge the person a thread waits on, or send a finished thread's commits for review (`team_work/status.rs`). */
+  /** Opens what Nudge or Send for review would send, filled in, for the member to read, edit and confirm (`RowActionDialog`). */
   async function rowAction(row:ThreadTableRow){
     const action=row.action;const project=items.find(item=>item.id===row.id)?.projectId;
     if(!action||!project)return;
-    try{
-      if(action.kind==="send_for_review"){
-        await request(`/api/v1/admin/organizations/${orgId}/projects/${project}/releases/changes/${encodeURIComponent(`thread:${row.id}:${action.repositoryId}`)}/review`,{method:"POST",body:JSON.stringify({operationId:crypto.randomUUID(),headSha:action.head})});
-        setRowNotice({message:`Sent "${row.title}" for review.`,failed:false});
-      }else{
-        const done=await request<{alreadySent?:boolean;slack?:boolean}>(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId})});
-        // The nudge is always noted on the thread; Slack also messages the person when linked.
-        setRowNotice({message:done.alreadySent?`You already nudged ${action.recipientName||"them"} today.`:done.slack?`Nudge sent to ${action.recipientName||"them"} on Slack and noted on "${row.title}".`:`Nudge for ${action.recipientName||"them"} noted on "${row.title}".`,failed:false});
-      }
-      setListAttempt(attempt=>attempt+1);
-    }catch(error){setRowNotice({message:error instanceof Error?error.message:"The action did not go through.",failed:true});}
+    if(action.kind==="send_for_review"){
+      const change=`/api/v1/admin/organizations/${orgId}/projects/${project}/releases/changes/${encodeURIComponent(`thread:${row.id}:${action.repositoryId}`)}`;
+      // The change as it would be named now: its own title and description, else the thread's name.
+      const current=await request<{title?:string|null;description?:string|null}>(change).catch(()=>null);
+      setCompose({heading:"Send for review",summary:"This is how the change will read for reviewers. Edit it if you like.",sendLabel:"Send for review",
+        fields:[{key:"title",label:"Title",value:current?.title||row.title,maxLength:200},{key:"description",label:"Description",value:current?.description||"",maxLength:1000,multiline:true}],
+        send:async values=>{
+          await request(`${change}/review`,{method:"POST",body:JSON.stringify({operationId:crypto.randomUUID(),headSha:action.head,title:values.title,description:values.description})});
+          setListAttempt(attempt=>attempt+1);
+        }});
+      return;
+    }
+    const name=action.recipientName||"them";
+    setCompose({heading:`Nudge ${name}`,summary:`${name} also gets the thread's title and a link to it.`,sendLabel:"Send nudge",
+      fields:[{key:"note",label:"Message",value:`Hi ${name.split(" ")[0]}, this thread is waiting on you${row.detail?`: ${row.detail}`:""}. Could you take a look when you can?`,maxLength:500,multiline:true}],
+      send:async values=>{
+        await request(`/api/v1/threads/${encodeURIComponent(row.id)}/nudge`,{method:"POST",body:JSON.stringify({recipientId:action.recipientId,note:values.note})});
+        // Sent now, or already sent today: either way this row's Nudge is done.
+        setNudged(current=>new Set(current).add(row.id));
+      }});
   }
-  /** A member's own status for a thread; `null` hands it back to the thread. */
+  /** A member's own status for a thread; `null` hands it back to the thread. The pill shows the result; a failure toasts. */
   async function rowStatus(row:ThreadTableRow,status:string|null){
-    try{
-      await request(`/api/v1/threads/${encodeURIComponent(row.id)}/status`,{method:"PUT",body:JSON.stringify({status})});
-      setRowNotice({message:status?`"${row.title}" set by hand.`:`"${row.title}" reads from the thread again.`,failed:false});
-      setListAttempt(attempt=>attempt+1);
-    }catch(error){setRowNotice({message:error instanceof Error?error.message:"The status was not changed.",failed:true});}
+    const outcome=await runAction(()=>request(`/api/v1/threads/${encodeURIComponent(row.id)}/status`,{method:"PUT",body:JSON.stringify({status})}),{toastId:"thread:set-status"});
+    if(outcome==="ok")setListAttempt(attempt=>attempt+1);
   }
   // Threads start in a conversation with Chief, which decides whether one starts; Studio has no page that opens one.
   // Cmd+K (Ctrl+K) opens Studio-wide search from any page.
@@ -513,8 +522,7 @@ function WorkspaceApp() {
         {section === "Threads" && !listed && (
           <ThreadInbox query={query} onQuery={setQuery} filter={filter} onFilter={setFilter} group={group} onGroup={setGroup} ownerOptions={ownerOptions} owners={owners} onOwners={setOwners} onAskChief={openChief}
             sort={sort.key} onSort={key => setSort({ key: key as ThreadSort["key"], direction: key === "updated" ? "desc" : "asc" })}>
-              {rowNotice && <p role={rowNotice.failed?"alert":"status"} className={rowNotice.failed?"px-2 pb-2 text-sm text-destructive":"px-2 pb-2 text-sm text-muted-foreground"}>{rowNotice.message}</p>}
-              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} onSetStatus={rowStatus}
+              {visible.length > 0 && <ThreadTable sort={sort} onSort={sortBy} onOpen={openThread} onAction={rowAction} onSetStatus={rowStatus} nudged={nudged}
                 groups={groupLabels.map(label => ({ label, rows: (grouped.get(label) || []).map(t => {
                   const owner=items.find(item=>item.id===t.ownerId);
                   // A successful end reads as the list status (Done, Stopped…), never the activity's raw outcome ("Execution complete"); a failure keeps its label.
@@ -530,6 +538,7 @@ function WorkspaceApp() {
                 : <EmptyList message="No threads yet. Threads start when you ask Chief." action={{ label: "Ask Chief", onClick: openChief }} />)}
           </ThreadInbox>
         )}
+        <RowActionDialog compose={compose} onClose={()=>setCompose(null)} />
         {/* The open thread is read whether or not its row is in the loaded list. */}
         {threadsActive && openId && <ThreadActivityRead key={activityRoute} id={openId}
           onRead={(next, ticket) => {
