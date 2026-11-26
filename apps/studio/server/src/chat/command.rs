@@ -24,10 +24,10 @@ use super::{
     Provider,
     channels::{self, Mode},
 };
-use studio_core::PRODUCT_NAME;
 use crate::{AppState, error::AppResult};
 use chrono::{Duration, Utc};
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 const DEFAULT_MUTE: Duration = Duration::days(1);
@@ -358,12 +358,19 @@ async fn is_admin(state: &AppState, install: Uuid, org: Uuid, user: &str) -> App
 /// user gets the one-time link first.
 async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppResult<String> {
     let Some(member) = linked_member(state, install, user).await? else {
-        return Ok(match super::link::offer(state, install, user, None).await? {
-            Some(url) => format!(
-                "First link your Slack account to {PRODUCT_NAME}: open this link while signed in to {PRODUCT_NAME}. It works once, for 15 minutes: {url}\nThen run `/hamster updates` again."
-            ),
-            None => concat!("I sent you a link a moment ago. Open it while signed in to ", studio_core::product_name!(), ", then run `/hamster updates` again.").into(),
-        });
+        return Ok(
+            match super::link::offer(state, install, user, None).await? {
+                Some(url) => format!(
+                    "First link your Slack account to {PRODUCT_NAME}: open this link while signed in to {PRODUCT_NAME}. It works once, for 15 minutes: {url}\nThen run `/hamster updates` again."
+                ),
+                None => concat!(
+                    "I sent you a link a moment ago. Open it while signed in to ",
+                    studio_core::product_name!(),
+                    ", then run `/hamster updates` again."
+                )
+                .into(),
+            },
+        );
     };
     crate::system_mcp::events::updates::choose(&state.pool, org, member, "slack").await?;
     super::prompts::set_dm(&state.pool, install, user, true).await?;
@@ -371,13 +378,21 @@ async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppR
 }
 
 /// What `/hamster updates` says once the member's updates come here.
-pub(crate) const UPDATES_ON: &str = concat!("Your ", studio_core::product_name!(), " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop.");
+pub(crate) const UPDATES_ON: &str = concat!(
+    "Your ",
+    studio_core::product_name!(),
+    " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop."
+);
 
 fn dm_on_reply(install_enabled: bool) -> &'static str {
     if install_enabled {
         "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
     } else {
-        concat!("Your direct messages are on. Questions still stay in ", studio_core::product_name!(), " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off.")
+        concat!(
+            "Your direct messages are on. Questions still stay in ",
+            studio_core::product_name!(),
+            " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+        )
     }
 }
 
@@ -394,7 +409,11 @@ mod tests {
         let off = dm_on_reply(false);
         assert_eq!(
             off,
-            concat!("Your direct messages are on. Questions still stay in ", studio_core::product_name!(), " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off.")
+            concat!(
+                "Your direct messages are on. Questions still stay in ",
+                studio_core::product_name!(),
+                " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+            )
         );
         assert!(!off.contains("here, in a direct message"));
         println!("install on:  {}\ninstall off: {off}", dm_on_reply(true));

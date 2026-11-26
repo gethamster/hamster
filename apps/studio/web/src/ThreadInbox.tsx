@@ -8,7 +8,7 @@ import { SearchInput } from "./components/SearchInput";
 export const THREAD_STATUS_FILTERS = [
   { value: "needs_you", label: "Needs you" }, { value: "waiting", label: "Waiting" }, { value: "in_progress", label: "In progress" },
   { value: "idle", label: "Idle" }, { value: "not_started", label: "Not started" }, { value: "failed", label: "Failed" },
-  { value: "done", label: "Done" }, { value: "stopped", label: "Stopped" }, { value: "Pinned", label: "Pinned" },
+  { value: "done", label: "Done" }, { value: "closed", label: "Closed" }, { value: "Pinned", label: "Pinned" },
 ];
 /** How the threads page can group its rows. */
 export const THREAD_GROUPS = ["None", "Status"];

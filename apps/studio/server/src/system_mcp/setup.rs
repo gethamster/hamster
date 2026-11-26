@@ -10,8 +10,8 @@ use crate::{
     error::{AppError, AppResult},
     webhooks::{Delivery, Secret, Sender},
 };
-use studio_core::PRODUCT_NAME;
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 pub const GITHUB_CONNECT: &str = "github.connect";

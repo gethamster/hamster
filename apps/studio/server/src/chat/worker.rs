@@ -4,7 +4,6 @@
 //! Two short steps, so no claim is held while Chief works: `next_event` starts or continues an
 //! ask as the linked member and records the thread in `chat_asks`; `next_answer` reads each
 //! open ask and posts its answer once.
-use studio_core::PRODUCT_NAME;
 use super::{Install, Message, channels, install};
 use crate::{
     AppState, agent_access,
@@ -15,6 +14,7 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::Row;
 use std::time::Duration;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// How many times an event is tried before it is marked failed. A claim counts as a try, so
@@ -1521,7 +1521,11 @@ pub(in crate::chat) mod tests {
         let slack = crate::chat::Provider::Slack;
         assert_eq!(
             super::intro(slack),
-            concat!("Hi, I am your team's agent. Message me, or mention me in a channel, and I answer with your own ", studio_core::product_name!(), " access.")
+            concat!(
+                "Hi, I am your team's agent. Message me, or mention me in a channel, and I answer with your own ",
+                studio_core::product_name!(),
+                " access."
+            )
         );
         let first = super::link_text(slack, true, true);
         assert!(first.starts_with("Hi, I am your team's agent.") && first.ends_with("Link your Slack account once, then I answer this message. The button works for 15 minutes."), "{first}");
@@ -1698,7 +1702,11 @@ pub(in crate::chat) mod tests {
         );
         assert_eq!(
             text,
-            concat!("Done.\n• Delivery started: [open it in ", studio_core::product_name!(), "](https://x/t/1). Its status card follows in this thread.")
+            concat!(
+                "Done.\n• Delivery started: [open it in ",
+                studio_core::product_name!(),
+                "](https://x/t/1). Its status card follows in this thread."
+            )
         );
         let linked = super::answer(&json!({
             "result": {"text": "Done."},

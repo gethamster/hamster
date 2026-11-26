@@ -717,6 +717,9 @@ async fn admit_external(
             "comment": comment,
             "execute": access.allows("execute"),
         });
+        // The thread this one follows from (decision 3b0dca1d), when the member can read it.
+        status["followsFrom"] =
+            crate::workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?;
         if !comment {
             status["yourAccess"]["note"] = json!(
                 "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."
@@ -1170,6 +1173,26 @@ async fn stop_in_tx(
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
     let ending = Ending::Stopped { by: actor, reason };
     end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
+/// still runs. An open change stays for its own review: merging or rejecting it is not a Close.
+pub(crate) async fn stop_for_close_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let lifecycle: Option<String> =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match lifecycle {
+        Some(state) if !ended(&state) => {
+            stop_in_tx(tx, actor, thread, Some("The thread was closed")).await
+        }
+        _ => Ok(()),
+    }
 }
 
 /// Why delivery work ended for good.
@@ -1859,14 +1882,20 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
         } else {
-            if ended(&lifecycle) {
+            // Done reopens when a question is asked. Closed does not, and failed work still cannot ask.
+            if crate::workspace::lifecycle::closed_as(&mut tx, thread).await?.is_some() {
+                return Err(AppError::Conflict(
+                    "This thread is closed. Reopen it before asking a question.".into(),
+                ));
+            }
+            if lifecycle == "failed" {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).execute(&mut *tx).await?;
         }
-        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','stopped') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)").bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         // Ended work keeps what it last read, as a question is refused above.
@@ -2049,6 +2078,55 @@ async fn admit_native_message(
 /// Replays return the same thread.
 /// Delivery inherits its project team; the originating Chief conversation stays private.
 pub(crate) async fn delegate(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
+    // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
+    let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| AppError::Invalid("followsFrom must be a thread id.".into()))?,
+        ),
+        None => None,
+    };
+    let mut receipt = delegate_thread(state, context, args).await?;
+    if let (Some(from), Some(thread)) = (
+        follows_from,
+        receipt["threadId"]
+            .as_str()
+            .and_then(|t| t.parse::<Uuid>().ok()),
+    ) {
+        let creator: Uuid = sqlx::query_scalar("SELECT creator_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+        // As the member who asked: they must be able to read the thread it follows from. A refusal
+        // leaves the started thread as it is and says why in the receipt.
+        let followed = crate::workspace::execute_command(
+            state,
+            creator,
+            thread,
+            crate::workspace::Command {
+                operation_id: format!("follow:{thread}:{from}"),
+                expected_version: None,
+                action: "follow".into(),
+                payload: json!({"threadId": from}),
+            },
+        )
+        .await;
+        receipt["followsFrom"] = match followed {
+            Ok(_) => crate::workspace::lifecycle::follows_from(state, creator, thread).await?,
+            Err(error) => json!({"recorded": false, "reason": error.to_string()}),
+        };
+    }
+    Ok(receipt)
+}
+
+async fn delegate_thread(
     state: &AppState,
     context: &ExecutionContext,
     args: &Value,

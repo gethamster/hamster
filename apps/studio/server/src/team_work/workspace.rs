@@ -3,9 +3,9 @@
 //! no-fallback routing as thread minions, scoped to the project's Chief
 //! conversations; thread-work conversations never route here. An idle workspace
 //! is stopped by its owner and woken by the next Chief message (ADR 0007).
-use studio_core::PRODUCT_NAME;
 use super::*;
 use hmac::{Hmac, Mac};
+use studio_core::PRODUCT_NAME;
 
 const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
 const WAKING: &str = "The team workspace is waking; retry shortly.";

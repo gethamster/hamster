@@ -21,8 +21,11 @@ pub(super) struct Outside {
     /// A local session joined, someone acted on the thread or a document (a result, lesson or
     /// decision) was put on it, within `ACTIVE_WITHIN`.
     pub(super) active: bool,
-    /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined it since.
+    /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined, reopened it, or left a proposal or question open since.
     pub(super) finished: bool,
+    /// An open question on the thread (`workspace_questions`): its text and who it waits for.
+    /// It reopens a finished thread.
+    pub(super) question: Option<(String, Option<Uuid>)>,
     /// Who this thread's waits ask, filled in after the stored signals are read.
     pub(super) asked: Asked,
 }
@@ -32,6 +35,24 @@ const ACTIVE_WITHIN: &str = "7 days";
 
 /// Timeline entries that show work on a thread. Adding or removing a participant alone does not.
 pub(crate) const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','shared','proposal','decision','change','outcome','media'";
+
+/// An open proposal or an open question on `thread` (a `thread_id` SQL expression). Either one
+/// reopens a thread a session marked finished, the same way a later join does.
+pub(crate) fn open_work(thread: &str) -> String {
+    let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
+    format!(
+        "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id={thread} AND NOT {decided}) \
+         OR EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id={thread} AND q.answer IS NULL AND q.wait_for_answer) \
+         OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id={thread} AND q.status='open'))"
+    )
+}
+
+/// Whether the `joined` entry `j` still counts as work in flight: until a change its member raised
+/// on the thread after joining (from the joined branch, when the session named one) is merged or
+/// rejected. Local sessions rarely close out, so a join must not keep a thread out of Done forever
+/// (Foundry, 26 November 2026: thread 87f0cfe2, both changes merged, read In progress for a join).
+pub(crate) const LIVE_JOIN: &str = "NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=j.thread_id AND s.requested_by=j.actor_id \
+     AND (j.data->>'branch' IS NULL OR s.source_branch=j.data->>'branch') AND s.created_at>j.created_at AND s.state IN ('merged','rejected'))";
 
 /// Each thread's latest change per repository and raised branch, and its knowledge proposals,
 /// for `threads`, which have no team work.
@@ -85,11 +106,24 @@ pub(super) async fn outside(
     for thread in active {
         found.entry(thread).or_default().active = true;
     }
-    // Finished: the newest close-out says finished (not "more coming") and is later than the member's newest join.
-    let finished: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT f.thread_id FROM thread_activity f WHERE f.thread_id=ANY($1) AND f.kind='outcome' AND f.data->>'state'='finished' \
-         AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=f.thread_id AND ((j.kind='joined') OR (j.kind='outcome' AND j.data->>'state'='more_coming')) AND j.created_at>f.created_at)",
+    let questions = sqlx::query(
+        "SELECT DISTINCT ON (thread_id) thread_id, text, assignee_id FROM workspace_questions WHERE thread_id=ANY($1) AND status='open' ORDER BY thread_id, created_at DESC",
     )
+    .bind(threads)
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in questions {
+        found.entry(row.get("thread_id")).or_default().question =
+            Some((row.get("text"), row.get("assignee_id")));
+    }
+    // Finished: the newest close-out says finished (not "more coming") and nothing since has
+    // reopened it. A join, a Reopen, an open proposal or an open question does.
+    let finished: Vec<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT f.thread_id FROM thread_activity f WHERE f.thread_id=ANY($1) AND f.kind='outcome' AND f.data->>'state'='finished' \
+         AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=f.thread_id AND ((j.kind='joined' AND {LIVE_JOIN}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) AND j.created_at>f.created_at) \
+         AND NOT {open_work}",
+        open_work = open_work("f.thread_id"),
+    ))
     .bind(threads)
     .fetch_all(&mut *conn)
     .await?;
@@ -156,6 +190,18 @@ pub(super) fn open_change(
 /// for nobody; a quiet one has none, and `workspace::lifecycle` gives it its neutral state.
 pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
     let mut asks = Vec::new();
+    if let Some((text, assignee)) = &outside.question {
+        let asked = assignee
+            .map(|id| vec![id])
+            .unwrap_or_else(|| outside.asked.thread.clone());
+        asks.push(action(
+            viewer,
+            &asked,
+            "Question for you",
+            "Waiting for an answer",
+            json!({"kind":"question","message":text}),
+        ));
+    }
     if !outside.proposals.is_empty() {
         let count = outside.proposals.len();
         asks.push(action(
@@ -366,8 +412,12 @@ mod tests {
     /// decider, including people not on the thread.
     #[test]
     fn needs_you_shows_only_to_the_people_asked() {
-        let (decider, owner, member, outsider) =
-            (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let (decider, owner, member, outsider) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
         let state = |o: &Outside, who| derive_outside(o, who).unwrap()["state"].clone();
         // A named decider is asked; a participant who is not named waits on the decider.
         let named = Outside {
@@ -405,7 +455,10 @@ mod tests {
             asked: asked(vec![], vec![owner]),
             ..Default::default()
         };
-        assert_eq!(derive_outside(&review, owner).unwrap()["state"], "Needs you");
+        assert_eq!(
+            derive_outside(&review, owner).unwrap()["state"],
+            "Needs you"
+        );
         let other = derive_outside(&review, outsider).unwrap();
         assert_eq!(other["state"], "Working");
         assert_eq!(other["stage"], "Review the change");
@@ -419,7 +472,13 @@ mod tests {
         let read = derive_outside(&both, owner).unwrap();
         assert_eq!(read["state"], "Needs you");
         assert_eq!(read["waitingFor"]["kind"], "change_review");
-        assert_eq!(derive_outside(&both, decider).unwrap()["waitingFor"]["kind"], "knowledge_acceptance");
-        assert_eq!(derive_outside(&both, outsider).unwrap()["waitingFor"]["kind"], "knowledge_acceptance");
+        assert_eq!(
+            derive_outside(&both, decider).unwrap()["waitingFor"]["kind"],
+            "knowledge_acceptance"
+        );
+        assert_eq!(
+            derive_outside(&both, outsider).unwrap()["waitingFor"]["kind"],
+            "knowledge_acceptance"
+        );
     }
 }

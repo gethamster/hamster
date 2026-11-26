@@ -15,8 +15,8 @@ use crate::{
     },
     source::github::{MAX_PROJECT_REPOSITORIES, Selected, save},
 };
-use studio_core::PRODUCT_NAME;
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 
 pub const READINESS_OPERATION: &str = "source.get";
 pub const LIST_OPERATION: &str = "source.repositories";
@@ -509,7 +509,11 @@ fn waiting_line(full_name: &str, why: crate::github::repositories::Waiting) -> S
     let reason = match why {
         Waiting::InstallationNotConnected => "this GitHub installation is not connected.",
         Waiting::InstallationGone => "GitHub no longer has the App installed on this account.",
-        Waiting::BinderGone => concat!("the member who chose it is no longer in ", studio_core::product_name!(), "."),
+        Waiting::BinderGone => concat!(
+            "the member who chose it is no longer in ",
+            studio_core::product_name!(),
+            "."
+        ),
         Waiting::BinderNotLinked => "the member who chose it has not linked GitHub.",
         Waiting::BinderMustReconnect => {
             "the member who chose it is not authorized where the GitHub key is held."
@@ -681,7 +685,11 @@ fn not_shared(name: &str, owner: &str, available: &[(i64, String, Repository)]) 
     accounts.sort_unstable_by_key(|account| account.to_ascii_lowercase());
     accounts.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     let seen = match accounts.as_slice() {
-        [] => concat!(studio_core::product_name!(), " sees no repositories for you yet.").to_owned(),
+        [] => concat!(
+            studio_core::product_name!(),
+            " sees no repositories for you yet."
+        )
+        .to_owned(),
         accounts => format!(
             "{PRODUCT_NAME} sees repositories only on {}.",
             accounts.join(", ")

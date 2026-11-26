@@ -104,7 +104,11 @@ pub fn project_refused(reference: &str, error: crate::error::AppError) -> Value 
     let (message, recovery) = if unknown {
         (
             format!("This connection covers no project {reference}."),
-            concat!("Call read with path projects for the projects this connection covers, and use one's slug. The person adds a project to this connection in ", studio_core::product_name!(), ", at Settings > Agents."),
+            concat!(
+                "Call read with path projects for the projects this connection covers, and use one's slug. The person adds a project to this connection in ",
+                studio_core::product_name!(),
+                ", at Settings > Agents."
+            ),
         )
     } else {
         (message, "Nothing changed. Call again shortly.")
@@ -137,7 +141,10 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
 /// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
 /// routes every card tool; the last says why a short reply is enough.
-const ROUTING: &str = concat!(studio_core::product_name!(), " cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else.");
+const ROUTING: &str = concat!(
+    studio_core::product_name!(),
+    " cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
+);
 
 /// The server instructions a pinned card host receives (`managed` as in
 /// `server::instructions`); other hosts get the plain ones.
@@ -196,8 +203,10 @@ pub fn decides(host: &agent_access::Host) -> bool {
 
 /// What a card call or the view's read returns when classifying the connection failed: the
 /// card exists, so a retry can succeed.
-pub const UNCLASSIFIED: &str =
-    concat!(studio_core::product_name!(), " couldn't check this connection just now. Try again shortly.");
+pub const UNCLASSIFIED: &str = concat!(
+    studio_core::product_name!(),
+    " couldn't check this connection just now. Try again shortly."
+);
 
 pub fn unclassified() -> Value {
     tools::result(
@@ -311,7 +320,10 @@ pub(super) fn checked<T: DeserializeOwned>(
             tools::error(
                 "internal",
                 500,
-                concat!(studio_core::product_name!(), " could not complete this request."),
+                concat!(
+                    studio_core::product_name!(),
+                    " could not complete this request."
+                ),
                 "Nothing changed. Retry shortly.",
             ),
             true,
@@ -395,7 +407,12 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
         "forbidden" => "You need approve permission to decide.",
         "not_found" | "conflict" => "Already decided or changed.",
         "unavailable" | "internal" => "Nothing was decided. Try again.",
-        _ => concat!(studio_core::product_name!(), " couldn't record that. Decide in ", studio_core::product_name!(), "."),
+        _ => concat!(
+            studio_core::product_name!(),
+            " couldn't record that. Decide in ",
+            studio_core::product_name!(),
+            "."
+        ),
     };
     refusal(tools::result(
         tools::error(code, status, &message, recovery),
@@ -501,7 +518,11 @@ impl ChangeAction {
                 "Approve a submitted change at its exact commit for merging, as the person's own approval."
             }
             ChangeAction::AskForChanges => {
-                concat!("Send the person's own message to a thread's delivery sandbox, as ", studio_core::product_name!(), "'s composer does.")
+                concat!(
+                    "Send the person's own message to a thread's delivery sandbox, as ",
+                    studio_core::product_name!(),
+                    "'s composer does."
+                )
             }
         }
     }
@@ -650,7 +671,11 @@ impl ChangeAction {
                 "You need write access to Git on this project to submit it."
             }
             (ChangeAction::Approve, "forbidden") if pull_request => {
-                concat!("Approving a pull request here needs an admin of this instance in ", studio_core::product_name!(), ".")
+                concat!(
+                    "Approving a pull request here needs an admin of this instance in ",
+                    studio_core::product_name!(),
+                    "."
+                )
             }
             (ChangeAction::Approve, "forbidden") => {
                 "You need merge access to Git on this project to approve it."
@@ -672,9 +697,17 @@ impl ChangeAction {
             (_, "conflict") => "This change moved since you looked. Review it again.",
             (_, "not_found") => "This change is gone or already handled.",
             (_, "unavailable" | "internal") => {
-                concat!(studio_core::product_name!(), " couldn't confirm this. Check the change before trying again.")
+                concat!(
+                    studio_core::product_name!(),
+                    " couldn't confirm this. Check the change before trying again."
+                )
             }
-            _ => concat!(studio_core::product_name!(), " couldn't do that. Review it in ", studio_core::product_name!(), "."),
+            _ => concat!(
+                studio_core::product_name!(),
+                " couldn't do that. Review it in ",
+                studio_core::product_name!(),
+                "."
+            ),
         };
         refusal(tools::result(
             tools::error(code, status, &message, recovery),
@@ -1036,10 +1069,20 @@ impl Card {
                 "Returns your team's decisions: proposals and captures waiting for a person first, then accepted decisions, each with its standing. Use this when the person opens the app or asks to see or review the team's decisions. Card hosts show them as a card."
             }
             Card::FindDecisions => {
-                concat!("Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a ", studio_core::product_name!(), " link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card.")
+                concat!(
+                    "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a ",
+                    studio_core::product_name!(),
+                    " link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
+                )
             }
             Card::ShowDecision => {
-                concat!("Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a ", studio_core::product_name!(), " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and ", studio_core::product_name!(), " link without claiming a card was displayed.")
+                concat!(
+                    "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a ",
+                    studio_core::product_name!(),
+                    " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and ",
+                    studio_core::product_name!(),
+                    " link without claiming a card was displayed."
+                )
             }
             Card::Capture => {
                 "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, Studio shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
@@ -1078,7 +1121,10 @@ impl Card {
             Card::OpenDecisions => ("Opening decisions", "Decisions ready"),
             Card::FindDecisions => ("Searching decisions", "Decisions found"),
             Card::ShowDecision => ("Opening the decision", "Decision ready"),
-            Card::Capture => (concat!("Capturing in ", studio_core::product_name!()), concat!("Sent to ", studio_core::product_name!())),
+            Card::Capture => (
+                concat!("Capturing in ", studio_core::product_name!()),
+                concat!("Sent to ", studio_core::product_name!()),
+            ),
             Card::ShowThread => ("Checking the thread", "Thread status ready"),
             Card::GetGuidance => ("Gathering guidance", "Guidance ready"),
             Card::ShowMessage => ("Opening the message", "Message ready"),
