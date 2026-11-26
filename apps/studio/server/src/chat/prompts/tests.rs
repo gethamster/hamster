@@ -1711,6 +1711,211 @@ fn a_notice_is_a_compact_card() {
     assert!(short.detail["card"]["body"].is_null());
 }
 
+fn document_review_activity(
+    document: Uuid,
+    revision: &str,
+    review: bool,
+    decide: bool,
+    about_kind: &str,
+) -> Value {
+    let mut data = json!({
+        "change": "review_requested",
+        "summary": "Ana asked you to review One queue.",
+        "studioUrl": "https://s/#doc",
+        "about": {"kind": about_kind, "id": document, "title": "One queue"},
+        "data": {"revision": revision},
+        "by": {"name": "Ana"},
+        "body": "Take a look when you can.",
+    });
+    if review {
+        data["reviewWith"] = json!({"tool": "read", "arguments": {"path": format!("knowledge/{document}")}});
+    }
+    if decide {
+        data["decideWith"] = json!({"tool": "update"});
+    }
+    json!({"name": "thread.activity", "eventId": "evt_review", "data": data})
+}
+
+#[test]
+fn a_document_review_request_becomes_a_review_prompt_not_a_proposal() {
+    let document = Uuid::new_v4();
+    let asked = items(&document_review_activity(document, "rev-1", true, false, "document"));
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        (asked[0].kind, asked[0].target, asked[0].request.as_str()),
+        ("review", document, "rev-1")
+    );
+    assert_eq!(asked[0].detail["options"], json!([]));
+    assert_eq!(asked[0].detail["card"]["context"], "Review for you · asked by Ana");
+    assert_eq!(asked[0].detail["card"]["hint"], "Reply with a comment");
+    assert!(asked[0].detail["card"]["quote"]
+        .as_str()
+        .is_some_and(|n| n.contains("when you can")));
+}
+
+#[test]
+fn a_decider_gets_no_review_card_from_thread_activity() {
+    let document = Uuid::new_v4();
+    assert!(items(&document_review_activity(document, "rev-1", true, true, "document")).is_empty());
+    let decision = json!({"name": "decision.requested", "data": {"change": "requested",
+        "documentId": document, "revision": "rev-1", "summary": "Ana proposes: one queue.",
+        "decideWith": {"tool": "update"}}});
+    assert_eq!(items(&decision)[0].kind, "proposal");
+}
+
+#[test]
+fn other_thread_activity_is_never_a_prompt_or_a_notice() {
+    let document = Uuid::new_v4();
+    assert!(items(&document_review_activity(document, "rev-1", false, false, "document")).is_empty());
+    let change = document_review_activity(document, "rev-1", true, false, "change");
+    assert!(items(&change).is_empty());
+    let kinds = ["message", "shared", "joined", "comment"];
+    for kind in kinds {
+        let mut data = json!({
+            "change": kind, "summary": "Something happened.", "studioUrl": "https://s/#t",
+            "reviewWith": {"tool": "read"},
+        });
+        if kind == "message" {
+            data["answerWith"] = json!({"tool": "update"});
+        }
+        let event = json!({"name": "thread.activity", "eventId": "evt_x", "data": data});
+        assert!(items(&event).is_empty(), "{kind}");
+        assert!(notice(&event).is_none(), "{kind} must not DM as an update");
+    }
+    let unaddressed = json!({"name": "thread.activity", "eventId": "evt_u",
+        "data": {"change": "review_requested", "summary": "Ana asked Bob to review.",
+            "about": {"kind": "document", "id": document}}});
+    assert!(items(&unaddressed).is_empty());
+    assert!(notice(&unaddressed).is_none());
+}
+
+#[test]
+fn a_decision_outcome_closes_an_open_review_prompt_too() {
+    let document = Uuid::new_v4();
+    let closed = settles(&json!({"name": "decision.requested", "data": {
+        "change": "accepted", "documentId": document}}));
+    assert!(closed.iter().any(|(k, t, o)| *k == "review" && *t == document && o.is_none()));
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_review_reply_posts_one_comment_and_settles_the_prompt() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_review", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let ana = events::reviewer(&state, &bob).await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "UANA", &ana).await?;
+        let document = events::propose(&state, &olga, "one-queue", "Use one queue").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap();
+        let event = document_review_activity(document, revision, true, false, "document");
+        let item = items(&event).remove(0);
+        insert(&pool, install, "UANA", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DANA',message_ts='1.0' WHERE external_user_id='UANA'")
+            .execute(&pool).await?;
+        let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE external_user_id='UANA'"))
+            .fetch_one(&pool).await?;
+        let prompt = prompt(&row);
+        assert_eq!(prompt.kind, "review");
+        assert_eq!(prompt.state, "open");
+        let empty = answer(&state, &ana, &prompt, Given::Text("   ".into()), "chat:e0").await?;
+        assert_eq!(empty, "Reply in this thread with your comment.");
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM chat_prompts WHERE id=$1")
+            .bind(prompt.id).fetch_one(&pool).await?, "open");
+        let done = answer(&state, &ana, &prompt, Given::Text("Prefer two queues.".into()), "chat:e1").await?;
+        assert_eq!(done, RECORDED);
+        assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM chat_prompts WHERE id=$1")
+            .bind(prompt.id).fetch_one(&pool).await?, "answered");
+        let comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE kind='comment' AND subject_kind='document' AND subject_id=$1::text AND actor_id=$2",
+        )
+        .bind(document)
+        .bind(ana.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(comments, 1);
+        // The same operation id does not add a second comment if the prompt were still open.
+        sqlx::query("UPDATE chat_prompts SET state='open' WHERE id=$1").bind(prompt.id).execute(&pool).await?;
+        let again = answer(&state, &ana, &prompt, Given::Text("Prefer two queues.".into()), "chat:e1").await?;
+        assert_eq!(again, RECORDED);
+        let comments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM thread_activity WHERE kind='comment' AND subject_kind='document' AND subject_id=$1::text AND actor_id=$2",
+        )
+        .bind(document)
+        .bind(ana.actor_id)
+        .fetch_one(&pool)
+        .await?;
+        assert_eq!(comments, 1);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_document_review_is_recorded_once_and_not_as_a_notice() -> anyhow::Result<()> {
+    use crate::system_mcp::events::updates;
+    studio_db::test_util::isolated("chat_prompt_review_record", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, _olga) = events::decider_and_editor(&state).await?;
+        let ana = events::reviewer(&state, &bob).await?;
+        let install = app(&pool, &bob).await?;
+        set_enabled(&pool, install, false).await?;
+        link(&pool, install, "UANA", &ana).await?;
+        updates::choose(&pool, ana.org_id, ana.actor_id, "slack").await?;
+        let document = Uuid::new_v4();
+        let event = document_review_activity(document, "rev-1", true, false, "document");
+        let subscription = Subscription {
+            id: "sub_review".into(),
+            grant_id: ana.id,
+            event: "thread.activity".into(),
+            arguments: json!({}),
+            url: "chat:x".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+            batch: false,
+        };
+        record(&state, &subscription, &event.to_string()).await?;
+        record(&state, &subscription, &event.to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            [("review".to_owned(), "open".to_owned())],
+            "one review row"
+        );
+        let joined = json!({"name": "thread.activity", "eventId": "evt_j",
+            "data": {"change": "joined", "summary": "Ana joined the thread.", "threadId": Uuid::new_v4()}});
+        record(&state, &subscription, &joined.to_string()).await?;
+        assert_eq!(prompts(&pool).await?.len(), 1, "joins do not become notices");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_prompt_review_summary", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "UBOB", &bob).await?;
+        let document = Uuid::new_v4();
+        let item = items(&document_review_activity(document, "rev-1", true, false, "document")).remove(0);
+        insert(&pool, install, "UBOB", &item).await?;
+        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        assert_eq!(total, 1);
+        assert!(text.contains("1 review"), "{text}");
+        assert!(text.contains("Review:"), "{text}");
+        Ok(())
+    })
+    .await
+}
+
 /// A posted card keeps the link its button opens, so a message card closed after an answer in
 /// Supabuild links there, like every other outcome.
 #[test]
