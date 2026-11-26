@@ -79,9 +79,6 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
     })
 }
 
-/// The reply for a callback Studio received but did not answer. Studio may have acted,
-/// so the reply has no `code`: the agent's client does not send it again by itself.
-/// The binding's credential was already issued, so this is not an authorization failure.
 /// Studio answered, but its reply could not reach the sandbox. A refusal keeps its status;
 /// a success the caller cannot read is a final failure, so a mutation is reconciled by its
 /// operation ID instead of being sent again.
@@ -93,6 +90,9 @@ fn undeliverable_status(status: u16) -> u16 {
     }
 }
 
+/// The reply for a callback Studio received but did not answer. Studio may have acted,
+/// so the reply has no `code`: the agent's client does not send it again by itself.
+/// The binding's credential was already issued, so this is not an authorization failure.
 fn unanswered_reply(timed_out: bool) -> crate::system_relay::Reply {
     let what = if timed_out {
         format!(
