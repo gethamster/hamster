@@ -34,6 +34,7 @@ pub(crate) mod store;
 mod sweep;
 pub mod updates;
 
+pub(crate) use sweep::sweep;
 pub use sweep::{INTERVAL, run};
 
 pub const DISCOVERY_UPDATED: &str = "discovery.updated";
