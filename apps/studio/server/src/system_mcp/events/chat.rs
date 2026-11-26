@@ -8,8 +8,8 @@
 //! link ended, connection ended). A new one starts as an events/subscribe subscription does,
 //! through `store::upsert`.
 use super::{
-    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_UPDATED, store, subscription_id,
-    sweep,
+    DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, THREAD_ACTIVITY, THREAD_UPDATED, store,
+    subscription_id, sweep,
 };
 use crate::{
     AppState, agent_access,
@@ -19,11 +19,14 @@ use serde_json::json;
 use uuid::Uuid;
 
 pub const ORIGIN: &str = "chat";
-const EVENTS: [&str; 4] = [
+// `thread.activity` only for review requests (`prompts::items`); it starts from now, so a new
+// subscription replays no past activity, and it never becomes a notice.
+const EVENTS: [&str; 5] = [
     DISCOVERY_UPDATED,
     THREAD_UPDATED,
     DECISION_REQUESTED,
     MESSAGE_UPDATED,
+    THREAD_ACTIVITY,
 ];
 /// The column is required and shaped like a webhook's; nothing signs with it.
 const SECRET: &str = "whsec_unused-chat-direct-message-prompts";
