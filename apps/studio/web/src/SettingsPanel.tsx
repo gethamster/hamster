@@ -40,12 +40,12 @@ const personalPages: SettingsNavItem[] = [
   { id: "appearance", label: "Appearance", icon: SunMoon },
   { id: "security", label: "Security", icon: Shield },
   { id: "agents", label: "Agents", icon: Plug },
-  { id: "personal-source", label: "Source", icon: GitBranch },
   { id: "personal-inference", label: "Inference", icon: Cpu },
+  { id: "personal-source", label: "Source", icon: GitBranch },
 ];
 const organizationPages: SettingsNavItem[] = [
-  { id: "organization-source", label: "Source", icon: GitBranch },
   { id: "organization-agents", label: "Agents", icon: Plug },
+  { id: "organization-source", label: "Source", icon: GitBranch },
   { id: "slack-decisions", label: "Slack decisions", icon: SlidersHorizontal },
   { id: "people", label: "People", icon: UserRound },
   { id: "sign-in", label: "Sign-in", icon: Fingerprint },
@@ -57,19 +57,19 @@ const organizationPages: SettingsNavItem[] = [
   { id: "usage", label: "Usage", icon: Receipt },
 ];
 const projectPages: SettingsNavItem[] = [
+  { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
   { id: "source", label: "Source", icon: GitBranch },
   { id: "build", label: "Build", icon: Package },
   { id: "dependencies", label: "Dependencies", icon: Package },
-  { id: "variables", label: "Variables and secrets", icon: LockKeyhole },
   { id: "telemetry", label: "Telemetry", icon: Radio },
   { id: "access", label: "Access", icon: LockKeyhole },
 ];
 const instancePages: SettingsNavItem[] = [
   { id: "alerts", label: "Alerts", icon: Bell },
   { id: "networks", label: "Networks", icon: Plug },
+  { id: "instance-inference", label: "Inference", icon: Cpu },
   { id: "instance-source", label: "Source", icon: GitBranch },
   { id: "build-providers", label: "Build", icon: Package },
-  { id: "instance-inference", label: "Inference", icon: Cpu },
   { id: "updates", label: "Updates", icon: CloudDownload },
 ];
 
@@ -162,11 +162,11 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
   const destination = onProjectPage ? `projects/${encodeURIComponent(activeProjectId)}/${page}` : page;
   useEffect(() => { if (open) replaceHash(`#settings/${destination}`); }, [open, destination]);
   const openPage = (id: SettingsPage) => { if (unknownProject) setSettingsProjectId(activeProjectId); setPage(id); };
-  // Choosing a project from another page opens that project's first page.
+  // Changing project from outside its settings opens Source when it is available.
   const chooseProject = (id: string) => {
     setSettingsProjectId(id);
     if (!onProjectPage || (page === "access" && !projects.find(project => project.id === id)?.canManageAccess)) {
-      setPage(projPages.find(item => item.id !== "access")?.id ?? "appearance");
+      setPage(projPages.find(item => item.id === "source")?.id ?? projPages.find(item => item.id !== "access")?.id ?? "appearance");
     }
   };
   const projectPicker = (variant?: "field") => <ProjectPicker projects={projects} value={activeProjectId} onChange={chooseProject} variant={variant} />;

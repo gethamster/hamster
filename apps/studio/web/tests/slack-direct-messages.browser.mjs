@@ -76,7 +76,7 @@ try {
   await page.getByText('Notifications aren’t set up', { exact: false }).waitFor();
   assert.equal(await page.getByText('Slack direct messages', { exact: true }).count(), 0);
 
-  const instruction = 'Ask your connected agent to set up notifications for teammate messages and work progress.';
+  const instruction = 'Ask your agent to set up notifications.';
   await page.getByText(instruction, { exact: true }).waitFor();
   assert.equal(await page.getByText(/Nowhere/).count(), 0);
   const capture = async name => {

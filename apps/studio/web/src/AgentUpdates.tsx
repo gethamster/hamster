@@ -38,7 +38,7 @@ export function AgentUpdates({ orgId }: { orgId: string }) {
   const last = updatesLast(state);
   return <DividedList card>
     <DetailRow icon={<Bell size={16} />} title={updatesSummary(state)}
-      meta={last || (!state.declined ? 'Ask your connected agent to set up notifications for teammate messages and work progress.' : undefined)}
+      meta={last || (!state.declined ? 'Ask your agent to set up notifications.' : undefined)}
       actions={testable(state) && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}>
       {outcome && <StatusRegion className={outcome.ok ? 'text-muted-foreground' : 'text-destructive'}>{outcome.text}</StatusRegion>}
     </DetailRow>
