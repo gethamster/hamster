@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+import { createActivityFixture, evidenceThemes, threadSnapshot } from './thread-activity-fixture.mjs';
+
+const fixture = await createActivityFixture();
+const question = 'Which delivery should we review? '.repeat(6).trim();
+const people = ['Max Tuzzolino', 'Edwin Chow', 'Jeremiah Harvey', 'Eyal Toledano'];
+const unreviewed = 'Commits on this thread’s branch were not sent for review';
+const row = (id, key, detail, action = null) => {
+  const snapshot = threadSnapshot({ delegated: false });
+  return { ...snapshot, id, title: `${id} thread`, creator: 'Edwin Chow', creatorId: 'owner', updatedAt: '2026-11-26T12:00:00Z',
+    closure: { canClose: true }, teamWork: { ...snapshot.teamWork, attention: {
+      stage: 'Working', state: key === 'done' ? 'Done' : 'Working', waitingFor: key === 'waiting' ? { message: question } : null,
+      status: { key, label: key === 'waiting' ? 'Waiting on Max Tuzzolino, Edwin Chow and 2 others' : key === 'closed' ? 'Closed' : 'Done',
+        detail, action, waitingOn: key === 'waiting' ? { id: 'max', members: people.map((name, id) => ({ id: String(id), name })) } : null },
+    } } };
+};
+const nudge = { kind: 'nudge', recipientId: 'max', recipientName: 'Max Tuzzolino' };
+fixture.setList([row('Waiting', 'waiting', 'Question: Which delivery…', nudge), row('Warning', 'done', unreviewed, nudge),
+  row('Ordinary', 'done', 'Work completed'), row('Closed', 'closed', 'Finished')]);
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+page.setDefaultTimeout(10000);
+try {
+  await page.goto(fixture.base);
+  const waiting = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Waiting thread', exact: true }) });
+  await waiting.waitFor();
+  assert.equal(await waiting.locator('.list-row-trailing').innerText(), 'Waiting');
+  const owner = waiting.getByRole('img', { name: 'Owner: Edwin Chow' });
+  assert.equal(await owner.innerText(), 'EC', 'The Owner cell shows only the initials avatar');
+  await owner.hover();
+  await page.getByRole('tooltip', { name: 'Edwin Chow', exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await page.keyboard.press('Escape');
+  await owner.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await page.getByRole('tooltip', { name: 'Edwin Chow', exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  const context = `Waiting on ${people.join(', ')} · ${question}`;
+  const status = waiting.locator('[data-slot="tooltip-trigger"]').filter({ hasText: 'Waiting' });
+  assert.equal(await status.getAttribute('aria-label'), context);
+  await status.hover();
+  await page.getByRole('tooltip', { name: context, exact: true }).waitFor();
+  await page.mouse.move(0, 0);
+  await page.keyboard.press('Escape');
+  await status.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await page.getByRole('tooltip', { name: context, exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.getByRole('button', { name: 'Thread actions', exact: true }).count(), 0);
+  const close = waiting.getByRole('button', { name: 'Close thread', exact: true });
+  await close.focus();
+  await page.keyboard.press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Close this thread' });
+  await dialog.waitFor();
+  for (const reason of ['Finished', 'Replaced by another thread', 'Dropped']) await dialog.getByRole('radio', { name: reason, exact: true }).waitFor();
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await close.evaluate(element => element === document.activeElement), true, 'Cancel returns focus to the row action');
+  const reopen = page.getByRole('row').filter({ has: page.getByRole('button', { name: 'Closed thread', exact: true }) }).getByRole('button', { name: 'Reopen thread', exact: true });
+  await reopen.click();
+  const reopenDialog = page.getByRole('dialog', { name: 'Reopen this thread' });
+  await reopenDialog.waitFor();
+  assert.equal(await reopenDialog.getByRole('button', { name: 'Reopen', exact: true }).isDisabled(), true, 'Reopening still requires a reason');
+  await page.keyboard.press('Escape');
+  assert.equal(fixture.commands.length, 0, 'Opening, cancelling and dismissing lifecycle dialogs sends no commands');
+  for (const dark of [false, true]) {
+    await page.locator('html').evaluate((element, dark) => element.classList.toggle('dark', dark), dark);
+    const color = text => page.getByText(text, { exact: true }).evaluate(element => getComputedStyle(element).color);
+    assert.equal(await color('Question: Which delivery…'), await color('Work completed'), 'Ordinary details have consistent emphasis');
+    assert.notEqual(await color(unreviewed), await color('Work completed'), 'Only the unreviewed-commit warning is emphasized');
+  }
+  await evidenceThemes(page, 'thread-table-desktop');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waiting.waitFor();
+  await status.focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Shift+Tab');
+  await page.getByRole('tooltip', { name: context, exact: true }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'The mobile list has no horizontal overflow');
+  await evidenceThemes(page, 'thread-table-mobile');
+  fixture.setList([]);
+  await page.getByText('No threads yet. Threads start when you ask Chief.', { exact: true }).waitFor();
+  await evidenceThemes(page, 'thread-table-empty');
+  assert.deepEqual(errors, []);
+  console.log('PASS thread table: avatar and complete waiting context on hover and keyboard focus; direct lifecycle dialogs cancel without commands; detail emphasis; desktop/mobile light/dark and empty states.');
+} catch (error) {
+  console.error('TOOLTIPS', await page.locator('[role="tooltip"], [data-slot="tooltip-trigger"]').evaluateAll(elements => elements.map(element => ({ html: element.outerHTML, rect: element.getBoundingClientRect().toJSON() }))));
+  await page.screenshot({ path: '/tmp/studio-thread-table-failure.png' });
+  throw error;
+} finally {
+  await browser.close();
+  await fixture.close();
+}
