@@ -10,6 +10,8 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use uuid::Uuid;
 mod delivery;
+#[cfg(test)]
+mod orientation_smoke;
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -107,11 +109,45 @@ async fn projected_thread(
     crate::workspace::project_thread(state, context.actor_id, thread).await
 }
 
-/// The 100 most recently updated threads the actor may read. `kind='thread'` lets the
-/// planner walk `resources_authorized_listing` newest first and stop at the hundredth visible
-/// thread. Without it, the policy function ran on every thread of the organization before the
-/// sort: about 13 s per orientation on Foundry, 2026-11-25, on a pooled connection.
-const ORIENTATION_THREADS: &str = "SELECT r.id FROM resources r WHERE r.org_id=$1 AND r.kind='thread' AND EXISTS(SELECT 1 FROM workspace_threads t WHERE t.id=r.id) AND authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) ORDER BY r.updated_at DESC,r.id LIMIT 100";
+/// How many threads the orientation lists.
+const ORIENTATION_LIMIT: usize = 100;
+/// How many threads, newest first, one permission check covers.
+const ORIENTATION_WINDOW: i64 = 500;
+
+/// The 100 most recently updated threads the actor may read. Threads are read newest first
+/// along `resources_authorized_listing`, a window at a time, and each window is checked in one
+/// `authz_permitted_resources` call. Checking each thread with `authz_permission_valid` took
+/// about 20 ms a thread on Foundry, 2026-11-26: a 703-thread organization's list ran past the
+/// 30 s callback limit.
+async fn orientation_threads(state: &AppState, context: &ExecutionContext) -> AppResult<Vec<Uuid>> {
+    let mut visible = Vec::new();
+    let mut after: Option<(chrono::DateTime<chrono::Utc>, Uuid)> = None;
+    loop {
+        let window: Vec<(Uuid, chrono::DateTime<chrono::Utc>)> = sqlx::query_as("SELECT r.id,r.updated_at FROM resources r WHERE r.org_id=$1 AND r.kind='thread' AND EXISTS(SELECT 1 FROM workspace_threads t WHERE t.id=r.id) AND ($2::timestamptz IS NULL OR r.updated_at<$2 OR (r.updated_at=$2 AND r.id>$3)) ORDER BY r.updated_at DESC,r.id LIMIT $4")
+            .bind(context.organization_id)
+            .bind(after.map(|(at, _)| at))
+            .bind(after.map(|(_, id)| id))
+            .bind(ORIENTATION_WINDOW)
+            .fetch_all(&state.pool)
+            .await?;
+        let ids: Vec<Uuid> = window.iter().map(|(id, _)| *id).collect();
+        let permitted: std::collections::HashSet<Uuid> =
+            sqlx::query_scalar("SELECT id FROM authz_permitted_resources($1,$2,$3,'read') id")
+                .bind(context.organization_id)
+                .bind(context.actor_id)
+                .bind(&ids)
+                .fetch_all(&state.pool)
+                .await?
+                .into_iter()
+                .collect();
+        visible.extend(ids.into_iter().filter(|id| permitted.contains(id)));
+        if visible.len() >= ORIENTATION_LIMIT || (window.len() as i64) < ORIENTATION_WINDOW {
+            visible.truncate(ORIENTATION_LIMIT);
+            return Ok(visible);
+        }
+        after = window.last().map(|(id, at)| (*at, *id));
+    }
+}
 
 pub async fn execute(
     state: &AppState,
@@ -121,11 +157,7 @@ pub async fn execute(
 ) -> AppResult<Value> {
     match operation {
         "workspace.orient" => {
-            let ids: Vec<Uuid> = sqlx::query_scalar(ORIENTATION_THREADS)
-                .bind(context.organization_id)
-                .bind(context.actor_id)
-                .fetch_all(&state.pool)
-                .await?;
+            let ids = orientation_threads(state, context).await?;
             let mut work = Vec::new();
             for resource in ids {
                 if audience_read(state, context, resource).await.is_err() {
@@ -338,11 +370,7 @@ fn thread_summary(thread: &Value) -> Value {
 }
 
 async fn execute_orientation(state: &AppState, context: &ExecutionContext) -> AppResult<Value> {
-    let ids: Vec<Uuid> = sqlx::query_scalar(ORIENTATION_THREADS)
-        .bind(context.organization_id)
-        .bind(context.actor_id)
-        .fetch_all(&state.pool)
-        .await?;
+    let ids = orientation_threads(state, context).await?;
     let mut visible = Vec::new();
     for thread in ids {
         match projected_thread(state, context, thread).await {
