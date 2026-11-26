@@ -1,0 +1,328 @@
+//! What a delivery sandbox writes on its own thread (accepted decision "A delivery sandbox
+//! reports on its thread first-hand", studio-agent-api level 17). Its coding session writes
+//! comments, lessons and decision proposals into an outbox; `delivery_run` checks each item's
+//! shape and sends it here through the sandbox's thread grant, with no model call.
+//!
+//! - `team.comment`: a comment on the thread's timeline, written as the member the delivery acts
+//!   for and marked as the delivery sandbox's (`data.agent`). The member hears of it, as they
+//!   would of a teammate's, though it carries their name (`thread_conversation::changed`).
+//! - `team.knowledge`: a lesson or a decision proposal published with the thread. A proposal is
+//!   always proposed (`knowledge.create` publishes proposals only); a lesson whose title an
+//!   existing lesson has revises that one when the member wrote it, and otherwise puts it on the
+//!   thread.
+//!
+//! Both act only on the sandbox's own thread, under the member's live rights.
+use crate::{
+    AppState,
+    error::{AppError, AppResult},
+    intelligence::ExecutionContext,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sqlx::Row;
+use uuid::Uuid;
+
+/// The agent a sandbox's entries name, as pickups name it (`thread_conversation::pickups`).
+pub(crate) const AGENT: &str = "delivery-sandbox";
+/// The longest comment a sandbox posts: a few sentences (thread-writing rules).
+pub(crate) const COMMENT_CHARS: usize = 600;
+const TITLE_CHARS: usize = 200;
+const BODY_CHARS: usize = 20_000;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Comment {
+    operation_id: String,
+    body: String,
+    /// `requester`: the comment is for the member who asked for the work, who hears of it as
+    /// addressed to them. Used when a proposal goes up while the work carries on.
+    #[serde(default)]
+    notify: Option<String>,
+}
+
+/// Records the sandbox's comment on `thread`.
+pub(super) async fn comment(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: Comment = serde_json::from_value(args.clone())
+        .map_err(|_| AppError::Invalid("Provide operationId and body.".into()))?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    let body = input.body.trim();
+    if body.is_empty() || body.chars().count() > COMMENT_CHARS {
+        return Err(AppError::Invalid(format!(
+            "Write the comment in 1 to {COMMENT_CHARS} characters."
+        )));
+    }
+    let addressed = match input.notify.as_deref() {
+        None => Vec::new(),
+        Some("requester") => vec![requester(state, thread, context.actor_id).await?],
+        Some(_) => {
+            return Err(AppError::Invalid(
+                "notify is requester, or leave it out.".into(),
+            ));
+        }
+    };
+    let mut tx = state.pool.begin().await?;
+    if crate::workspace::lifecycle::closed_as(&mut tx, thread)
+        .await?
+        .is_some()
+    {
+        return Err(AppError::Conflict(
+            "This thread is closed, so nothing more goes on it.".into(),
+        ));
+    }
+    let id = crate::thread_conversation::record(
+        &mut tx,
+        crate::thread_conversation::Entry {
+            org: context.organization_id,
+            project: context.project_id,
+            thread: Some(thread),
+            actor: Some(context.actor_id),
+            kind: "comment",
+            subject: None,
+            addressed,
+            body: Some(body),
+            data: json!({"agent": AGENT, "mediaIds": []}),
+            operation: format!("sandbox-comment:{thread}:{}", input.operation_id),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"entryId": id, "threadId": thread}))
+}
+
+/// The member who asked for the thread's latest work: the author of its newest message to the
+/// delivery sandbox, or the member the delivery acts for.
+async fn requester(state: &AppState, thread: Uuid, member: Uuid) -> AppResult<Uuid> {
+    let latest: Option<Uuid> = sqlx::query_scalar(
+        "SELECT origin_actor_id FROM team_deliveries WHERE thread_id=$1 AND origin_actor_id IS NOT NULL ORDER BY sequence DESC LIMIT 1",
+    )
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(latest.unwrap_or(member))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Knowledge {
+    operation_id: String,
+    kind: String,
+    title: String,
+    body: String,
+}
+
+/// One line of at most [`TITLE_CHARS`], or what is wrong with it.
+fn title(text: &str) -> AppResult<&str> {
+    let line = text.trim();
+    if line.is_empty() || line.contains(['\n', '\r']) || line.chars().count() > TITLE_CHARS {
+        return Err(AppError::Invalid(format!(
+            "Give the title as one line of 1 to {TITLE_CHARS} characters."
+        )));
+    }
+    Ok(line)
+}
+
+/// A path segment from `title`: lowercase letters, digits and hyphens.
+pub(crate) fn slug(title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') && !slug.is_empty() {
+            slug.push('-');
+        }
+        if slug.len() >= 60 {
+            break;
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "untitled".into()
+    } else {
+        slug.to_owned()
+    }
+}
+
+/// The OKF document for a sandbox's lesson or proposal. The title is a JSON string, which YAML
+/// reads as a double-quoted scalar.
+pub(crate) fn document(kind: &str, title: &str, body: &str, member: &str) -> String {
+    let quoted = serde_json::to_string(title).unwrap_or_else(|_| "\"Untitled\"".into());
+    let (okf_type, status, why) = match kind {
+        "proposal" => (
+            "decision",
+            "  status: proposed\n",
+            format!(
+                "Proposed by the delivery sandbox on this thread, for {member}, while it worked. The work carries on with the option it recommends; steer the thread to change it."
+            ),
+        ),
+        _ => (
+            "lesson",
+            "",
+            format!(
+                "Saved by the delivery sandbox on this thread, for {member}, when this cost it time."
+            ),
+        ),
+    };
+    let why = serde_json::to_string(&why).unwrap_or_else(|_| "\"\"".into());
+    format!(
+        "---\ntype: {okf_type}\ntitle: {quoted}\nsupabuild:\n{status}  rationale: {why}\n---\n\n# {title}\n\n{}\n",
+        body.trim()
+    )
+}
+
+/// Publishes the sandbox's lesson or decision proposal with `thread`.
+pub(super) async fn knowledge(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: Knowledge = serde_json::from_value(args.clone()).map_err(|_| {
+        AppError::Invalid("Provide operationId, kind (lesson or proposal), title and body.".into())
+    })?;
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    if !matches!(input.kind.as_str(), "lesson" | "proposal") {
+        return Err(AppError::Invalid("kind is lesson or proposal.".into()));
+    }
+    let title = title(&input.title)?;
+    let body = input.body.trim();
+    if body.is_empty() || body.chars().count() > BODY_CHARS || body.starts_with("---") {
+        return Err(AppError::Invalid(format!(
+            "Write the body as Markdown of 1 to {BODY_CHARS} characters, with no front matter."
+        )));
+    }
+    let member: String = sqlx::query("SELECT name FROM users WHERE id=$1")
+        .bind(context.actor_id)
+        .fetch_optional(&state.pool)
+        .await?
+        .map(|row| row.get("name"))
+        .unwrap_or_else(|| "a teammate".into());
+    let content = document(&input.kind, title, body, &member);
+    let operation = format!("sandbox-{}:{thread}:{}", input.kind, input.operation_id);
+    if input.kind == "lesson"
+        && let Some(found) = same_lesson(state, context, title).await?
+    {
+        return again(state, context, thread, &found, &operation, &content).await;
+    }
+    let folder = if input.kind == "proposal" {
+        "decisions"
+    } else {
+        "lessons"
+    };
+    let short = &thread.simple().to_string()[..8];
+    let path = format!("{folder}/{}-{short}.md", slug(title));
+    let mut published = crate::knowledge_files::execute_native(
+        state,
+        context,
+        "knowledge.create",
+        &json!({"operationId": operation, "path": path, "content": content, "threadId": thread}),
+    )
+    .await?;
+    published["published"] = json!(true);
+    Ok(published)
+}
+
+/// The published lesson whose title is `title`, ignoring case and spacing.
+async fn same_lesson(
+    state: &AppState,
+    context: &ExecutionContext,
+    title: &str,
+) -> AppResult<Option<Value>> {
+    let norm = |text: &str| {
+        text.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    };
+    let found = crate::knowledge_files::execute_native(
+        state,
+        context,
+        "knowledge.search",
+        &json!({"query": title, "types": ["lesson"], "limit": 5}),
+    )
+    .await?;
+    Ok(found["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|hit| hit["title"].as_str().map(norm) == Some(norm(title)))
+        .cloned())
+}
+
+/// A lesson the team already has: revised with the sandbox's words when the member wrote it,
+/// otherwise put on the thread as it is.
+async fn again(
+    state: &AppState,
+    context: &ExecutionContext,
+    thread: Uuid,
+    found: &Value,
+    operation: &str,
+    content: &str,
+) -> AppResult<Value> {
+    let id = found["id"].clone();
+    let revised = crate::knowledge_files::execute_native(
+        state,
+        context,
+        "knowledge.revise",
+        &json!({"operationId": operation, "id": id, "revision": found["revision"], "content": content,
+            "reason": "The delivery sandbox learned it again on another thread."}),
+    )
+    .await;
+    let outcome = match revised {
+        Ok(_) => "revised",
+        Err(AppError::Forbidden | AppError::Invalid(_) | AppError::Conflict(_)) => "existing",
+        Err(error) => return Err(error),
+    };
+    let attached = crate::knowledge_files::execute_native(
+        state,
+        context,
+        "knowledge.attach",
+        &json!({"threadId": thread, "documentId": id}),
+    )
+    .await;
+    if let Err(error) = &attached {
+        // A lesson on another thread stays there; this thread still learned it.
+        tracing::info!(%thread, %error, "A lesson the delivery sandbox found again stays on its own thread");
+    }
+    Ok(json!({"documentId": id, "path": found["path"], "lesson": outcome}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slug_keeps_letters_digits_and_single_hyphens() {
+        assert_eq!(
+            slug("Studio tests run out of memory — use opt-level 1!"),
+            "studio-tests-run-out-of-memory-use-opt-level-1"
+        );
+        assert_eq!(slug("¿?"), "untitled");
+        assert!(slug(&"word ".repeat(40)).len() <= 61);
+    }
+
+    #[test]
+    fn a_proposal_is_proposed_and_a_lesson_is_reference_text() {
+        let proposal = document("proposal", "Use \"SQLite\" here", "Body.", "Max");
+        assert!(proposal.contains("type: decision\n"));
+        assert!(proposal.contains("  status: proposed\n"));
+        assert!(proposal.contains("title: \"Use \\\"SQLite\\\" here\"\n"));
+        let lesson = document("lesson", "Builds run out of memory", "Body.", "Max");
+        assert!(lesson.contains("type: lesson\n"));
+        assert!(!lesson.contains("status:"));
+        assert!(crate::knowledge_files::okf::split(&lesson).is_ok());
+        assert!(crate::knowledge_files::okf::split(&proposal).is_ok());
+    }
+
+    #[test]
+    fn a_title_is_one_short_line() {
+        assert!(title("Fine").is_ok());
+        assert!(title("Two\nlines").is_err());
+        assert!(title(" ").is_err());
+        assert!(title(&"x".repeat(201)).is_err());
+    }
+}

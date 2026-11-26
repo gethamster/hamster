@@ -35,6 +35,8 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+mod sandbox_writes;
+pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
@@ -1593,6 +1595,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.submit"
                     | "team.delivery_screenshot"
                     | "team.media"
+                    | "team.comment"
+                    | "team.knowledge"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1641,6 +1645,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.delivery_screenshot"
                 | "team.media"
                 | "team.pickup"
+                | "team.comment"
+                | "team.knowledge"
                 | "terminology.check"
         )
     });
@@ -1709,6 +1715,16 @@ pub(crate) async fn native(
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
     }
+    // The coding session's own words on its thread: outside the thread lock, under the
+    // member's live rights (`sandbox_writes`).
+    if operation == "team.comment" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return sandbox_writes::comment(state, &current, thread, &args).await;
+    }
+    if operation == "team.knowledge" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return sandbox_writes::knowledge(state, &current, thread, &args).await;
+    }
     // Parts run outside the thread lock: they touch only the delivery's own media items.
     if operation == "team.media" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -1760,6 +1776,19 @@ pub(crate) async fn native(
             owner.unwrap_or(Err(AppError::Forbidden)),
         )
         .await?;
+        // The delivery left work for a person (studio-agent-api level 17): the thread closes
+        // out as "More coming, because ..." instead of Done.
+        if let Some(reason) = args["moreComing"].as_str() {
+            crate::workspace::join::finish_in_tx(
+                &mut tx,
+                context.organization_id,
+                context.actor_id,
+                thread,
+                args["operationId"].as_str().unwrap_or("complete"),
+                Some(reason),
+            )
+            .await?;
+        }
     } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;

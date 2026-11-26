@@ -321,3 +321,20 @@ test('a merged change says where Releases took it: live in an environment, or pu
   assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
   assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
 });
+
+test("a delivery sandbox's comment says whose sandbox wrote it and is never the viewer's own", () => {
+  const thread = {
+    viewerId: 'max',
+    conversation: [
+      { entryId: 's1', kind: 'comment', at: '2026-11-27T10:00:00Z', by: { memberId: 'max', name: 'Max' },
+        body: 'Tabs now keep their place. Next I am checking the release page.', data: { agent: 'delivery-sandbox', mediaIds: [] } },
+      { entryId: 'c1', kind: 'comment', at: '2026-11-27T10:05:00Z', by: { memberId: 'max', name: 'Max' }, body: 'Nice.', data: { mediaIds: [] } },
+    ],
+  };
+  const [sandbox, own] = exchangeMessages(thread);
+  assert.equal(sandbox.author, 'Delivery sandbox · for Max');
+  assert.equal(sandbox.outgoing, false);
+  assert.equal(sandbox.authorId, undefined);
+  assert.equal(own.author, 'Max');
+  assert.equal(own.outgoing, true);
+});
