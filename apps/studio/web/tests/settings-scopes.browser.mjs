@@ -27,6 +27,16 @@ const overviewReads = [];
 const optionsReads = [];
 await page.route('**/api/**', route => reply(route, new URL(route.request().url()).pathname === '/api/v1/admin/organizations/org-1/chat/slack' ? { provider: 'slack', available: false, requestUrl: '', setup: { manifest: {} }, install: null, pending: null, cooldownMinutes: 0 } : []));
 await page.route('**/auth/session', route => reply(route, session));
+const buildWrites = [];
+const buildSelections = {};
+await page.route('**/api/v1/organizations/org-1/projects/*/build-connection', route => {
+  const path = new URL(route.request().url()).pathname;
+  if (route.request().method() === 'PUT') {
+    buildSelections[path] = route.request().postDataJSON().connectionIds;
+    buildWrites.push({ path, connectionIds: buildSelections[path] });
+  }
+  return reply(route, { connectionIds: buildSelections[path] ?? [], connections: [{ id: 'builder-1', name: 'Project builder', state: 'active' }] });
+});
 await page.route('**/api/v1/admin/organizations/org-1', route => {
   overviewReads.push(new URL(route.request().url()).pathname);
   return reply(route, {
@@ -133,23 +143,41 @@ try {
   const project = page.getByRole('dialog').getByRole('region', { name: 'Project', exact: true });
   const switcher = project.getByRole('combobox', { name: 'Project', exact: true });
   const choose = async (picker, name) => { await picker.click(); await page.getByRole('option', { name, exact: true }).click(); };
-  await instance.getByRole('button', { name: 'Integrations', exact: true }).waitFor();
-  await instance.getByRole('button', { name: 'Providers', exact: true }).waitFor();
-  await instance.getByRole('button', { name: 'Models', exact: true }).waitFor();
+  await instance.getByRole('button', { name: 'Inference', exact: true }).waitFor();
+  for (const name of ['Source', 'Build', 'Networks', 'Updates']) assert.equal(await instance.getByRole('button', { name, exact: true }).count(), 0);
+  for (const name of ['Source', 'Agents', 'Slack decisions']) await organization.getByRole('button', { name, exact: true }).waitFor();
   await organization.getByRole('button', { name: 'Projects', exact: true }).waitFor();
   assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   // One Project section, whatever the project count: its switcher picks the project, its pages appear once.
   assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project', 'Organization']);
+  assert.deepEqual(await page.getByRole('region', { name: 'Personal', exact: true }).getByRole('button').allTextContents(), ['Appearance', 'Security', 'Agents', 'Inference', 'Source']);
+  assert.deepEqual(await instance.getByRole('button').allTextContents(), ['Alerts', 'Inference']);
+  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Variables and secrets', 'Source', 'Build', 'Dependencies', 'Telemetry', 'Access']);
+  assert.deepEqual((await organization.getByRole('button').allTextContents()).slice(0, 3), ['Agents', 'Source', 'Slack decisions']);
   assert.equal(await organization.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
-  assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 0);
-  for (const name of ['Source', 'Dependencies', 'Variables and secrets', 'Telemetry']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
+  assert.equal(await organization.getByRole('button', { name: 'Source', exact: true }).count(), 1);
+  for (const name of ['Source', 'Build', 'Dependencies', 'Variables and secrets', 'Telemetry']) assert.equal(await project.getByRole('button', { name, exact: true }).count(), 1);
   assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await project.getByRole('button', { name: 'Releases', exact: true }).count(), 0);
   assert.equal(await project.getByRole('button', { name: 'Source', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await switcher.textContent(), 'First project');
+  await project.getByRole('button', { name: 'Build', exact: true }).click();
+  await page.waitForURL(/#settings\/projects\/project-1\/build$/);
+  await page.getByRole('region', { name: 'Build providers', exact: true }).getByRole('button', { name: 'Add provider', exact: true }).click();
+  await choose(page.getByRole('combobox', { name: 'Provider', exact: true }), 'Project builder');
+  await page.getByRole('form', { name: 'Add build provider', exact: true }).getByRole('button', { name: 'Add', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove Project builder', exact: true }).waitFor();
+  assert.deepEqual(buildWrites.at(-1), { path: '/api/v1/organizations/org-1/projects/project-1/build-connection', connectionIds: ['builder-1'] });
+  await choose(switcher, 'Second project');
+  await page.waitForURL(/#settings\/projects\/project-2\/build$/);
+  assert.equal(await page.getByRole('button', { name: 'Remove Project builder', exact: true }).count(), 0);
+  await choose(switcher, 'First project');
+  await page.getByRole('button', { name: 'Remove Project builder', exact: true }).waitFor();
+  await project.getByRole('button', { name: 'Source', exact: true }).click();
+
   // A blank workspace project still uses the selector's explicitly manageable fallback.
   const access = page.getByRole('region', { name: 'Access settings', exact: true });
   const checkPermissions = async text => {
@@ -162,7 +190,7 @@ try {
   await access.getByText('Open a project to manage its access.', { exact: true })
     .or(access.getByRole('button', { name: 'Add access', exact: true })).first().waitFor();
   await captureAccess('access');
-  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Your permissions', exact: true }).waitFor();
   await checkPermissions('Your permissions: View');
   await access.getByRole('button', { name: 'Add access', exact: true }).waitFor();
   assert.ok(reads.includes('/api/v1/admin/organizations/org-1/resources/project-1/access'));
@@ -175,7 +203,7 @@ try {
   await choose(switcher, 'Second project');
   await page.waitForURL(/#settings\/projects\/project-2\/access$/);
   assert.equal(await switcher.textContent(), 'Second project');
-  await access.getByRole('heading', { name: 'Second project', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Your permissions', exact: true }).waitFor();
   await checkPermissions('Your permissions: Manage access');
   assert.deepEqual(reads.slice(accessReadsBeforeSwitch).filter(path => path.endsWith('/access')), [
     '/api/v1/admin/organizations/org-1/resources/project-2/access',
@@ -243,7 +271,7 @@ try {
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
   assert.equal(await switcher.textContent(), 'System');
   await project.getByRole('button', { name: 'Access', exact: true }).click();
-  await access.getByRole('heading', { name: 'System', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Your permissions', exact: true }).waitFor();
   assert.equal(await project.getByRole('button', { name: 'Access', exact: true }).getAttribute('aria-current'), 'page');
   assert.notEqual(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name: 'Appearance', exact: true }).getAttribute('aria-current'), 'page');
   for (const [index, roleName] of rosterRoles.entries()) {
@@ -291,8 +319,8 @@ try {
   assert.equal(await project.getByRole('button', { name: 'Variables and secrets', exact: true }).getAttribute('aria-current'), 'page');
   assert.equal(await switcher.textContent(), 'Second project');
   // Choosing a project from another page opens that project's first page.
-  await instance.getByRole('button', { name: 'Integrations', exact: true }).click();
-  await page.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
+  await organization.getByRole('button', { name: 'Source', exact: true }).click();
+  await page.getByRole('button', { name: 'Add source', exact: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Project repositories', exact: true }).count(), 0);
   await choose(switcher, 'First project');
   await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
@@ -300,14 +328,18 @@ try {
   // Narrow layout: one page list, with the project switcher beside it on project pages.
   await page.setViewportSize({ width: 390, height: 844 });
   const pages = page.getByRole('combobox', { name: 'Settings page', exact: true });
+  assert.equal(await pages.textContent(), 'Project · Source', 'The closed mobile picker keeps the selected scope visible');
+  const desktopPageCount = await page.getByRole('navigation', { name: 'Settings pages', includeHidden: true }).getByRole('button', { includeHidden: true }).count();
   await pages.click();
   await page.getByRole('option', { name: 'Appearance', exact: true }).waitFor();
   const options = await page.getByRole('option').allTextContents();
-  assert.equal(options.length, 4 + 4 + 4 + 9);
-  assert.equal(new Set(options).size, options.length);
-  assert.ok(options.includes('GitHub account') && options.includes('Source'));
+  assert.equal(options.length, desktopPageCount);
+  assert.equal(options.filter(label => label === 'Source').length, 3);
+  assert.equal(options.filter(label => label === 'Inference').length, 2);
+  for (const group of ['Personal', 'Instance', 'Project', 'Organization']) await page.getByRole('group', { name: group, exact: true }).waitFor();
   await page.getByRole('option', { name: 'Variables and secrets', exact: true }).click();
   await page.getByText('No variables configured', { exact: true }).waitFor();
+  assert.equal(await pages.textContent(), 'Project · Variables and secrets');
   await page.waitForURL(/#settings\/projects\/project-1\/variables$/);
   await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'Second project');
   await page.waitForURL(/#settings\/projects\/project-2\/variables$/);
@@ -316,7 +348,7 @@ try {
   await choose(page.getByRole('combobox', { name: 'Project', exact: true }), 'First project');
   await page.waitForURL(/#settings\/projects\/project-1\/access$/);
   await page.reload();
-  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Your permissions', exact: true }).waitFor();
   assert.equal(await page.getByRole('combobox', { name: 'Project', exact: true }).textContent(), 'First project');
   await choose(pages, 'Appearance');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
@@ -376,7 +408,7 @@ try {
   await project.getByRole('button', { name: 'Access', exact: true }).waitFor();
   for (const name of ['People', 'Groups', 'Roles']) assert.equal(await page.getByRole('navigation', { name: 'Settings pages' }).getByRole('button', { name, exact: true }).count(), 0);
   await project.getByRole('button', { name: 'Access', exact: true }).click();
-  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Your permissions', exact: true }).waitFor();
   await checkPermissions('Your permissions: View, Manage access, Delegate permissions');
   assert.equal(await access.getByRole('button', { name: 'Change parent', exact: true }).count(), 0);
   assert.equal(await access.getByRole('button', { name: 'Change inheritance', exact: true }).count(), 0);
@@ -428,7 +460,7 @@ try {
   await open('project-1');
   await page.getByRole('heading', { name: 'Appearance', exact: true }).waitFor();
   await project.getByRole('button', { name: 'Access', exact: true }).click();
-  await access.getByRole('heading', { name: 'First project', exact: true }).waitFor();
+  await access.getByRole('button', { name: 'Your permissions', exact: true }).waitFor();
   await checkPermissions('Your permissions: View, Manage access');
   await access.getByText('Existing editor · Editor', { exact: true }).waitFor();
   for (const name of ['Add access', 'Save access', 'Change inheritance', 'Change parent']) {
@@ -471,11 +503,11 @@ try {
   // Dependencies: a retry reports its outcome as a toast, a failed poll keeps the listing, a refusal replaces it.
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   const failedPreparationRead = code => page.waitForResponse(response => response.url().endsWith('/dependency-preparations') && response.status() === code);
-  preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'npm', platform: 'linux', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
+  preparations = { available: true, permissions: { retry: true }, preparations: [{ repositoryId: 'repo-1', workspace: '.', ecosystem: 'node', platform: 'linux/arm64', buildId: 'build-1', status: { result: { outcome: { status: 'failed', reason: 'The lockfile is out of date.' } } } }] };
   await page.reload();
   const dependencies = page.getByRole('region', { name: 'Dependencies', exact: true });
-  const preparationRow = dependencies.getByRole('listitem').filter({ has: page.getByText('Repository root', { exact: true }) });
-  const retryPreparation = dependencies.getByRole('button', { name: 'Retry preparation', exact: true });
+  const preparationRow = dependencies.getByRole('listitem').filter({ has: page.getByText('Node.js dependencies', { exact: true }) });
+  const retryPreparation = dependencies.getByRole('button', { name: 'Rebuild caches', exact: true });
   await preparationRow.waitFor();
   // A retry whose outcome is not known says so under the button, never in a toast; the next retry clears it.
   retryFailure = { code: 503, error: 'The preparation may have been requested. Wait for its status before retrying.' };
@@ -485,7 +517,7 @@ try {
   await noToast(page, 'A retry whose outcome is not known shows inline, not in a toast');
   retryFailure = undefined;
   await retryPreparation.click();
-  await toastWith(page, 'Preparation requested.').waitFor();
+  await toastWith(page, 'Dependency cache rebuild requested.').waitFor();
   assert.equal(await retryUncertain.count(), 0, 'The next retry clears the line about the last one');
   retryFailure = { code: 500, error: 'The preparation queue is unavailable.' };
   await retryPreparation.click();
@@ -520,7 +552,7 @@ try {
   assert.equal(await instance.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
-  assert.equal(await instance.getByRole('button', { name: 'Providers', exact: true }).count(), 1);
+  assert.equal(await instance.getByRole('button', { name: 'Inference', exact: true }).count(), 1);
   assert.equal(await project.count(), 0);
   // Deep links select their project in the switcher, across organizations.
   session = { ...session, organizations: [

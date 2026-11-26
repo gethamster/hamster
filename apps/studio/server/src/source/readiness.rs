@@ -1,7 +1,7 @@
 //! Source setup and coding subscription status for System MCP.
-use studio_core::PRODUCT_NAME;
 use crate::error::{AppError, AppResult};
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// `{origin}/#settings/projects/<id>/source`: where a person connects GitHub and chooses the
@@ -265,7 +265,11 @@ pub(crate) fn without_subscription_sign_in(guidance: &str) -> String {
 pub(crate) const APP_MISSING: &str = "This installation has no GitHub App configured.";
 /// Studio can't learn its GitHub App right now; it asks again by itself.
 const GITHUB_UNAVAILABLE: &str = "GitHub can't be reached right now, so the project's source can't be checked: try again in a minute. Nothing needs setting up, and no operator needs to act.";
-const OUR_GIT_UNAVAILABLE: &str = concat!("One or more of the project's Our Git repository connections are unavailable. Reconnect them in ", studio_core::product_name!(), ".");
+const OUR_GIT_UNAVAILABLE: &str = concat!(
+    "One or more of the project's Our Git repository connections are unavailable. Reconnect them in ",
+    studio_core::product_name!(),
+    "."
+);
 
 fn repositories(rows: Vec<(String, String)>) -> Vec<Value> {
     rows.into_iter()
@@ -468,7 +472,11 @@ pub(crate) fn github_repository_recovery(
     use crate::github::repositories::Waiting;
     match why {
         Waiting::BinderGone => {
-            let advice = concat!("The member who chose it is no longer in ", studio_core::product_name!(), "; an authorized member names the repository again with update source/repositories.");
+            let advice = concat!(
+                "The member who chose it is no longer in ",
+                studio_core::product_name!(),
+                "; an authorized member names the repository again with update source/repositories."
+            );
             GitHubRecovery {
                 advice: advice.to_owned(),
                 instruction: advice.to_owned(),
@@ -516,9 +524,23 @@ pub(crate) const OWN_GITHUB_LINK: &str = concat!(
 );
 /// What the agent does with the answer to [`OWN_GITHUB_LINK`]; `read source` serves both.
 const OWN_GITHUB_LINK_STEPS: &str = concat!(
-    concat!("Send only redirectUrl, to open in the browser already signed in to this ", studio_core::product_name!(), " instance; if you can run commands on the person's own machine, open it there. "),
-    concat!("If the page asks them to sign in, they sign in to this ", studio_core::product_name!(), " instance in that browser and you call update github/account again. "),
-    concat!("The page opens ", studio_core::product_name!(), " Settings: ", studio_core::product_name!(), " posts setup.updated when it finishes; without a webhook or events subscription, they return and say what it showed. "),
+    concat!(
+        "Send only redirectUrl, to open in the browser already signed in to this ",
+        studio_core::product_name!(),
+        " instance; if you can run commands on the person's own machine, open it there. "
+    ),
+    concat!(
+        "If the page asks them to sign in, they sign in to this ",
+        studio_core::product_name!(),
+        " instance in that browser and you call update github/account again. "
+    ),
+    concat!(
+        "The page opens ",
+        studio_core::product_name!(),
+        " Settings: ",
+        studio_core::product_name!(),
+        " posts setup.updated when it finishes; without a webhook or events subscription, they return and say what it showed. "
+    ),
     "Once it is linked, tell the person which GitHub account (githubLogin); if it is not their account, start this step again. ",
     "A reply of done is not proof: read source again.",
 );
@@ -541,10 +563,18 @@ const SUBSCRIPTION_FIRST: &str = "A thread started without the person's coding s
 const REPOSITORIES_WHEN_NEEDED: &str = "Work that needs a repository, including a README edit, needs one selected. Work that needs no repository can start without one.";
 const SAVE_WAITING: &str = "If they asked for work that has to wait, save it with create memory as \"Waiting for setup: <their request in their words>\", so it survives a disconnect, and start it with create discovery once what it needs is in place. Other requests do not wait for setup: answer them, and mention setup once.";
 /// The project has code connected. Explain the member's coding-session setup separately.
-const OWN_SUBSCRIPTION_ONLY: &str = concat!("Tell the person the project's code is connected. Connecting their coding subscription lets ", studio_core::product_name!(), " run coding sessions for them. Reuse a subscription they already connected or named.");
+const OWN_SUBSCRIPTION_ONLY: &str = concat!(
+    "Tell the person the project's code is connected. Connecting their coding subscription lets ",
+    studio_core::product_name!(),
+    " run coding sessions for them. Reuse a subscription they already connected or named."
+);
 /// With the hosted model a thread needs no coding subscription, so nothing here is missing:
 /// the agent mentions the optional subscription once and starts nothing on its own.
-const HOSTED_CODING_OPTIONAL: &str = concat!("Coding sessions run on ", studio_core::product_name!(), "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps).");
+const HOSTED_CODING_OPTIONAL: &str = concat!(
+    "Coding sessions run on ",
+    studio_core::product_name!(),
+    "'s hosted model, so setup needs no coding subscription. Do not start a coding subscription sign-in and do not ask which provider the person uses. Mention once, in one short sentence, that they can connect their own Claude, Codex or Cursor coding subscription if they prefer to deliver with it. Start that sign-in only when they ask: call update providers/subscription (read ontology/providers for the steps)."
+);
 const TEAM_AND_FIRST_TASK_HOSTED: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits.";
 const TEAM_AND_FIRST_TASK: &str = "Recommend inviting teammates so they share the same knowledge, decisions and progress. Ask who to invite and use only authorized recipients. Offer to add a project brief or start their first useful task while other setup waits. Do not describe a missing coding subscription as the only remaining step or block knowledge and planning on it.";
 
@@ -698,7 +728,11 @@ fn source_next(readiness: &Value, admin: bool, manages: bool, url: &str, hosted:
         let app_step = if readiness["githubAppManagement"] == "operator" {
             "An operator must configure the GitHub App in this installation's settings."
         } else {
-            concat!("An installation administrator must sign in to ", studio_core::product_name!(), " and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action.")
+            concat!(
+                "An installation administrator must sign in to ",
+                studio_core::product_name!(),
+                " and check Integrations > GitHub App. If Create your own App or Use an existing App is available, they can configure it there. If not, ask the operator to check App configuration and sandbox access support. Organization-admin permission alone does not grant this browser action."
+            )
         };
         // Where Studio can create a repository, the guidance before this step already says so.
         let alternative =

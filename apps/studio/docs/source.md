@@ -2,10 +2,15 @@
 
 Studio owns project repository connections and records the repositories that threads check out.
 Managed Releases remains optional and does not authorize source access.
+The interface calls this instance’s Git hosting **Built-in Git**. Existing API paths
+and source records retain `our-git` and `our_git`.
 
-In Settings, **Instance → Integrations** manages shared GitHub App connections.
-The **Project** section follows Instance: its switcher picks one project, and
-Source, Dependencies, Variables and secrets, and Telemetry apply to that project.
+In Settings, **Instance → Source** configures the GitHub App, and
+**Organization → Source** connects GitHub installations. **Personal → Source**
+manages your GitHub account and Built-in Git access tokens. **Project → Source**
+manages repositories, imports, and remote repositories for the selected project.
+The Project switcher also selects the project for Dependencies, Variables and
+secrets, and Telemetry.
 Members who cannot administer the organization see Dependencies and Telemetry, and
 Source when they hold Merge Git in the project.
 Organization → Projects manages the projects themselves. Project page links
@@ -175,7 +180,7 @@ revision through Source before using it with managed Releases.
 
 ### Members' Git credentials
 
-A member signs Git in with a **Git connection**: a personal, expiring token that
+A member signs Git in with a **Git access token**: a personal, expiring token that
 Studio issues and checks itself, on every install. It starts with `hog_`, so secret
 scanners and log redaction can find it, and Studio stores only its SHA-256 hash. It
 carries no rights of its own: each Git request uses the member's current project
@@ -198,7 +203,8 @@ Studio's checks.
   `hamster-git`, a loopback redirect on any port, resource `<origin>/git`, scope
   `git:write` or `git:read`, and an optional `label` naming the machine. The member
   approves on Studio's consent page; `/oauth/token` returns the token, valid 30
-  days, with `scope` and `expires_in`. A member can also create one in Settings
+  days, with `scope` and `expires_in`. A member can also select **Create access token**
+  under **Settings → Personal → Source → Built-in Git access**
   (`POST /api/v1/git-connections` with `label`, `ceiling` and `expiresInDays` 7 or
   30); the token is shown once. A member holds at most 20 active Git connections and
   creates at most 10 an hour. No MCP route issues or returns one.
@@ -453,10 +459,12 @@ not the copy.
 
 ## Export to another Git host
 
-An Our Git repository can keep a copy on GitHub, GitLab, Bitbucket, Gitea or
-Forgejo. Our Git owns the base branch. Studio pushes it to the other host after
-each merge and never reads a change back, so a commit made directly on the other
-host is not part of the project.
+A Built-in Git repository can keep a remote copy on GitHub, GitLab, Bitbucket,
+Gitea or Forgejo. In project Source settings, select **Connect remote** under
+**Remote repositories**. When a managed thread submits a change for review, Studio
+pushes its branch there and opens a remote pull request. Review and merge in Studio.
+Studio then pushes the base branch to the remote with the same commits,
+fast-forward only. It never reads changes back from the remote.
 
 An organization administrator connects the copy with
 `PUT /api/v1/admin/organizations/{org}/projects/{project}/source/our-git/repositories/{repository}/export`.

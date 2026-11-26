@@ -4,7 +4,7 @@ import { useAuth } from './auth/AuthBoundary';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { PanelContentHeader } from './components/PanelContentHeader';
-import { ListToolbar } from './components/ListToolbar';
+import { FilterPill } from './components/FilterPill';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
@@ -76,11 +76,9 @@ export function TelemetrySettings({ orgId, projectId, canManageAccess }: { orgId
   const noMatches = !!data?.items.length && visible.length === 0;
   const loading = configured && !data && !error;
   return <section className="grid min-w-0 gap-5" aria-label="Telemetry" aria-busy={busy || loading}>
-    <PanelContentHeader title="Telemetry" actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
-    {!!data?.items.length && <ListToolbar filters={[
-      { ariaLabel: 'Environment', singularLabel: 'Environment', pluralLabel: 'Environments', values: filterEnvironment, onChange: setFilterEnvironment,
-        options: environments.map(value => ({ value, label: value })) },
-    ]} />}
+    <PanelContentHeader title="Telemetry" titleAccessory={!!data?.items.length && <FilterPill
+      ariaLabel="Environment" singularLabel="Environment" pluralLabel="Environments" values={filterEnvironment} onChange={setFilterEnvironment}
+      options={environments.map(value => ({ value, label: value }))} />} actions={canManageAccess && data && !token && <PanelAddAction label="Add application" open={adding} disabled={busy} onToggle={() => { setAdding(!adding); setFormError(''); setUncertain(''); if (!adding) operation.current = crypto.randomUUID(); }} />} />
     <div className="grid min-w-0 gap-5">
     {error && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{error}</p>{!data && !refused && <Button size="sm" variant="secondary" className="justify-self-start" onClick={() => { setError(''); void refresh().catch(failure => { setError(userMessage(failure)); setRefused(isAccessRefusal(failure)); }); }}>Try again</Button>}</div>}
     {uncertain && <p role="alert" className="text-sm text-destructive">{uncertain}</p>}

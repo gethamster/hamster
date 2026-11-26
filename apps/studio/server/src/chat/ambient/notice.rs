@@ -9,7 +9,7 @@ use crate::{AppState, error::AppResult};
 use std::future::Future;
 use uuid::Uuid;
 
-pub(super) const NOTICE: &str = "I read this channel and may add a short note when something here relates to your team's work. Mention me or send me a direct message and I still answer. Remove me from this channel to stop it.";
+pub(super) const NOTICE: &str = "I read this channel and may add a short note when something here relates to your team's work. I add unasked notes about English messages only. Mention me or send me a direct message and I still answer. Remove me from this channel to stop it.";
 
 /// Posts the notice in the background, so the provider's acknowledgement does not wait.
 pub(super) fn spawn(state: &AppState, install: Uuid, conversation: &str) {

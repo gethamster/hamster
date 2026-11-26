@@ -139,7 +139,10 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
-  likely match. Its `involved` lists the members and the local sessions on it.
+  likely match. Its `involved` lists the members and the local sessions on it. Done
+  threads are normal matches: work within a Done thread's brief (a fix, polish, a
+  follow-up) joins it, and joining reopens it. Each listed thread says what new work
+  does with it in `newWork`.
 - **Open changes:** `read changes?state=available,pending,held`.
 - **Open proposals:** `read decisions` and `search knowledge?q=<words>` (proposed
   standing).
@@ -154,6 +157,11 @@ Then:
   with one line on what this session works on as body. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
+- **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not
+  join it. Offer to ask Chief for a new thread, as below, and name the Closed thread
+  (its title and link) in the ask so the new thread follows from it. Its owner or a
+  project admin can reopen it instead, with a reason. After joining the new thread,
+  record what it follows from: `update threads/<newThreadId>/origin?thread=<closedThreadId>`.
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
@@ -221,7 +229,7 @@ raise it once, when the work is done (step 4).
 **Say when you act on a teammate's comment.** When you act on a comment or a teammate
 message on the thread (fold it into a revision, change code for it, answer it, or decide not
 to act on it), record that you picked it up:
-`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session`, with
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>`, with
 no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
 event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
 "Picked up by <developer>'s local session" then shows under the comment, and only its author

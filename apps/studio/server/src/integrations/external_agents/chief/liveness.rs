@@ -3,9 +3,9 @@
 //! across a restart reported `working` forever. These facts come from Studio's own
 //! records: the ask's delivery operation, the conversation's latest session and the time
 //! of its last recorded event.
-use studio_core::PRODUCT_NAME;
 use super::*;
 use chrono::{DateTime, Duration as Span, Utc};
+use studio_core::PRODUCT_NAME;
 
 /// Silence after which a working ask is reported as stalled, with what to do.
 pub(super) const STALLED_AFTER: Span = Span::minutes(10);
@@ -15,7 +15,11 @@ pub(super) const STALLED_AFTER: Span = Span::minutes(10);
 pub(crate) const LOST_AFTER: Span = Span::minutes(60);
 /// What an ask queued while Chief's workspace starts reports until Studio sends it
 /// (`conversations::admission::queue_ask`).
-pub(super) const WORKSPACE_STARTING: &str = concat!("Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. ", studio_core::product_name!(), " sends the ask when it is up.");
+pub(super) const WORKSPACE_STARTING: &str = concat!(
+    "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. ",
+    studio_core::product_name!(),
+    " sends the ask when it is up."
+);
 /// Wait after which a starting workspace is slower than a stopped one usually is.
 const WORKSPACE_SLOW_AFTER: Span = Span::minutes(3);
 /// The summary of a queued ask that has waited `waited`: the usual text, then, past

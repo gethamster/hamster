@@ -11,7 +11,6 @@
 //!
 //! Held events live in memory, as in-flight retries do: the sweep's cursor already moved past
 //! them, so a restart can lose at most [`MAX_WAIT`] of them, as it loses a retry under way.
-use studio_core::PRODUCT_NAME;
 use super::{store::Subscription, sweep::Outgoing};
 use crate::webhooks::{MAX_BODY, Sender};
 use serde_json::{Value, json};
@@ -19,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
+use studio_core::PRODUCT_NAME;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -199,7 +199,11 @@ pub fn envelope(events: &[Value]) -> (String, Value) {
                 .as_str()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .unwrap_or(concat!("Something changed in ", studio_core::product_name!(), "."));
+                .unwrap_or(concat!(
+                    "Something changed in ",
+                    studio_core::product_name!(),
+                    "."
+                ));
             let more = if summary.chars().count() > LINE_CHARS {
                 "…"
             } else {

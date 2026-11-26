@@ -1,7 +1,8 @@
-import { ChevronDown, ChevronRight, MessageCircle, UserRound } from "lucide-react";
+import { ChevronDown, ChevronRight, UserRound } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import type { ThreadCommand } from "./api";
+import { ThreadClosure } from "./ThreadClosure";
 import type { ThreadStatus } from "./thread-shapes";
 import { PersonAvatar } from "./components/PersonAvatar";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
@@ -15,33 +16,17 @@ export type ThreadTableRow = {
   activity?: ReactNode;
   /** The status's key, its reason line and the action the row offers (`team_work/status.rs`). */
   statusKey?: string; detail?: string; action?: ThreadStatus["action"];
+  /** The viewer may Close or Reopen this thread. */
+  canClose?: boolean;
+  projectId?: string | null;
 };
 
-const TONES: Record<string, StatusTone> = { needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", stopped: "ended" };
+const TONES: Record<string, StatusTone> = { needs_you: "waiting", waiting: "waiting", failed: "attention", idle: "attention", done: "done", closed: "ended", stopped: "ended" };
 /** A group of this many rows or more shows only its latest few until "Show all". */
 const COLLAPSED_ROWS: Record<string, number> = { Done: 5 };
 const ACTION_LABEL: Record<string, string> = { nudge: "Nudge", send_for_review: "Send for review" };
 
 export type ThreadTableGroup = { label: string; rows: ThreadTableRow[] };
-
-const MANUAL_STATUSES: [string, string][] = [["in_progress", "In progress"], ["idle", "Idle"], ["done", "Done"], ["stopped", "Stopped"]];
-
-/** The status pill; pressing it lets a member who can act on the thread set the status by hand. */
-function StatusMenu({ row, onSetStatus }: { row: ThreadTableRow; onSetStatus: (row: ThreadTableRow, status: string | null) => void }) {
-  const [open, setOpen] = useState(false);
-  const choose = (status: string | null) => { setOpen(false); onSetStatus(row, status); };
-  return <Popover open={open} onOpenChange={setOpen}>
-    <PopoverTrigger aria-label={`Status of ${row.title}: ${row.status}. Change it`} onClick={event => event.stopPropagation()}
-      render={<button type="button" className="max-w-full rounded-full focus-visible:outline-2" />}>
-      {row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
-    </PopoverTrigger>
-    <PopoverContent side="bottom" align="start" className="w-48 gap-1 p-2" onClick={event => event.stopPropagation()}>
-      <p className="px-1 pb-1 text-xs text-muted-foreground">Set the status by hand. It holds until the thread has new activity.</p>
-      {MANUAL_STATUSES.map(([value, label]) => <Button key={value} type="button" size="xs" variant={value === row.statusKey ? "secondary" : "ghost"} className="justify-start" onClick={() => choose(value)}>{label}</Button>)}
-      <Button type="button" size="xs" variant="ghost" className="justify-start" onClick={() => choose(null)}>Automatic</Button>
-    </PopoverContent>
-  </Popover>;
-}
 
 /* Column widths follow the table's own width (`@…/table`), so the title keeps the room beside the side nav or a pane:
    Detail narrows then hides, Owner becomes its avatar, and below 36rem each row stacks: the title, then status, detail
@@ -52,24 +37,29 @@ const COLUMN = {
   owner: "hidden w-12 @xl/table:table-cell @6xl/table:w-44",
   updated: "hidden w-24 @xl/table:table-cell",
   action: "w-36",
+  /** Nudge or Send for review, plus the row's ⋮. */
+  actionWithMenu: "w-48",
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
-export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatus, nudged }: {
+export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, orgId, command, onClosed }: {
   groups: ThreadTableGroup[]; sort: ThreadSort; onSort: (key: ThreadSort["key"]) => void; onOpen: (id: string) => void;
   /** A row's action button was pressed. */
   onAction?: (row: ThreadTableRow) => void;
-  /** A member chose a status for a row by hand; `null` hands it back to the thread. */
-  onSetStatus?: (row: ThreadTableRow, status: string | null) => void;
   /** Rows whose person this member nudged: their Nudge is done for the day. */
   nudged?: ReadonlySet<string>;
+  /** Close and Reopen, in the row menu, for a row whose viewer may. The server checks again. */
+  orgId?: string;
+  command?: (id: string) => ThreadCommand;
+  onClosed?: () => void;
 }) {
   const [folded, setFolded] = useState<Set<string>>(new Set());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const toggle = (set: Set<string>, label: string) => { const next = new Set(set); if (!next.delete(label)) next.add(label); return next; };
   const rows = groups.flatMap(group => group.rows);
   const hasDetail = rows.some(row => row.detail);
-  const hasAction = Boolean(onAction) && rows.some(row => row.action);
+  const hasClosure = Boolean(command) && rows.some(row => row.canClose && row.statusKey);
+  const hasAction = (Boolean(onAction) && rows.some(row => row.action)) || hasClosure;
   const columns = 4 + Number(hasDetail) + Number(hasAction);
   return <Table surface="plain" responsive="stacked" className="table-fixed" aria-label="Threads">
     <TableHeader>
@@ -80,7 +70,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
         <TableSortHead className={COLUMN.owner} direction={sort.key === "creator" ? sort.direction : undefined} onSort={() => onSort("creator")}>
           <UserRound className="size-3.5 @6xl/table:hidden" aria-hidden="true" /><span className="@max-6xl/table:sr-only">Owner</span></TableSortHead>
         <TableSortHead className={COLUMN.updated} direction={sort.key === "updated" ? sort.direction : undefined} onSort={() => onSort("updated")}>Updated</TableSortHead>
-        {hasAction && <TableHead className={COLUMN.action}><span className="sr-only">Action</span></TableHead>}
+        {hasAction && <TableHead className={hasClosure ? COLUMN.actionWithMenu : COLUMN.action}><span className="sr-only">Action</span></TableHead>}
       </TableRow>
     </TableHeader>
     {groups.map(({ label, rows }) => {
@@ -99,12 +89,11 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
           return <TableRow key={row.id} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
             <TableCell className="min-w-0">
               <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
-                <MessageCircle size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <TableTitleText>{row.title}</TableTitleText>
               </TableTitle>
             </TableCell>
             <TableCell className="list-row-trailing">
-              {onSetStatus && row.statusKey ? <StatusMenu row={row} onSetStatus={onSetStatus} /> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
+              {row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
             </TableCell>
             {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:flex-1 @max-xl/table:empty:hidden">
               {row.detail ? <span className={row.action?.kind === "send_for_review" || (row.statusKey === "done") ? "block truncate text-warning-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}
@@ -116,9 +105,14 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, onSetStatu
               {updated.short && <time dateTime={row.updatedAt} title={updated.full}>{updated.short}</time>}
             </TableCell>
             {hasAction && <TableCell className="text-right @max-xl/table:empty:hidden">
-              {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
-                ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
-                : <Button size="xs" variant="outline" onClick={event => { event.stopPropagation(); onAction(row); }}>{ACTION_LABEL[row.action.kind]}</Button>)}
+              <span className="inline-flex items-center justify-end gap-2" onClick={event => event.stopPropagation()}>
+                {row.action && onAction && (row.action.kind === "nudge" && nudged?.has(row.id)
+                  ? <Button size="xs" variant="outline" disabled title={`You nudged ${row.action.recipientName || "them"}. You can nudge again in 24 hours.`}>Nudged · just now</Button>
+                  : <Button size="xs" variant="outline" onClick={() => onAction(row)}>{ACTION_LABEL[row.action.kind]}</Button>)}
+                {hasClosure && row.canClose && row.statusKey && command && <ThreadClosure trigger="menu" threadId={row.id} orgId={orgId} projectId={row.projectId}
+                  status={{ key: row.statusKey, label: row.status, detail: row.detail ?? null, waitingOn: null, action: row.action ?? null }}
+                  canClose command={command(row.id)} onDone={onClosed} />}
+              </span>
             </TableCell>}
           </TableRow>;
         })}

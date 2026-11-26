@@ -1,4 +1,4 @@
-import { FileText, MessageCircle, CheckCheck, Rocket, AppWindow, Activity } from "lucide-react";
+import { FileText, MessagesSquare, CheckCheck, Rocket, AppWindow, Activity } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { TimelineRow, TimelineRun } from "./components/TimelineRail";
@@ -33,7 +33,7 @@ export function Journey({ thread, onOpenArtifact, showHeading = true }: {
               {!event.id.startsWith("artifact:") && <ArtifactMessageLinks files={event.files} onOpen={onOpenArtifact} />}
           </TimelineRow>
         );})}
-        <TimelineRow role="listitem" icon={<MessageCircle aria-hidden="true" />}>
+        <TimelineRow role="listitem" icon={<MessagesSquare aria-hidden="true" />}>
           <strong className="font-medium">Thread started</strong>
           <p className="m-0 text-xs text-muted-foreground wrap-anywhere">{thread.title}</p>
         </TimelineRow>

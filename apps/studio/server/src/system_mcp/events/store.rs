@@ -524,9 +524,10 @@ pub async fn changed_invocations(
         .fetch_all(pool).await?)
 }
 
-/// Delivery threads in `projects` whose stored team-work state, or whose Our Git submission
+/// Threads in `projects` whose stored team-work state, or whose Our Git submission
 /// (submitted, approved, merged or held), changed since `since`, oldest change first across
-/// those projects.
+/// those projects. A submission counts even when the thread has no delivery: a change raised
+/// on a record of an idea still waits for approval.
 pub async fn changed_threads(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
@@ -534,7 +535,7 @@ pub async fn changed_threads(
     only: Option<Uuid>,
     since: DateTime<Utc>,
 ) -> AppResult<Vec<Changed>> {
-    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT w.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=ANY($2) AND s.project_id=w.project_id AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
+    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE p.org_id=$1 AND s.project_id=ANY($2) AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
         .bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
         .fetch_all(pool).await?)
 }

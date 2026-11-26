@@ -3,6 +3,35 @@ use axum::{Json, Router, extract::State, routing::post};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[test]
+fn operation_spans_omit_missing_parents_and_keep_trace_context() {
+    let trace = "0123456789abcdef0123456789abcdef";
+    let parent = "0123456789abcdef";
+    for inherited in [None, Some(parent.to_owned())] {
+        let span = operation_span(
+            trace.into(),
+            inherited.clone(),
+            "poll",
+            Duration::from_millis(2),
+            "success",
+            "",
+            true,
+        );
+        let wire: Value = serde_json::from_slice(&serde_json::to_vec(&span).unwrap()).unwrap();
+        assert_eq!(wire["traceId"], trace);
+        let id = wire["spanId"].as_str().unwrap();
+        assert_eq!(id.len(), 16, "OTLP span IDs encode eight bytes as hex");
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        match inherited {
+            Some(parent) => assert_eq!(wire["parentSpanId"], parent),
+            None => assert!(
+                wire.get("parentSpanId").is_none(),
+                "Signals rejects null OTLP IDs"
+            ),
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires scratch PostgreSQL in TEST_DATABASE_URL"]
 async fn postgres_platform_telemetry_retries_exact_window_until_acknowledged() -> Result<()> {
