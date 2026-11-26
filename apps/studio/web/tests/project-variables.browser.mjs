@@ -260,8 +260,11 @@ try{
   const details=page.getByRole('button',{name:'Preparation log',exact:true});
   assert.equal(await details.getAttribute('aria-expanded'),'false');
   await details.click();
-  await page.getByText('Installed dependencies',{exact:true}).waitFor();
+  const preparationLog=page.getByRole('dialog',{name:'Preparation log',exact:true});
+  await preparationLog.getByText('Installed dependencies',{exact:true}).waitFor();
   await capture('dependencies-ready');
+  await page.keyboard.press('Escape');
+  await preparationLog.waitFor({state:'hidden'});
   assert.deepEqual(errors,[]);
   console.log('Project variable creation, stale writes, deletion, project isolation, write-only secret replacement/deletion, one global secret store notice, preview autosave and narrow layout passed.');
 }finally{await browser.close();await server.close();}

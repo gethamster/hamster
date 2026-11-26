@@ -58,7 +58,11 @@ async function run(theme) {
     return reply(route, []);
   });
   const slack = page.getByRole('region', { name: 'Slack', exact: true });
-  const shot = async name => { if (process.env.SLACK_SETTINGS_SCREENSHOTS) await slack.screenshot({ path: `${process.env.SLACK_SETTINGS_SCREENSHOTS}/${name}-${theme}.png` }); };
+  const shot = async name => {
+    if (!process.env.SLACK_SETTINGS_SCREENSHOTS) return;
+    const viewer = page.getByRole('dialog', { name: /^(Show the manifest|Advanced: Request URL and manifest)$/ });
+    await (await viewer.count() ? viewer : slack).screenshot({ path: `${process.env.SLACK_SETTINGS_SCREENSHOTS}/${name}-${theme}.png` });
+  };
   const open = async () => { await page.goto(`${base}#settings/organization-agents`); await page.reload(); await slack.waitFor(); };
   try {
     // Not connected: one token, with the page that makes it one click away.
@@ -71,6 +75,19 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Set up by hand instead' }).click();
     await slack.getByRole('button', { name: 'Copy manifest' }).waitFor();
     await shot('by-hand');
+    const showManifest = slack.getByRole('button', { name: 'Show the manifest', exact: true });
+    await showManifest.focus(); await page.keyboard.press('Enter');
+    const manifestViewer = page.getByRole('dialog', { name: 'Show the manifest', exact: true });
+    await manifestViewer.waitFor();
+    const manifestText = manifestViewer.getByRole('textbox', { name: 'App manifest', exact: true });
+    await manifestText.focus();
+    assert.deepEqual(await manifestText.evaluate(input => [input.readOnly, input.selectionStart, input.selectionEnd]), [true, 0, (await manifestText.inputValue()).length], 'The readonly manifest still selects all when focused');
+    assert.equal(await manifestViewer.getByRole('region', { name: 'Show the manifest content', exact: true }).count(), 1);
+    await shot('by-hand-manifest-dialog');
+    await page.keyboard.press('Escape');
+    await manifestViewer.waitFor({ state: 'hidden' });
+    assert.equal(await showManifest.evaluate(button => button === document.activeElement), true, 'Escape returns focus to the manifest action');
+    await slack.getByRole('form', { name: 'Slack app credentials', exact: true }).waitFor();
     await slack.getByRole('button', { name: 'Cancel' }).click();
     await slack.getByRole('button', { name: 'Connect' }).click();
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-1-fixture');
@@ -113,13 +130,21 @@ async function run(theme) {
     await open();
     await slack.getByText('Needs one step: verify in Slack').waitFor();
     await slack.getByRole('button', { name: 'Manage' }).click();
-    await slack.getByText(/^Advanced/).waitFor();
-    assert.equal(await slack.getByText('Request URL', { exact: true }).isVisible(), false, 'an app made by hand keeps its Request URL under Advanced, collapsed');
+    const advanced = slack.getByRole('button', { name: 'Advanced: Request URL and manifest', exact: true });
+    await advanced.waitFor();
+    assert.equal(await slack.getByText('Request URL', { exact: true }).count(), 0, 'Advanced details do not expand within the settings page');
     await shot('manage-by-hand');
-    await slack.getByText(/^Advanced/).click();
-    await slack.getByText('Request URL', { exact: true }).waitFor();
-    await slack.getByRole('button', { name: 'Copy manifest' }).waitFor();
+    await advanced.focus(); await page.keyboard.press('Enter');
+    const advancedViewer = page.getByRole('dialog', { name: 'Advanced: Request URL and manifest', exact: true });
+    await advancedViewer.getByText('Request URL', { exact: true }).waitFor();
+    await advancedViewer.getByRole('button', { name: 'Copy manifest' }).waitFor();
+    await advancedViewer.getByRole('link', { name: 'Open Slack', exact: true }).waitFor();
+    await advancedViewer.getByRole('textbox', { name: 'App manifest', exact: true }).waitFor();
+    assert.equal(await advancedViewer.getByRole('button', { name: 'Show the manifest', exact: true }).count(), 0, 'Advanced contains the manifest directly, without a nested dialog');
     await shot('manage-by-hand-open');
+    await page.keyboard.press('Escape');
+    await advancedViewer.waitFor({ state: 'hidden' });
+    assert.equal(await advanced.evaluate(button => button === document.activeElement), true, 'Closing Advanced returns to its action');
     await slack.getByRole('button', { name: 'Close' }).click();
     // The check happens in Slack: the page notices without a reload or a tab switch, even after a failed read.
     failNextRead = true;
