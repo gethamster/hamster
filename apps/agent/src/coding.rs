@@ -156,6 +156,10 @@ struct Turn {
     /// Observed result of a cancel: terminated, or not_terminated with errno.
     #[serde(default)]
     cancel_outcome: Option<String>,
+    /// The sandbox's out-of-memory kill count when the turn started, so a kill during
+    /// the turn can be told from one before it.
+    #[serde(default)]
+    oom_kills_at_start: Option<u64>,
 }
 
 /// Register every coding harness with the workspace helper so detached process groups
@@ -734,6 +738,7 @@ impl Supervisor {
                 .filter(|g| *g > 0),
             generation: self.generation,
             started_at: Some(now()),
+            oom_kills_at_start: oom_kills(),
             ..Default::default()
         };
         self.write(&path, &record)?;
@@ -1032,17 +1037,16 @@ impl Supervisor {
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
         if state == "failed" {
             // A failed turn says why, so nobody reads the session's files to find out.
-            result["lastError"] =
-                json!(summary.last_error.unwrap_or_else(|| match turn.exit_code {
-                    Some(code) if code > 128 => format!(
-                        "The session's process was ended by signal {} and printed no error.",
-                        code - 128
-                    ),
-                    Some(code) => format!(
-                        "The session's process exited with code {code} and printed no error."
-                    ),
-                    None => "The session's process ended and printed no error.".to_owned(),
-                }));
+            let out_of_memory = turn
+                .oom_kills_at_start
+                .zip(oom_kills())
+                .is_some_and(|(start, now)| now > start);
+            result["lastError"] = json!(failure_reason(
+                summary.last_error,
+                turn.exit_code,
+                turn.exit_signal,
+                out_of_memory
+            ));
         }
         Ok(result)
     }
@@ -1100,6 +1104,51 @@ struct Summary {
     /// What the session's process said about a failure: an error event's message, or
     /// the last lines it wrote that are not events (a crash prints those).
     last_error: Option<String>,
+}
+
+/// Out-of-memory kills in the sandbox's memory cgroup so far, from `memory.events`, which
+/// counts every process below it. None where it cannot be read.
+fn oom_kills() -> Option<u64> {
+    let events = std::fs::read_to_string("/sys/fs/cgroup/memory.events").ok()?;
+    events.lines().find_map(|line| {
+        line.strip_prefix("oom_kill ")
+            .and_then(|count| count.trim().parse().ok())
+    })
+}
+
+/// Why a failed turn stopped. A process ended by a signal says so first: what it
+/// printed last is then only its last output, not the cause.
+///
+/// Foundry, 26 November 2026: the sandbox's memory limit killed rustc and then Codex
+/// during a Studio test build (exit 137). The thread reported "Codex could not run:
+/// ERROR codex_core::tools::router: error=write_stdin failed: Unknown process id", the
+/// last log line Codex had printed, and moved off Codex.
+fn failure_reason(
+    said: Option<String>,
+    exit_code: Option<i32>,
+    exit_signal: Option<i32>,
+    out_of_memory: bool,
+) -> String {
+    let signal = exit_signal.or(exit_code.filter(|code| *code > 128).map(|code| code - 128));
+    if signal.is_some() && out_of_memory {
+        // What it printed last is unrelated to the kill, and misleads.
+        return "The sandbox ran out of memory, and the system ended the session's \
+                process. A build or test used more memory than the sandbox has: build \
+                fewer jobs at a time (for example CARGO_BUILD_JOBS=1) or a narrower target."
+            .to_owned();
+    }
+    let cause = signal.map(|signal| format!("The session's process was ended by signal {signal}."));
+    match (cause, said) {
+        (Some(cause), Some(said)) => format!("{cause} Its last output: {said}"),
+        (Some(cause), None) => format!("{cause} It printed no error."),
+        (None, Some(said)) => said,
+        (None, None) => match exit_code {
+            Some(code) => {
+                format!("The session's process exited with code {code} and printed no error.")
+            }
+            None => "The session's process ended and printed no error.".to_owned(),
+        },
+    }
 }
 
 /// Characters of a failure's own words returned to the minion.
@@ -1609,6 +1658,38 @@ mod tests {
         std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
         assert_eq!(summarize(&path).unwrap().last_error, None);
     }
+    #[test]
+    fn a_killed_turn_says_it_was_killed_before_what_it_printed() {
+        use super::failure_reason;
+        let logged =
+            || Some("ERROR codex_core::tools::router: error=write_stdin failed".to_owned());
+        // Foundry: the memory limit killed Codex; its last log line is not the cause.
+        let reason = failure_reason(logged(), Some(137), None, true);
+        assert!(
+            reason.starts_with("The sandbox ran out of memory"),
+            "{reason}"
+        );
+        assert!(!reason.contains("write_stdin"), "{reason}");
+        assert_eq!(
+            failure_reason(logged(), Some(137), None, false),
+            "The session's process was ended by signal 9. Its last output: \
+             ERROR codex_core::tools::router: error=write_stdin failed"
+        );
+        assert_eq!(
+            failure_reason(None, None, Some(9), false),
+            "The session's process was ended by signal 9. It printed no error."
+        );
+        // A process that exited on its own is explained by what it said.
+        assert_eq!(
+            failure_reason(logged(), Some(1), None, true),
+            logged().unwrap()
+        );
+        assert_eq!(
+            failure_reason(None, Some(1), None, false),
+            "The session's process exited with code 1 and printed no error."
+        );
+    }
+
     #[test]
     fn a_turn_that_completes_after_reconnecting_did_not_fail() {
         use super::summarize;
