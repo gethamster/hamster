@@ -76,12 +76,12 @@
    "who": "Lena",
    "screens": [
     {
-     "missing": "Cmd+K lists the waiting question by its own line with Needs you; the preview and the conversation show that line, its options as buttons and Details collapsed."
+     "missing": "Cmd+K lists the waiting question by its own line with Needs you; the preview and the conversation show that line, its links and its options as buttons, with no Details."
     }
    ],
    "given": "Lena's bot asked Chief for work that needs her choice",
    "when": "Chief asks her, and she opens Cmd+K or the conversation",
-   "then": "the question is one line of at most 140 characters with two to four options; anything more sits under Details and links; Cmd+K shows the line itself with Needs you, and an option answers it in place",
+   "then": "the question is one line of at most 140 characters with two to four options and its links; background in context reaches agents only, with no Details in Studio; Cmd+K shows the line itself with Needs you, and an option answers it in place",
    "falsifier": "A question pastes a report, has no options, or Cmd+K shows only \"Conversation with Chief · Needs you\""
   },
   {
@@ -314,20 +314,19 @@
    },
    {
     "step": "a-question-is-one-line-with-options",
-    "title": "Chief asked one line with two options; Cmd+K showed the line with Needs you",
+    "title": "Chief's question shows its line, link and options with no Details",
     "who": "Lena",
-    "given": "A record thread Chief opened, \"Signals page gets a friendlier name\"",
-    "when": "the harness asked Chief to publish a proposal for the new name and to check with the founder between Pulse and Radar first; the founder opened Cmd+K and the conversation at 1440 and 390 px, light and dark",
-    "then": "Chief asked \"Which name should the decision proposal recommend for the Signals page?\" (72 characters) with Pulse and Radar and its background in context; read discovery titled it \"Asked you: …\" and listed the line and options under question; Cmd+K's row read the question with Needs you, the preview and the conversation showed the line, Pulse and Radar as buttons and Details collapsed",
+    "given": "A record thread Chief opened, \"Give the Signals page a friendlier name\"",
+    "when": "the harness asked Chief to check with the founder between Pulse and Radar and to give the background when asking; the founder opened Cmd+K and the conversation at 1440 and 390 px, light and dark",
+    "then": "Chief asked \"Which name should the decision proposal recommend for the Signals page?\" with Pulse and Radar, the record thread as a link and background in context; before the change Cmd+K's preview and the conversation showed a Details dropdown under the line, after it they showed only the line, the link, Pulse and Radar and the answer box; read discovery still listed the context for agents",
     "screens": [
      {
       "wireframe": {
-       "page": "Search",
+       "page": "Chief",
        "by": "Studio",
        "title": "Which name should the decision proposal recommend for the Signals page?",
        "elements": [
-        "Needs you",
-        "Details"
+        "Record thread: Give the Signals page a friendlier name"
        ],
        "actions": [
         "Pulse",
@@ -336,10 +335,10 @@
       }
      }
     ],
-    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio, on a local cargo dev stack with a Vertex model",
-    "departs": null,
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and agent-browser in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": "At phone width the card still scrolls sideways because of the long link, as it did before the change",
     "recorded": {
-     "at": "2026-11-26",
+     "at": "2026-11-27",
      "on": "test instance"
     }
    },

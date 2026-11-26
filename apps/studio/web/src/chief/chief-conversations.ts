@@ -22,7 +22,6 @@ export type ChiefConversation = {
 export type WaitingQuestion = {
   requestId: string;
   question: string;
-  details?: string | null;
   options: { id: string; label: string }[];
   allowFreeform: boolean;
   links: { label: string; url: string }[];
