@@ -995,16 +995,19 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
             .flatten()
             .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
             .collect();
-        found["waitingOn"] = waiting_on(&mut conn, &deciders, &found["discussion"]).await?;
+        let thread = crate::thread_conversation::document_thread(&mut conn, id).await?;
+        found["waitingOn"] = waiting_on(&mut conn, thread, &deciders, &found["discussion"]).await?;
     }
     Ok(found)
 }
 
 /// Who a proposal waits on: its named deciders, and the people asked to review it (shared with
-/// them, `crate::thread_conversation::operations::share_document`). `everyApprover` stays true
-/// while it names no deciders who are members. Naming or asking routes the request; who may accept is unchanged.
+/// them, `crate::thread_conversation::operations::share_document`); with none of them, its
+/// thread's owner and participants, the same people `team_work` asks (`Needs you`, Nudge).
+/// Naming or asking routes the request; who may accept is unchanged.
 pub(crate) async fn waiting_on(
     conn: &mut sqlx::PgConnection,
+    thread: Option<Uuid>,
     deciders: &[Uuid],
     discussion: &Value,
 ) -> AppResult<Value> {
@@ -1022,6 +1025,11 @@ pub(crate) async fn waiting_on(
                     .and_then(|id| Uuid::parse_str(id).ok())
             }),
     );
+    if wanted.is_empty()
+        && let Some(thread) = thread
+    {
+        wanted = crate::team_work::attention::owner_and_participants(conn, thread).await?;
+    }
     wanted.sort_unstable();
     wanted.dedup();
     let named: Vec<(Uuid, String)> =
@@ -1030,7 +1038,6 @@ pub(crate) async fn waiting_on(
             .fetch_all(&mut *conn)
             .await?;
     Ok(json!({
-        "everyApprover": !named.iter().any(|(id, _)| deciders.contains(id)),
         "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>(),
     }))
 }

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 14] = [
+pub const KINDS: [&str; 16] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -21,6 +21,8 @@ pub const KINDS: [&str; 14] = [
     "outcome",
     "media",
     "picked_up",
+    "nudge",
+    "idle",
 ];
 
 /// How much of a comment or message the summary quotes; the payload carries the whole body.

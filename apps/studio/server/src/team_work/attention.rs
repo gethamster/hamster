@@ -535,10 +535,11 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
     }
 }
 
-#[path = "outside_attention.rs"]
-mod outside_attention;
 #[path = "asked.rs"]
 mod asked;
+#[path = "outside_attention.rs"]
+mod outside_attention;
+pub(crate) use asked::owner_and_participants;
 /// The timeline entries that show work on a thread.
 pub(crate) use outside_attention::WORK_KINDS;
 

@@ -60,6 +60,15 @@ pub(super) async fn load(conn: &mut sqlx::PgConnection, threads: &[Uuid]) -> App
     Ok(People { thread, named })
 }
 
+/// A thread's owner and participants: who its waits ask when they name nobody else.
+pub(crate) async fn owner_and_participants(
+    conn: &mut sqlx::PgConnection,
+    thread: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    let people = load(conn, &[thread]).await?;
+    Ok(people.thread.get(&thread).cloned().unwrap_or_default())
+}
+
 impl People {
     /// Who `thread`'s waits ask, given its pending `proposals`.
     pub(super) fn asked(&self, thread: Uuid, proposals: &[Uuid]) -> Asked {
