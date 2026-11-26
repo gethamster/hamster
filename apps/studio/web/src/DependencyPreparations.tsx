@@ -67,7 +67,7 @@ export function DependencyPreparations({ orgId, projectId }: { orgId: string; pr
   }
   const canRebuild = listing?.available && listing.permissions.retry && listing.preparations.some(preparationFailed);
   return <section className="grid gap-5" aria-label="Dependencies" aria-busy={retrying}>
-    <PanelContentHeader title="Dependencies" actions={canRebuild && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting rebuild…" : "Rebuild dependency caches"}</Button>} />
+    <PanelContentHeader title="Dependencies" actions={canRebuild && <Button variant="secondary" size="sm" disabled={retrying} onClick={retry}>{retrying ? "Requesting rebuild…" : "Rebuild caches"}</Button>} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!listing && !error && <LoadingPulse label="Loading dependencies…" />}
     {listing && !listing.available && <SettingsStatus label="Dependency caches unavailable" description="Threads install dependencies normally." />}

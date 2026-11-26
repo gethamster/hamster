@@ -5,10 +5,10 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { StatusRegion } from './components/StatusRegion';
 import { loadUpdates, sendUpdatesTest, type UpdatesState } from './agent-connections';
-import { testable, testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
+import { testable, testOutcome, updatesLast, updatesSummary } from './updates-status.mjs';
 import { userMessage } from './api-errors.mjs';
 
-/** One row: where the member's Supabuild updates go, when the last one arrived, and Send test. */
+/** Personal notification destinations, their delivery state, and Send test. */
 export function AgentUpdates({ orgId }: { orgId: string }) {
   const [state, setState] = useState<UpdatesState | null>(null);
   const [busy, setBusy] = useState(false);
@@ -37,10 +37,10 @@ export function AgentUpdates({ orgId }: { orgId: string }) {
   if (!state) return null;
   const last = updatesLast(state);
   return <DividedList card>
-    <DetailRow icon={<Bell size={16} />} title={`Updates go to ${updatesWhere(state)}`}
-      meta={last || 'Teammates’ messages, questions, decisions, progress and results.'}
+    <DetailRow icon={<Bell size={16} />} title={updatesSummary(state)}
+      meta={last || (!state.declined ? 'Ask your connected agent to set up notifications for teammate messages and work progress.' : undefined)}
       actions={testable(state) && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}>
-      <StatusRegion className={outcome ? (outcome.ok ? 'text-muted-foreground' : 'text-destructive') : 'sr-only'}>{outcome?.text ?? ''}</StatusRegion>
+      {outcome && <StatusRegion className={outcome.ok ? 'text-muted-foreground' : 'text-destructive'}>{outcome.text}</StatusRegion>}
     </DetailRow>
   </DividedList>;
 }

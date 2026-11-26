@@ -1,4 +1,4 @@
-// What a member sees about where their Supabuild updates go (Settings > Agents).
+// The member’s notification destinations (Settings > Agents).
 import { PRODUCT_NAME } from './product-name.mjs';
 
 /** One destination in plain words. */
@@ -8,21 +8,22 @@ function place(destination) {
     if (destination.pending === 'link') return 'Slack direct messages, once you link your Slack account';
     return 'Slack direct messages';
   }
-  return "your agent's own subscription";
+  return 'your connected agent';
 }
 
-/** Where updates go, or why they go nowhere. */
-export function updatesWhere(state) {
+/** A complete notification status, without joining sentence fragments. */
+export function updatesSummary(state) {
   const destinations = state?.destinations ?? [];
-  if (!destinations.length) return state?.declined ? 'Nowhere. You said no to updates.' : 'Nowhere yet. Ask your agent to set up updates.';
+  if (!destinations.length) return state?.declined ? 'Notifications are off' : 'Notifications aren’t set up';
   const names = [...new Set(destinations.map(place))];
-  return names.join(', ');
+  return `Notifications go to ${names.join(', ')}`;
 }
 
 /** When the last update arrived, or that none has yet. */
 export function updatesLast(state, formatTime = at => new Date(at).toLocaleString()) {
   if (!state?.destinations?.length) return '';
-  if (!testable(state)) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
+  if (!testable(state) && state.destinations.some(destination => destination.kind === 'slack' && destination.pending === 'link')) return `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`;
+  if (!testable(state) && state.destinations.some(destination => destination.kind === 'slack' && destination.pending === 'starting')) return 'Slack direct messages are starting. Refresh to check their status.';
   if (state.destinations.some(destination => destination.failing)) return 'The last delivery failed. Send a test to check.';
   return state.lastDeliveredAt ? `Last delivered ${formatTime(state.lastDeliveredAt)}.` : 'Nothing delivered yet.';
 }
@@ -40,5 +41,5 @@ export function testOutcome(result) {
 
 /** Whether any destination can take a test now: a Slack choice waiting for its link cannot. */
 export function testable(state) {
-  return (state?.destinations ?? []).some(destination => !destination.pending);
+  return (state?.destinations ?? []).some(destination => (destination.kind === 'webhook' || destination.kind === 'slack') && !destination.pending);
 }

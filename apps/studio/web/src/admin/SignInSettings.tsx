@@ -42,7 +42,7 @@ export function SignInSettings({ orgId }: { orgId: string }) {
           <SettingsActions busy={busy} submitLabel="Add provider" />
         </fieldset>
       </form>}
-      {(data.providers.length > 0 || !adding) && <SettingsSection label="Configured single sign-on" description={data.providers.length ? "Shown as options on the sign-in screen." : undefined}>
+      {(data.providers.length > 0 || !adding) && <SettingsSection label="Configured single sign-on">
         {!adding && !data.providers.length && <SettingsStatus label="No single sign-on providers configured" />}
         <DividedList as="div" card>{data.providers.map(provider => <SettingsRow key={provider.id} label={provider.name} />)}</DividedList>
       </SettingsSection>}

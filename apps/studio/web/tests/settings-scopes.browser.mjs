@@ -503,7 +503,7 @@ try {
   await page.reload();
   const dependencies = page.getByRole('region', { name: 'Dependencies', exact: true });
   const preparationRow = dependencies.getByRole('listitem').filter({ has: page.getByText('Node.js dependencies', { exact: true }) });
-  const retryPreparation = dependencies.getByRole('button', { name: 'Rebuild dependency caches', exact: true });
+  const retryPreparation = dependencies.getByRole('button', { name: 'Rebuild caches', exact: true });
   await preparationRow.waitFor();
   // A retry whose outcome is not known says so under the button, never in a toast; the next retry clears it.
   retryFailure = { code: 503, error: 'The preparation may have been requested. Wait for its status before retrying.' };

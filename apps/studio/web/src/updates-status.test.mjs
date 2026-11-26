@@ -1,21 +1,29 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PRODUCT_NAME } from './product-name.mjs';
-import { testable, testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
+import { testable, testOutcome, updatesLast, updatesSummary } from './updates-status.mjs';
 
 const time = () => '8:24 PM';
 
 test('no destination says what to do, or that the member declined', () => {
-  assert.equal(updatesWhere({ destinations: [], declined: false }), 'Nowhere yet. Ask your agent to set up updates.');
-  assert.equal(updatesWhere({ destinations: [], declined: true }), 'Nowhere. You said no to updates.');
+  assert.equal(updatesSummary({ destinations: [], declined: false }), 'Notifications aren’t set up');
+  assert.equal(updatesSummary({ destinations: [], declined: true }), 'Notifications are off');
   assert.equal(updatesLast({ destinations: [] }, time), '');
+  assert.equal(updatesSummary(null), 'Notifications aren’t set up');
 });
 
 test('destinations are named once each, a webhook by its host only', () => {
   const state = { destinations: [{ kind: 'webhook', host: 'api.anthropic.com' }, { kind: 'slack' }, { kind: 'webhook', host: 'api.anthropic.com' }], lastDeliveredAt: '2026-11-26T09:24:00Z' };
-  assert.equal(updatesWhere(state), 'a webhook at api.anthropic.com, Slack direct messages');
+  assert.equal(updatesSummary(state), 'Notifications go to a webhook at api.anthropic.com, Slack direct messages');
   assert.equal(updatesLast(state, time), 'Last delivered 8:24 PM.');
-  assert.equal(updatesWhere({ destinations: [{ kind: 'slack', pending: 'link' }] }), 'Slack direct messages, once you link your Slack account');
+  assert.equal(updatesSummary({ destinations: [{ kind: 'slack', pending: 'link' }] }), 'Notifications go to Slack direct messages, once you link your Slack account');
+});
+
+test('a client subscription is named as the connected agent, not a paid subscription', () => {
+  const state = { destinations: [{ kind: 'agent' }] };
+  assert.equal(updatesSummary(state), 'Notifications go to your connected agent');
+  assert.equal(testable(state), false, 'The client feed has no Send test endpoint');
+  assert.equal(updatesLast(state, time), 'Nothing delivered yet.');
 });
 
 test('a failing destination asks for a test', () => {
@@ -34,4 +42,10 @@ test('a Slack choice waiting for its link says how to link and takes no test', (
   assert.equal(testable(state), false);
   assert.equal(updatesLast(state, time), `In Slack, send /hamster updates to the ${PRODUCT_NAME} app to link your account.`);
   assert.equal(testable({ destinations: [{ kind: 'webhook', host: 'h' }, { kind: 'slack', pending: 'link' }] }), true);
+});
+
+test('a linked Slack destination that is starting does not ask to link again', () => {
+  const state = { destinations: [{ kind: 'slack', pending: 'starting' }] };
+  assert.equal(testable(state), false);
+  assert.equal(updatesLast(state, time), 'Slack direct messages are starting. Refresh to check their status.');
 });
