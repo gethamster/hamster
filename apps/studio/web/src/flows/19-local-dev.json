@@ -1293,7 +1293,7 @@
     },
     {
       "id": "artifacts-are-what-the-thread-produced",
-      "label": "Artifacts and relevant guidance",
+      "label": "Relevant guidance",
       "title": "The side panel is one list: what the thread produced, then only the few followed documents most relevant to it",
       "who": "Priya",
       "screens": [
@@ -3058,6 +3058,318 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 556abcea"
+        }
+      },
+      {
+        "step": "artifacts-are-what-the-thread-produced",
+        "title": "One list: the thread's decision, lesson and two screenshots, then three of the eight followed documents",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a thread \"Chief failures say what went wrong\"; over the MCP the founder published and accepted seven decisions and a scope about Chief and Studio errors, a lesson and three terms in the project, then on the thread its own decision (accepted), a lesson and two screenshots; the thread follows eight of them",
+        "when": "the founder opens the thread in Studio on the Artifacts tab, light and dark, at desktop and phone width; and reads the thread over the MCP",
+        "then": "one list of seven rows: \"A failed Chief turn carries one typed failure to every reader\" (Accepted), \"Recreate a model call that did not start on cargo dev\" (Reference), the two screenshots, then \"Chief failures\", \"Chief turns stream their progress to every reader\" and \"A failed Chief turn can be retried from the chat\"; the other five followed documents were not listed; no Follows section or heading; at 390 px nothing scrolled sideways; the MCP read returned knowledge with only the thread's two documents and guidance with what it follows",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+              "projectId": "tessera",
+              "title": "Save a cart for later",
+              "revision": 1,
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "carts",
+                  "branch": "priya/cart-count",
+                  "at": "2026-11-23T22:22:30Z"
+                }
+              ],
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "p",
+                    "documentId": "p",
+                    "fileId": "p",
+                    "kind": "decision",
+                    "title": "A saved cart refreshes its prices when reopened",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  applies_to: [carts]\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                    "at": "2026-11-23T22:22:00Z"
+                  },
+                  {
+                    "id": "a",
+                    "documentId": "a",
+                    "fileId": "a",
+                    "kind": "decision",
+                    "title": "Saved carts last 30 days",
+                    "path": "decisions/saved-carts-last-30-days.md",
+                    "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  applies_to: [carts]\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                    "at": "2026-11-23T22:22:05Z"
+                  },
+                  {
+                    "id": "l",
+                    "documentId": "l",
+                    "fileId": "l",
+                    "kind": "note",
+                    "title": "Cart session cookies are cleared at sign-out",
+                    "path": "notes/lessons/cart-cookies.md",
+                    "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                    "at": "2026-11-23T22:22:10Z"
+                  }
+                ],
+                "prototypes": [],
+                "approvals": [],
+                "releases": [
+                  {
+                    "id": "r1",
+                    "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                    "title": "Version 1",
+                    "revision": 1,
+                    "prototypeId": "pr1",
+                    "artifactIds": [],
+                    "artifactVersions": null,
+                    "at": "2026-11-23T22:30:00Z"
+                  }
+                ]
+              },
+              "knowledgeProposals": [
+                {
+                  "fileId": "p",
+                  "revision": "78e3fce9",
+                  "current": true,
+                  "headRevision": "78e3fce9",
+                  "applicability": "checkout",
+                  "file": {
+                    "id": "p",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                  }
+                }
+              ],
+              "acceptedKnowledge": [
+                {
+                  "id": "g0",
+                  "fileId": "g0",
+                  "path": "decisions/checkout-retries-once.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "A failed payment is retried once",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "checkout"
+                  ]
+                },
+                {
+                  "id": "g1",
+                  "fileId": "g1",
+                  "path": "decisions/carts-belong-to-accounts.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Carts belong to the account, not the browser",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "g2",
+                  "fileId": "g2",
+                  "path": "decisions/prices-in-minor-units.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Prices are stored in minor units",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g3",
+                  "fileId": "g3",
+                  "path": "decisions/one-currency-per-store.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "A store sells in one currency",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g4",
+                  "fileId": "g4",
+                  "path": "decisions/emails-from-one-sender.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Order emails come from one sender",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g5",
+                  "fileId": "g5",
+                  "path": "scopes/saved-carts.md",
+                  "revision": "78e3fce9",
+                  "type": "scope",
+                  "title": "Saved carts",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "g6",
+                  "fileId": "g6",
+                  "path": "scopes/checkout.md",
+                  "revision": "78e3fce9",
+                  "type": "scope",
+                  "title": "Checkout",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "checkout"
+                  ]
+                },
+                {
+                  "id": "g7",
+                  "fileId": "g7",
+                  "path": "vocabulary/brief.md",
+                  "revision": "78e3fce9",
+                  "type": "term",
+                  "title": "Brief",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g8",
+                  "fileId": "g8",
+                  "path": "vocabulary/cart.md",
+                  "revision": "78e3fce9",
+                  "type": "term",
+                  "title": "Cart",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "g9",
+                  "fileId": "g9",
+                  "path": "notes/lessons/cart-cookies-on-safari.md",
+                  "revision": "78e3fce9",
+                  "type": "lesson",
+                  "title": "Safari drops the cart cookie after seven days",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "own",
+                  "fileId": "a",
+                  "path": "decisions/saved-carts-last-30-days.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Saved carts last 30 days",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                }
+              ],
+              "media": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b1",
+                  "attachmentId": "b1",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "The cart before saved carts",
+                  "side": "before",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:40Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b2",
+                  "attachmentId": "b2",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "Save this cart for later, with its Saved badge",
+                  "side": "after",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:41Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b3",
+                  "attachmentId": "b3",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "A saved cart counts its items",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:42Z"
+                }
+              ],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Review the change",
+                  "state": "Needs you",
+                  "waitingFor": null
+                },
+                "workspace": null,
+                "previews": [],
+                "sourceChanges": [
+                  {
+                    "id": "submission:3",
+                    "repository": "tesseralabs/carts",
+                    "state": "held",
+                    "sourceBranch": "priya/cart-count",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): count items in a saved cart"
+                  },
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/carts",
+                    "state": "rejected",
+                    "sourceBranch": "priya/cart-badge",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): show a saved-cart badge"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/carts",
+                    "state": "merged",
+                    "sourceBranch": "priya/saved-carts",
+                    "raisedBy": "Priya",
+                    "approvedBy": "Lena",
+                    "subject": "feat(cart): saved carts survive sign-out"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack, with the data made over the live-eval MCP harness",
+        "departs": "The thread was seeded with the studio operator command, since a stack without sandboxes has no Chief; it has no change, because no branch was pushed. The journey's data is drawn with more followed records and a change than the live thread had.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system c5be5329"
         }
       },
       {
