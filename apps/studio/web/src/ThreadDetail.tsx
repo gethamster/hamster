@@ -36,6 +36,7 @@ import {
 import { useThreadViewState } from "./components/useThreadViewState";
 import { useFollowLatest } from "./components/useFollowLatest";
 import { JumpToLatest } from "./components/JumpToLatest";
+import { useScrollbarSize } from "./components/useScrollbarSize";
 import {
   Link,
   UserPlus,
@@ -228,6 +229,7 @@ export function Detail({
     () => threadMessages.snapshot(outboxScope),
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
+  useScrollbarSize(scrollRef);
   // The conversation reads like a chat: it opens at the latest and follows new activity only while the
   // reader is at the bottom; anything arriving while they read further up waits behind the jump button.
   const latestMessage = displayedConversation.messages.at(-1);

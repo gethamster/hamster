@@ -1,7 +1,8 @@
 // The thread page reads like a chat: a long conversation opens at its latest, a reader who scrolls
 // up gets a "Jump to latest" button, activity arriving while they read further up does not move
 // them (the button says "New activity"), and activity arriving while they are at the bottom keeps
-// them there. Light, dark and phone-width screenshots with `--evidence-dir=<dir>`.
+// them there. Its scroller reaches the pane's edge, so the scrollbar runs along it, while the
+// content keeps the composer's column. Light, dark and phone-width screenshots with `--evidence-dir=<dir>`.
 import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 import { createActivityFixture, evidenceThemes, settle, threadId, threadSnapshot } from './thread-activity-fixture.mjs';
@@ -32,6 +33,20 @@ try {
   const jump = chat.locator('.jump-to-latest');
   const distance = () => scroller.evaluate(element => element.scrollHeight - element.scrollTop - element.clientHeight);
   const visible = () => jump.evaluate(element => element.getAttribute('aria-hidden') !== 'true' && getComputedStyle(element).opacity === '1');
+  // The scroller's end edge is the pane's (beside a docked side panel) or the page card's; the
+  // content column inside it is the composer's, whatever width the scrollbar takes.
+  const assertEdges = async label => {
+    const edges = await chat.evaluate(pane => {
+      const scroller = pane.querySelector('.messages').getBoundingClientRect();
+      const content = pane.querySelector('.messages > .page-content').getBoundingClientRect();
+      const composer = pane.querySelector('.conversation-composer').getBoundingClientRect();
+      const split = pane.closest('.reorderable-panels').classList.contains('is-split');
+      const edge = split ? pane.getBoundingClientRect().right : pane.closest('.page-shell').getBoundingClientRect().right - 1;
+      return { scrollerEnd: scroller.right, edge, content: [content.left, content.right], composer: [composer.left, composer.right] };
+    });
+    assert.ok(Math.abs(edges.scrollerEnd - edges.edge) <= 1, `${label}: the scroller reaches the pane's edge ${JSON.stringify(edges)}`);
+    assert.ok(edges.content.every((x, i) => Math.abs(x - edges.composer[i]) <= 1), `${label}: the content keeps the composer's column ${JSON.stringify(edges)}`);
+  };
   const capture = state => evidenceThemes(page, `thread-follow-latest-${state}`, { fullPage: false });
 
   fixture.set(thread(40));
@@ -40,6 +55,7 @@ try {
   await settle(page);
   assert.ok(await distance() <= 1, `A long conversation opens at its latest: ${await distance()}px from the bottom`);
   assert.equal(await visible(), false, 'No jump button at the latest');
+  await assertEdges('Desktop');
   await capture('opens-at-latest');
 
   // Reading further up shows the way back.
@@ -79,6 +95,7 @@ try {
   await settle(page);
   assert.ok(await distance() <= 1, 'Phone width opens at the latest');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, 'No sideways scroll at phone width');
+  await assertEdges('Phone width');
   await capture('phone-opens-at-latest');
   const phoneBox = await scroller.boundingBox();
   await page.mouse.move(phoneBox.x + phoneBox.width / 2, phoneBox.y + phoneBox.height / 2);
