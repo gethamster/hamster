@@ -16,7 +16,7 @@ payloads. See [MCP Events](agent-workflow-protocol.md#mcp-events) for the contra
 - Grok with routines that have webhook triggers, and the System MCP added as a custom
   remote MCP (Grok Bot or Grok web: qualify the one you ship).
 - ChatGPT with Dots and custom MCP connectors (developer mode).
-- A Claude Code or Codex subscription for the founder, so delivery threads can change
+- A Claude Code or Codex subscription for the founder, so threads can change
   code.
 
 ## 1. Start the stack behind a tunnel
@@ -98,7 +98,7 @@ key, or paste them in **Settings → Agents → Cursor → Webhook** and select 
 
 From Grok or Dots, ask for work that needs the person, for example:
 
-> Use `create discovery` to start a small delivery thread that appends "Webhook check" to
+> Use `create discovery` to start a small thread that appends "Webhook check" to
 > the README. Before changing anything, it must ask me to confirm the wording.
 
 Each connected client should then report, in this order:
@@ -240,7 +240,7 @@ send() { # send <event id> <body> [secret]: one POST signed with the subscriptio
 ## Pass criteria
 
 - [ ] Grok Bot: OAuth consent completes, Grok Bot offers Supabuild updates, and after one yes the routine exists, receives the `webhook.test` event, and shows in Settings → Agents.
-- [ ] Dots: OAuth consent completes, `read help` offers to watch Supabuild while `messageDelivery.connection` is `none`, and after you ask it reports `openai` with four `client` subscriptions (five, with `setup.updated`, after a yes to the offer), `messageDelivery.connection` `receiving` and no `suggestion`.
+- [ ] Dots: OAuth consent completes, `read /` and `read help` offer to watch Supabuild while `messageDelivery.connection` is `none`, and after a yes to the offer it reports `openai` with five `client` subscriptions (`message.updated`, `decision.requested`, `thread.updated`, `discovery.updated` and `setup.updated`), `messageDelivery.connection` `receiving` and no `suggestion`.
 - [ ] Both clients receive started, question, progress and completed for the same thread.
 - [ ] An answer from each client, made with the event's `answerWith`, resumes the thread.
 - [ ] Dots announces a waiting decision in text (title, proposer, link) and opens the card only when asked.

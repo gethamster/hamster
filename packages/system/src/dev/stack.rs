@@ -30,8 +30,17 @@ pub(super) const MODEL: &str = "gemini-4-hydrogen";
 pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
+    // RUST_MIN_STACK: a debug Studio overflows the default stack on some MCP calls (a thread
+    // comment); a developer raises it for the stack's processes.
     for key in [
-        "PATH", "HOME", "TMPDIR", "USER", "LANG", "RUST_LOG", "SDKROOT",
+        "PATH",
+        "HOME",
+        "TMPDIR",
+        "USER",
+        "LANG",
+        "RUST_LOG",
+        "SDKROOT",
+        "RUST_MIN_STACK",
     ] {
         if let Some(value) = env::var_os(key) {
             command.env(key, value);
@@ -42,7 +51,7 @@ pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 fn check_ports() -> Result<()> {
     let ports = ports();
-    // The stack's own containers keep their ports while it is stopped.
+    // A killed stack's own containers can still hold their ports.
     let containers = [
         (ports.postgres, services::postgres()),
         (ports.rustfs, services::rustfs()),
@@ -77,11 +86,20 @@ fn wait_for(
             bail!("{name} exited during startup; see its log above");
         }
         if ready() {
+            eprintln!("    {name} ready: {:.1}s", started.elapsed().as_secs_f64());
             return Ok(());
         }
         thread::sleep(Duration::from_millis(500));
     }
     bail!("{name} did not become ready within three minutes")
+}
+
+/// Runs one startup step and prints how long it took, so slow steps show in the log.
+fn timed<T>(what: &str, step: impl FnOnce() -> Result<T>) -> Result<T> {
+    let started = Instant::now();
+    let value = step()?;
+    eprintln!("    {what}: {:.1}s", started.elapsed().as_secs_f64());
+    Ok(value)
 }
 
 /// Studio refuses a database migrated before the squashed baseline (ADR 0008); local
@@ -189,11 +207,14 @@ fn compile_chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> R
 /// hold. Keep finite 64 MiB input and 8 MiB output windows: the former 1 MiB
 /// output window exhausted during a reviewed, multi-step delivery. Per-call token
 /// and aggregate limits remain, and existing windows retain their recorded limits.
+/// A call may ask for 16,384 output tokens, the agent's default request: a reasoning
+/// model spends its allowance on reasoning first, and 4,096 ended calls before their
+/// answer. Three such calls fit in the output window at once.
 // ponytail: fixed dev numbers; read them from .env if someone needs to tune them.
 fn local_model_policy() -> String {
     serde_json::json!({
         "max_calls": 100, "max_input_bytes": 67_108_864,
-        "max_output_bytes": 8_388_608, "max_output_tokens": 4096,
+        "max_output_bytes": 8_388_608, "max_output_tokens": 16_384,
         "duration_seconds": 3600,
         "aggregate": { "max_calls": 1000, "max_input_bytes": 536_870_912,
             "max_output_bytes": 134_217_728, "window_seconds": 3600 }
@@ -249,10 +270,17 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_BACKEND_CREDENTIALS_JSON",
         "STUDIO_PROJECT_SECRETS_GCLOUD",
         "STUDIO_PROJECT_SECRETS_PROJECT",
+        "STUDIO_SLACK_API_URL",
+        "STUDIO_CHAT_PUBLIC_ORIGIN",
         "STUDIO_SIGNALS_URL",
+        // A local Releases host, for journeys that need release evidence.
+        "STUDIO_MANAGED_RELEASES_URL",
+        "STUDIO_MANAGED_RELEASES_TOKEN",
+        "STUDIO_MANAGED_RELEASES_ORGANIZATIONS",
         "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
         "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
         "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID",
+        "STUDIO_HOSTED_FEEDBACK_SENDERS_JSON",
         "STUDIO_VOCABULARY_SOURCES_JSON",
         "STUDIO_ZITADEL_API_URL",
         "STUDIO_OIDC_ISSUER",
@@ -344,6 +372,8 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         ("SYSTEM_PROVIDER_EXECUTION_SCOPE", "process".into()),
     ]);
     // An external Our Git host, which replaces the stack's bundled one (`our_git.rs`).
+    // With `STUDIO_GIT_AUTH_URL` Studio also serves `/git/` in front of that host, as an
+    // install that runs its Git service itself does, members' Git connections included.
     for key in [
         "STUDIO_OUR_GIT_URL",
         "STUDIO_OUR_GIT_ALLOWED_IPS",
@@ -351,6 +381,10 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_OUR_GIT_READ_TOKEN",
         "STUDIO_OUR_GIT_DELIVERY_TOKEN",
         "STUDIO_OUR_GIT_ENROLL_TOKEN",
+        "STUDIO_OUR_GIT_MEMBER_TOKEN",
+        "STUDIO_GIT_AUTH_URL",
+        "STUDIO_GIT_SERVICE_PRINCIPALS_JSON",
+        "STUDIO_GIT_MERGE_SERVICE_PRINCIPALS_JSON",
     ] {
         if let Some(value) = env::var_os(key) {
             studio.env(key, value);
@@ -498,11 +532,15 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     secrets::write_runtime_files(layout, &secrets)?;
     // gcloud takes a few seconds to mint the token; do it while the builds run.
     let token = sandboxes.then(|| std::thread::spawn(access::provisioner_token));
+    let started = Instant::now();
     let artifacts = build::all(layout, sandboxes)?;
+    let built = started.elapsed();
     let preparation = if !sandboxes {
         None
     } else {
-        match super::preparation::prepare(layout, &secrets, &artifacts.minion_image) {
+        match timed("dependency preparation", || {
+            super::preparation::prepare(layout, &secrets, &artifacts.minion_image)
+        }) {
             Ok(preparation) => preparation,
             Err(error) => {
                 eprintln!(
@@ -512,12 +550,14 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
             }
         }
     };
-    let mut vite = web(layout)?;
+    let mut vite = timed("web dependencies", || web(layout))?;
     eprintln!("==> Start Postgres and RustFS");
-    services::ensure_all(layout, &secrets)?;
+    timed("Postgres and RustFS", || {
+        services::ensure_all(layout, &secrets)
+    })?;
     let our_git = super::our_git::ensure(layout, &secrets);
     let minion_image = &artifacts.minion_image;
-    identity::ensure(layout)?;
+    timed("identity service", || identity::ensure(layout))?;
     supervise::install_signal_handlers();
     let mut supervisor = Supervisor::new(&layout.path("logs"))?;
     let mut model = true;
@@ -547,13 +587,23 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
         let token = token
             .join()
             .unwrap_or_else(|_| Err(anyhow::anyhow!("minting the provisioner token panicked")))?;
-        access::enroll(&token)?;
+        timed("enrollment", || access::enroll(&token))?;
         gateway::ensure_profiles(layout)?;
-        model = gateway::ensure_vertex(layout)?;
+        model = timed("model access", || gateway::ensure_vertex(layout))?;
     }
-    compile_chief(layout, &secrets, &artifacts)?;
+    timed("Chief's definitions", || {
+        compile_chief(layout, &secrets, &artifacts)
+    })?;
     let mut studio = studio(layout, &secrets, &artifacts);
     studio.envs(integrations);
+    if let Some(binary) = &artifacts.model_broker {
+        let (mut broker, authority) = super::model_broker::prepare(layout, binary)?;
+        supervisor.spawn("model-broker", &mut broker)?;
+        wait_for(&mut supervisor, "model-broker", || {
+            listening(ports().model_broker)
+        })?;
+        studio.envs(super::model_broker::studio_environment(authority));
+    }
     let mut preparation_ready = false;
     if let Some(preparation) = &preparation {
         preparation.studio(layout, &secrets, &artifacts.minion_image, &mut studio);
@@ -603,6 +653,12 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     wait_for(&mut supervisor, "web", || listening(ports().web))?;
     // Studio requests the fixture project's team workspace itself; the owner places it.
     let link = banner(layout, &secrets, model)?;
+    eprintln!(
+        "Ready in {:.0}s: builds {:.0}s, then startup {:.0}s.\n",
+        started.elapsed().as_secs_f64(),
+        built.as_secs_f64(),
+        (started.elapsed() - built).as_secs_f64()
+    );
     if !sandboxes {
         eprintln!(
             "Started with --no-sandboxes: no sandbox images, OpenShell gateway, sandbox access or \
@@ -615,6 +671,7 @@ pub fn up(layout: &Layout, open_browser: bool, sandboxes: bool) -> Result<()> {
     }
     let outcome = supervisor.wait()?;
     supervisor.shutdown();
+    stop_containers(slot());
     match outcome {
         Some((name, status)) => bail!(
             "{name} exited ({status}); stopped the stack. Its log is in {}",
@@ -665,10 +722,44 @@ pub fn reset(layout: &Layout) -> Result<()> {
 }
 
 /// Whether a slot's stack is up: its Studio or OpenShell gateway is listening.
-/// Its Postgres and RustFS containers keep running after the stack stops.
+/// Its containers stop with it, but a killed stack can leave them running.
 pub(super) fn running(slot: Slot) -> bool {
     let ports = slot.ports();
     [ports.studio, ports.gateway].into_iter().any(listening)
+}
+
+/// Stops the slot's supporting containers (Postgres, RustFS, identity, Our Git) so an
+/// idle slot holds no memory. Their data volumes stay; the next start restarts them.
+pub(super) fn stop_containers(slot: Slot) {
+    let filter = format!("label={}", slot.label());
+    let mut names: Vec<String> = services::docker(&["ps", "-q", "--filter", &filter])
+        .map(|ids| {
+            ids.lines()
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    // The identity container carries its own label, not the slot's.
+    let identity = slot.container("identity");
+    if services::running(&identity) {
+        names.push(identity);
+    }
+    if names.is_empty() {
+        return;
+    }
+    eprintln!(
+        "[dev] stopping slot {}'s containers (their data is kept)",
+        slot.number()
+    );
+    let mut args = vec!["stop"];
+    args.extend(names.iter().map(String::as_str));
+    if let Err(error) = services::docker(&args) {
+        eprintln!(
+            "[dev] warning: could not stop slot {}'s containers: {error:#}",
+            slot.number()
+        );
+    }
 }
 
 /// Removes one slot's containers, volumes, sandboxes and private state (but `bin/`).

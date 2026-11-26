@@ -78,6 +78,27 @@ fn stem(word: &str) -> String {
     word.to_owned()
 }
 
+/// An ATX heading line: one to six `#` and then a space, a tab or nothing.
+fn is_heading(line: &str) -> bool {
+    let line = line.trim_start();
+    let rest = line.trim_start_matches('#');
+    (1..=6).contains(&(line.len() - rest.len()))
+        && (rest.is_empty() || rest.starts_with([' ', '\t']))
+}
+
+/// The line without a leading `- `, `* `, `+ `, `1. ` or `1) ` list marker.
+fn without_list_marker(line: &str) -> &str {
+    let line = line.trim_start();
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let rest = if digits > 0 {
+        line[digits..].strip_prefix(['.', ')'])
+    } else {
+        line.strip_prefix(['-', '*', '+'])
+    };
+    rest.filter(|r| r.starts_with([' ', '\t']))
+        .map_or(line, str::trim_start)
+}
+
 impl Graph {
     pub fn build(revision: Uuid, files: Vec<(Uuid, String, String)>) -> Self {
         let mut nodes = BTreeMap::new();
@@ -85,7 +106,11 @@ impl Graph {
         let mut document_frequency: HashMap<String, usize> = HashMap::new();
         let mut total = 0.0;
         for (id, path, content) in files {
-            let concept = okf::parse(&content).ok();
+            // An older kit lesson note reads as a lesson (`okf::effective_kind`).
+            let concept = okf::parse(&content).ok().map(|mut c| {
+                c.kind = okf::effective_kind(&path, &c.kind);
+                c
+            });
             let mut terms: HashMap<String, f64> = HashMap::new();
             let mut length = 0.0;
             let mut add = |text: &str, weight: f64| {
@@ -139,8 +164,8 @@ impl Graph {
                 let to = okf::target_id(&link.target)
                     .filter(|id| nodes.contains_key(id))
                     .or_else(|| {
-                        okf::resolve_path(&node.path, &link.target)
-                            .and_then(|p| by_path.get(&p).copied())
+                        okf::link_paths(&node.path, &link.target)
+                            .find_map(|p| by_path.get(&p).copied())
                     });
                 match to {
                     // One relation to one document is one edge: a body link to a document the
@@ -251,6 +276,11 @@ impl Graph {
         (typed && standing_matches) || (proposed && self.standing(id) == "proposed")
     }
 
+    /// Whether this document's path starts with `prefix` (every document when `None`).
+    pub fn under(&self, id: Uuid, prefix: Option<&str>) -> bool {
+        prefix.is_none_or(|p| self.nodes.get(&id).is_some_and(|n| n.path.starts_with(p)))
+    }
+
     pub fn standing(&self, id: Uuid) -> &'static str {
         okf::standing(self.status(id))
     }
@@ -343,38 +373,33 @@ impl Graph {
             .and_then(|c| c.rationale.as_deref())
     }
 
+    /// The line shown under a document's title: its first line of prose, or with a query the
+    /// first prose line that matches it. A heading only names a section or repeats the title,
+    /// so a query that matches only a heading gives the prose under that heading. A leading
+    /// list marker is dropped.
     pub fn snippet(&self, id: Uuid, query: &str) -> String {
         let Some(node) = self.nodes.get(&id) else {
             return String::new();
         };
-        let (body, title) = match node.concept.as_ref() {
-            Some(c) => (c.body.as_str(), Some(c.title.as_str())),
-            None => (node.content.as_str(), None),
-        };
-        // A body that opens with an H1 repeating its title says nothing a reader doesn't
-        // already see beside the snippet: the rule the web's `omitRepeatedTitle` applies.
-        let repeats = |line: &str| {
-            let heading = line
-                .trim()
-                .strip_prefix('#')
-                .filter(|rest| rest.starts_with([' ', '\t']))
-                .map(|rest| rest.trim_end_matches([' ', '\t', '#']).trim());
-            title
-                .map(str::trim)
-                .is_some_and(|t| !t.is_empty() && heading == Some(t))
-        };
-        let body = match body.trim_start().split_once('\n') {
-            Some((first, rest)) if repeats(first) => rest,
-            None if repeats(body) => "",
-            _ => body,
-        };
+        let body = node
+            .concept
+            .as_ref()
+            .map_or(node.content.as_str(), |c| c.body.as_str());
+        let lines: Vec<&str> = body.lines().collect();
+        let prose = |line: &str| !line.trim().is_empty() && !is_heading(line);
         let wanted: BTreeSet<String> = tokens(query).into_iter().collect();
-        let line = body
-            .lines()
-            .find(|l| tokens(l).iter().any(|t| wanted.contains(t)))
-            .or_else(|| body.lines().find(|l| !l.trim().is_empty()))
+        let matches = |line: &str| tokens(line).iter().any(|t| wanted.contains(t));
+        let line = lines
+            .iter()
+            .copied()
+            .find(|l| prose(l) && matches(l))
+            .or_else(|| {
+                let heading = lines.iter().position(|l| matches(l))?;
+                lines[heading..].iter().copied().find(|l| prose(l))
+            })
+            .or_else(|| lines.iter().copied().find(|l| prose(l)))
             .unwrap_or("");
-        line.chars().take(240).collect()
+        without_list_marker(line).chars().take(240).collect()
     }
 
     pub fn links(&self, id: Uuid) -> Value {

@@ -3,7 +3,7 @@
 System owns the engineering guidance used by its native agent and external-agent
 plugin. Edit `agent/operating-principles.md` for standing behavior and
 `agent/skills/*/SKILL.md` for task-specific procedures. The instruction modules
-include the same baseline in Chief and the delivery minion. Skill modules read their
+include the same baseline in Chief and the delivery sandbox. Skill modules read their
 descriptions and bodies from the canonical Markdown; they do not maintain separate
 copies of the text.
 

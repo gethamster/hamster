@@ -10,7 +10,7 @@ export type SignalRecord = {
   trace_id?: string; span_id?: string; first_token_ms?: number | null;
   first_byte_ms?: number | null; admission_ms?: number | null; credentials_ms?: number | null;
   upstream_headers_ms?: number | null; downstream_wait_ms?: number | null;
-  duration_ms?: number | null; max_chunk_gap_ms?: number | null; evidence?: MetricEvidence;
+  duration_ms?: number | null; max_chunk_gap_ms?: number | null; evidence?: MetricEvidence | ProductEvidence;
 };
 export type SignalOccurrence = SignalRecord & { observed_at: string; failed: boolean; source_ref: string };
 export type SignalIssue = {
@@ -47,9 +47,23 @@ export type MetricEvidence = SignalWindow & Pick<MetricDescriptor, "name" | "typ
   rule_id: string;
   service: string;
   aggregation: string;
-  operator: "gt" | "lt";
+  operator: string;
   threshold: number;
   value: number;
+};
+/** One error group of a product incident. Signals omits the release, revision or trace a group's telemetry did not carry. */
+export type ProductErrorGroup = {
+  error_type: string; release?: string; source_revision?: string; trace_id?: string; group_id: string;
+  count: number; first_seen: string; last_seen: string;
+};
+/** A product incident's evidence: a failing route or error logs in the project's own software. */
+export type ProductEvidence = SignalWindow & {
+  rule_id: string;
+  service: string;
+  operator: string;
+  threshold: number;
+  value: number;
+  product: { route?: string; status_class?: string; requests?: number; errors?: ProductErrorGroup[]; errors_truncated?: boolean };
 };
 export type MetricPoint = { timestamp: string; value: number | null };
 export type MetricSeries = { label: string; points: MetricPoint[] };
@@ -78,6 +92,13 @@ export type SignalSuggestion = {
 export type IncidentWork = {
   thread_id?: string;
   status?: string;
+  analysis_outcome?: "suggested" | "insufficient_evidence" | "failed" | "unknown";
+  shipping?: {
+    status: "verified" | "unknown";
+    thread_id?: string;
+    commit?: string;
+    rationale?: string;
+  };
   releases: {
     build_id: string;
     commit_sha: string;

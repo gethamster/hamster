@@ -2,17 +2,43 @@
 //! proposal, answering a thread that needs them), so a client needs the exact place to send
 //! them. Links use the web app's hash routes on Studio's public origin and add no access:
 //! opening one still requires the person's own sign-in and grants.
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
+use std::sync::LazyLock;
 use uuid::Uuid;
 
-/// `{origin}/#knowledge&project=…&doc=…&revision=…`, as the Knowledge page shares documents.
-pub(crate) fn document(origin: &str, project: Uuid, id: &str, revision: Option<&str>) -> String {
-    let mut url = format!("{origin}/#knowledge&project={project}&doc={id}");
-    if let Some(revision) = revision {
-        url.push_str("&revision=");
-        url.push_str(revision);
-    }
-    url
+/// A Studio route on any origin: a thread, Knowledge or Releases page, or an app preview.
+/// Only these route shapes match, so other URLs and text that resembles one stay as written.
+static STUDIO_LINK: LazyLock<Regex> = LazyLock::new(|| {
+    const ID: &str = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    Regex::new(&format!(
+        r"(?P<origin>https?://[A-Za-z0-9.\-]+(?::[0-9]+)?)(?P<route>/?#(?:thread={ID}|knowledge&project={ID}|releases\?project={ID})|/sandbox-previews/open/{ID}/[0-9]+)"
+    ))
+    .expect("the Studio link pattern is valid")
+});
+
+/// Answer text with every Studio link on the instance's own origin. A Studio route on another
+/// host is a link the model composed, so its origin is replaced with `origin` and the route
+/// kept. The rest of the text, and every other URL, stays as written.
+pub fn pin_origin(text: &str, origin: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    STUDIO_LINK
+        .replace_all(text, |link: &Captures| {
+            let seen = &link["origin"];
+            let seen = if seen.eq_ignore_ascii_case(origin) {
+                seen
+            } else {
+                origin
+            };
+            format!("{seen}{}", &link["route"])
+        })
+        .into_owned()
+}
+
+/// `{origin}/#knowledge&project=…&doc=…`: the document's current version. A link never pins
+/// a revision: the page's version history makes a link to one version on purpose.
+pub(crate) fn document(origin: &str, project: Uuid, id: &str) -> String {
+    format!("{origin}/#knowledge&project={project}&doc={id}")
 }
 
 /// `{origin}/#knowledge&project=…`: the project's Knowledge page, where a person reviews
@@ -24,6 +50,11 @@ pub fn knowledge_page(origin: &str, project: Uuid) -> String {
 /// `{origin}/#thread=…`: the thread's page in Studio.
 pub(crate) fn thread(origin: &str, id: &str) -> String {
     format!("{origin}/#thread={id}")
+}
+
+/// `{origin}/#signals&view=issues&signal=…&project=…`: one Signals issue's page.
+pub(crate) fn signals_issue(origin: &str, project: Uuid, id: &str) -> String {
+    format!("{origin}/#signals&view=issues&signal={id}&project={project}")
 }
 
 /// `{origin}/#releases?project=…&change=…`: one source change in the project's Releases,
@@ -69,17 +100,26 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
             .and_then(|s| Uuid::parse_str(s).ok())
             .map(|id| id.to_string())
     };
-    let revision = uuid(&result["revision"]);
     let link_document = |item: &mut Value| {
         if let Some(id) = uuid(&item["id"]) {
-            let at = uuid(&item["revision"]).or(revision.clone());
-            item["studioUrl"] = json!(document(origin, project, &id, at.as_deref()));
+            item["studioUrl"] = json!(document(origin, project, &id));
         }
     };
     match operation {
-        "knowledge.create" => {
+        "knowledge.create" | "knowledge.revise" | "knowledge.amend" | "knowledge.attach" => {
             if let Some(id) = uuid(&result["documentId"]) {
-                result["studioUrl"] = json!(document(origin, project, &id, revision.as_deref()));
+                result["studioUrl"] = json!(document(origin, project, &id));
+            }
+            // The thread a document was put on (`knowledge_files/thread.rs`).
+            let on = if operation == "knowledge.attach" {
+                Some(&mut *result)
+            } else {
+                result.get_mut("thread")
+            };
+            if let Some(on) = on
+                && let Some(id) = uuid(&on["threadId"])
+            {
+                on["threadUrl"] = json!(thread(origin, &id));
             }
         }
         "knowledge.get" => {
@@ -102,6 +142,11 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 return;
             };
             result["studioUrl"] = json!(thread(origin, &id));
+            for item in result["knowledge"].as_array_mut().into_iter().flatten() {
+                if let Some(document_id) = uuid(&item["documentId"]) {
+                    item["studioUrl"] = json!(document(origin, project, &document_id));
+                }
+            }
             if let Some(change_id) = thread_change(&result["sourceChange"]["id"]) {
                 result["sourceChange"]["studioUrl"] = json!(change(origin, project, &change_id));
             }
@@ -133,6 +178,11 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 }
             }
         }
+        "threads.join" => {
+            if let Some(id) = uuid(&result["threadId"]) {
+                result["studioUrl"] = json!(thread(origin, &id));
+            }
+        }
         "threads.list" => {
             let items = match result {
                 Value::Array(items) => Some(items),
@@ -142,9 +192,34 @@ pub fn annotate(operation: &str, result: &mut Value, origin: &str, project: Uuid
                 if let Some(id) = uuid(&item["id"]) {
                     item["studioUrl"] = json!(thread(origin, &id));
                 }
+                for artifact in item["records"]["artifacts"]
+                    .as_array_mut()
+                    .into_iter()
+                    .flatten()
+                {
+                    review_not_standing(artifact);
+                }
             }
         }
         _ => {}
+    }
+}
+
+/// A thread artifact's `status` is its review in Studio (`draft` while nobody was asked to
+/// review it), not the document's standing: an agent read "draft" on a lesson as knowledge
+/// still to decide. The read names it `review` (`none`, `pending` or `approved`); the document's
+/// standing is on `read knowledge/<documentId>`.
+fn review_not_standing(artifact: &mut Value) {
+    let Some(fields) = artifact.as_object_mut() else {
+        return;
+    };
+    if let Some(status) = fields.remove("status") {
+        let review = if status == "draft" {
+            json!("none")
+        } else {
+            status
+        };
+        fields.insert("review".into(), review);
     }
 }
 
@@ -162,7 +237,7 @@ mod tests {
         annotate("knowledge.get", &mut got, ORIGIN, project);
         assert_eq!(
             got["document"]["studioUrl"],
-            format!("https://studio.example/#knowledge&project={project}&doc={doc}&revision={rev}")
+            format!("https://studio.example/#knowledge&project={project}&doc={doc}")
         );
         let mut listed = json!({"revision":rev,"documents":[{"id":doc},{"id":"../evil"},{"id":other,"revision":other}]});
         annotate("knowledge.list", &mut listed, ORIGIN, project);
@@ -170,7 +245,7 @@ mod tests {
             listed["documents"][0]["studioUrl"]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("doc={doc}&revision={rev}"))
+                .ends_with(&format!("doc={doc}"))
         );
         assert!(
             listed["documents"][1].get("studioUrl").is_none(),
@@ -180,13 +255,13 @@ mod tests {
             listed["documents"][2]["studioUrl"]
                 .as_str()
                 .unwrap()
-                .ends_with(&format!("revision={other}"))
+                .ends_with(&format!("doc={other}"))
         );
         let mut created = json!({"documentId":doc,"path":"scopes/a.md","revision":rev});
         annotate("knowledge.create", &mut created, ORIGIN, project);
         assert_eq!(
             created["studioUrl"],
-            format!("https://studio.example/#knowledge&project={project}&doc={doc}&revision={rev}")
+            format!("https://studio.example/#knowledge&project={project}&doc={doc}")
         );
         let thread_id = Uuid::new_v4();
         let mut threads = json!([{"id":thread_id}]);
@@ -255,5 +330,45 @@ mod tests {
         let mut unchanged = json!({"threadId":thread_id,"sourceChange":null});
         annotate("team.get", &mut unchanged, ORIGIN, project);
         assert!(unchanged["sourceChange"].is_null());
+    }
+
+    #[test]
+    fn pin_origin_rewrites_only_studio_routes_on_another_host() {
+        let (project, id) = (Uuid::new_v4(), Uuid::new_v4());
+        let wrong = format!(
+            "[a](https://wrong.example/#thread={id}) [b](http://wrong.dev:8080/#knowledge&project={project}) [c](https://wrong.example/#releases?project={project}&change=x) https://wrong.example/sandbox-previews/open/{id}/5173"
+        );
+        let right = format!(
+            "[a](https://studio.example/#thread={id}) [b](https://studio.example/#knowledge&project={project}) [c](https://studio.example/#releases?project={project}&change=x) https://studio.example/sandbox-previews/open/{id}/5173"
+        );
+        assert_eq!(pin_origin(&wrong, ORIGIN), right);
+        assert_eq!(pin_origin(&right, "https://Studio.example/"), right);
+        for text in [
+            "plain prose with no link",
+            "https://wrong.example/page#thread=abc",
+            "https://wrong.example/docs/#thread=11111111-1111-1111-1111-111111111111",
+            "wrong.example/#thread=11111111-1111-1111-1111-111111111111",
+            "#thread=11111111-1111-1111-1111-111111111111",
+        ] {
+            assert_eq!(pin_origin(text, ORIGIN), text);
+        }
+    }
+
+    #[test]
+    fn a_thread_list_names_an_artifacts_review_not_draft() {
+        let id = Uuid::new_v4();
+        let mut result = json!([{"id":id.to_string(),"records":{"artifacts":[
+            {"id":"a","kind":"document","status":"draft"},
+            {"id":"b","kind":"decision","status":"pending"}]}}]);
+        annotate("threads.list", &mut result, ORIGIN, Uuid::new_v4());
+        let artifacts = &result[0]["records"]["artifacts"];
+        assert_eq!(
+            artifacts[0],
+            json!({"id":"a","kind":"document","review":"none"})
+        );
+        assert_eq!(
+            artifacts[1],
+            json!({"id":"b","kind":"decision","review":"pending"})
+        );
     }
 }

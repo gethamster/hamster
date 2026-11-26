@@ -123,7 +123,7 @@ DECLARE candidate RECORD; best TIMESTAMPTZ := now(); candidate_expiry TIMESTAMPT
 BEGIN
  IF NOT authz_permission_valid(org_uuid,actor_uuid,resource_uuid,action_value,delegation,visited) THEN RETURN best; END IF;
  FOR candidate IN SELECT DISTINCT c.id,CASE WHEN action_value=ANY(c.actions) THEN action_value ELSE 'manage_org' END AS checked_action
- FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid) c
+ FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid,visited) c
  WHERE NOT c.blocked AND c.effect='allow'
  AND ((action_value=ANY(c.actions) AND (NOT delegation OR c.delegable)) OR (admin_root AND c.resource_id=org_uuid AND 'manage_org'=ANY(c.actions)))
  LOOP
@@ -140,7 +140,7 @@ END $$;
 CREATE FUNCTION public.authz_permission_valid(org uuid, actor uuid, resource uuid, action text, delegation boolean, visited uuid[]) RETURNS boolean
     LANGUAGE plpgsql STABLE
     AS $$
-DECLARE kind_value TEXT; guest BOOLEAN; allowed BOOLEAN := FALSE; candidate RECORD; admin_root BOOLEAN := authz_org_admin_implies(action,delegation);
+DECLARE kind_value TEXT; guest BOOLEAN; candidate RECORD; admin_root BOOLEAN := authz_org_admin_implies(action,delegation);
 BEGIN
  IF NOT authz_member_valid(org,actor) OR cardinality(visited)>32 THEN RETURN FALSE; END IF;
  SELECT kind INTO kind_value FROM resources WHERE org_id=org AND id=resource;
@@ -151,17 +151,121 @@ BEGIN
  SELECT c.id,c.effect,c.delegable,c.blocked,c.overflow,
   CASE WHEN action=ANY(c.actions) THEN action ELSE 'manage_org' END AS checked_action,
   NOT action=ANY(c.actions) AS via_admin
- FROM authz_scope_grants(org,actor,resource) c
+ FROM authz_scope_grants(org,actor,resource,visited) c
  WHERE c.overflow OR ((action=ANY(c.actions) OR (admin_root AND c.resource_id=org AND c.effect='allow' AND 'manage_org'=ANY(c.actions))) AND (c.expires_at IS NULL OR c.expires_at>now()))
+ ORDER BY c.overflow DESC,c.effect='deny' DESC,EXISTS(SELECT 1 FROM authz_grant_lineage l WHERE l.grant_id=c.id)
  LOOP
   IF candidate.overflow THEN RETURN FALSE; END IF;
-  IF authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN
-   IF candidate.effect='deny' THEN RETURN FALSE; END IF;
-   IF NOT candidate.blocked AND (NOT delegation OR candidate.delegable OR candidate.via_admin) THEN allowed:=TRUE; END IF;
+  IF candidate.effect='deny' THEN
+   IF authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN RETURN FALSE; END IF;
+  ELSIF NOT candidate.blocked AND (NOT delegation OR candidate.delegable OR candidate.via_admin)
+   AND authz_grant_valid(candidate.id,candidate.checked_action,visited) THEN
+   RETURN TRUE;
   END IF;
  END LOOP;
- RETURN allowed;
+ RETURN FALSE;
 END $$;
+
+--
+-- Name: authz_permitted_resources(uuid, uuid, uuid[], text); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.authz_permitted_resources(org uuid, actor uuid, resource_ids uuid[], action text) RETURNS SETOF uuid
+    LANGUAGE plpgsql STABLE
+    AS $_$
+DECLARE guest BOOLEAN; admin_root BOOLEAN := authz_org_admin_implies(action,false);
+BEGIN
+ IF NOT authz_member_valid(org,actor) THEN RETURN; END IF;
+ SELECT COALESCE(bool_or(m.kind='guest'),false) INTO guest FROM memberships m WHERE m.org_id=org AND m.user_id=actor;
+ IF guest AND action NOT IN ('read','comment','edit','create','review','approve') THEN RETURN; END IF;
+ -- Planned on each call with the actual values: a cached generic plan cannot see how many
+ -- resources and grants there are and picks nested loops over them.
+ RETURN QUERY EXECUTE '
+ WITH RECURSIVE requested AS MATERIALIZED (
+  SELECT r.id,r.parent_id,r.private FROM resources r
+  WHERE r.org_id=$1 AND r.id=ANY($3)
+   AND NOT ($4=''manage_org'' AND r.kind<>''organization'')
+   AND NOT ($5 AND r.kind IN (''organization'',''business_unit'',''project''))
+ ), a AS (
+  SELECT q.id AS root,q.id,q.parent_id,q.private,FALSE AS blocked,0 AS depth,ARRAY[q.id] AS seen FROM requested q
+  UNION ALL SELECT a.root,p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id
+  FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=$1 AND r.id=a.parent_id OFFSET 0) p
+  WHERE NOT p.id=ANY(a.seen) AND a.depth<128
+ ), chain AS MATERIALIZED (SELECT root,id,parent_id,blocked,depth FROM a),
+ overflowed AS MATERIALIZED (SELECT DISTINCT root FROM chain WHERE depth=128 AND parent_id IS NOT NULL),
+ actor_grants AS MATERIALIZED (
+  SELECT g.id,g.effect,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,ro.actions,ro.tier
+  FROM (SELECT DISTINCT id FROM chain UNION SELECT $1) s
+  CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=$1 AND g.subject_type=''user'' AND g.subject_id=$2 AND g.resource_id=s.id OFFSET 0) g
+  JOIN authz_roles ro ON ro.org_id=g.org_id AND ro.id=g.role_id
+  UNION ALL
+  SELECT g.id,g.effect,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,ro.actions,ro.tier
+  FROM (SELECT DISTINCT id FROM chain UNION SELECT $1) s
+  CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type=''group'' AND g.subject_id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=$2 AND g.resource_id=s.id OFFSET 0) g
+  JOIN authz_roles ro ON ro.org_id=g.org_id AND ro.id=g.role_id
+  WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=$1 AND m.user_id=$2 AND m.kind<>''guest'')
+ ), grants AS MATERIALIZED (
+  SELECT g.*,
+   g.tier IS NOT NULL AND g.effect=''allow'' AS tiered,
+   g.source=''role'' AND g.tier IS NOT NULL AND g.effect=''allow'' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   EXISTS(SELECT 1 FROM authz_grant_lineage l WHERE l.grant_id=g.id) AS linked
+  FROM actor_grants g
+ ),
+ -- The weighed rows of authz_scope_grants, for each resource: a grant on the organization weighs 129
+ -- and is open only where the organization is on the chain unblocked; one on the chain weighs
+ -- its depth there and is open where the chain is.
+ placed AS MATERIALIZED (
+  SELECT q.id AS root,g.id,129 AS depth,EXISTS(SELECT 1 FROM chain c WHERE c.root=q.id AND c.id=$1 AND NOT c.blocked) AS open
+  FROM requested q CROSS JOIN grants g WHERE g.resource_id=$1
+  UNION ALL
+  SELECT c.root,g.id,c.depth,NOT c.blocked FROM chain c JOIN grants g ON g.resource_id=c.id WHERE c.id<>$1
+ ),
+ tier_valid AS MATERIALIZED (
+  SELECT g.id FROM grants g WHERE g.live_tier AND (NOT g.linked OR authz_grant_valid(g.id,g.actions[1],ARRAY[]::uuid[]))
+ ),
+ tier_floor AS MATERIALIZED (
+  SELECT p.root,g.subject_type,g.subject_id,min(p.depth) AS depth
+  FROM placed p JOIN grants g ON g.id=p.id JOIN tier_valid v ON v.id=g.id
+  GROUP BY p.root,g.subject_type,g.subject_id
+ ),
+ org_tier AS MATERIALIZED (
+  SELECT DISTINCT g.subject_type,g.subject_id FROM grants g JOIN tier_valid v ON v.id=g.id WHERE g.resource_id=$1
+ ),
+ candidates AS MATERIALIZED (
+  SELECT p.root,g.id,g.effect,g.linked,p.open,CASE WHEN $4=ANY(g.actions) THEN $4 ELSE ''manage_org'' END AS checked_action
+  FROM placed p JOIN grants g ON g.id=p.id
+  WHERE ($4=ANY(g.actions) OR ($6 AND g.resource_id=$1 AND g.effect=''allow'' AND ''manage_org''=ANY(g.actions)))
+   AND (g.expires_at IS NULL OR g.expires_at>now())
+   AND NOT (g.tiered AND EXISTS(SELECT 1 FROM tier_floor f WHERE f.root=p.root AND f.subject_type=g.subject_type AND f.subject_id=g.subject_id AND f.depth<p.depth))
+   AND NOT (g.resource_id=$1 AND g.effect=''allow'' AND g.source IN (''tenant_identity'',''invitation'',''bootstrap'') AND EXISTS(SELECT 1 FROM org_tier o WHERE o.subject_type=g.subject_type AND o.subject_id=g.subject_id))
+ ),
+ linked_denials AS MATERIALIZED (
+  SELECT d.id,d.checked_action FROM (SELECT DISTINCT id,checked_action FROM candidates WHERE effect=''deny'' AND linked) d
+  WHERE authz_grant_valid(d.id,d.checked_action,ARRAY[]::uuid[])
+ ),
+ refused AS MATERIALIZED (
+  SELECT root FROM overflowed
+  UNION SELECT c.root FROM candidates c WHERE c.effect=''deny'' AND NOT c.linked
+  UNION SELECT c.root FROM candidates c JOIN linked_denials d ON d.id=c.id AND d.checked_action=c.checked_action
+ ),
+ plainly_allowed AS MATERIALIZED (
+  SELECT DISTINCT c.root FROM candidates c WHERE c.effect=''allow'' AND c.open AND NOT c.linked
+   AND NOT EXISTS(SELECT 1 FROM refused x WHERE x.root=c.root)
+ ),
+ undecided AS MATERIALIZED (
+  SELECT c.root,c.id,c.checked_action FROM candidates c
+  WHERE c.effect=''allow'' AND c.open AND c.linked
+   AND NOT EXISTS(SELECT 1 FROM refused x WHERE x.root=c.root)
+   AND NOT EXISTS(SELECT 1 FROM plainly_allowed x WHERE x.root=c.root)
+ ),
+ linked_allows AS MATERIALIZED (
+  SELECT d.id,d.checked_action FROM (SELECT DISTINCT id,checked_action FROM undecided) d
+  WHERE authz_grant_valid(d.id,d.checked_action,ARRAY[]::uuid[])
+ )
+ SELECT root FROM plainly_allowed
+ UNION SELECT u.root FROM undecided u JOIN linked_allows l ON l.id=u.id AND l.checked_action=u.checked_action'
+ USING org,actor,resource_ids,action,guest,admin_root;
+END $_$;
 
 --
 -- Name: authz_scope_grants(uuid, uuid, uuid); Type: FUNCTION; Schema: public; Owner: -
@@ -170,16 +274,36 @@ END $$;
 CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resource_uuid uuid) RETURNS TABLE(id uuid, effect text, delegable boolean, actions text[], resource_id uuid, expires_at timestamp with time zone, blocked boolean, overflow boolean)
     LANGUAGE sql STABLE
     AS $$
+ SELECT * FROM authz_scope_grants(org_uuid,actor_uuid,resource_uuid,ARRAY[]::uuid[])
+$$;
+
+--
+-- Name: authz_scope_grants(uuid, uuid, uuid, uuid[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.authz_scope_grants(org_uuid uuid, actor_uuid uuid, resource_uuid uuid, visited uuid[]) RETURNS TABLE(id uuid, effect text, delegable boolean, actions text[], resource_id uuid, expires_at timestamp with time zone, blocked boolean, overflow boolean)
+    LANGUAGE sql STABLE
+    AS $$
  WITH RECURSIVE actor_grants AS MATERIALIZED (
   SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT * FROM authz_grants g WHERE g.org_id=org_uuid AND g.subject_type='user' AND g.subject_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
   UNION ALL SELECT g.* FROM (SELECT id FROM a UNION SELECT org_uuid) s CROSS JOIN LATERAL (SELECT g.* FROM authz_group_members gm JOIN authz_grants g ON g.org_id=gm.org_id AND g.subject_type='group' AND g.subject_id=gm.group_id WHERE gm.org_id=org_uuid AND gm.user_id=actor_uuid AND g.resource_id=s.id OFFSET 0) g
   WHERE EXISTS(SELECT 1 FROM memberships m WHERE m.org_id=org_uuid AND m.user_id=actor_uuid AND m.kind<>'guest')
  ), a AS (
-  SELECT id,parent_id,private,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
-  UNION ALL SELECT p.id,p.parent_id,p.private,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
- ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE)
- SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,s.blocked,FALSE
- FROM scopes s JOIN actor_grants g ON g.org_id=org_uuid AND g.resource_id=s.id JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+  SELECT id,parent_id,private,kind,FALSE AS blocked,0 AS depth,ARRAY[id] AS seen FROM resources WHERE org_id=org_uuid AND id=resource_uuid
+  UNION ALL SELECT p.id,p.parent_id,p.private,p.kind,a.blocked OR a.private,a.depth+1,a.seen||p.id FROM a CROSS JOIN LATERAL (SELECT r.id,r.parent_id,r.private,r.kind FROM resources r WHERE r.org_id=org_uuid AND r.id=a.parent_id OFFSET 0) p WHERE NOT p.id=ANY(a.seen) AND a.depth<128
+ ), scopes AS (SELECT id,blocked FROM a UNION SELECT org_uuid,TRUE),
+ weighed AS MATERIALIZED (
+  SELECT g.id,g.effect,g.delegable,r.actions,g.resource_id,g.expires_at,g.subject_type,g.subject_id,g.source,
+   r.tier IS NOT NULL AND g.effect='allow' AS tiered,
+   g.source='role' AND r.tier IS NOT NULL AND g.effect='allow' AND (g.expires_at IS NULL OR g.expires_at>now()) AS live_tier,
+   r.tier=3 AND g.effect='allow' AND (g.resource_id=org_uuid OR EXISTS(SELECT 1 FROM a WHERE a.id=g.resource_id AND a.kind='project')) AS admin,
+   CASE WHEN g.resource_id=org_uuid THEN 129 ELSE (SELECT min(a.depth) FROM a WHERE a.id=g.resource_id) END AS depth
+  FROM actor_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id
+ )
+ SELECT w.id,w.effect,w.delegable OR COALESCE(w.admin,FALSE),w.actions,w.resource_id,w.expires_at,s.blocked,FALSE
+ FROM scopes s JOIN weighed w ON w.resource_id=s.id
+ WHERE NOT (w.tiered AND EXISTS(SELECT 1 FROM weighed c WHERE c.live_tier AND c.subject_type=w.subject_type AND c.subject_id=w.subject_id AND c.depth<w.depth AND authz_grant_valid(c.id,c.actions[1],visited)))
+ AND NOT (w.resource_id=org_uuid AND w.effect='allow' AND w.source IN ('tenant_identity','invitation','bootstrap') AND EXISTS(SELECT 1 FROM weighed c WHERE c.live_tier AND c.resource_id=org_uuid AND c.subject_type=w.subject_type AND c.subject_id=w.subject_id AND authz_grant_valid(c.id,c.actions[1],visited)))
  UNION ALL SELECT NULL::uuid,'deny',FALSE,NULL::text[],NULL::uuid,NULL::timestamptz,FALSE,TRUE FROM a WHERE depth=128 AND parent_id IS NOT NULL
 $$;
 
@@ -449,6 +573,20 @@ CREATE TABLE public.agent_connections (
 );
 
 --
+-- Name: agent_conversation_outputs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.agent_conversation_outputs (
+    conversation_id uuid NOT NULL,
+    kind text NOT NULL,
+    target_id uuid NOT NULL,
+    title text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT agent_conversation_outputs_kind_check CHECK ((kind = ANY (ARRAY['thread'::text, 'document'::text]))),
+    CONSTRAINT agent_conversation_outputs_title_check CHECK (((char_length(title) >= 1) AND (char_length(title) <= 300)))
+);
+
+--
 -- Name: agent_conversations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -466,7 +604,11 @@ CREATE TABLE public.agent_conversations (
     application_revision text,
     execution_tenant text,
     execution_project text,
-    isolated boolean DEFAULT false NOT NULL
+    isolated boolean DEFAULT false NOT NULL,
+    title text,
+    title_source text,
+    started_by text DEFAULT 'studio'::text NOT NULL,
+    started_client text
 );
 
 --
@@ -656,7 +798,9 @@ CREATE TABLE public.authz_roles (
     org_id uuid NOT NULL,
     name text NOT NULL,
     actions text[] NOT NULL,
-    builtin boolean DEFAULT false NOT NULL
+    builtin boolean DEFAULT false NOT NULL,
+    tier smallint,
+    CONSTRAINT authz_roles_tier_check CHECK ((tier = ANY (ARRAY[1, 2, 3])))
 );
 
 --
@@ -801,6 +945,389 @@ CREATE TABLE public.business_units (
 );
 
 --
+-- Name: chat_ambient_messages; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ambient_messages (
+    install_id uuid NOT NULL,
+    event_id text NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    message_id text NOT NULL,
+    external_user_id text NOT NULL,
+    text text NOT NULL,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    decided_at timestamp with time zone,
+    CONSTRAINT chat_ambient_messages_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_message_id_check CHECK (((char_length(message_id) >= 1) AND (char_length(message_id) <= 512))),
+    CONSTRAINT chat_ambient_messages_text_check CHECK ((char_length(text) <= 40000)),
+    CONSTRAINT chat_ambient_messages_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
+-- Name: chat_ambient_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ambient_settings (
+    org_id uuid NOT NULL,
+    cooldown_minutes integer NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ambient_settings_cooldown_minutes_check CHECK (((cooldown_minutes >= 0) AND (cooldown_minutes <= 1440)))
+);
+
+--
+-- Name: chat_ask_audiences; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_audiences (
+    org_id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    creation_operation text NOT NULL,
+    audience uuid[] NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ask_audiences_audience_check CHECK ((cardinality(audience) <= 501)),
+    CONSTRAINT chat_ask_audiences_creation_operation_check CHECK (((char_length(creation_operation) >= 1) AND (char_length(creation_operation) <= 256)))
+);
+
+--
+-- Name: chat_ask_participants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_ask_participants (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    member_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    joined_via text NOT NULL,
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_ask_participants_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_ask_participants_joined_via_check CHECK ((joined_via = ANY (ARRAY['originator'::text, 'mention'::text, 'addressed_reply'::text])))
+);
+
+--
+-- Name: chat_asks; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_asks (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    link_id uuid NOT NULL,
+    invocation_id uuid NOT NULL,
+    last_event_id text NOT NULL,
+    state text DEFAULT 'working'::text NOT NULL,
+    next_check_at timestamp with time zone DEFAULT now() NOT NULL,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    stopped_at timestamp with time zone,
+    CONSTRAINT chat_asks_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_asks_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
+    CONSTRAINT chat_asks_state_check CHECK ((state = ANY (ARRAY['working'::text, 'waiting'::text, 'posting'::text, 'answered'::text, 'failed'::text]))),
+    CONSTRAINT chat_asks_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
+-- Name: chat_channel_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_channel_notices (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    posted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_channel_notices_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
+);
+
+--
+-- Name: chat_channels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_channels (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    ambient text DEFAULT 'on'::text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_channels_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512)))
+);
+
+--
+-- Name: chat_decision_labels; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decision_labels (
+    decision_id uuid NOT NULL,
+    label text NOT NULL,
+    note text,
+    labelled_by uuid,
+    labelled_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_decision_labels_label_check CHECK ((label = ANY (ARRAY['helpful'::text, 'not_helpful'::text, 'should_have_posted'::text, 'correct_silence'::text]))),
+    CONSTRAINT chat_decision_labels_note_check CHECK ((char_length(note) <= 1000))
+);
+
+--
+-- Name: chat_decision_providers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decision_providers (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid,
+    provider text NOT NULL,
+    model text NOT NULL,
+    endpoint text,
+    secret_reference text,
+    engage_threshold double precision,
+    reply_threshold double precision,
+    addressee_threshold double precision,
+    updated_by uuid NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_decision_providers_addressee_threshold_check CHECK (((addressee_threshold >= (0)::double precision) AND (addressee_threshold <= (1)::double precision))),
+    CONSTRAINT chat_decision_providers_check CHECK (((provider = 'typesafe'::text) OR ((engage_threshold IS NOT NULL) AND (reply_threshold IS NOT NULL) AND (addressee_threshold IS NOT NULL)))),
+    CONSTRAINT chat_decision_providers_endpoint_check CHECK (((char_length(endpoint) >= 1) AND (char_length(endpoint) <= 512))),
+    CONSTRAINT chat_decision_providers_engage_threshold_check CHECK (((engage_threshold >= (0)::double precision) AND (engage_threshold <= (1)::double precision))),
+    CONSTRAINT chat_decision_providers_model_check CHECK (((char_length(model) >= 1) AND (char_length(model) <= 256))),
+    CONSTRAINT chat_decision_providers_provider_check CHECK ((provider = ANY (ARRAY['typesafe'::text, 'gemini'::text, 'openai'::text, 'azure_foundry'::text]))),
+    CONSTRAINT chat_decision_providers_reply_threshold_check CHECK (((reply_threshold >= (0)::double precision) AND (reply_threshold <= (1)::double precision))),
+    CONSTRAINT chat_decision_providers_secret_reference_check CHECK (((char_length(secret_reference) >= 1) AND (char_length(secret_reference) <= 256)))
+);
+
+--
+-- Name: chat_decisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_decisions (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text NOT NULL,
+    last_event_id text NOT NULL,
+    kind text NOT NULL,
+    outcome text NOT NULL,
+    should_engage boolean DEFAULT false NOT NULL,
+    suggested_mode text,
+    posted boolean DEFAULT false NOT NULL,
+    provider text,
+    model text,
+    latency_ms bigint,
+    input_tokens bigint,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    excerpt text,
+    failure text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    project_id uuid,
+    cost_usd double precision,
+    CONSTRAINT chat_decisions_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_decisions_cost_usd_check CHECK ((cost_usd >= (0)::double precision)),
+    CONSTRAINT chat_decisions_excerpt_check CHECK ((char_length(excerpt) <= 8000)),
+    CONSTRAINT chat_decisions_failure_check CHECK ((char_length(failure) <= 512)),
+    CONSTRAINT chat_decisions_last_event_id_check CHECK (((char_length(last_event_id) >= 1) AND (char_length(last_event_id) <= 512))),
+    CONSTRAINT chat_decisions_model_check CHECK ((char_length(model) <= 256)),
+    CONSTRAINT chat_decisions_provider_check CHECK ((char_length(provider) <= 256)),
+    CONSTRAINT chat_decisions_suggested_mode_check CHECK ((suggested_mode = ANY (ARRAY['reply'::text, 'react'::text, 'stay_silent'::text]))),
+    CONSTRAINT chat_decisions_thread_id_check CHECK (((char_length(thread_id) >= 1) AND (char_length(thread_id) <= 512)))
+);
+
+--
+-- Name: chat_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_events (
+    install_id uuid NOT NULL,
+    event_id text NOT NULL,
+    envelope jsonb NOT NULL,
+    state text DEFAULT 'queued'::text NOT NULL,
+    attempts bigint DEFAULT 0 NOT NULL,
+    next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
+    failure_code text,
+    received_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_events_attempts_check CHECK ((attempts >= 0)),
+    CONSTRAINT chat_events_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
+    CONSTRAINT chat_events_failure_code_check CHECK ((char_length(failure_code) <= 512)),
+    CONSTRAINT chat_events_state_check CHECK ((state = ANY (ARRAY['queued'::text, 'processing'::text, 'done'::text, 'failed'::text, 'ignored'::text])))
+);
+
+--
+-- Name: chat_installs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_installs (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    provider text NOT NULL,
+    workspace_id text NOT NULL,
+    workspace_name text,
+    app_id text,
+    app_user_id text NOT NULL,
+    app_version bigint,
+    client_id text,
+    client_reference text,
+    verification_reference text,
+    token_reference text NOT NULL,
+    project_id uuid,
+    verified_at timestamp with time zone,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    dm_prompts_enabled boolean DEFAULT false NOT NULL,
+    CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
+    CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
+    CONSTRAINT chat_installs_app_version_check CHECK ((app_version >= 1)),
+    CONSTRAINT chat_installs_client_id_check CHECK (((char_length(client_id) >= 1) AND (char_length(client_id) <= 256))),
+    CONSTRAINT chat_installs_client_reference_check CHECK (((char_length(client_reference) >= 1) AND (char_length(client_reference) <= 256))),
+    CONSTRAINT chat_installs_provider_check CHECK ((provider = 'slack'::text)),
+    CONSTRAINT chat_installs_token_reference_check CHECK (((char_length(token_reference) >= 1) AND (char_length(token_reference) <= 256))),
+    CONSTRAINT chat_installs_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256))),
+    CONSTRAINT chat_installs_workspace_id_check CHECK (((char_length(workspace_id) >= 1) AND (char_length(workspace_id) <= 256))),
+    CONSTRAINT chat_installs_workspace_name_check CHECK ((char_length(workspace_name) <= 256))
+);
+
+--
+-- Name: chat_intros; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_intros (
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    introduced_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_intros_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
+);
+
+--
+-- Name: chat_link_offers; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_link_offers (
+    token_hash text NOT NULL,
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    used_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    event_id text,
+    CONSTRAINT chat_link_offers_event_id_check CHECK (((char_length(event_id) >= 1) AND (char_length(event_id) <= 512))),
+    CONSTRAINT chat_link_offers_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_link_offers_token_hash_check CHECK ((char_length(token_hash) = 64))
+);
+
+--
+-- Name: chat_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_links (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    actor_id uuid NOT NULL,
+    connection_id uuid NOT NULL,
+    revoked_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    dm_prompts boolean DEFAULT true NOT NULL,
+    CONSTRAINT chat_links_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
+);
+
+--
+-- Name: chat_mute_notes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_mute_notes (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text DEFAULT ''::text NOT NULL,
+    external_user_id text NOT NULL,
+    noted_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_mute_notes_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_mute_notes_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_mute_notes_thread_id_check CHECK ((char_length(thread_id) <= 512))
+);
+
+--
+-- Name: chat_mutes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_mutes (
+    install_id uuid NOT NULL,
+    conversation_id text NOT NULL,
+    thread_id text DEFAULT ''::text NOT NULL,
+    expires_at timestamp with time zone,
+    muted_by text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_mutes_conversation_id_check CHECK (((char_length(conversation_id) >= 1) AND (char_length(conversation_id) <= 512))),
+    CONSTRAINT chat_mutes_muted_by_check CHECK (((char_length(muted_by) >= 1) AND (char_length(muted_by) <= 512))),
+    CONSTRAINT chat_mutes_thread_id_check CHECK ((char_length(thread_id) <= 512))
+);
+
+--
+-- Name: chat_prompts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_prompts (
+    id uuid NOT NULL,
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    conversation_id text,
+    message_ts text,
+    kind text NOT NULL,
+    target_id uuid NOT NULL,
+    request_id text DEFAULT ''::text NOT NULL,
+    detail jsonb DEFAULT '{}'::jsonb NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    state text DEFAULT 'open'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_prompts_conversation_id_check CHECK ((char_length(conversation_id) <= 512)),
+    CONSTRAINT chat_prompts_detail_check CHECK ((jsonb_typeof(detail) = 'object'::text)),
+    CONSTRAINT chat_prompts_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512))),
+    CONSTRAINT chat_prompts_message_ts_check CHECK ((char_length(message_ts) <= 64)),
+    CONSTRAINT chat_prompts_request_id_check CHECK ((char_length(request_id) <= 512)),
+    CONSTRAINT chat_prompts_state_check CHECK ((state = ANY (ARRAY['open'::text, 'answered'::text, 'closed'::text])))
+);
+
+--
+-- Name: chat_quiet; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_quiet (
+    install_id uuid NOT NULL,
+    external_user_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_quiet_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 512)))
+);
+
+--
+-- Name: chat_setups; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chat_setups (
+    install_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    provider text NOT NULL,
+    app_id text NOT NULL,
+    client_id text NOT NULL,
+    client_reference text NOT NULL,
+    verification_reference text,
+    app_version bigint NOT NULL,
+    state_hash text NOT NULL,
+    project_id uuid,
+    verified_at timestamp with time zone,
+    failure text,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT chat_setups_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
+    CONSTRAINT chat_setups_app_version_check CHECK ((app_version >= 1)),
+    CONSTRAINT chat_setups_client_id_check CHECK (((char_length(client_id) >= 1) AND (char_length(client_id) <= 256))),
+    CONSTRAINT chat_setups_client_reference_check CHECK (((char_length(client_reference) >= 1) AND (char_length(client_reference) <= 256))),
+    CONSTRAINT chat_setups_failure_check CHECK ((char_length(failure) <= 512)),
+    CONSTRAINT chat_setups_provider_check CHECK ((provider = 'slack'::text)),
+    CONSTRAINT chat_setups_state_hash_check CHECK ((char_length(state_hash) = 64)),
+    CONSTRAINT chat_setups_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256)))
+);
+
+--
 -- Name: commands; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -827,6 +1354,33 @@ CREATE TABLE public.conversation_events (
     event jsonb NOT NULL,
     recorded_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT conversation_events_harness_index_check CHECK ((harness_index >= 0))
+);
+
+--
+-- Name: conversation_question_dismissals; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.conversation_question_dismissals (
+    conversation_id uuid NOT NULL,
+    input_request_id text NOT NULL,
+    reason text NOT NULL,
+    dismissed_by uuid NOT NULL,
+    dismissed_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT conversation_question_dismissals_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
+    CONSTRAINT conversation_question_dismissals_reason_check CHECK ((reason = ANY (ARRAY['dismissed'::text, 'replied'::text])))
+);
+
+--
+-- Name: conversation_question_endings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.conversation_question_endings (
+    conversation_id uuid NOT NULL,
+    input_request_id text NOT NULL,
+    reason text NOT NULL,
+    ended_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT conversation_question_endings_input_request_id_check CHECK (((char_length(input_request_id) >= 1) AND (char_length(input_request_id) <= 512))),
+    CONSTRAINT conversation_question_endings_reason_check CHECK ((reason = ANY (ARRAY['change_raised'::text, 'change_merged'::text, 'thread_done'::text, 'thread_stopped'::text, 'source_gone'::text])))
 );
 
 --
@@ -1069,6 +1623,64 @@ CREATE TABLE public.federation_tenants (
 );
 
 --
+-- Name: git_authorization_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_authorization_codes (
+    code_hash text NOT NULL,
+    connection_id uuid NOT NULL,
+    client_id text NOT NULL,
+    redirect_uri text NOT NULL,
+    code_challenge text NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:05:00'::interval) NOT NULL
+);
+
+--
+-- Name: git_connections; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_connections (
+    id uuid NOT NULL,
+    actor_id uuid NOT NULL,
+    label text NOT NULL,
+    ceiling text NOT NULL,
+    issued_by text NOT NULL,
+    client_id text,
+    token_hash text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    last_used_at timestamp with time zone,
+    last_used_address text,
+    revoked_at timestamp with time zone,
+    CONSTRAINT git_connections_ceiling_check CHECK ((ceiling = ANY (ARRAY['read'::text, 'write'::text]))),
+    CONSTRAINT git_connections_issued_by_check CHECK ((issued_by = ANY (ARRAY['browser'::text, 'device'::text, 'settings'::text]))),
+    CONSTRAINT git_connections_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
+);
+
+--
+-- Name: git_device_codes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.git_device_codes (
+    device_code_hash text NOT NULL,
+    user_code_hash text NOT NULL,
+    client_id text NOT NULL,
+    ceiling text NOT NULL,
+    label text,
+    requested_address text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL,
+    interval_seconds bigint DEFAULT 5 NOT NULL,
+    polled_at timestamp with time zone,
+    connection_id uuid,
+    denied_at timestamp with time zone,
+    CONSTRAINT git_device_codes_ceiling_check CHECK ((ceiling = ANY (ARRAY['read'::text, 'write'::text]))),
+    CONSTRAINT git_device_codes_check CHECK (((connection_id IS NULL) OR (denied_at IS NULL))),
+    CONSTRAINT git_device_codes_interval_seconds_check CHECK (((interval_seconds >= 5) AND (interval_seconds <= 60))),
+    CONSTRAINT git_device_codes_label_check CHECK (((length(label) >= 1) AND (length(label) <= 120)))
+);
+
+--
 -- Name: github_device_codes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1146,7 +1758,23 @@ CREATE TABLE public.identity_invitations (
     subject text NOT NULL,
     invited_by uuid NOT NULL,
     expires_at timestamp with time zone,
-    revoked_at timestamp with time zone
+    revoked_at timestamp with time zone,
+    proof_required boolean DEFAULT false NOT NULL,
+    email text,
+    join_token_hash text,
+    issued_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: identity_join_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.identity_join_requests (
+    binding_hash text NOT NULL,
+    issuer text NOT NULL,
+    subject text NOT NULL,
+    token_hash text NOT NULL,
+    expires_at timestamp with time zone DEFAULT (now() + '00:10:00'::interval) NOT NULL
 );
 
 --
@@ -1236,7 +1864,12 @@ CREATE TABLE public.intelligence_channel_threads (
     initiating_actor_id uuid NOT NULL,
     audience uuid[] NOT NULL,
     quiet_until timestamp with time zone,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    last_notice text,
+    open_question uuid,
+    origin_channel text,
+    origin_thread text,
+    notice_card jsonb
 );
 
 --
@@ -1797,6 +2430,7 @@ CREATE TABLE public.mcp_event_subscriptions (
     last_delivery_error text,
     previous_secret text,
     rotated_at timestamp with time zone,
+    batch boolean DEFAULT true NOT NULL,
     CONSTRAINT mcp_event_subscriptions_arguments_check CHECK ((jsonb_typeof(arguments) = 'object'::text)),
     CONSTRAINT mcp_event_subscriptions_id_check CHECK ((id ~ '^sub_[0-9a-f]{32}$'::text)),
     CONSTRAINT mcp_event_subscriptions_secret_check CHECK (((secret ~ '^whsec_'::text) AND (char_length(secret) <= 128))),
@@ -1838,6 +2472,8 @@ CREATE TABLE public.mcp_feedback (
     image_type text,
     digest text NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    about text DEFAULT 'tool'::text NOT NULL,
+    CONSTRAINT mcp_feedback_about_check CHECK ((about = ANY (ARRAY['tool'::text, 'product'::text]))),
     CONSTRAINT mcp_feedback_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT mcp_feedback_check CHECK (((image_ref IS NULL) = (image_type IS NULL))),
     CONSTRAINT mcp_feedback_client_name_check CHECK ((char_length(client_name) <= 128)),
@@ -1848,6 +2484,96 @@ CREATE TABLE public.mcp_feedback (
     CONSTRAINT mcp_feedback_image_type_check CHECK ((image_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'image/gif'::text]))),
     CONSTRAINT mcp_feedback_kind_check CHECK ((kind = ANY (ARRAY['broken'::text, 'confusing'::text, 'missing'::text, 'idea'::text]))),
     CONSTRAINT mcp_feedback_tool_check CHECK ((char_length(tool) <= 200))
+);
+
+--
+-- Name: media; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media (
+    id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid NOT NULL,
+    uploader_id uuid NOT NULL,
+    kind text NOT NULL,
+    media_type text NOT NULL,
+    size bigint NOT NULL,
+    sha256 text NOT NULL,
+    width bigint,
+    height bigint,
+    caption text NOT NULL,
+    object jsonb,
+    preview_object jsonb,
+    poster_id uuid,
+    state text DEFAULT 'uploading'::text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    ready_at timestamp with time zone,
+    expires_at timestamp with time zone,
+    deleted_at timestamp with time zone,
+    swept_at timestamp with time zone,
+    CONSTRAINT media_caption_check CHECK (((char_length(caption) >= 1) AND (char_length(caption) <= 200))),
+    CONSTRAINT media_check CHECK ((((kind = 'image'::text) AND (media_type ~~ 'image/%'::text) AND (size <= 10485760)) OR ((kind = 'video'::text) AND (media_type ~~ 'video/%'::text) AND (size <= 52428800)))),
+    CONSTRAINT media_check1 CHECK (((state <> 'ready'::text) OR ((object IS NOT NULL) AND (ready_at IS NOT NULL)))),
+    CONSTRAINT media_check2 CHECK (((state = 'deleted'::text) = (deleted_at IS NOT NULL))),
+    CONSTRAINT media_check3 CHECK (((swept_at IS NULL) OR (state = 'deleted'::text))),
+    CONSTRAINT media_check4 CHECK (((poster_id IS NULL) OR (poster_id <> id))),
+    CONSTRAINT media_height_check CHECK (((height >= 1) AND (height <= 8000))),
+    CONSTRAINT media_kind_check CHECK ((kind = ANY (ARRAY['image'::text, 'video'::text]))),
+    CONSTRAINT media_media_type_check CHECK ((media_type = ANY (ARRAY['image/png'::text, 'image/jpeg'::text, 'image/webp'::text, 'image/gif'::text, 'video/mp4'::text, 'video/webm'::text]))),
+    CONSTRAINT media_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT media_size_check CHECK ((size >= 1)),
+    CONSTRAINT media_state_check CHECK ((state = ANY (ARRAY['uploading'::text, 'ready'::text, 'deleted'::text]))),
+    CONSTRAINT media_width_check CHECK (((width >= 1) AND (width <= 8000)))
+);
+
+--
+-- Name: media_attachments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_attachments (
+    id uuid NOT NULL,
+    media_id uuid NOT NULL,
+    target_kind text NOT NULL,
+    target_id text NOT NULL,
+    side text,
+    pair text,
+    source text NOT NULL,
+    generation bigint,
+    walkthrough_index bigint,
+    head_sha text,
+    attached_by uuid NOT NULL,
+    attached_at timestamp with time zone DEFAULT now() NOT NULL,
+    removed_by uuid,
+    removed_at timestamp with time zone,
+    CONSTRAINT media_attachments_check CHECK (((removed_at IS NULL) = (removed_by IS NULL))),
+    CONSTRAINT media_attachments_check1 CHECK (((head_sha IS NULL) OR (target_kind = 'change'::text))),
+    CONSTRAINT media_attachments_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40}([0-9a-f]{24})?$'::text)),
+    CONSTRAINT media_attachments_pair_check CHECK ((pair ~ '^[a-z0-9][a-z0-9-]{0,39}$'::text)),
+    CONSTRAINT media_attachments_side_check CHECK ((side = ANY (ARRAY['before'::text, 'after'::text]))),
+    CONSTRAINT media_attachments_source_check CHECK ((source = ANY (ARRAY['upload'::text, 'walkthrough'::text, 'local'::text, 'composer'::text]))),
+    CONSTRAINT media_attachments_target_id_check CHECK (((octet_length(target_id) >= 1) AND (octet_length(target_id) <= 128))),
+    CONSTRAINT media_attachments_target_kind_check CHECK ((target_kind = ANY (ARRAY['thread'::text, 'change'::text, 'release'::text]))),
+    CONSTRAINT media_attachments_walkthrough_index_check CHECK (((walkthrough_index >= 0) AND (walkthrough_index <= 7)))
+);
+
+--
+-- Name: media_links; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.media_links (
+    id uuid NOT NULL,
+    signature_sha256 text NOT NULL,
+    media_id uuid NOT NULL,
+    rendition text NOT NULL,
+    member_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    key_version bigint NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT media_links_check CHECK (((expires_at > created_at) AND (expires_at <= (created_at + '24:00:00'::interval)))),
+    CONSTRAINT media_links_key_version_check CHECK ((key_version >= 1)),
+    CONSTRAINT media_links_rendition_check CHECK ((rendition = ANY (ARRAY['original'::text, 'preview'::text]))),
+    CONSTRAINT media_links_signature_sha256_check CHECK ((signature_sha256 ~ '^[0-9a-f]{64}$'::text))
 );
 
 --
@@ -1877,6 +2603,18 @@ CREATE TABLE public.member_github_accounts (
 );
 
 --
+-- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.member_update_choices (
+    org_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    choice text NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT member_update_choices_choice_check CHECK ((choice = ANY (ARRAY['slack'::text, 'declined'::text])))
+);
+
+--
 -- Name: memberships; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1885,6 +2623,7 @@ CREATE TABLE public.memberships (
     user_id uuid NOT NULL,
     kind text DEFAULT 'member'::text NOT NULL,
     active boolean DEFAULT true NOT NULL,
+    suspended_at timestamp with time zone,
     CONSTRAINT memberships_kind_check CHECK ((kind = ANY (ARRAY['member'::text, 'guest'::text])))
 );
 
@@ -2338,6 +3077,17 @@ CREATE TABLE public.project_snapshots (
 );
 
 --
+-- Name: project_telemetry_scopes; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.project_telemetry_scopes (
+    project_id uuid NOT NULL,
+    backend_tenant_id text NOT NULL,
+    backend_project_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
 -- Name: project_variables; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2376,6 +3126,7 @@ CREATE TABLE public.projects (
     delivery_variable_environment text DEFAULT ''::text NOT NULL,
     delivery_variable_revision bigint DEFAULT 1 NOT NULL,
     archived_at timestamp with time zone,
+    preview_links boolean DEFAULT false NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -2453,15 +3204,34 @@ CREATE TABLE public.provider_model_defaults (
     scope text NOT NULL,
     owner_user_id uuid,
     role text NOT NULL,
-    connection_id uuid NOT NULL,
+    connection_id uuid,
     model_id text NOT NULL,
     updated_by uuid NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     CONSTRAINT provider_model_defaults_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
     CONSTRAINT provider_model_defaults_model_id_check CHECK (((length(model_id) >= 1) AND (length(model_id) <= 256))),
-    CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text]))),
     CONSTRAINT provider_model_defaults_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
     CONSTRAINT provider_model_defaults_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
+);
+
+--
+-- Name: provider_model_reasoning; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.provider_model_reasoning (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    tenant_id text NOT NULL,
+    scope text NOT NULL,
+    owner_user_id uuid,
+    role text NOT NULL,
+    effort text NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT provider_model_reasoning_check CHECK ((((scope = 'personal'::text) AND (owner_user_id IS NOT NULL)) OR ((scope = 'instance'::text) AND (owner_user_id IS NULL)))),
+    CONSTRAINT provider_model_reasoning_effort_check CHECK ((effort = ANY (ARRAY['none'::text, 'minimal'::text, 'low'::text, 'medium'::text, 'high'::text, 'xhigh'::text, 'max'::text]))),
+    CONSTRAINT provider_model_reasoning_role_check CHECK ((role = 'discovery'::text)),
+    CONSTRAINT provider_model_reasoning_scope_check CHECK ((scope = ANY (ARRAY['personal'::text, 'instance'::text]))),
+    CONSTRAINT provider_model_reasoning_tenant_id_check CHECK (((length(tenant_id) >= 1) AND (length(tenant_id) <= 128)))
 );
 
 --
@@ -2532,8 +3302,72 @@ CREATE TABLE public.signals_discovery_jobs (
     thread_id uuid,
     next_attempt_at timestamp with time zone DEFAULT now() NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    analysis_outcome text,
+    CONSTRAINT signals_discovery_jobs_analysis_outcome_check CHECK ((analysis_outcome = ANY (ARRAY['suggested'::text, 'insufficient_evidence'::text, 'failed'::text]))),
     CONSTRAINT signals_discovery_jobs_kind_check CHECK ((kind = ANY (ARRAY['incident'::text, 'feedback'::text, 'trace'::text, 'metric'::text]))),
     CONSTRAINT signals_discovery_jobs_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'suggested'::text, 'insufficient_evidence'::text, 'thread_pending'::text, 'started'::text, 'failed'::text])))
+);
+
+--
+-- Name: signals_discovery_settings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.signals_discovery_settings (
+    project_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    grant_id uuid NOT NULL,
+    updated_by uuid NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    start_work boolean DEFAULT false NOT NULL
+);
+
+--
+-- Name: source_change_landings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_change_landings (
+    repository_id uuid NOT NULL,
+    head_sha text NOT NULL,
+    base_sha text NOT NULL,
+    merge_base_sha text,
+    landing text NOT NULL,
+    conflicts jsonb DEFAULT '[]'::jsonb NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_change_landings_base_sha_check CHECK ((base_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_landings_conflicts_check CHECK ((jsonb_typeof(conflicts) = 'array'::text)),
+    CONSTRAINT source_change_landings_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_landings_landing_check CHECK ((landing = ANY (ARRAY['clean'::text, 'merged'::text, 'conflict'::text]))),
+    CONSTRAINT source_change_landings_merge_base_sha_check CHECK ((merge_base_sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
+-- Name: source_change_patches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_change_patches (
+    repository_id uuid NOT NULL,
+    head_sha text NOT NULL,
+    base_sha text NOT NULL,
+    format smallint NOT NULL,
+    files jsonb NOT NULL,
+    diff text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_change_patches_base_sha_check CHECK ((base_sha ~ '^[0-9a-f]{40,64}$'::text)),
+    CONSTRAINT source_change_patches_files_check CHECK ((jsonb_typeof(files) = 'array'::text)),
+    CONSTRAINT source_change_patches_format_check CHECK ((format > 0)),
+    CONSTRAINT source_change_patches_head_sha_check CHECK ((head_sha ~ '^[0-9a-f]{40,64}$'::text))
+);
+
+--
+-- Name: source_commit_edges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_commit_edges (
+    repository_id uuid NOT NULL,
+    sha text NOT NULL,
+    parents text[] NOT NULL,
+    CONSTRAINT source_commit_edges_parents_check CHECK ((cardinality(parents) <= 64)),
+    CONSTRAINT source_commit_edges_sha_check CHECK ((sha ~ '^[0-9a-f]{40,64}$'::text))
 );
 
 --
@@ -2615,6 +3449,27 @@ CREATE TABLE public.source_release_scopes (
 );
 
 --
+-- Name: source_repository_refs; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.source_repository_refs (
+    full_name text NOT NULL,
+    version bigint NOT NULL,
+    CONSTRAINT source_repository_refs_full_name_check CHECK (((char_length(full_name) >= 1) AND (char_length(full_name) <= 512)))
+);
+
+--
+-- Name: source_repository_refs_version; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.source_repository_refs_version
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+--
 -- Name: source_review_operations; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2631,6 +3486,8 @@ CREATE TABLE public.source_review_operations (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     head_ref text,
+    claim uuid,
+    claimed_at timestamp with time zone,
     CONSTRAINT source_review_operations_merge_method_check CHECK ((merge_method = ANY (ARRAY['squash'::text, 'merge'::text, 'rebase'::text]))),
     CONSTRAINT source_review_operations_stage_check CHECK ((stage = ANY (ARRAY['pending'::text, 'reviewed'::text, 'merged'::text])))
 );
@@ -2655,7 +3512,10 @@ CREATE TABLE public.source_submissions (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     rejected_by uuid,
-    rejected_at timestamp with time zone
+    rejected_at timestamp with time zone,
+    file_stats jsonb,
+    source_branch text,
+    description text
 );
 
 --
@@ -2911,6 +3771,8 @@ CREATE TABLE public.team_messages (
     body_sealed bytea,
     key_version bigint,
     digest_version bigint DEFAULT 0 NOT NULL,
+    thread_id uuid,
+    media_ids uuid[],
     CONSTRAINT team_messages_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
     CONSTRAINT team_messages_digest_check CHECK ((digest ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT team_messages_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 128)))
@@ -3072,6 +3934,102 @@ CREATE TABLE public.telemetry_alerts (
 );
 
 --
+-- Name: thread_activity; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_activity (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    org_id uuid NOT NULL,
+    project_id uuid,
+    thread_id uuid,
+    actor_id uuid,
+    kind text NOT NULL,
+    subject_kind text,
+    subject_id text,
+    addressed uuid[] DEFAULT '{}'::uuid[] NOT NULL,
+    body text,
+    data jsonb DEFAULT '{}'::jsonb NOT NULL,
+    operation_id text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_activity_body_check CHECK (((char_length(body) >= 1) AND (char_length(body) <= 4000))),
+    CONSTRAINT thread_activity_check CHECK (((thread_id IS NOT NULL) OR (subject_kind = 'document'::text))),
+    CONSTRAINT thread_activity_check1 CHECK (((subject_kind IS NULL) = (subject_id IS NULL))),
+    CONSTRAINT thread_activity_operation_id_check CHECK (((char_length(operation_id) >= 1) AND (char_length(operation_id) <= 200))),
+    CONSTRAINT thread_activity_subject_id_check CHECK (((char_length(subject_id) >= 1) AND (char_length(subject_id) <= 200)))
+);
+
+--
+-- Name: thread_branch_heads; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_branch_heads (
+    thread_id uuid NOT NULL,
+    repository_id uuid NOT NULL,
+    full_name text NOT NULL,
+    head_sha text DEFAULT ''::text NOT NULL,
+    ahead boolean NOT NULL,
+    refs_version bigint NOT NULL,
+    checked_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_closeouts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_closeouts (
+    thread_id uuid NOT NULL,
+    kind text NOT NULL,
+    reason text,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_closeouts_check CHECK (((kind = 'done'::text) OR (reason IS NOT NULL))),
+    CONSTRAINT thread_closeouts_kind_check CHECK ((kind = ANY (ARRAY['done'::text, 'more_coming'::text]))),
+    CONSTRAINT thread_closeouts_reason_check CHECK (((reason IS NULL) OR ((char_length(reason) >= 1) AND (char_length(reason) <= 500))))
+);
+
+--
+-- Name: thread_closures; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_closures (
+    thread_id uuid NOT NULL,
+    state text NOT NULL,
+    reason text,
+    replaced_by uuid,
+    note text,
+    set_by uuid,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_closures_check CHECK (((state = 'closed'::text) = (reason IS NOT NULL))),
+    CONSTRAINT thread_closures_check1 CHECK (((replaced_by IS NULL) OR (reason = 'replaced'::text))),
+    CONSTRAINT thread_closures_note_check CHECK (((note IS NULL) OR ((char_length(note) >= 1) AND (char_length(note) <= 500)))),
+    CONSTRAINT thread_closures_reason_check CHECK ((reason = ANY (ARRAY['finished'::text, 'replaced'::text, 'dropped'::text]))),
+    CONSTRAINT thread_closures_state_check CHECK ((state = ANY (ARRAY['closed'::text, 'reopened'::text])))
+);
+
+--
+-- Name: thread_idle_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_idle_notices (
+    thread_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    notified_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_nudges; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_nudges (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    thread_id uuid NOT NULL,
+    sender_id uuid NOT NULL,
+    recipient_id uuid NOT NULL,
+    note text,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_nudges_note_check CHECK (((note IS NULL) OR (char_length(note) <= 500)))
+);
+
+--
 -- Name: thread_source_bindings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3082,6 +4040,33 @@ CREATE TABLE public.thread_source_bindings (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     checkout_paths jsonb DEFAULT '{}'::jsonb NOT NULL,
     CONSTRAINT thread_source_bindings_repositories_check CHECK (((jsonb_typeof(repositories) = 'array'::text) AND (jsonb_array_length(repositories) <= 10) AND (octet_length((repositories)::text) <= 65536)))
+);
+
+--
+-- Name: thread_status_overrides; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_status_overrides (
+    thread_id uuid NOT NULL,
+    status text NOT NULL,
+    set_by uuid NOT NULL,
+    set_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_status_overrides_status_check CHECK ((status = 'closed'::text))
+);
+
+--
+-- Name: thread_subscriptions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_subscriptions (
+    thread_id uuid NOT NULL,
+    member_id uuid NOT NULL,
+    org_id uuid NOT NULL,
+    subscribed boolean DEFAULT true NOT NULL,
+    reason text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_subscriptions_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 40)))
 );
 
 --
@@ -3366,22 +4351,11 @@ CREATE TABLE public.workspace_thread_members (
 );
 
 --
--- Name: workspace_thread_parents; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.workspace_thread_parents (
-    child_id uuid NOT NULL,
-    parent_id uuid NOT NULL,
-    CONSTRAINT workspace_thread_parents_check CHECK ((child_id <> parent_id))
-);
-
---
 -- Name: workspace_threads; Type: TABLE; Schema: public; Owner: -
 --
 
 CREATE TABLE public.workspace_threads (
     id uuid NOT NULL,
-    thread_kind text NOT NULL,
     title text NOT NULL,
     brief text NOT NULL,
     phase text DEFAULT 'discovery'::text NOT NULL,
@@ -3389,8 +4363,8 @@ CREATE TABLE public.workspace_threads (
     run_id text,
     release_policy text DEFAULT 'auto'::text NOT NULL,
     build_config jsonb DEFAULT '{}'::jsonb NOT NULL,
-    CONSTRAINT workspace_threads_release_policy_check CHECK ((release_policy = ANY (ARRAY['auto'::text, 'hold'::text, 'manual'::text]))),
-    CONSTRAINT workspace_threads_thread_kind_check CHECK ((thread_kind = ANY (ARRAY['goal'::text, 'initiative'::text, 'work'::text])))
+    follows_from uuid,
+    CONSTRAINT workspace_threads_release_policy_check CHECK ((release_policy = ANY (ARRAY['auto'::text, 'hold'::text, 'manual'::text])))
 );
 
 --
@@ -3446,6 +4420,13 @@ ALTER TABLE ONLY public.agent_connections
     ADD CONSTRAINT agent_connections_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: agent_conversation_outputs agent_conversation_outputs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_outputs
+    ADD CONSTRAINT agent_conversation_outputs_pkey PRIMARY KEY (conversation_id, kind, target_id);
+
+--
 -- Name: agent_conversations agent_conversations_org_id_creator_id_creation_operation_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3458,6 +4439,34 @@ ALTER TABLE ONLY public.agent_conversations
 
 ALTER TABLE ONLY public.agent_conversations
     ADD CONSTRAINT agent_conversations_pkey PRIMARY KEY (id);
+
+--
+-- Name: agent_conversations agent_conversations_started_by_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_started_by_check CHECK ((started_by = ANY (ARRAY['studio'::text, 'own_agent'::text, 'teammate_agent'::text, 'automation'::text]))) NOT VALID;
+
+--
+-- Name: agent_conversations agent_conversations_started_client_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_started_client_check CHECK (((started_client IS NULL) OR ((char_length(started_client) >= 1) AND (char_length(started_client) <= 200)))) NOT VALID;
+
+--
+-- Name: agent_conversations agent_conversations_title_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_title_check CHECK (((title IS NULL) OR ((char_length(title) >= 1) AND (char_length(title) <= 200)))) NOT VALID;
+
+--
+-- Name: agent_conversations agent_conversations_title_source_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_title_source_check CHECK (((title_source IS NULL) OR (title_source = ANY (ARRAY['person'::text, 'thread'::text, 'document'::text, 'question'::text, 'message'::text, 'ask'::text, 'fallback'::text])))) NOT VALID;
 
 --
 -- Name: agent_oauth_registrations agent_oauth_registrations_client_id_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -3691,6 +4700,181 @@ ALTER TABLE ONLY public.business_units
     ADD CONSTRAINT business_units_pkey PRIMARY KEY (id);
 
 --
+-- Name: chat_ambient_messages chat_ambient_messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_messages
+    ADD CONSTRAINT chat_ambient_messages_pkey PRIMARY KEY (install_id, event_id);
+
+--
+-- Name: chat_ambient_settings chat_ambient_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_settings
+    ADD CONSTRAINT chat_ambient_settings_pkey PRIMARY KEY (org_id);
+
+--
+-- Name: chat_ask_audiences chat_ask_audiences_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_audiences
+    ADD CONSTRAINT chat_ask_audiences_pkey PRIMARY KEY (org_id, actor_id, creation_operation);
+
+--
+-- Name: chat_ask_participants chat_ask_participants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_pkey PRIMARY KEY (install_id, conversation_id, thread_id, external_user_id);
+
+--
+-- Name: chat_asks chat_asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_asks
+    ADD CONSTRAINT chat_asks_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_channel_notices chat_channel_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_notices
+    ADD CONSTRAINT chat_channel_notices_pkey PRIMARY KEY (install_id, conversation_id);
+
+--
+-- Name: chat_channels chat_channels_ambient_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_channels
+    ADD CONSTRAINT chat_channels_ambient_check CHECK ((ambient = ANY (ARRAY['off'::text, 'shadow'::text, 'on'::text]))) NOT VALID;
+
+--
+-- Name: chat_channels chat_channels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channels
+    ADD CONSTRAINT chat_channels_pkey PRIMARY KEY (install_id, conversation_id);
+
+--
+-- Name: chat_decision_labels chat_decision_labels_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_pkey PRIMARY KEY (decision_id);
+
+--
+-- Name: chat_decision_providers chat_decision_providers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_decisions chat_decisions_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_kind_check CHECK ((kind = ANY (ARRAY['ambient_engagement'::text, 'addressee'::text]))) NOT VALID;
+
+--
+-- Name: chat_decisions chat_decisions_outcome_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_decisions
+    ADD CONSTRAINT chat_decisions_outcome_check CHECK ((outcome = ANY (ARRAY['vetoed'::text, 'decided'::text, 'failed'::text, 'cooldown'::text]))) NOT VALID;
+
+--
+-- Name: chat_decisions chat_decisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decisions
+    ADD CONSTRAINT chat_decisions_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_events chat_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_events
+    ADD CONSTRAINT chat_events_pkey PRIMARY KEY (install_id, event_id);
+
+--
+-- Name: chat_installs chat_installs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_intros chat_intros_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_intros
+    ADD CONSTRAINT chat_intros_pkey PRIMARY KEY (install_id, external_user_id);
+
+--
+-- Name: chat_link_offers chat_link_offers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_link_offers
+    ADD CONSTRAINT chat_link_offers_pkey PRIMARY KEY (token_hash);
+
+--
+-- Name: chat_links chat_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_mute_notes chat_mute_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mute_notes
+    ADD CONSTRAINT chat_mute_notes_pkey PRIMARY KEY (install_id, conversation_id, thread_id, external_user_id);
+
+--
+-- Name: chat_mutes chat_mutes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mutes
+    ADD CONSTRAINT chat_mutes_pkey PRIMARY KEY (install_id, conversation_id, thread_id);
+
+--
+-- Name: chat_prompts chat_prompts_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.chat_prompts
+    ADD CONSTRAINT chat_prompts_kind_check CHECK ((kind = ANY (ARRAY['thread_question'::text, 'discovery_input'::text, 'message'::text, 'proposal'::text, 'review'::text, 'approval'::text, 'overflow'::text, 'relink'::text, 'notice'::text, 'test'::text]))) NOT VALID;
+
+--
+-- Name: chat_prompts chat_prompts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_prompts
+    ADD CONSTRAINT chat_prompts_pkey PRIMARY KEY (id);
+
+--
+-- Name: chat_quiet chat_quiet_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_quiet
+    ADD CONSTRAINT chat_quiet_pkey PRIMARY KEY (install_id, external_user_id);
+
+--
+-- Name: chat_setups chat_setups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_pkey PRIMARY KEY (install_id);
+
+--
+-- Name: chat_setups chat_setups_state_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_state_hash_key UNIQUE (state_hash);
+
+--
 -- Name: commands commands_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3703,6 +4887,20 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.conversation_events
     ADD CONSTRAINT conversation_events_pkey PRIMARY KEY (conversation_id, generation, harness_index);
+
+--
+-- Name: conversation_question_dismissals conversation_question_dismissals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_dismissals
+    ADD CONSTRAINT conversation_question_dismissals_pkey PRIMARY KEY (conversation_id, input_request_id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_pkey PRIMARY KEY (conversation_id, input_request_id);
 
 --
 -- Name: conversation_sessions conversation_sessions_host_context_bounds; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -3859,6 +5057,41 @@ ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_token_hash_key UNIQUE (token_hash);
 
 --
+-- Name: git_authorization_codes git_authorization_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_authorization_codes
+    ADD CONSTRAINT git_authorization_codes_pkey PRIMARY KEY (code_hash);
+
+--
+-- Name: git_connections git_connections_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_connections
+    ADD CONSTRAINT git_connections_pkey PRIMARY KEY (id);
+
+--
+-- Name: git_connections git_connections_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_connections
+    ADD CONSTRAINT git_connections_token_hash_key UNIQUE (token_hash);
+
+--
+-- Name: git_device_codes git_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_pkey PRIMARY KEY (device_code_hash);
+
+--
+-- Name: git_device_codes git_device_codes_user_code_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_user_code_hash_key UNIQUE (user_code_hash);
+
+--
 -- Name: github_device_codes github_device_codes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3915,6 +5148,13 @@ ALTER TABLE ONLY public.identity_invitations
     ADD CONSTRAINT identity_invitations_pkey PRIMARY KEY (id);
 
 --
+-- Name: identity_join_requests identity_join_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.identity_join_requests
+    ADD CONSTRAINT identity_join_requests_pkey PRIMARY KEY (binding_hash);
+
+--
 -- Name: identity_login_flows identity_login_flows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3962,6 +5202,20 @@ ALTER TABLE public.intelligence_channel_bindings
 
 ALTER TABLE ONLY public.intelligence_channel_cursors
     ADD CONSTRAINT intelligence_channel_cursors_pkey PRIMARY KEY (org_id, connection_id);
+
+--
+-- Name: intelligence_channel_threads intelligence_channel_threads_last_notice_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_threads
+    ADD CONSTRAINT intelligence_channel_threads_last_notice_check CHECK ((char_length(last_notice) <= 128)) NOT VALID;
+
+--
+-- Name: intelligence_channel_threads intelligence_channel_threads_notice_card_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.intelligence_channel_threads
+    ADD CONSTRAINT intelligence_channel_threads_notice_card_check CHECK ((pg_column_size(notice_card) <= 8192)) NOT VALID;
 
 --
 -- Name: intelligence_channel_threads intelligence_channel_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4297,7 +5551,7 @@ ALTER TABLE public.mcp_event_subscriptions
 --
 
 ALTER TABLE public.mcp_event_subscriptions
-    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text, 'message.updated'::text]))) NOT VALID;
+    ADD CONSTRAINT mcp_event_subscriptions_event_check CHECK ((event = ANY (ARRAY['discovery.updated'::text, 'thread.updated'::text, 'decision.requested'::text, 'setup.updated'::text, 'message.updated'::text, 'thread.activity'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_last_delivery_error_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -4311,7 +5565,7 @@ ALTER TABLE public.mcp_event_subscriptions
 --
 
 ALTER TABLE public.mcp_event_subscriptions
-    ADD CONSTRAINT mcp_event_subscriptions_origin_check CHECK ((origin = ANY (ARRAY['client'::text, 'studio'::text]))) NOT VALID;
+    ADD CONSTRAINT mcp_event_subscriptions_origin_check CHECK ((origin = ANY (ARRAY['client'::text, 'studio'::text, 'chat'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4342,6 +5596,34 @@ ALTER TABLE ONLY public.mcp_feedback
     ADD CONSTRAINT mcp_feedback_pkey PRIMARY KEY (id);
 
 --
+-- Name: media_attachments media_attachments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_links media_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_pkey PRIMARY KEY (id);
+
+--
+-- Name: media_links media_links_signature_sha256_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_signature_sha256_key UNIQUE (signature_sha256);
+
+--
+-- Name: media media_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_pkey PRIMARY KEY (id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4354,6 +5636,13 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_pkey PRIMARY KEY (user_id);
+
+--
+-- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_pkey PRIMARY KEY (org_id, member_id);
 
 --
 -- Name: memberships memberships_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4661,6 +5950,20 @@ ALTER TABLE ONLY public.project_snapshots
     ADD CONSTRAINT project_snapshots_pkey PRIMARY KEY (project_id, runtime);
 
 --
+-- Name: project_telemetry_scopes project_telemetry_scopes_backend_tenant_id_backend_project__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_backend_tenant_id_backend_project__key UNIQUE (backend_tenant_id, backend_project_id);
+
+--
+-- Name: project_telemetry_scopes project_telemetry_scopes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_pkey PRIMARY KEY (project_id);
+
+--
 -- Name: project_variables project_variables_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4724,6 +6027,20 @@ ALTER TABLE ONLY public.provider_model_calls
     ADD CONSTRAINT provider_model_calls_pkey PRIMARY KEY (id);
 
 --
+-- Name: provider_model_defaults provider_model_defaults_decisions_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_decisions_check CHECK (((role = 'decisions'::text) OR (connection_id IS NOT NULL))) NOT VALID;
+
+--
+-- Name: provider_model_defaults provider_model_defaults_decisions_instance_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_decisions_instance_check CHECK (((role <> 'decisions'::text) OR (scope = 'instance'::text))) NOT VALID;
+
+--
 -- Name: provider_model_defaults provider_model_defaults_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4731,11 +6048,32 @@ ALTER TABLE ONLY public.provider_model_defaults
     ADD CONSTRAINT provider_model_defaults_pkey PRIMARY KEY (id);
 
 --
+-- Name: provider_model_defaults provider_model_defaults_role_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.provider_model_defaults
+    ADD CONSTRAINT provider_model_defaults_role_check CHECK ((role = ANY (ARRAY['system'::text, 'discovery'::text, 'delivery'::text, 'decisions'::text]))) NOT VALID;
+
+--
 -- Name: provider_model_defaults provider_model_defaults_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.provider_model_defaults
     ADD CONSTRAINT provider_model_defaults_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
+
+--
+-- Name: provider_model_reasoning provider_model_reasoning_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_reasoning
+    ADD CONSTRAINT provider_model_reasoning_pkey PRIMARY KEY (id);
+
+--
+-- Name: provider_model_reasoning provider_model_reasoning_tenant_id_scope_owner_user_id_role_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.provider_model_reasoning
+    ADD CONSTRAINT provider_model_reasoning_tenant_id_scope_owner_user_id_role_key UNIQUE NULLS NOT DISTINCT (tenant_id, scope, owner_user_id, role);
 
 --
 -- Name: resources resources_org_id_id_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4794,11 +6132,32 @@ ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_project_id_source_key_key UNIQUE (project_id, source_key);
 
 --
--- Name: signals_discovery_jobs signals_discovery_jobs_thread_id_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: signals_discovery_settings signals_discovery_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.signals_discovery_jobs
-    ADD CONSTRAINT signals_discovery_jobs_thread_id_key UNIQUE (thread_id);
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
+
+--
+-- Name: source_change_landings source_change_landings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_landings
+    ADD CONSTRAINT source_change_landings_pkey PRIMARY KEY (repository_id, head_sha);
+
+--
+-- Name: source_change_patches source_change_patches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_patches
+    ADD CONSTRAINT source_change_patches_pkey PRIMARY KEY (repository_id, head_sha, base_sha, format);
+
+--
+-- Name: source_commit_edges source_commit_edges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_commit_edges
+    ADD CONSTRAINT source_commit_edges_pkey PRIMARY KEY (repository_id, sha);
 
 --
 -- Name: source_export_pulls source_export_pulls_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -4843,6 +6202,13 @@ ALTER TABLE ONLY public.source_release_scopes
     ADD CONSTRAINT source_release_scopes_pkey PRIMARY KEY (project_id, provider, repository_id);
 
 --
+-- Name: source_repository_refs source_repository_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_repository_refs
+    ADD CONSTRAINT source_repository_refs_pkey PRIMARY KEY (full_name);
+
+--
 -- Name: source_review_operations source_review_operations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -4850,11 +6216,25 @@ ALTER TABLE ONLY public.source_review_operations
     ADD CONSTRAINT source_review_operations_pkey PRIMARY KEY (id);
 
 --
+-- Name: source_submissions source_submissions_description_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_description_check CHECK (((description IS NULL) OR ((char_length(description) >= 1) AND (char_length(description) <= 1000)))) NOT VALID;
+
+--
 -- Name: source_submissions source_submissions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.source_submissions
     ADD CONSTRAINT source_submissions_pkey PRIMARY KEY (id);
+
+--
+-- Name: source_submissions source_submissions_source_branch_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.source_submissions
+    ADD CONSTRAINT source_submissions_source_branch_check CHECK (((source_branch IS NULL) OR (((length(source_branch) >= 1) AND (length(source_branch) <= 255)) AND (source_branch !~~ 'threads/%'::text)))) NOT VALID;
 
 --
 -- Name: source_submissions source_submissions_state_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -5102,11 +6482,81 @@ ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_pkey PRIMARY KEY (id);
 
 --
+-- Name: thread_activity thread_activity_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.thread_activity
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'review_withdrawn'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text]))) NOT VALID;
+
+--
+-- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_activity
+    ADD CONSTRAINT thread_activity_pkey PRIMARY KEY (id);
+
+--
+-- Name: thread_activity thread_activity_subject_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.thread_activity
+    ADD CONSTRAINT thread_activity_subject_kind_check CHECK ((subject_kind = ANY (ARRAY['document'::text, 'change'::text, 'message'::text, 'member'::text, 'entry'::text]))) NOT VALID;
+
+--
+-- Name: thread_branch_heads thread_branch_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_branch_heads
+    ADD CONSTRAINT thread_branch_heads_pkey PRIMARY KEY (thread_id, repository_id);
+
+--
+-- Name: thread_closeouts thread_closeouts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closeouts
+    ADD CONSTRAINT thread_closeouts_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_closures thread_closures_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_idle_notices thread_idle_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_nudges thread_nudges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_source_bindings thread_source_bindings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_status_overrides thread_status_overrides_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_pkey PRIMARY KEY (thread_id);
+
+--
+-- Name: thread_subscriptions thread_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_subscriptions
+    ADD CONSTRAINT thread_subscriptions_pkey PRIMARY KEY (thread_id, member_id);
 
 --
 -- Name: users users_google_subject_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -5242,13 +6692,6 @@ ALTER TABLE ONLY public.workspace_thread_members
     ADD CONSTRAINT workspace_thread_members_pkey PRIMARY KEY (thread_id, user_id);
 
 --
--- Name: workspace_thread_parents workspace_thread_parents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_thread_parents
-    ADD CONSTRAINT workspace_thread_parents_pkey PRIMARY KEY (child_id, parent_id);
-
---
 -- Name: workspace_threads workspace_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5298,6 +6741,12 @@ CREATE INDEX alert_destinations_actor_idx ON public.alert_destinations USING btr
 CREATE INDEX audit_events_org_cursor ON public.audit_events USING btree (org_id, id);
 
 --
+-- Name: audit_events_resource; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX audit_events_resource ON public.audit_events USING btree (resource_id, action, id);
+
+--
 -- Name: authz_grants_lookup; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5310,6 +6759,12 @@ CREATE INDEX authz_grants_lookup ON public.authz_grants USING btree (org_id, sub
 CREATE INDEX authz_grants_resource ON public.authz_grants USING btree (org_id, resource_id);
 
 --
+-- Name: authz_grants_role_assignment; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX authz_grants_role_assignment ON public.authz_grants USING btree (org_id, resource_id, subject_type, subject_id) WHERE (source = 'role'::text);
+
+--
 -- Name: authz_group_members_user; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5320,6 +6775,12 @@ CREATE INDEX authz_group_members_user ON public.authz_group_members USING btree 
 --
 
 CREATE INDEX authz_lineage_issuer ON public.authz_grant_lineage USING btree (org_id, issuer_id, authority_resource_id);
+
+--
+-- Name: authz_roles_org_tier; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX authz_roles_org_tier ON public.authz_roles USING btree (org_id, tier) WHERE (tier IS NOT NULL);
 
 --
 -- Name: browser_logins_created; Type: INDEX; Schema: public; Owner: -
@@ -5338,6 +6799,108 @@ CREATE INDEX browser_sessions_expiry ON public.browser_sessions USING btree (exp
 --
 
 CREATE INDEX browser_sessions_user ON public.browser_sessions USING btree (user_id);
+
+--
+-- Name: chat_ambient_messages_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_ambient_messages_open ON public.chat_ambient_messages USING btree (install_id, conversation_id, thread_id, received_at) WHERE (decided_at IS NULL);
+
+--
+-- Name: chat_asks_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_asks_due ON public.chat_asks USING btree (next_check_at) WHERE (state = ANY (ARRAY['working'::text, 'waiting'::text]));
+
+--
+-- Name: chat_decision_providers_org; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_decision_providers_org ON public.chat_decision_providers USING btree (org_id) WHERE (project_id IS NULL);
+
+--
+-- Name: chat_decision_providers_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_decision_providers_project ON public.chat_decision_providers USING btree (org_id, project_id) WHERE (project_id IS NOT NULL);
+
+--
+-- Name: chat_decisions_channel; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_decisions_channel ON public.chat_decisions USING btree (install_id, conversation_id, created_at);
+
+--
+-- Name: chat_decisions_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_decisions_once ON public.chat_decisions USING btree (install_id, last_event_id);
+
+--
+-- Name: chat_events_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_events_due ON public.chat_events USING btree (received_at) WHERE (state = ANY (ARRAY['queued'::text, 'processing'::text]));
+
+--
+-- Name: chat_events_finished; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_events_finished ON public.chat_events USING btree (updated_at) WHERE (state = ANY (ARRAY['done'::text, 'ignored'::text, 'failed'::text]));
+
+--
+-- Name: chat_installs_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_installs_one_active ON public.chat_installs USING btree (org_id, provider) WHERE (revoked_at IS NULL);
+
+--
+-- Name: chat_link_offers_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_link_offers_expiry ON public.chat_link_offers USING btree (expires_at);
+
+--
+-- Name: chat_link_offers_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_link_offers_user ON public.chat_link_offers USING btree (install_id, external_user_id, created_at);
+
+--
+-- Name: chat_links_one_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_links_one_active ON public.chat_links USING btree (install_id, external_user_id) WHERE (revoked_at IS NULL);
+
+--
+-- Name: chat_prompts_message; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_prompts_message ON public.chat_prompts USING btree (install_id, conversation_id, message_ts) WHERE (message_ts IS NOT NULL);
+
+--
+-- Name: chat_prompts_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_prompts_once ON public.chat_prompts USING btree (install_id, external_user_id, kind, target_id, request_id);
+
+--
+-- Name: chat_prompts_unposted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_prompts_unposted ON public.chat_prompts USING btree (created_at) WHERE ((message_ts IS NULL) AND (state = 'open'::text));
+
+--
+-- Name: chat_setups_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chat_setups_expiry ON public.chat_setups USING btree (expires_at);
+
+--
+-- Name: chat_setups_one; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chat_setups_one ON public.chat_setups USING btree (org_id, provider);
 
 --
 -- Name: conversation_sessions_due; Type: INDEX; Schema: public; Owner: -
@@ -5376,6 +6939,30 @@ CREATE INDEX external_decision_challenges_respondent ON public.external_decision
 CREATE INDEX federation_handoffs_expiry ON public.federation_handoffs USING btree (expires_at);
 
 --
+-- Name: git_authorization_codes_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_authorization_codes_expiry ON public.git_authorization_codes USING btree (expires_at);
+
+--
+-- Name: git_connections_actor; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_connections_actor ON public.git_connections USING btree (actor_id, created_at DESC);
+
+--
+-- Name: git_device_codes_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX git_device_codes_expiry ON public.git_device_codes USING btree (expires_at);
+
+--
+-- Name: intelligence_channel_threads_resource; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_channel_threads_resource ON public.intelligence_channel_threads USING btree (resource_id);
+
+--
 -- Name: intelligence_edge_target; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5392,6 +6979,24 @@ CREATE INDEX intelligence_events_queue ON public.intelligence_events USING btree
 --
 
 CREATE INDEX intelligence_events_resource_cursor ON public.intelligence_events USING btree (org_id, resource_id, cursor);
+
+--
+-- Name: intelligence_hosted_feedback_admission; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_admission ON public.intelligence_events USING btree (created_at) INCLUDE (thread_key) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
+-- Name: intelligence_hosted_feedback_identity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX intelligence_hosted_feedback_identity ON public.intelligence_events USING btree (operation_id) WHERE ((producer = 'studio:feedback.tools'::text) AND (kind = 'feedback.tool.reported'::text) AND (thread_key IS NOT NULL));
+
+--
+-- Name: intelligence_hosted_feedback_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_hosted_feedback_pending ON public.intelligence_events USING btree (thread_key, created_at, id) WHERE ((producer = 'studio:hosted-tool-feedback'::text) AND (kind = 'hosted-tool-feedback.send'::text) AND (direction = 'outbox'::text) AND (state = ANY (ARRAY['queued'::text, 'leased'::text])));
 
 --
 -- Name: intelligence_native_inputs_pending; Type: INDEX; Schema: public; Owner: -
@@ -5452,6 +7057,36 @@ CREATE INDEX mcp_event_subscriptions_grant ON public.mcp_event_subscriptions USI
 --
 
 CREATE INDEX mcp_feedback_actor_recent ON public.mcp_feedback USING btree (actor_id, created_at);
+
+--
+-- Name: media_attachments_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX media_attachments_live ON public.media_attachments USING btree (media_id, target_kind, target_id) WHERE (removed_at IS NULL);
+
+--
+-- Name: media_attachments_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_attachments_target ON public.media_attachments USING btree (target_kind, target_id, attached_at, id) WHERE (removed_at IS NULL);
+
+--
+-- Name: media_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_expiry ON public.media USING btree (expires_at) WHERE ((expires_at IS NOT NULL) AND (state <> 'deleted'::text));
+
+--
+-- Name: media_links_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_links_expiry ON public.media_links USING btree (expires_at);
+
+--
+-- Name: media_unswept; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX media_unswept ON public.media USING btree (deleted_at) WHERE ((state = 'deleted'::text) AND (swept_at IS NULL));
 
 --
 -- Name: memory_dream_runs_one_active; Type: INDEX; Schema: public; Owner: -
@@ -5598,16 +7233,70 @@ CREATE INDEX resources_project_kind ON public.resources USING btree (org_id, pro
 CREATE INDEX signals_discovery_jobs_due ON public.signals_discovery_jobs USING btree (project_id, next_attempt_at, id) WHERE (state = ANY (ARRAY['pending'::text, 'thread_pending'::text]));
 
 --
+-- Name: signals_discovery_jobs_suggested_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX signals_discovery_jobs_suggested_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (kind <> 'incident'::text);
+
+--
 -- Name: signals_discovery_jobs_suggestions; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX signals_discovery_jobs_suggestions ON public.signals_discovery_jobs USING btree (project_id, created_at DESC, id) WHERE (kind <> 'incident'::text);
 
 --
+-- Name: signals_discovery_jobs_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX signals_discovery_jobs_thread ON public.signals_discovery_jobs USING btree (thread_id) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: source_change_landings_updated_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_landings_updated_idx ON public.source_change_landings USING btree (updated_at);
+
+--
+-- Name: source_change_patches_created_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_patches_created_idx ON public.source_change_patches USING btree (created_at);
+
+--
+-- Name: source_change_patches_format_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_change_patches_format_idx ON public.source_change_patches USING btree (format);
+
+--
 -- Name: source_merged_revision_history; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX source_merged_revision_history ON public.source_merged_revisions USING btree (project_id, observed_at DESC);
+
+--
+-- Name: source_submissions_head_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_head_idx ON public.source_submissions USING btree (repository_id, head_sha);
+
+--
+-- Name: source_submissions_open_branch_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX source_submissions_open_branch_idx ON public.source_submissions USING btree (thread_id, repository_id, source_branch) WHERE ((source_branch IS NOT NULL) AND (state = ANY (ARRAY['pending'::text, 'held'::text])));
+
+--
+-- Name: source_submissions_project_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_project_idx ON public.source_submissions USING btree (project_id, updated_at);
+
+--
+-- Name: source_submissions_thread_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX source_submissions_thread_idx ON public.source_submissions USING btree (thread_id, repository_id, created_at);
 
 --
 -- Name: team_code_checkpoints_latest; Type: INDEX; Schema: public; Owner: -
@@ -5658,6 +7347,12 @@ CREATE INDEX team_messages_reply_to ON public.team_messages USING btree (reply_t
 CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (project_id, sender_id, created_at);
 
 --
+-- Name: team_messages_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_messages_thread ON public.team_messages USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -5676,10 +7371,58 @@ CREATE INDEX telemetry_alert_deliveries_pending_idx ON public.telemetry_alert_de
 CREATE INDEX telemetry_alerts_actor_idx ON public.telemetry_alerts USING btree (actor_id, created_at);
 
 --
+-- Name: thread_activity_one_pickup; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX thread_activity_one_pickup ON public.thread_activity USING btree (org_id, actor_id, subject_id, ((data ->> 'agent'::text))) WHERE (kind = 'picked_up'::text);
+
+--
+-- Name: thread_activity_operation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX thread_activity_operation ON public.thread_activity USING btree (org_id, operation_id);
+
+--
+-- Name: thread_activity_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_activity_recent ON public.thread_activity USING btree (org_id, created_at);
+
+--
+-- Name: thread_activity_subject; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_activity_subject ON public.thread_activity USING btree (subject_kind, subject_id, created_at) WHERE (subject_id IS NOT NULL);
+
+--
+-- Name: thread_activity_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: thread_branch_heads_ahead; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_nudges_recent; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_nudges_recent ON public.thread_nudges USING btree (thread_id, sender_id, recipient_id, created_at DESC);
+
+--
 -- Name: thread_source_bindings_project_idx; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX thread_source_bindings_project_idx ON public.thread_source_bindings USING btree (project_id);
+
+--
+-- Name: thread_subscriptions_member; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_subscriptions_member ON public.thread_subscriptions USING btree (member_id, thread_id) WHERE subscribed;
 
 --
 -- Name: vocabulary_changes_feed; Type: INDEX; Schema: public; Owner: -
@@ -5752,12 +7495,6 @@ CREATE INDEX workspace_messages_thread ON public.workspace_messages USING btree 
 --
 
 CREATE INDEX workspace_reviews_document ON public.workspace_reviews USING btree (document_id, document_version, created_at);
-
---
--- Name: workspace_thread_parents_parent; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX workspace_thread_parents_parent ON public.workspace_thread_parents USING btree (parent_id, child_id);
 
 --
 -- Name: business_units business_units_security_parent_guard; Type: TRIGGER; Schema: public; Owner: -
@@ -5860,6 +7597,13 @@ ALTER TABLE ONLY public.agent_connections
 
 ALTER TABLE ONLY public.agent_connections
     ADD CONSTRAINT agent_connections_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id);
+
+--
+-- Name: agent_conversation_outputs agent_conversation_outputs_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_conversation_outputs
+    ADD CONSTRAINT agent_conversation_outputs_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
 
 --
 -- Name: agent_conversations agent_conversations_creator_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6170,6 +7914,209 @@ ALTER TABLE ONLY public.business_units
     ADD CONSTRAINT business_units_org_id_parent_id_fkey FOREIGN KEY (org_id, parent_id) REFERENCES public.business_units(org_id, id);
 
 --
+-- Name: chat_ambient_messages chat_ambient_messages_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_messages
+    ADD CONSTRAINT chat_ambient_messages_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ambient_settings chat_ambient_settings_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ambient_settings
+    ADD CONSTRAINT chat_ambient_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_audiences chat_ask_audiences_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_audiences
+    ADD CONSTRAINT chat_ask_audiences_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_audiences chat_ask_audiences_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_audiences
+    ADD CONSTRAINT chat_ask_audiences_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_participants chat_ask_participants_install_id_conversation_id_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_install_id_conversation_id_thread_id_fkey FOREIGN KEY (install_id, conversation_id, thread_id) REFERENCES public.chat_asks(install_id, conversation_id, thread_id) ON UPDATE CASCADE ON DELETE CASCADE;
+
+--
+-- Name: chat_ask_participants chat_ask_participants_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_ask_participants
+    ADD CONSTRAINT chat_ask_participants_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_asks chat_asks_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_asks
+    ADD CONSTRAINT chat_asks_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_asks chat_asks_link_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_asks
+    ADD CONSTRAINT chat_asks_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.chat_links(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_channel_notices chat_channel_notices_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channel_notices
+    ADD CONSTRAINT chat_channel_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_channels chat_channels_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_channels
+    ADD CONSTRAINT chat_channels_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_labels chat_decision_labels_decision_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_decision_id_fkey FOREIGN KEY (decision_id) REFERENCES public.chat_decisions(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_labels chat_decision_labels_labelled_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_labels
+    ADD CONSTRAINT chat_decision_labels_labelled_by_fkey FOREIGN KEY (labelled_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_decision_providers chat_decision_providers_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decision_providers chat_decision_providers_org_id_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decision_providers
+    ADD CONSTRAINT chat_decision_providers_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
+
+--
+-- Name: chat_decisions chat_decisions_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_decisions
+    ADD CONSTRAINT chat_decisions_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_events chat_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_events
+    ADD CONSTRAINT chat_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_installs chat_installs_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_installs chat_installs_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+--
+-- Name: chat_intros chat_intros_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_intros
+    ADD CONSTRAINT chat_intros_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_link_offers chat_link_offers_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_link_offers
+    ADD CONSTRAINT chat_link_offers_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_links chat_links_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_links chat_links_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_links chat_links_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_links
+    ADD CONSTRAINT chat_links_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_mute_notes chat_mute_notes_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mute_notes
+    ADD CONSTRAINT chat_mute_notes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_mutes chat_mutes_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_mutes
+    ADD CONSTRAINT chat_mutes_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_prompts chat_prompts_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_prompts
+    ADD CONSTRAINT chat_prompts_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_quiet chat_quiet_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_quiet
+    ADD CONSTRAINT chat_quiet_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_setups chat_setups_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
+
+--
+-- Name: chat_setups chat_setups_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_setups
+    ADD CONSTRAINT chat_setups_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
+
+--
 -- Name: commands commands_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6189,6 +8136,20 @@ ALTER TABLE ONLY public.commands
 
 ALTER TABLE ONLY public.conversation_events
     ADD CONSTRAINT conversation_events_conversation_id_generation_fkey FOREIGN KEY (conversation_id, generation) REFERENCES public.conversation_sessions(conversation_id, generation);
+
+--
+-- Name: conversation_question_dismissals conversation_question_dismissals_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_dismissals
+    ADD CONSTRAINT conversation_question_dismissals_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
+-- Name: conversation_question_endings conversation_question_endings_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.conversation_question_endings
+    ADD CONSTRAINT conversation_question_endings_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id) ON DELETE CASCADE;
 
 --
 -- Name: conversation_sessions conversation_sessions_conversation_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -6364,6 +8325,27 @@ ALTER TABLE ONLY public.federation_tenant_sessions
 
 ALTER TABLE ONLY public.federation_tenants
     ADD CONSTRAINT federation_tenants_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: git_authorization_codes git_authorization_codes_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_authorization_codes
+    ADD CONSTRAINT git_authorization_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.git_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: git_connections git_connections_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_connections
+    ADD CONSTRAINT git_connections_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: git_device_codes git_device_codes_connection_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.git_device_codes
+    ADD CONSTRAINT git_device_codes_connection_id_fkey FOREIGN KEY (connection_id) REFERENCES public.git_connections(id) ON DELETE CASCADE;
 
 --
 -- Name: github_device_codes github_device_codes_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7052,6 +9034,76 @@ ALTER TABLE ONLY public.mcp_feedback
     ADD CONSTRAINT mcp_feedback_org_id_project_id_fkey FOREIGN KEY (org_id, project_id) REFERENCES public.projects(org_id, id) ON DELETE CASCADE;
 
 --
+-- Name: media_attachments media_attachments_attached_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_attached_by_fkey FOREIGN KEY (attached_by) REFERENCES public.users(id);
+
+--
+-- Name: media_attachments media_attachments_media_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_media_id_fkey FOREIGN KEY (media_id) REFERENCES public.media(id);
+
+--
+-- Name: media_attachments media_attachments_removed_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_attachments
+    ADD CONSTRAINT media_attachments_removed_by_fkey FOREIGN KEY (removed_by) REFERENCES public.users(id);
+
+--
+-- Name: media_links media_links_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id) ON DELETE CASCADE;
+
+--
+-- Name: media_links media_links_media_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_media_id_fkey FOREIGN KEY (media_id) REFERENCES public.media(id) ON DELETE CASCADE;
+
+--
+-- Name: media_links media_links_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media_links
+    ADD CONSTRAINT media_links_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id);
+
+--
+-- Name: media media_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: media media_poster_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_poster_id_fkey FOREIGN KEY (poster_id) REFERENCES public.media(id);
+
+--
+-- Name: media media_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
+
+--
+-- Name: media media_uploader_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.media
+    ADD CONSTRAINT media_uploader_id_fkey FOREIGN KEY (uploader_id) REFERENCES public.users(id);
+
+--
 -- Name: member_coding_subscriptions member_coding_subscriptions_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7064,6 +9116,20 @@ ALTER TABLE ONLY public.member_coding_subscriptions
 
 ALTER TABLE ONLY public.member_github_accounts
     ADD CONSTRAINT member_github_accounts_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: member_update_choices member_update_choices_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.member_update_choices
+    ADD CONSTRAINT member_update_choices_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
 
 --
 -- Name: memberships memberships_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -7381,6 +9447,13 @@ ALTER TABLE ONLY public.project_snapshots
     ADD CONSTRAINT project_snapshots_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
 
 --
+-- Name: project_telemetry_scopes project_telemetry_scopes_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_telemetry_scopes
+    ADD CONSTRAINT project_telemetry_scopes_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
 -- Name: project_variables project_variables_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7575,6 +9648,55 @@ ALTER TABLE ONLY public.signals_discovery_jobs
 
 ALTER TABLE ONLY public.signals_discovery_jobs
     ADD CONSTRAINT signals_discovery_jobs_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.workspace_threads(id) ON DELETE SET NULL;
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_grant_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_grant_id_fkey FOREIGN KEY (grant_id) REFERENCES public.agent_connections(id);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id);
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+
+--
+-- Name: signals_discovery_settings signals_discovery_settings_updated_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.signals_discovery_settings
+    ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
+
+--
+-- Name: source_change_landings source_change_landings_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_landings
+    ADD CONSTRAINT source_change_landings_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
+-- Name: source_change_patches source_change_patches_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_change_patches
+    ADD CONSTRAINT source_change_patches_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
+
+--
+-- Name: source_commit_edges source_commit_edges_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.source_commit_edges
+    ADD CONSTRAINT source_commit_edges_repository_id_fkey FOREIGN KEY (repository_id) REFERENCES public.our_git_repositories(id) ON DELETE CASCADE;
 
 --
 -- Name: source_export_pulls source_export_pulls_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -8011,6 +10133,90 @@ ALTER TABLE ONLY public.telemetry_alerts
     ADD CONSTRAINT telemetry_alerts_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id);
 
 --
+-- Name: thread_activity thread_activity_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_activity
+    ADD CONSTRAINT thread_activity_actor_id_fkey FOREIGN KEY (actor_id) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: thread_activity thread_activity_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_activity
+    ADD CONSTRAINT thread_activity_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_branch_heads thread_branch_heads_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_branch_heads
+    ADD CONSTRAINT thread_branch_heads_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_closeouts thread_closeouts_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closeouts
+    ADD CONSTRAINT thread_closeouts_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_closures thread_closures_replaced_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_replaced_by_fkey FOREIGN KEY (replaced_by) REFERENCES public.resources(id) ON DELETE SET NULL;
+
+--
+-- Name: thread_closures thread_closures_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_set_by_fkey FOREIGN KEY (set_by) REFERENCES public.users(id) ON DELETE SET NULL;
+
+--
+-- Name: thread_closures thread_closures_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_closures
+    ADD CONSTRAINT thread_closures_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_idle_notices thread_idle_notices_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_idle_notices thread_idle_notices_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_idle_notices
+    ADD CONSTRAINT thread_idle_notices_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_recipient_id_fkey FOREIGN KEY (recipient_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_sender_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_sender_id_fkey FOREIGN KEY (sender_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_nudges thread_nudges_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_nudges
+    ADD CONSTRAINT thread_nudges_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
 -- Name: thread_source_bindings thread_source_bindings_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8023,6 +10229,34 @@ ALTER TABLE ONLY public.thread_source_bindings
 
 ALTER TABLE ONLY public.thread_source_bindings
     ADD CONSTRAINT thread_source_bindings_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_status_overrides thread_status_overrides_set_by_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_set_by_fkey FOREIGN KEY (set_by) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_status_overrides thread_status_overrides_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_status_overrides
+    ADD CONSTRAINT thread_status_overrides_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_subscriptions thread_subscriptions_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_subscriptions
+    ADD CONSTRAINT thread_subscriptions_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_subscriptions thread_subscriptions_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_subscriptions
+    ADD CONSTRAINT thread_subscriptions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
 
 --
 -- Name: vocabulary_changes vocabulary_changes_actor_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -8298,18 +10532,11 @@ ALTER TABLE ONLY public.workspace_thread_members
     ADD CONSTRAINT workspace_thread_members_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id);
 
 --
--- Name: workspace_thread_parents workspace_thread_parents_child_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: workspace_threads workspace_threads_follows_from_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.workspace_thread_parents
-    ADD CONSTRAINT workspace_thread_parents_child_id_fkey FOREIGN KEY (child_id) REFERENCES public.workspace_threads(id);
-
---
--- Name: workspace_thread_parents workspace_thread_parents_parent_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workspace_thread_parents
-    ADD CONSTRAINT workspace_thread_parents_parent_id_fkey FOREIGN KEY (parent_id) REFERENCES public.workspace_threads(id);
+ALTER TABLE ONLY public.workspace_threads
+    ADD CONSTRAINT workspace_threads_follows_from_fkey FOREIGN KEY (follows_from) REFERENCES public.resources(id) ON DELETE SET NULL;
 
 --
 -- Name: workspace_threads workspace_threads_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

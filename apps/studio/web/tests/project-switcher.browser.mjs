@@ -10,7 +10,7 @@ const context = await browser.newContext({ viewport: { width: 1440, height: 1100
 const page = await context.newPage();
 context.setDefaultTimeout(10000);
 const projects = ['Platform', 'Platform Operations', 'System'].map((name, index) => ({ id: `00000000-0000-4000-8000-00000000000${index}`, orgId: 'org-1', name, canReadGit: true, backendProjectId: `backend-${index}` }));
-const summary = (project, index) => ({ id: `thread-${index}`, orgId: 'org-1', projectId: project.id, project: project.name, version: 1, runId: null, threadKind: 'work', parentThreadIds: [], title: `${project.name} work`, brief: '', summary: '', phase: 'discovery', revision: 0, stage: 'Working', state: 'Working', pinned: false, viewerId: 'owner', teamWork: { attention: { stage: 'Working', state: 'Working', waitingFor: null } }, lastMessage: null, discussions: [], records: { artifacts: [], prototypes: [] } });
+const summary = (project, index) => ({ id: `thread-${index}`, orgId: 'org-1', projectId: project.id, project: project.name, version: 1, runId: null, title: `${project.name} work`, brief: '', summary: '', phase: 'discovery', revision: 0, stage: 'Working', state: 'Working', pinned: false, viewerId: 'owner', teamWork: { attention: { stage: 'Working', state: 'Working', waitingFor: null } }, lastMessage: null, discussions: [], records: { artifacts: [], prototypes: [] } });
 const threads = projects.map(summary);
 const reply = (route, value) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) });
 await context.route('**/api/**', route => reply(route, []));

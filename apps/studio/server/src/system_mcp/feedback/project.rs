@@ -5,12 +5,13 @@ use crate::{
     AppState,
     agent_access::Grant,
     error::{AppError, AppResult},
-    integrations::{clients::Clients, required_project_binding},
+    integrations::{clients::Clients, telemetry_scope},
     intelligence::events::{Envelope, enqueue_in_tx},
 };
 use chrono::Utc;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use sqlx::Row;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -42,7 +43,13 @@ pub(in crate::system_mcp) async fn record(
         "project-feedback:{}",
         fingerprint(&json!([grant.project_id, grant.actor_id, key]))
     );
-    let digest = fingerprint(&json!([body, trace_id]));
+    let category = arguments["category"].as_str();
+    let priority = arguments["priority"].as_str();
+    let digest = if category.is_none() && priority.is_none() {
+        fingerprint(&json!([body, trace_id]))
+    } else {
+        fingerprint(&json!([body, trace_id, category, priority]))
+    };
 
     // A replay keeps its original receipt even when the trace has since expired.
     let trace = if let Some(id) = trace_id.as_deref()
@@ -101,6 +108,12 @@ pub(in crate::system_mcp) async fn record(
 
     let id = Uuid::new_v4().to_string();
     let mut evidence = json!({"feedbackId": id, "body": body});
+    if let Some(category) = category {
+        evidence["category"] = json!(category);
+    }
+    if let Some(priority) = priority {
+        evidence["priority"] = json!(priority);
+    }
     if let Some(trace) = trace {
         evidence["trace"] = trace;
     }
@@ -147,15 +160,9 @@ async fn prior_report<'e>(
 }
 
 async fn trace_link(state: &AppState, grant: &Grant, id: &str) -> Option<Value> {
-    let (tenant, project): (Option<String>, Option<String>) = sqlx::query_as(
-        "SELECT backend_tenant_id, backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(grant.project_id)
-    .bind(grant.org_id)
-    .fetch_one(&state.pool)
-    .await
-    .ok()?;
-    let (tenant, project) = required_project_binding(tenant, project).ok()?;
+    let (tenant, project) = telemetry_scope(&state.pool, grant.org_id, grant.project_id)
+        .await
+        .ok()?;
     let client = Clients::configured(grant.org_id)
         .ok()?
         .within_signals_project(grant.project_id);
@@ -189,4 +196,203 @@ fn fingerprint(value: &Value) -> String {
 
 fn receipt(id: &str, replayed: bool) -> Value {
     json!({"feedbackId": id, "replayed": replayed})
+}
+
+/// Read only reports filed by this actor in this project.
+pub(in crate::system_mcp) async fn read(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<Value> {
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "read")
+        .await?;
+    let reporter = format!("project-feedback:{}", grant.actor_id);
+    let id = args["feedbackId"].as_str();
+    let rows = sqlx::query("SELECT payload->'evidence' AS evidence, created_at FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND producer=$3 AND kind=$4 AND thread_key=$5 AND ($6::text IS NULL OR payload->'evidence'->>'feedbackId'=$6) ORDER BY created_at DESC,cursor DESC")
+        .bind(grant.org_id).bind(grant.project_id).bind(INTAKE_PRODUCER).bind(INTAKE_KIND).bind(&reporter).bind(id).fetch_all(&state.pool).await?;
+    let mut items = Vec::new();
+    let url = format!(
+        "{}/#knowledge&project={}",
+        state.config.origin().trim_end_matches('/'),
+        grant.project_id
+    );
+    for row in rows {
+        let evidence: Value = row.get("evidence");
+        let feedback_id = evidence["feedbackId"].as_str().unwrap_or_default();
+        let entries: Vec<Value> = sqlx::query_scalar("SELECT payload || jsonb_build_object('at',created_at) FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND producer='studio:feedback.entry' AND thread_key=$3 AND payload->>'feedbackId'=$4 ORDER BY cursor")
+            .bind(grant.org_id).bind(grant.project_id).bind(&reporter).bind(feedback_id).fetch_all(&state.pool).await?;
+        let mut category = evidence["category"]
+            .as_str()
+            .unwrap_or("unclassified")
+            .to_owned();
+        let mut priority = evidence["priority"].as_str().unwrap_or("normal").to_owned();
+        let mut status = "new".to_owned();
+        let mut duplicates = Vec::new();
+        for entry in &entries {
+            if let Some(v) = entry["category"].as_str() {
+                category = v.to_owned();
+            }
+            if let Some(v) = entry["priority"].as_str() {
+                priority = v.to_owned();
+            }
+            if let Some(v) = entry["status"].as_str() {
+                status = v.to_owned();
+            }
+            if let Some(v) = entry["duplicateOf"].as_str() {
+                duplicates.push(v.to_owned());
+            }
+        }
+        let suggestion: Option<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'status',state,'threadId',thread_id) FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND kind='feedback' AND reference->>'feedbackId'=$3 ORDER BY created_at DESC LIMIT 1")
+            .bind(grant.org_id).bind(grant.project_id).bind(feedback_id).fetch_optional(&state.pool).await?;
+        let mut suggestion = suggestion;
+        if let Some(thread) = suggestion
+            .as_ref()
+            .and_then(|item| item["threadId"].as_str())
+            .and_then(|id| Uuid::parse_str(id).ok())
+        {
+            match state
+                .authz
+                .check(grant.actor_id, grant.org_id, thread, "read")
+                .await
+            {
+                Ok(()) => {}
+                Err(AppError::Forbidden | AppError::NotFound) => {
+                    suggestion.as_mut().unwrap()["threadId"] = Value::Null
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let created: chrono::DateTime<Utc> = row.get("created_at");
+        items.push(json!({"feedbackId":feedback_id,"body":evidence["body"],"trace":evidence["trace"],"category":category,"priority":priority,"status":status,"suggestion":suggestion,"duplicates":duplicates,"entries":entries,"createdAt":created,"studioUrl":url,"untrusted":["body","entries"]}));
+    }
+    if id.is_some() {
+        return items.into_iter().next().ok_or(AppError::NotFound);
+    }
+    let mut groups: std::collections::BTreeMap<
+        String,
+        std::collections::BTreeMap<String, Vec<String>>,
+    > = std::collections::BTreeMap::new();
+    for item in &items {
+        groups
+            .entry(
+                item["category"]
+                    .as_str()
+                    .unwrap_or("unclassified")
+                    .to_owned(),
+            )
+            .or_default()
+            .entry(item["priority"].as_str().unwrap_or("normal").to_owned())
+            .or_default()
+            .push(item["feedbackId"].as_str().unwrap_or_default().to_owned());
+    }
+    Ok(json!({"items":items,"groups":groups,"studioUrl":url,"untrusted":["items"]}))
+}
+
+/// Append a dated entry. The original report is never changed.
+pub(in crate::system_mcp) async fn append(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+) -> AppResult<Value> {
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            "read",
+        )
+        .await?;
+    let reporter = format!("project-feedback:{}", grant.actor_id);
+    let id = args["feedbackId"].as_str().ok_or(AppError::NotFound)?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND producer=$3 AND kind=$4 AND thread_key=$5 AND payload->'evidence'->>'feedbackId'=$6)")
+        .bind(grant.org_id).bind(grant.project_id).bind(INTAKE_PRODUCER).bind(INTAKE_KIND).bind(&reporter).bind(id).fetch_one(&mut *tx).await?;
+    if !exists {
+        return Err(AppError::NotFound);
+    }
+    if let Some(duplicate) = args["duplicateOf"].as_str() {
+        let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM intelligence_events WHERE org_id=$1 AND resource_id=$2 AND producer=$3 AND kind=$4 AND thread_key=$5 AND payload->'evidence'->>'feedbackId'=$6)")
+            .bind(grant.org_id).bind(grant.project_id).bind(INTAKE_PRODUCER).bind(INTAKE_KIND).bind(&reporter).bind(duplicate).fetch_one(&mut *tx).await?;
+        if !valid || duplicate == id {
+            return Err(AppError::NotFound);
+        }
+    }
+    let kind = args["type"].as_str().unwrap_or("regroup");
+    match kind {
+        "regroup" if args["category"].is_null() || args["priority"].is_null() => {
+            return Err(AppError::Invalid("Choose a category and priority.".into()));
+        }
+        "status change" if args["status"].is_null() => {
+            return Err(AppError::Invalid("Choose a status.".into()));
+        }
+        "duplicate" if args["duplicateOf"].is_null() => {
+            return Err(AppError::Invalid("Choose another feedback report.".into()));
+        }
+        "evidence" | "revision"
+            if args["body"]
+                .as_str()
+                .is_none_or(|s| s.trim().is_empty() || s.contains('\0')) =>
+        {
+            return Err(AppError::Invalid("Write an entry.".into()));
+        }
+        _ => {}
+    }
+    if args["body"]
+        .as_str()
+        .is_some_and(|body| body.contains('\0') || body.trim().is_empty())
+    {
+        return Err(AppError::Invalid(
+            "Write an entry without NUL characters.".into(),
+        ));
+    }
+    if (kind != "regroup" && (!args["category"].is_null() || !args["priority"].is_null()))
+        || (kind != "status change" && !args["status"].is_null())
+        || (kind != "duplicate" && !args["duplicateOf"].is_null())
+    {
+        return Err(AppError::Invalid(
+            "Use fields that match the entry type.".into(),
+        ));
+    }
+    let mut payload = json!({"feedbackId":id,"author":grant.actor_id,"type":kind});
+    for field in ["body", "category", "priority", "status", "duplicateOf"] {
+        if !args[field].is_null() {
+            payload[field] = args[field].clone();
+        }
+    }
+    if kind == "resolution" {
+        payload["status"] = json!("resolved");
+    }
+    if kind == "withdrawal" {
+        payload["status"] = json!("withdrawn");
+    }
+    let key = args["operationId"]
+        .as_str()
+        .ok_or_else(|| AppError::Invalid("A feedback key is required.".into()))?;
+    let operation = format!(
+        "feedback-entry:{}",
+        fingerprint(&json!([grant.project_id, grant.actor_id, id, key]))
+    );
+    enqueue_in_tx(
+        &mut tx,
+        grant.org_id,
+        &Envelope {
+            resource_id: grant.project_id,
+            producer: "studio:feedback.entry".into(),
+            operation_id: operation,
+            direction: "observe".into(),
+            kind: "feedback.entry".into(),
+            payload,
+            connection_id: None,
+            provider_message_id: None,
+            thread_key: Some(reporter),
+            body_digest: None,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(json!({"feedbackId":id}))
 }

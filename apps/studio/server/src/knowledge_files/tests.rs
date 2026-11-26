@@ -95,6 +95,72 @@ fn derives_typed_links_backlinks_and_reports_dangling_targets() {
 }
 
 #[test]
+fn a_link_written_as_a_root_path_resolves_to_that_document() {
+    let (thread, reference, feature, local) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let doc = |kind: &str, title: &str| format!("---\ntype: {kind}\ntitle: {title}\n---\nBody\n");
+    let graph = graph::Graph::build(
+        Uuid::new_v4(),
+        vec![
+            (
+                reference,
+                "references/eval-contracts.md".into(),
+                doc("reference", "Contracts"),
+            ),
+            (
+                feature,
+                "features/open-threads.md".into(),
+                doc("feature", "Open threads"),
+            ),
+            (
+                local,
+                "decisions/notes/plan.md".into(),
+                doc("note", "Nearer plan"),
+            ),
+            (
+                local_root(),
+                "notes/plan.md".into(),
+                doc("note", "Root plan"),
+            ),
+            (
+                thread,
+                "decisions/thread-is-one-idea.md".into(),
+                format!(
+                    "---\ntype: decision\ntitle: One idea\nsupabuild:\n  status: proposed\n  supersedes: features/open-threads.md\n  links:\n  - rel: references\n    target: references/eval-contracts.md\n  - rel: references\n    target: notes/plan.md\n  - rel: references\n    target: {reference}\n  - rel: references\n    target: references/missing.md\n---\nBody\n"
+                ),
+            ),
+        ],
+    );
+    let mut out: Vec<_> = graph
+        .outgoing(thread)
+        .map(|e| (e.rel.as_str(), e.to))
+        .collect();
+    out.sort();
+    let mut want = vec![
+        ("references", reference),
+        ("references", local),
+        ("supersedes", feature),
+    ];
+    want.sort();
+    // An id target and a path target to the same document are one relation.
+    assert_eq!(out, want);
+    // A path relative to the linking document still wins over the same path from the root.
+    assert!(graph.incoming(local_root()).next().is_none());
+    assert_eq!(
+        graph.links(thread)["unresolved"],
+        json!([{"rel":"references","target":"references/missing.md"}])
+    );
+}
+
+fn local_root() -> Uuid {
+    Uuid::from_u128(0x5eed)
+}
+
+#[test]
 fn a_body_link_to_a_named_reference_is_one_relation() {
     let (freeze, bar, hold) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let accepted = |title: &str| {
@@ -148,12 +214,12 @@ fn lexical_search_ranks_and_filters_by_standing() {
     assert!(graph.search("zebra", None, &[], 5).is_empty());
 }
 
-/// A body that opens with an H1 repeating its title (as Tessera's decisions do) gives the
-/// next line as its snippet, listed or searched, by the rule the web's `omitRepeatedTitle`
-/// applies: a closed H1 is the same heading; an H2 of the title, another H1, `#Title` without
-/// a space and a title H1 further down all stay.
+/// A snippet is the body's first line of prose, listed or searched: a heading line, whether it
+/// repeats the title, rewords it or names a section, is never one, and a query that matches only
+/// a heading gives the prose under it. `#Title` without a space is prose, and a leading list
+/// marker is dropped.
 #[test]
-fn snippets_skip_an_h1_that_repeats_the_title() {
+fn snippets_are_prose_never_a_heading() {
     let title = "Freeze ClickHouse events table DDL until the EU-Frankfurt cutover is signed off";
     let doc = |body: &str| {
         (
@@ -174,18 +240,33 @@ fn snippets_skip_an_h1_that_repeats_the_title() {
         doc(&format!("#   {title} ##\nClosed heading.\n")),
         doc(&format!("#{title}\nNo space.\n")),
         doc("# Context\n\nOwner: Jordan Kim.\n"),
+        doc(
+            "# A reworded title\n\n## Decision\n\n1. When a proposal is brought to a thread, its decider hears of it once.\n",
+        ),
+        doc(
+            "## Symptom\n\n- `cargo test -p studio` finds no package.\n\n## Fix\n\nRun it from apps/studio/server.\n",
+        ),
     ];
     let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
     let graph = graph::Graph::build(Uuid::new_v4(), files);
     let snippet = |index: usize| graph.snippet(ids[index], "");
     assert_eq!(snippet(0), "Owner: Marcus Rodriguez, Platform + Ingest.");
     assert_eq!(graph.snippet(ids[0], "freeze ddl"), "No DDL on events.");
-    assert_eq!(snippet(1), format!("## {title}"));
+    assert_eq!(snippet(1), "Owner: Jordan Kim.");
     assert_eq!(snippet(2), "Intro line.");
     assert_eq!(snippet(3), "");
     assert_eq!(snippet(4), "Closed heading.");
     assert_eq!(snippet(5), format!("#{title}"));
-    assert_eq!(snippet(6), "# Context");
+    assert_eq!(snippet(6), "Owner: Jordan Kim.");
+    assert_eq!(
+        snippet(7),
+        "When a proposal is brought to a thread, its decider hears of it once."
+    );
+    assert_eq!(snippet(8), "`cargo test -p studio` finds no package.");
+    assert_eq!(
+        graph.snippet(ids[8], "fix"),
+        "Run it from apps/studio/server."
+    );
 }
 
 /// `proposed` lists every proposal whatever its type, beside the typed documents: a
@@ -222,6 +303,34 @@ fn listing_adds_proposals_of_any_type() {
         "proposals beside a standing filter"
     );
     assert!(!graph.lists(ids[3], &decision, Some("accepted"), false));
+}
+
+/// A path filter keeps only documents under that prefix, and none at all for no match.
+#[test]
+fn a_path_prefix_keeps_documents_under_it() {
+    let doc = |path: &str| {
+        (
+            Uuid::new_v4(),
+            path.to_owned(),
+            "---\ntype: note\ntitle: Claim\n---\nBody\n".to_owned(),
+        )
+    };
+    let files = vec![
+        doc("notes/claims/oss-system--a--20261120.md"),
+        doc("notes/claims-old.md"),
+        doc("notes/thread-load.md"),
+    ];
+    let ids: Vec<Uuid> = files.iter().map(|f| f.0).collect();
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let under = |prefix| {
+        ids.iter()
+            .map(|id| graph.under(*id, prefix))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(under(Some("notes/claims/")), [true, false, false]);
+    assert_eq!(under(Some("notes/")), [true, true, true]);
+    assert_eq!(under(Some("decisions/")), [false, false, false]);
+    assert_eq!(under(None), [true, true, true]);
 }
 
 /// A type filter applies before the limit: many better-matching documents of another type
@@ -1147,4 +1256,143 @@ fn graph_cache_separates_projects_revisions_and_storage() {
     assert!(graph::cached_graph(project, revision, "store-b").is_none());
     assert!(graph::cached_graph(project, Uuid::new_v4(), "store-a").is_none());
     assert!(graph::cached_graph(Uuid::new_v4(), revision, "store-a").is_none());
+}
+
+#[test]
+fn the_receipt_links_each_changed_document_with_no_revision_pinned() {
+    let project = Uuid::new_v4();
+    let file = File {
+        id: Uuid::new_v4(),
+        path: "notes/a.md".into(),
+        content: "---\ntype: note\n---\nA\n".into(),
+    };
+    let links = changed_links("https://studio.example", project, &[], &[file.clone()]);
+    assert_eq!(
+        links[0]["studioUrl"],
+        format!(
+            "https://studio.example/#knowledge&project={project}&doc={}",
+            file.id
+        )
+    );
+}
+
+/// Lessons apply without an accept: matching ones are lessons to know, newest first, and a
+/// rejected, retired or replaced lesson, or one for other work, is not.
+#[test]
+fn matching_lessons_are_to_know_without_an_accept_and_newest_first() {
+    let feature = Uuid::new_v4();
+    let older = Uuid::new_v4();
+    let newer = Uuid::new_v4();
+    let replaced = Uuid::new_v4();
+    let replacement = Uuid::new_v4();
+    let retired = Uuid::new_v4();
+    let elsewhere = Uuid::new_v4();
+    let legacy = Uuid::new_v4();
+    let accepted = Uuid::new_v4();
+    let files = vec![
+        (
+            feature,
+            "features/export.md".into(),
+            concept(
+                "Feature",
+                "Invoice export",
+                "  applies_to: [billing-export]\n",
+            ),
+        ),
+        (
+            older,
+            "lessons/older.md".into(),
+            concept(
+                "lesson",
+                "Exports time out on big ledgers — page them",
+                "  applies_to: [billing-export]\n  recorded: 2026-10-01\n",
+            ),
+        ),
+        (
+            newer,
+            "lessons/newer.md".into(),
+            concept(
+                "lesson",
+                "CSV needs a BOM for Excel — write one",
+                "  applies_to: [billing-export]\n  recorded: 2026-11-20\n",
+            ),
+        ),
+        (
+            replaced,
+            "lessons/replaced.md".into(),
+            concept(
+                "lesson",
+                "Exports run on the web worker",
+                "  applies_to: [billing-export]\n",
+            ),
+        ),
+        (
+            replacement,
+            "lessons/replacement.md".into(),
+            concept(
+                "lesson",
+                "Exports run on the job queue",
+                &format!(
+                    "  applies_to: [billing-export]\n  supersedes: {replaced}\n  recorded: 2026-11-01\n"
+                ),
+            ),
+        ),
+        (
+            retired,
+            "lessons/retired.md".into(),
+            concept(
+                "lesson",
+                "Exports need a feature flag",
+                "  status: retired\n  applies_to: [billing-export]\n",
+            ),
+        ),
+        (
+            elsewhere,
+            "lessons/mobile.md".into(),
+            concept(
+                "lesson",
+                "Simulators need a reset",
+                "  applies_to: [mobile-app]\n",
+            ),
+        ),
+        (
+            legacy,
+            "notes/lessons/spreadsheet.md".into(),
+            concept("note", "Spreadsheet downloads need a filename header", ""),
+        ),
+        (
+            accepted,
+            "lessons/accepted.md".into(),
+            concept(
+                "lesson",
+                "Billing exports are checked by finance",
+                "  status: accepted\n  applies_to: [billing-export]\n",
+            ),
+        ),
+    ];
+    let graph = graph::Graph::build(Uuid::new_v4(), files);
+    let seeds = [selection::Seed {
+        id: feature,
+        why: json!({"kind":"explicit"}),
+    }];
+    let request = "Let finance download invoices as a spreadsheet with a filename header";
+    let terms = graph::tokens(request).into_iter().collect();
+    let relevant = graph.search(request, None, &[], 50);
+    let s = selection::select(&graph, &seeds, &terms, &relevant);
+    let lessons: Vec<Uuid> = s.lessons.iter().map(|l| l.0).collect();
+    // Keyed lessons first, newest first; then the older kit note the words match.
+    assert_eq!(lessons[..3], [newer, replacement, older], "{lessons:?}");
+    assert!(
+        lessons.contains(&legacy),
+        "an older kit lesson note is a lesson"
+    );
+    assert_eq!(s.lessons[0].1["kind"], "appliesTo");
+    for out in [replaced, retired, elsewhere] {
+        assert!(!lessons.contains(&out), "{out} is not to know");
+    }
+    // An accepted lesson still binds as a method, and is not listed twice.
+    assert!(s.methods.iter().any(|m| m.0 == accepted));
+    assert!(!lessons.contains(&accepted));
+    // Lessons never make the selection incomplete.
+    assert!(s.complete());
 }

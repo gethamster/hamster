@@ -34,6 +34,7 @@ export type CaptureCard = {
   status: "pending" | "completed" | "failed" | "input_required" | "working";
   resultText: string;
   errorMessage: string;
+  errorTyped: boolean;
   requests: CaptureRequest[];
   activity: string;
   pollAfterMs: number;
@@ -74,8 +75,15 @@ export type ThreadCard = {
   /** The card's one-time approvals, from widget-only `_meta`: for the change's step, and for asking on a finished
    * thread; "" when none was given. */
   approvals: { submit: string; approve: string; ask: string };
-  walkthrough: { rows: WalkthroughImage[][]; images: WalkthroughImage[] };
+  /** The thread's media from widget-only `_meta`: images as inline data, videos as member links on Studio's origin. */
+  media: ThreadMedia;
+  /** How many images and videos the thread holds (its read's `media`), of which the card shows `media`. */
+  mediaCount: { images: number; videos: number };
 };
+/** One shown item: an image (`src`, inline data) or a video (`video`, its member link, with `src` its poster or ""). */
+export type MediaImage = WalkthroughImage & { video: string; changes: { changeId: string; headSha: string }[] };
+export type ThreadMedia = { rows: MediaImage[][]; images: MediaImage[] };
+export type EvidenceImage = MediaImage & { takenAt: string };
 export type SourceChange = {
   id: string;
   /** our_git (submitted for review, then approved) or github (an open pull request, approved and merged here). */
@@ -125,7 +133,7 @@ export function cardMeta(result: ToolResultLike | null | undefined): { kind: str
 export function cardProject(result: ToolResultLike | null | undefined): string;
 export function inProject(name: string, args: Record<string, unknown>, project: string): Record<string, unknown>;
 export function refusal(result: ToolResultLike, kind: string): ErrorCard;
-export function documentUrl(studioUrl: string | undefined, id: string | null, revision?: string): string;
+export function documentUrl(studioUrl: string | undefined, id: string | null): string;
 export function decisionsCard(data: unknown): DecisionsCard;
 export function typeLabel(type: unknown): string;
 export function decisionCard(data: unknown): DecisionCard;
@@ -134,17 +142,21 @@ export function ackPath(card: MessageCard): string;
 export function ackOutcome(result: ToolResultLike): ActionOutcome;
 export function captureActivity(progress: unknown): string;
 export function captureCard(data: unknown, input?: unknown): CaptureCard;
+export function captureStudioUrl(card: CaptureCard): string;
 export function distinctStage(state: string, stage: string): string;
 export function threadCard(data: unknown, meta?: unknown): ThreadCard;
-export function walkthroughFromMeta(meta: unknown): ThreadCard["walkthrough"];
+export function mediaFromMeta(meta: unknown, studioOrigin?: string): ThreadMedia;
+export function mediaRows(items: { side?: "Before" | "After"; pair?: string; image: MediaImage }[]): MediaImage[][];
+export function memberVideoUrl(value: unknown, studioOrigin: string): string;
+export function changeEvidence(media: ThreadMedia, change: SourceChange | null): EvidenceImage[][];
 export function sourceChange(value: unknown, studioOrigin: string): SourceChange | null;
 export const THREAD_WORDS: {
-  delivered: string; screenshots: (count: number) => string; files: (count: number, additions: number, deletions: number) => string;
+  delivered: string; media: (images: number, videos: number) => string; files: (count: number, additions: number, deletions: number) => string;
   mergingInto: (base: string) => string; mergedInto: (base: string) => string; mergedAs: (sha: string) => string;
   submit: string; submitting: string; submitted: string; approve: string; approving: string; approved: string;
-  openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openInReleases: string; reviewInReleases: string;
+  openPreview: string; openPullRequest: string; openInStudio: string; reviewInStudio: string; openChangeInStudio: string; reviewChangeInStudio: string;
   needsWrite: (project: string) => string; needsMerge: (project: string, canReview: boolean) => string; needsAdmin: string; held: string;
-  walkthrough: string; changes: string; moreFiles: (count: number) => string;
+  mediaSection: string; evidence: string; takenAt: (sha: string) => string; showMedia: string; changes: string; moreFiles: (count: number) => string;
   message: string; messageHelp: string; messagePlaceholder: string; ask: string; askHelp: string; askPlaceholder: string;
   send: string; sending: string; sent: string; asked: string;
   closed: { blocked: string; failed: string; merged: string; stopped: string }; answerFirst: string; chatCantRun: string; refused: string; notSent: string;
@@ -219,6 +231,8 @@ export type DecisionFact =
 export function decisionFacts(card: DecisionCard, locale?: string, now?: Date): DecisionFact[];
 export function decideOutcome(result: ToolResultLike, studioUrl?: string, words?: { chatCantRun: string; refused: string }): ActionOutcome;
 export function rereadOutcome(outcome: ActionOutcome, card: Card): ActionOutcome;
+export function settleChangeOutcome(outcome: ActionOutcome, read: ThreadCard | null, action: "submit" | "approve"): ActionOutcome;
+export function commentPosted(outcome: ActionOutcome): boolean;
 export type DecideOperation = { action: "accept" | "reject"; id: string };
 export function operationFor<A extends string = DecideOperation["action"]>(pending: { action: A; id: string } | null, action: A, mint: () => string): { action: A; id: string };
 export function pendingOperation(operation: DecideOperation, outcome: ActionOutcome): DecideOperation | null;

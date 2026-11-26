@@ -140,6 +140,26 @@ pub fn is_term(kind: &str) -> bool {
     kind.eq_ignore_ascii_case(TERM_KIND)
 }
 
+/// `supabuild.revises: <documentId>`: this proposal is a pending version of that accepted
+/// document, not a document of its own (`acceptance` folds it in on accept).
+pub const REVISES: &str = "revises";
+
+/// `supabuild.change_note`: why this version changed, in a line or a few. Each change writes its
+/// own and replaces the one before, so `rationale` keeps saying why the document exists and the
+/// version history says why each version changed (decision 8712dcff).
+pub const CHANGE_NOTE: &str = "change_note";
+
+/// The version's own change note, if it has one.
+pub fn change_note(content: &str) -> Option<String> {
+    let (meta, _) = split(content).ok()?;
+    meta.get(EXTENSION)?
+        .get(CHANGE_NOTE)?
+        .as_str()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(str::to_owned)
+}
+
 #[derive(Clone, Debug)]
 pub struct Concept {
     pub kind: String,
@@ -157,12 +177,36 @@ pub struct Concept {
     pub sources: Vec<String>,
     /// Present on a well-formed `type: term` document.
     pub term: Option<TermSpec>,
+    /// `supabuild.recorded: YYYY-MM-DD` on a lesson: when it was learned, so selection lists
+    /// the newest of equally matching lessons first. As written; never trusted as a date.
+    pub recorded: Option<String>,
     pub body: String,
 }
 
 /// Lessons and methods are applied to delivery by scope, not as decisions.
 pub fn is_method_like(kind: &str) -> bool {
-    kind.eq_ignore_ascii_case("method") || kind.eq_ignore_ascii_case("lesson")
+    kind.eq_ignore_ascii_case("method") || is_lesson(kind)
+}
+
+pub const LESSON_KIND: &str = "lesson";
+
+/// A lesson: what cost time once, written so the next work avoids it. It applies without an
+/// accept (reference standing) as a lesson to know; only an accepted one binds like a method.
+pub fn is_lesson(kind: &str) -> bool {
+    kind.eq_ignore_ascii_case(LESSON_KIND)
+}
+
+/// Where the agent kit kept lessons before they had their own type: `type: note` there reads
+/// as a lesson, so every installation's older lessons move forward without a rewrite.
+pub const LEGACY_LESSON_DIR: &str = "notes/lessons/";
+
+/// The type a reader gives a document: its own, except an older kit lesson note.
+pub fn effective_kind(path: &str, kind: &str) -> String {
+    if kind.eq_ignore_ascii_case("note") && path.starts_with(LEGACY_LESSON_DIR) {
+        LESSON_KIND.to_owned()
+    } else {
+        kind.to_owned()
+    }
 }
 
 /// A scope is delivered by threads. Authors write the type in any case (`Scope`).
@@ -256,6 +300,14 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
             cardinality: None,
         });
     }
+    // A pending version of an accepted document: accepting it writes it into that document.
+    for target in strings(field(REVISES)) {
+        links.push(Link {
+            rel: REVISES.into(),
+            target,
+            cardinality: None,
+        });
+    }
     for target in markdown_links(&body) {
         links.push(Link {
             rel: "references".into(),
@@ -283,6 +335,14 @@ pub fn parse(content: &str) -> Result<Concept, &'static str> {
             .map(str::to_owned),
         sources: strings(field("source")),
         term,
+        recorded: field("recorded")
+            .and_then(|v| match v {
+                Yaml::String(s) => Some(s.trim().to_owned()),
+                other => serde_yaml::to_string(other)
+                    .ok()
+                    .map(|s| s.trim().to_owned()),
+            })
+            .filter(|r| !r.is_empty() && r.len() <= 32),
         body,
     })
 }
@@ -420,6 +480,15 @@ pub fn resolve_path(from: &str, target: &str) -> Option<String> {
         }
     }
     Some(parts.join("/"))
+}
+
+/// The paths a written link target can name, nearest first: relative to the linking
+/// document, then from the bundle root. `references/x.md` written in `decisions/y.md`
+/// names `decisions/references/x.md` if that exists, otherwise `references/x.md`.
+pub fn link_paths(from: &str, target: &str) -> impl Iterator<Item = String> {
+    let relative = resolve_path(from, target);
+    let root = resolve_path("", target).filter(|root| relative.as_ref() != Some(root));
+    relative.into_iter().chain(root)
 }
 
 pub fn target_id(target: &str) -> Option<Uuid> {

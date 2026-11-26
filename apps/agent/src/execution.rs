@@ -1,4 +1,4 @@
-//! Deployment configuration shared by the root and declared specialists.
+//! Deployment configuration of the two agents: Chief and a thread's delivery agent.
 //! This module selects models; credential ownership remains with the runtime.
 use std::sync::Arc;
 
@@ -136,7 +136,7 @@ impl ExecutionConfig {
         })
     }
 
-    pub fn definition(&self, description: &str, specialist: bool) -> AgentDefinition {
+    pub fn definition(&self, description: &str) -> AgentDefinition {
         let model = match self.provider {
             ModelProvider::Anthropic => match &self.anthropic_local_endpoint {
                 Some(endpoint) => adam::StaticModel::Instance(adam::ModelInstance {
@@ -183,15 +183,12 @@ impl ExecutionConfig {
             // the pinned Adam catalog. Deployments may select a verified larger budget.
             model_context_window_tokens: Some(self.context_window_tokens),
             default_tools: Some(false),
-            tool: Some(specialist),
+            // Neither agent is another agent's tool: System has no child agents.
+            tool: Some(false),
             limits: Some(Limits {
                 // Conversations remain available between visits; delegated work
                 // keeps an absolute deadline in addition to its token budget.
-                session_timeout_ms: Some(if specialist {
-                    Limit::Value(86_400_000)
-                } else {
-                    Limit::Off(adam_protocol::False)
-                }),
+                session_timeout_ms: Some(Limit::Off(adam_protocol::False)),
                 max_input_tokens_per_session: Some(Limit::Value(1_000_000)),
                 max_output_tokens_per_session: Some(Limit::Value(100_000)),
                 ..Default::default()
@@ -240,7 +237,7 @@ fn read_env(name: &str) -> anyhow::Result<Option<String>> {
 /// The per-session token budget of an agent that works in a tool loop: Chief and the delivery
 /// agent. Adam's per-session gate adds up the input of every model call, cached or not, and a
 /// loop sends its whole context again on each call, so a session spends its context size
-/// times its calls. The 1M window [`ExecutionConfig::definition`] gives a specialist was
+/// times its calls. The 1M window of [`ExecutionConfig::definition`] was
 /// spent by a 75k-token Chief ask in 17 calls and four minutes, before it had delegated
 /// anything. Ten of those windows keep the gate for sessions that are defective, not busy.
 /// A delivery runs unattended and Studio does not answer its gate, so it stops there; Chief
@@ -255,7 +252,6 @@ pub fn delivery_definition(description: &str) -> AgentDefinition {
     with_loop_limits(crate::model_selection::definition(
         config,
         description,
-        false,
         None,
     ))
 }
@@ -284,7 +280,6 @@ pub fn chief_definition(description: &str) -> AgentDefinition {
     with_loop_limits(crate::model_selection::definition(
         config,
         description,
-        false,
         Some(chief_model_options()),
     ))
 }
@@ -301,6 +296,20 @@ pub fn sandbox() -> Export {
             Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
                 Arc::new(crate::ax::AxBackend)
             }))),
+            // Chief's team workspace runs every conversation in one sandbox: each
+            // conversation's commands stay in its own directory.
+            Some("process")
+                if crate::minion::binding()
+                    .expect("Valid sandbox binding")
+                    .is_some_and(|binding| binding.kind == "workspace") =>
+            {
+                Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
+                    Arc::new(
+                        crate::conversation_sandbox::ConfinedProcessBackend::new()
+                            .expect("The confined process sandbox backend is available"),
+                    )
+                })))
+            }
             Some(backend @ ("docker" | "process")) => Some(adam::SandboxBackendSource::Value(
                 adam_sandbox::find_backend(backend)
                     .expect("Configured SDK sandbox backend must be linked"),
@@ -342,7 +351,7 @@ mod tests {
         assert_eq!(config.provider, ModelProvider::Vertex);
         assert_eq!(config.model_id, "gemini-4-hydrogen");
         let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
-            config.definition("supervisor", false).model
+            config.definition("supervisor").model
         else {
             panic!("Vertex requires an explicit native provider instance");
         };
@@ -373,7 +382,7 @@ mod tests {
             let config = ExecutionConfig::parse("studio", provider, None).unwrap();
             assert_eq!(config.model_id, model_id);
             let adam::AgentModel::Static(adam::StaticModel::Instance(instance)) =
-                config.definition("supervisor", false).model
+                config.definition("supervisor").model
             else {
                 panic!("Router must use an explicit native provider instance");
             };
@@ -445,29 +454,24 @@ mod tests {
     }
 
     #[test]
-    fn conversations_have_no_expiry_and_specialists_keep_bounded_lifetimes() {
+    fn conversations_have_no_expiry() {
         for profile in ["studio", "local"] {
             let config = ExecutionConfig::parse(profile, "chatgpt", None).unwrap();
-            for (specialist, timeout) in [
-                (false, serde_json::json!(false)),
-                (true, serde_json::json!(86_400_000)),
-            ] {
-                let definition = config.definition("agent", specialist);
-                assert!(definition.validate().is_ok());
-                let limits = definition.limits.unwrap();
-                assert_eq!(
-                    serde_json::to_value(limits.session_timeout_ms).unwrap(),
-                    timeout
-                );
-                assert_eq!(
-                    limits.max_input_tokens_per_session,
-                    Some(Limit::Value(1_000_000))
-                );
-                assert_eq!(
-                    limits.max_output_tokens_per_session,
-                    Some(Limit::Value(100_000))
-                );
-            }
+            let definition = config.definition("agent");
+            assert!(definition.validate().is_ok());
+            let limits = definition.limits.unwrap();
+            assert_eq!(
+                serde_json::to_value(limits.session_timeout_ms).unwrap(),
+                serde_json::json!(false)
+            );
+            assert_eq!(
+                limits.max_input_tokens_per_session,
+                Some(Limit::Value(1_000_000))
+            );
+            assert_eq!(
+                limits.max_output_tokens_per_session,
+                Some(Limit::Value(100_000))
+            );
         }
     }
 
@@ -477,12 +481,10 @@ mod tests {
         let chief = with_loop_limits(crate::model_selection::definition(
             config.clone(),
             "chief",
-            false,
             Some(chief_model_options()),
         ));
-        let delivery = with_loop_limits(crate::model_selection::definition(
-            config, "delivery", false, None,
-        ));
+        let delivery =
+            with_loop_limits(crate::model_selection::definition(config, "delivery", None));
         assert!(delivery.validate().is_ok() && chief.validate().is_ok());
         assert_eq!(
             chief.limits.as_ref().unwrap().max_input_tokens_per_session,
@@ -515,10 +517,9 @@ mod tests {
                 .model_options
                 .and_then(|options| options.prompt_cache_ttl)
         };
-        assert_eq!(ttl(config.definition("specialist", true)), None);
-        assert_eq!(ttl(config.definition("minion", false)), None);
+        assert_eq!(ttl(config.definition("minion")), None);
         let chief =
-            crate::model_selection::definition(config, "chief", false, Some(chief_model_options()));
+            crate::model_selection::definition(config, "chief", Some(chief_model_options()));
         assert!(chief.validate().is_ok());
         assert_eq!(
             chief_model_options().prompt_cache_ttl,
@@ -535,7 +536,7 @@ mod tests {
         }
         let config = ExecutionConfig::parse("local", "openai", None).unwrap();
         assert_eq!(
-            config.definition("root", false).model_context_window_tokens,
+            config.definition("root").model_context_window_tokens,
             Some(32_000)
         );
     }
@@ -550,17 +551,14 @@ mod tests {
     }
 
     #[test]
-    fn all_profiles_remove_ambient_tools_and_only_expose_declared_specialists() {
+    fn all_profiles_remove_ambient_tools_and_expose_no_agent_as_a_tool() {
         for profile in ["studio", "local"] {
             for provider in ["anthropic", "openai", "chatgpt", "openrouter", "tuara"] {
                 let config = ExecutionConfig::parse(profile, provider, None).unwrap();
-                let root = config.definition("root", false);
+                let root = config.definition("root");
                 assert_eq!(root.default_tools, Some(false));
                 assert_eq!(root.tool, Some(false));
                 assert!(root.validate().is_ok());
-                let child = config.definition("specialist", true);
-                assert_eq!(child.default_tools, Some(false));
-                assert_eq!(child.tool, Some(true));
             }
         }
     }

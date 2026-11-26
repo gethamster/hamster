@@ -68,7 +68,9 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
-    // An invited member may edit and execute; the commenter may only edit and comment.
+    // An invited member is a Contributor; the commenter holds the custom Editor role and may
+    // only edit and comment.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
     state
         .authz
         .grant_invited_member_in_tx(&mut tx, org, executor)
@@ -88,7 +90,10 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let (thread, conversation, discussion) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4),($6,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).bind(discussion).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO workspace_discussions(id,thread_id,title) VALUES($1,$2,'Palette')")
         .bind(discussion)
         .bind(thread)
@@ -200,8 +205,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
 
     // Authority removed after the message was queued is checked again at delivery: the
     // message is withdrawn, and neither the queue nor the thread is blocked by it.
-    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Executor'")
+    sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name='Contributor'")
         .bind(org).bind(executor).execute(pool).await?;
+    // The executor keeps read and edit, as the custom Editor role, but no longer executes.
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(Uuid::new_v4()).bind(org).bind(executor).execute(pool).await?;
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
         .bind(org)
         .execute(pool)
@@ -541,6 +549,23 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     external(&state, &owner_grant, "team.answer", &answer).await?;
     external(&state, &owner_grant, "team.answer", &answer).await?;
     assert!(matches!(external(&state, &owner_grant, "team.answer", &json!({"threadId":thread,"questionId":second,"operationId":"wrong-respondent","answer":"cart"})).await, Err(AppError::Forbidden)));
+    // A member's answer from Studio takes the same rules: the asked respondent only, a replay
+    // queues nothing more, and an id that is no question here is left for the old path.
+    let member = |question: &Value, actor: Uuid, op: &str, answer: &str| {
+        let payload = json!({"questionId":question,"answer":answer});
+        let (state, op) = (state.clone(), op.to_owned());
+        async move { member_answer(&state, actor, org, thread, &payload, &op).await }
+    };
+    assert!(member(&first, owner, "answer-product", "CSV").await?);
+    assert!(matches!(
+        member(&second, owner, "member-wrong-respondent", "cart").await,
+        Err(AppError::Forbidden)
+    ));
+    assert!(matches!(
+        member(&first, owner, "answer-product", "JSON").await,
+        Err(AppError::Conflict(_))
+    ));
+    assert!(!member(&json!(Uuid::new_v4()), owner, "member-unknown", "x").await?);
     let pending = read_pending_questions(&state, thread).await?;
     assert_eq!(pending["questions"].as_array().unwrap().len(), 1);
     assert_eq!(
@@ -629,7 +654,10 @@ async fn refusals(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
         .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running')")

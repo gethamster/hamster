@@ -1,0 +1,1380 @@
+#!/usr/bin/env python3
+"""Run: python3 -I apps/studio/agent-kit/scripts/hooks_test.py"""
+
+import datetime as dt
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_kit  # noqa: E402
+import git_credential  # noqa: E402
+import design  # noqa: E402
+import hooks  # noqa: E402
+
+NOW = dt.datetime(2026, 11, 20, tzinfo=dt.timezone.utc)
+URL = "https://foundry.tryhamster.dev/mcp"
+OUR_GIT = "https://foundry.tryhamster.dev/git/gethamster/oss-system.git"
+SOURCE = {"provider": "our_git", "repositories": [
+    {"fullName": "gethamster/oss-system", "repositoryId": "r1", "baseBranch": "main",
+     "cloneUrl": OUR_GIT}]}
+CLEARED = ("HAMSTER_OSS_LOCAL_DEV", "SUPABUILD_LOCAL_DEV", "HAMSTER_OSS_MCP_URL",
+           "SUPABUILD_MCP_URL", "HAMSTER_OSS_HOME", "IS_SANDBOX", "SYSTEM_AGENT_ROLE",
+           "CLAUDE_CONFIG_DIR", "HAMSTER_OSS_GIT_NO_BROWSER")
+
+
+def sh(cwd, *args):
+    subprocess.run(args, cwd=cwd, check=True, capture_output=True)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.home = base / "home"
+        self.home.mkdir()
+        self.repo = base / "repo"
+        self.repo.mkdir()
+        # Git config and the Git token stay in the test's home: never the person's own.
+        self.saved_git = {k: os.environ.get(k) for k in ("GIT_CONFIG_GLOBAL", "HAMSTER_OSS_GIT_STORE")}
+        os.environ["GIT_CONFIG_GLOBAL"] = str(self.home / ".gitconfig")
+        os.environ["HAMSTER_OSS_GIT_STORE"] = "file"
+        sh(self.repo, "git", "init", "-q", "-b", "main")
+        sh(self.repo, "git", "config", "user.email", "t@example.com")
+        sh(self.repo, "git", "config", "user.name", "t")
+        sh(self.repo, "git", "commit", "-q", "--allow-empty", "-m", "init")
+        sh(self.repo, "git", "checkout", "-q", "-b", "feature")
+        self.saved_env = {k: os.environ.pop(k) for k in CLEARED if k in os.environ}
+        os.environ["XDG_CONFIG_HOME"] = str(base / "config")
+        os.environ["CODEX_HOME"] = str(self.home / ".codex")
+
+    def tearDown(self):
+        for key in CLEARED:
+            os.environ.pop(key, None)
+        os.environ.update(self.saved_env)
+        for key, value in self.saved_git.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.tmp.cleanup()
+
+    def run_hook(self, event, client="claude", session="s1", extra_args=(), fetch=None,
+                 **payload):
+        body = json.dumps({"cwd": str(self.repo), "session_id": session, **payload})
+        return hooks.main([event, "--client", client, *extra_args], io.StringIO(body),
+                          self.home, NOW, fetch or (lambda origin: None))
+
+    def connect_claude(self):
+        (self.home / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"foundry": {"type": "http", "url": URL}}})
+        )
+
+    def link_project(self, remote=OUR_GIT, source=SOURCE):
+        sh(self.repo, "git", "remote", "add", "origin", remote)
+        hooks.save_repositories(URL, source, self.home, NOW)
+
+    def write(self, name, text="x"):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def context(self, **kw):
+        return self.run_hook("start", **kw)["hookSpecificOutput"]["additionalContext"]
+
+
+class SwitchOnTest(Base):
+    def test_unrelated_repository_is_silent_even_when_connected(self):
+        self.connect_claude()
+        hooks.save_repositories(URL, SOURCE, self.home, NOW)
+        sh(self.repo, "git", "remote", "add", "origin", "git@github.com:someone/else.git")
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        self.assertIsNone(self.run_hook("start"))
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertFalse((self.repo / ".hamster-oss").exists())
+
+    def test_project_repository_switches_on(self):
+        self.connect_claude()
+        self.link_project()
+        text = self.context()
+        self.assertIn("Hamster instance 'foundry'", text)
+        self.assertIn("hamster-oss skill", text)
+        self.assertNotIn("Supabuild", text)
+
+    def test_github_remotes_match_in_every_form(self):
+        source = {"provider": "github", "repositories": [{"fullName": "Acme/Web"}]}
+        hooks.save_repositories(URL, source, self.home, NOW)
+        for remote in ("https://github.com/acme/web.git", "git@github.com:acme/web.git",
+                       "ssh://git@github.com/acme/web", "https://token@github.com/acme/web/"):
+            sh(self.repo, "git", "remote", "add", "r", remote)
+            on, url, why = hooks.switched_on(self.repo, self.home)
+            self.assertEqual((on, url, why), (True, URL, "project"), remote)
+            sh(self.repo, "git", "remote", "remove", "r")
+        sh(self.repo, "git", "remote", "add", "r", "https://gitlab.com/acme/web.git")
+        self.assertFalse(hooks.switched_on(self.repo, self.home)[0])
+
+    def test_remote_key(self):
+        self.assertEqual(hooks.remote_key(OUR_GIT),
+                         ("foundry.tryhamster.dev", "git/gethamster/oss-system"))
+        self.assertEqual(hooks.remote_key("git@github.com:a/b.git"), ("github.com", "a/b"))
+        self.assertEqual(hooks.remote_key("ssh://git@host:2222/a/b"), ("host", "a/b"))
+        self.assertIsNone(hooks.remote_key("/local/path/repo.git"))
+        # An HTTP(S) remote keeps a port that is not the scheme's default.
+        self.assertEqual(hooks.remote_key("http://localhost:36765/git/a/b.git"), ("localhost:36765", "git/a/b"))
+        self.assertEqual(hooks.remote_key("https://host:443/a/b"), ("host", "a/b"))
+        self.assertEqual(hooks.instance_host("http://localhost:36765/mcp"), "localhost:36765")
+        self.assertEqual(hooks.instance_host("https://foundry.tryhamster.dev:443/mcp"), "foundry.tryhamster.dev")
+
+    def test_our_git_on_an_instance_port_switches_on(self):
+        """A local or self-hosted instance on its own port: its Our Git remotes match."""
+        url = "http://localhost:36765/mcp"
+        hooks.save_repositories(url, SOURCE, self.home, NOW)
+        sh(self.repo, "git", "remote", "add", "origin", "http://localhost:36765/git/gethamster/oss-system.git")
+        self.assertEqual(hooks.switched_on(self.repo, self.home), (True, url, "project"))
+        sh(self.repo, "git", "remote", "set-url", "origin", "http://localhost:9999/git/gethamster/oss-system.git")
+        self.assertFalse(hooks.switched_on(self.repo, self.home)[0])
+
+    def test_on_and_off_files(self):
+        self.connect_claude()
+        self.write(".hamster-oss/on", "")
+        self.assertIsNotNone(self.run_hook("start"))
+        # A folder made by hand ignores itself once a session starts, so `on` is never committed.
+        self.assertEqual((self.repo / ".hamster-oss/.gitignore").read_text(), "*\n")
+        self.link_project()
+        self.write(".hamster-oss/off", "")
+        self.assertIsNone(self.run_hook("start"))
+
+    def test_old_work_folder_switches_still_count(self):
+        self.connect_claude()
+        self.write(".supabuild/on", "")
+        self.assertIsNotNone(self.run_hook("start"))
+
+    def test_project_hook_switches_on_and_defers_to_the_installed_kit(self):
+        self.connect_claude()
+        self.assertIsNone(self.run_hook("start"))
+        self.assertIsNotNone(self.run_hook("start", extra_args=["--project-hook"]))
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "dev+1"})
+        self.assertIsNone(self.run_hook("start", extra_args=["--project-hook"]))
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(f'[mcp_servers.foundry]\nurl = "{URL}"\n')
+        self.assertIsNotNone(self.run_hook("start", client="codex",
+                                           extra_args=["--project-hook"]))
+
+    def test_switched_on_without_connection_suggests_setup_and_never_blocks(self):
+        self.link_project()
+        text = self.context()
+        self.assertIn("not connected", text)
+        self.assertIn("Never block", text)
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_the_connected_server_must_be_the_matched_instance(self):
+        other = "https://other.tryhamster.dev/mcp"
+        (self.home / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"other": {"type": "http", "url": other}}}))
+        self.link_project()
+        self.assertIn("not connected", self.context())
+
+    def test_codex_reads_its_config_toml(self):
+        self.link_project()
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(f'[mcp_servers.foundry]\nurl = "{URL}"\n')
+        self.assertIn("'foundry'", self.context(client="codex"))
+        self.assertEqual(hooks._toml_servers(f'[mcp_servers.x]\nurl = "{URL}"\n'),
+                         [("x", URL)])
+
+
+class RepositoriesTest(Base):
+    def test_repos_saves_and_adds(self):
+        result = hooks.main(["repos", "--url", URL + "/"], io.StringIO(json.dumps(SOURCE)),
+                            self.home, NOW)
+        self.assertEqual(result["repositories"], ["gethamster/oss-system"])
+        more = {"provider": "github", "repositories": [{"fullName": "acme/web"}]}
+        hooks.main(["repos", "--url", URL, "--add"], io.StringIO(json.dumps(more)),
+                   self.home, NOW)
+        entry = hooks.load_instances(self.home)[URL]
+        self.assertEqual(sorted(r["fullName"] for r in entry["repositories"]),
+                         ["acme/web", "gethamster/oss-system"])
+        self.assertEqual(entry["repositories"][0]["provider"], "github")
+
+    def test_repos_keeps_the_clone_address_and_matches_on_it(self):
+        hooks.main(["repos", "--url", URL], io.StringIO(json.dumps(SOURCE)), self.home, NOW)
+        saved = hooks.load_instances(self.home)[URL]["repositories"][0]
+        self.assertEqual((saved["cloneUrl"], saved["repositoryId"]), (OUR_GIT, "r1"))
+        # An instance on its own port (a local one) still matches through cloneUrl.
+        local = {"fullName": "a/b", "provider": "our_git",
+                 "cloneUrl": "http://localhost:36765/git/a/b.git"}
+        self.assertIn(("localhost:36765", "git/a/b"),
+                      hooks.repository_keys("http://127.0.0.1:9/mcp", local))
+
+    def test_a_stale_list_asks_for_a_refresh_only_when_not_matched_by_it(self):
+        self.connect_claude()
+        self.write(".hamster-oss/on", "")
+        self.assertIn("repository list on this machine is missing", self.context())
+        self.link_project()
+        self.assertNotIn("repository list", self.context())
+
+
+class UpdateTest(Base):
+    def test_a_newer_kit_is_offered_once_a_day(self):
+        self.connect_claude()
+        self.link_project()
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "r1+aaaa"})
+        calls = []
+
+        def fetch(origin):
+            calls.append(origin)
+            return {"version": "r2+bbbb"}
+
+        self.assertIn("newer agent kit (r2+bbbb", self.context(fetch=fetch))
+        self.assertEqual(calls, ["https://foundry.tryhamster.dev"])
+        # Said once per version, and checked at most once a day.
+        self.assertNotIn("newer agent kit", self.context(fetch=fetch))
+        self.assertEqual(len(calls), 1)
+        # Each client hears it once: Codex has not been told yet.
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json",
+                          {"claude": "r1+aaaa", "codex": "r1+aaaa"})
+        codex = self.home / ".codex"
+        codex.mkdir()
+        (codex / "config.toml").write_text(f'[mcp_servers.foundry]\nurl = "{URL}"\n')
+        self.assertIn("newer agent kit", self.context(client="codex", fetch=fetch))
+        self.assertNotIn("newer agent kit", self.context(client="codex", fetch=fetch))
+
+    def test_the_manifest_check_names_its_client(self):
+        """Cloudflare in front of hosted instances refuses Python's default User-Agent."""
+        import http.server
+        import threading
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(self.headers.get("User-Agent"))
+                body = json.dumps({"version": "r1+aaaa"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            got = hooks.fetch_manifest(f"http://127.0.0.1:{server.server_port}")
+        finally:
+            server.shutdown()
+        self.assertEqual(got, {"version": "r1+aaaa"})
+        self.assertEqual(seen, ["hamster-oss-agent-kit"])
+
+    def test_a_new_release_with_the_same_kit_files_is_not_an_update(self):
+        self.connect_claude()
+        self.link_project()
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "r1+aaaa"})
+        self.assertNotIn("newer", self.context(fetch=lambda origin: {"version": "r2+aaaa"}))
+
+    def test_the_next_version_is_offered_again(self):
+        self.connect_claude()
+        self.link_project()
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "r1+aaaa"})
+        self.assertIn("newer", self.context(fetch=lambda origin: {"version": "r2+bbbb"}))
+        cache = hooks._load_json(hooks.instances_path(self.home))
+        cache[URL]["kit"]["checkedAt"] = "2020-01-01T00:00:00+00:00"
+        hooks._write_json(hooks.instances_path(self.home), cache)
+        self.assertIn("(r3+cccc", self.context(fetch=lambda origin: {"version": "r3+cccc"}))
+
+    def test_a_failed_check_is_silent(self):
+        self.connect_claude()
+        self.link_project()
+        hooks._write_json(hooks.kit_home(self.home) / "installed.json", {"claude": "r1+aaaa"})
+        self.assertNotIn("newer", self.context())
+
+
+class WorkFileTest(Base):
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+
+    def work_file(self, link="thread: none", folder=".hamster-oss"):
+        return self.write(
+            f"{folder}/work.md",
+            f"# Idea\nscale: feature\n{link}\n\n"
+            "## Lessons\n- [ ] unsaved: cargo dev needs a pool checkout\n\n"
+            "## Close-out\n- [ ] Change raised for merge\n- [x] Result published\n",
+        )
+
+    def test_start_asks_for_overlap_check(self):
+        text = self.context()
+        self.assertIn("teammate messages", text)
+        self.assertIn("instance root says when this sign-in ends", text)
+        self.assertIn("overlap check", text)
+        self.assertIn(".hamster-oss/work.md", text)
+
+    def test_expired_signin_is_spotted_in_new_and_old_records(self):
+        for folder in ("supabuild", "hamster-oss"):
+            record = Path(os.environ["XDG_CONFIG_HOME"]) / folder / "signins.json"
+            record.parent.mkdir(parents=True, exist_ok=True)
+            record.write_text(json.dumps({URL: "2026-10-01T00:00:00Z"}))
+            self.assertIn("has expired", self.context())
+            self.assertIn("unless the instance root gives a later end", self.context())
+            record.write_text(json.dumps({URL: "2026-10-23T00:00:00Z"}))
+            self.assertIn("expires in about 2 day", self.context())
+            record.unlink()
+
+    def test_signed_in_records_the_connection(self):
+        later = NOW - dt.timedelta(days=29)
+        hooks.main(["signed-in", "--url", URL + "/"], io.StringIO(""), self.home, later)
+        self.assertTrue(
+            (Path(os.environ["XDG_CONFIG_HOME"]) / "hamster-oss" / "signins.json").is_file())
+        self.assertIn("expires in about 1 day", self.context())
+
+    def test_main_branch_skips_the_thread(self):
+        sh(self.repo, "git", "checkout", "-q", "main")
+        self.assertIn("skip the thread", self.context())
+
+    def test_stop_nags_once_for_a_feature_without_a_thread(self):
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        first = self.run_hook("stop")
+        self.assertEqual(first["decision"], "block")
+        self.assertIn("no thread or work file", first["reason"])
+        self.assertIn("join the idea's thread", first["reason"])
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertEqual((self.repo / ".hamster-oss" / ".gitignore").read_text(), "*\n")
+        self.assertIsNone(self.run_hook("stop", session="s2", stop_hook_active=True))
+        self.assertIsNotNone(self.run_hook("stop", session="s3"))
+
+    def test_small_fix_is_silent(self):
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_an_old_work_folder_keeps_working(self):
+        self.work_file(folder=".supabuild")
+        self.write("a.rs")
+        self.assertIn("Resume the work file .supabuild/work.md", self.context())
+        self.assertIn("1 lesson(s)", self.run_hook("stop")["reason"])
+        self.assertFalse((self.repo / ".hamster-oss").exists())
+
+    def test_stop_asks_for_lessons_and_not_close_out_before_push(self):
+        self.write("a.rs")
+        self.work_file()
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("1 lesson(s)", reason)
+        self.assertNotIn("close-out", reason)
+
+    def test_stop_asks_for_close_out_once_pushed(self):
+        self.work_file()
+        self.write("a.rs")
+        remote = Path(self.tmp.name) / "remote.git"
+        sh(self.tmp.name, "git", "init", "-q", "--bare", str(remote))
+        sh(self.repo, "git", "add", "a.rs")
+        sh(self.repo, "git", "commit", "-q", "-m", "a")
+        sh(self.repo, "git", "remote", "add", "local", str(remote))
+        sh(self.repo, "git", "push", "-q", "-u", "local", "feature")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("pushed, but close-out is open: Change raised for merge", reason)
+        self.assertNotIn("Result published", reason)
+
+    def test_start_resumes_without_a_thread_and_offers_to_join(self):
+        self.work_file()
+        text = self.context()
+        self.assertIn("thread: none; 1 unsaved lesson(s)", text)
+        self.assertIn("offer to join it", text)
+
+    def test_a_session_on_a_thread_publishes_onto_it(self):
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        self.work_file(f"thread: https://foundry.tryhamster.dev/#thread={thread}")
+        text = self.context()
+        self.assertIn(f"create knowledge/<path>?key=<key>&thread={thread}", text)
+        self.assertIn("Name the thread in every Discovery ask", text)
+        # It starts from what the thread follows, as a delivery on it would.
+        self.assertIn(f"read threads/{thread}/guidance) and work from it", text)
+        self.write("a.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn(f"publish each as its own note on the thread (&thread={thread})", reason)
+
+    def raised_work_file(self, evidence="- [ ] Evidence attached to the change\n", media=""):
+        thread = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+        return self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={thread}\n"
+            f"joined: yes\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n{media}\n"
+            "## Close-out\n- [x] Branch pushed and raised as a change on the thread\n"
+            f"{evidence}- [ ] Lessons saved\n",
+        )
+
+    def test_stop_nags_once_for_a_raised_ui_change_without_evidence(self):
+        self.raised_work_file()
+        self.write("web/src/Page.tsx")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("no evidence is attached", reason)
+        self.assertIn("target=change:<changeId>", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        self.assertIsNotNone(self.run_hook("stop", session="s2"))
+
+    def test_evidence_nag_needs_a_ui_file_a_raise_and_no_evidence(self):
+        self.raised_work_file()
+        self.write("server/src/lib.rs")
+        self.write("web/src/Page.test.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+        self.raised_work_file(evidence="- [x] Evidence attached to the change\n")
+        self.write("web/src/Page.tsx")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.assertIsNone(self.run_hook("stop", session="s3"))
+
+    def test_evidence_nag_replaces_the_close_out_line_for_it(self):
+        self.raised_work_file()
+        self.write("web/src/Page.tsx")
+        remote = Path(self.tmp.name) / "remote.git"
+        sh(self.tmp.name, "git", "init", "-q", "--bare", str(remote))
+        sh(self.repo, "git", "add", "web")
+        sh(self.repo, "git", "commit", "-q", "-m", "ui")
+        sh(self.repo, "git", "remote", "add", "bare", str(remote))
+        sh(self.repo, "git", "push", "-q", "-u", "bare", "feature")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("no evidence is attached", reason)
+        self.assertIn("close-out is open: Lessons saved.", reason)
+
+    def test_start_on_a_thread_shares_media_and_reads_teammates_media(self):
+        self.raised_work_file()
+        text = self.context()
+        self.assertIn("share each screenshot of a working state as media", text)
+        self.assertIn("record 'media: no'", text)
+        self.assertNotIn("what teammates already showed", text)
+        self.write(".hamster-oss/media/threads/3895028e-3801-4054-a8bb-3fd5f60b5761.md", "# Media\n")
+        self.raised_work_file(media="media: yes")
+        text = self.context()
+        self.assertIn(".hamster-oss/media/threads/3895028e-3801-4054-a8bb-3fd5f60b5761.md", text)
+        self.assertIn("upload it with curl", text)
+        self.raised_work_file(media="media: no")
+        self.assertNotIn("screenshot", self.context())
+        self.raised_work_file(media="media: unavailable")
+        self.assertNotIn("screenshot", self.context())
+
+    def test_start_resumes_a_fallback_claim(self):
+        self.work_file("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1")
+        text = self.context()
+        self.assertIn("claim: https://foundry.tryhamster.dev/#knowledge&doc=c1; 1 unsaved", text)
+        self.assertIn("refresh it", text)
+
+    def test_opt_out_new_and_old_names(self):
+        for key in ("HAMSTER_OSS_LOCAL_DEV", "SUPABUILD_LOCAL_DEV"):
+            os.environ[key] = "off"
+            self.assertIsNone(self.run_hook("start"), key)
+            del os.environ[key]
+        self.assertIsNotNone(self.run_hook("start"))
+
+    def test_delivery_signals_silence_both_hooks(self):
+        for name in ("a.rs", "b.rs", "c.rs"):
+            self.write(name)
+        for key, value in (("IS_SANDBOX", "1"), ("SYSTEM_AGENT_ROLE", "delivery")):
+            os.environ[key] = value
+            self.assertIsNone(self.run_hook("start"), key)
+            self.assertIsNone(self.run_hook("start", extra_args=["--project-hook"]), key)
+            self.assertIsNone(self.run_hook("stop", session=key), key)
+            del os.environ[key]
+        self.assertIsNotNone(self.run_hook("start"))
+
+    def test_delivery_markers(self):
+        for marker in hooks.DELIVERY_MARKERS:
+            self.assertTrue(hooks.in_delivery({}, lambda path, m=marker: path == m), marker)
+        self.assertFalse(hooks.in_delivery({}, lambda path: path == "/workspace"))
+        self.assertFalse(hooks.in_delivery({"IS_SANDBOX": "0"}, lambda path: False))
+
+    def test_self_hosted_address_new_and_old_names(self):
+        url = "https://hamster.example.com/mcp"
+        (self.home / ".claude.json").write_text(
+            json.dumps({"mcpServers": {"ours": {"type": "http", "url": url}}}))
+        self.write(".hamster-oss/on", "")
+        self.assertIn("not connected", self.context())
+        for key in ("HAMSTER_OSS_MCP_URL", "SUPABUILD_MCP_URL"):
+            os.environ[key] = url
+            self.assertIn("'ours'", self.context(), key)
+            del os.environ[key]
+
+
+THREAD = "3895028e-3801-4054-a8bb-3fd5f60b5761"
+
+
+class ProgressTest(Base):
+    """Join at start, nudges after commits and screenshots, and the stop gate."""
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.work(joined="")
+
+    def work(self, joined="joined: yes\n", extra=""):
+        return self.write(
+            ".hamster-oss/work.md",
+            f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={THREAD}\n"
+            f"{joined}change: none\n{extra}started: 2026-11-20\n\n## Lessons\n\n"
+            "## Close-out\n- [ ] Branch pushed and raised as a change on the thread\n",
+        )
+
+    def fields(self):
+        return hooks.parse_work((self.repo / ".hamster-oss/work.md").read_text())["fields"]
+
+    def commit(self, name, at=NOW):
+        self.write(name)
+        stamp = at.isoformat()
+        env = {**os.environ, "GIT_COMMITTER_DATE": stamp, "GIT_AUTHOR_DATE": stamp}
+        subprocess.run(["git", "add", name], cwd=self.repo, check=True, env=env)
+        subprocess.run(["git", "commit", "-q", "-m", name], cwd=self.repo, check=True, env=env)
+
+    def post(self, at=NOW, session="s1", **payload):
+        body = json.dumps({"cwd": str(self.repo), "session_id": session, **payload})
+        out = hooks.main(["post", "--client", "claude"], io.StringIO(body), self.home, at)
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def bash(self, command, at=NOW, response=""):
+        return self.post(at, tool_name="Bash", tool_input={"command": command},
+                         tool_response={"stdout": response})
+
+    def shared(self, path, at=NOW, reply='{"entryId":"e1"}'):
+        return self.post(at, tool_name="mcp__foundry__create", tool_input={"path": path},
+                         tool_response=reply)
+
+    def test_start_says_join_first_until_joined_and_never_raise_early(self):
+        text = self.context()
+        self.assertIn("has not joined the work file's thread yet: join it first", text)
+        self.assertIn(f"threads/{THREAD}/participants?key=<key>&repository="
+                      "gethamster/oss-system&branch=feature", text)
+        self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
+        self.assertIn("Raise the branch as a change once, when the work is done", text)
+        self.work()
+        self.assertNotIn("has not joined", self.context())
+
+    def test_a_join_and_a_comment_are_recorded_in_the_work_file(self):
+        self.assertIsNone(self.shared(
+            f"threads/{THREAD}/participants?key=j1&repository=r&branch=feature"))
+        self.assertEqual(self.fields()["joined"], "yes")
+        self.assertNotIn("last-shared", self.fields())  # a join is not progress
+        later = NOW + dt.timedelta(minutes=5)
+        self.shared(f"media?key=m1&type=image/png&size=1&sha256=ab&target=thread:{THREAD}", later)
+        self.assertEqual(self.fields()["last-shared"], "2026-11-20T00:05:00Z")
+        self.shared(f"threads/{THREAD}/participants?key=j2", later)
+        text = (self.repo / ".hamster-oss/work.md").read_text()
+        self.assertEqual(text.count("joined:"), 1)
+        self.assertLess(text.index("last-shared:"), text.index("## Lessons"))
+
+    def test_a_refused_or_unrelated_call_records_nothing(self):
+        self.shared(f"threads/{THREAD}/comments?key=c1",
+                    reply='{"error":{"code":"forbidden","status":403}}')
+        self.shared("threads/11111111-1111-1111-1111-111111111111/comments?key=c2")
+        self.shared("discovery?key=d1")
+        self.assertNotIn("last-shared", self.fields())
+
+    def test_start_says_never_to_reach_the_developer_through_chief(self):
+        self.assertIn("Never send a Discovery ask to reach your own developer", self.context())
+
+    def test_a_discovery_ask_that_relays_to_the_developer_is_called_out(self):
+        sh(self.repo, "git", "config", "user.name", "Max Tuzzolino")
+        ask = lambda body, reply='{"invocationId":"i1"}': self.post(
+            tool_name="mcp__foundry__create",
+            tool_input={"path": "discovery?key=d1", "body": body}, tool_response=reply)
+        text = ask(f"On the thread (https://x/#thread={THREAD}), please ask Max for his "
+                   "feedback on the screenshots before the change is raised.")
+        self.assertIn("reads as a message to your own developer", text)
+        self.assertIn("ask them here, share progress as a comment", text)
+        self.assertIn("own developer", ask("Please pass this to the SRE bot and bring back its answer."))
+        self.assertIsNone(ask("Open a thread for this idea with no delivery sandbox."))
+        self.assertIsNone(ask("Please ask Max for feedback.",
+                              reply='{"error":{"code":"forbidden","status":403}}'))
+
+    def test_a_commit_nudges_once_for_a_progress_comment_not_a_change(self):
+        self.work()
+        self.commit("a.rs")
+        text = self.bash("git commit -m a")
+        self.assertIn("Post a short progress comment on the thread now", text)
+        self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
+        self.assertIn("Do not raise the change yet", text)
+        self.assertIn("a few sentences, as a teammate would say it", text)
+        self.assertIn("No commit hashes, branch names, file paths, test counts", text)
+        self.assertIsNone(self.bash("git push -u foundry feature"))  # same commit
+        self.commit("b.rs", NOW + dt.timedelta(minutes=3))
+        self.assertIsNone(self.bash("git commit -m b", NOW + dt.timedelta(minutes=3)))
+        later = NOW + dt.timedelta(minutes=12)
+        self.commit("c.rs", later)
+        self.assertIn("progress comment", self.bash("git commit -am c", later))
+
+    def test_no_commit_nudge_once_the_session_is_sharing(self):
+        self.work()
+        self.shared(f"threads/{THREAD}/comments?key=c1")
+        self.commit("a.rs", NOW + dt.timedelta(minutes=4))
+        self.assertIsNone(self.bash("git commit -m a", NOW + dt.timedelta(minutes=4)))
+        self.work(extra="progress: no\n")
+        self.commit("b.rs", NOW + dt.timedelta(minutes=30))
+        self.assertIsNone(self.bash("git commit -m b", NOW + dt.timedelta(minutes=30)))
+
+    def test_a_join_does_not_silence_the_first_commit_nudge(self):
+        self.shared(f"threads/{THREAD}/participants?key=j1")
+        self.commit("a.rs", NOW + dt.timedelta(minutes=2))
+        text = self.bash("git commit -m a", NOW + dt.timedelta(minutes=2))
+        self.assertIn("progress comment", text)
+        self.assertNotIn("join it first", text)
+
+    def marker(self, minutes_before):
+        path = self.repo / ".hamster-oss" / hooks.IDLE_MARKER
+        path.touch()
+        at = (NOW - dt.timedelta(minutes=minutes_before)).timestamp()
+        os.utime(path, (at, at))
+        return path
+
+    def idle_call(self, at=NOW):
+        return self.bash("cargo build --release", at)
+
+    def test_thirty_quiet_minutes_remind_once_then_the_clock_restarts(self):
+        self.work()
+        self.marker(31)
+        text = self.idle_call()
+        self.assertIn("nothing from this session has reached the thread for about 31 minutes",
+                      text)
+        self.assertIn(f"create threads/{THREAD}/comments?key=<key>", text)
+        self.assertIsNone(self.idle_call(NOW + dt.timedelta(minutes=5)))
+        self.assertIn("about 30 minutes", self.idle_call(NOW + dt.timedelta(minutes=30)))
+
+    def test_sharing_keeps_the_idle_reminder_quiet(self):
+        self.work()
+        self.marker(29)
+        self.assertIsNone(self.idle_call())
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(minutes=1))
+        self.assertIsNone(self.idle_call(NOW + dt.timedelta(minutes=25)))
+        self.assertIn("about 30 minutes", self.idle_call(NOW + dt.timedelta(minutes=31)))
+
+    def test_no_idle_reminder_before_joining_without_a_clock_or_with_progress_no(self):
+        self.marker(60)
+        self.assertIsNone(self.idle_call())  # not joined
+        self.work()
+        (self.repo / ".hamster-oss" / hooks.IDLE_MARKER).unlink()
+        self.assertIsNone(self.idle_call())  # no clock yet
+        self.shared(f"threads/{THREAD}/participants?key=j1")  # the join starts it
+        self.assertIn("about 40 minutes", self.idle_call(NOW + dt.timedelta(minutes=40)))
+        self.work(extra="progress: no\n")
+        self.marker(60)
+        self.assertIsNone(self.idle_call())
+
+    def test_a_joined_session_start_restarts_the_idle_clock(self):
+        self.work()
+        marker = self.marker(120)
+        self.context()
+        self.assertLess(dt.datetime.now().timestamp() - marker.stat().st_mtime, 60)
+
+    def test_a_commit_before_joining_also_asks_to_join(self):
+        self.commit("a.rs")
+        text = self.bash("cd x && git -C . commit -m a")
+        self.assertIn("join it first", text)
+        self.assertIn("progress comment", text)
+
+    def test_a_saved_screenshot_nudges_once_to_share_it(self):
+        self.work()
+        shot = self.write("shots/home-dark.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        text = self.bash("agent-browser screenshot shots/home-dark.png")
+        self.assertIn("you saved home-dark.png", text)
+        self.assertIn(f"target=thread:{THREAD}", text)
+        self.assertIsNone(self.bash("agent-browser screenshot shots/home-dark.png"))
+        other = self.write("shots/phone.png")
+        os.utime(other, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIsNone(self.post(tool_name="Write", tool_input={"file_path": str(other)}))
+        later = NOW + dt.timedelta(minutes=11)
+        third = self.write("shots/light.png")
+        os.utime(third, (later.timestamp(), later.timestamp()))
+        self.assertIn("light.png", self.post(later, tool_name="Write",
+                                             tool_input={"file_path": str(third)}))
+
+    def test_a_command_that_commits_and_saves_a_screenshot_nudges_for_one(self):
+        self.work()
+        self.commit("a.rs")
+        shot = self.write("shots/after.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        both = "git commit -qm a && agent-browser screenshot shots/after.png"
+        self.assertIn("progress comment", self.bash(both))
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(seconds=30))
+        later = NOW + dt.timedelta(minutes=1)
+        self.commit("b.rs", later)
+        again = self.write("shots/again.png")
+        os.utime(again, (later.timestamp(), later.timestamp()))
+        text = self.bash("git commit -qm b && agent-browser screenshot shots/again.png", later)
+        self.assertIn("you saved again.png", text)
+
+    def test_old_missing_shared_or_declined_screenshots_stay_quiet(self):
+        self.work()
+        old = self.write("old.png")
+        stale = NOW - dt.timedelta(hours=1)
+        os.utime(old, (stale.timestamp(), stale.timestamp()))
+        self.assertIsNone(self.bash("open old.png missing.png"))
+        index = self.write(".hamster-oss/media/a.png")
+        os.utime(index, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIsNone(self.bash("ls .hamster-oss/media/a.png"))
+        self.work(extra="media: no\n")
+        shot = self.write("new.png")
+        os.utime(shot, (NOW.timestamp(), NOW.timestamp()))
+        self.assertIsNone(self.bash("screencapture new.png"))
+
+    def test_other_tools_main_and_small_fixes_are_silent(self):
+        self.commit("a.rs")
+        self.assertIsNone(self.post(tool_name="Read", tool_input={"file_path": "a.rs"}))
+        self.assertIsNone(self.bash("git status"))
+        self.write(".hamster-oss/work.md", "# Fix\nscale: small\n")
+        self.assertIsNone(self.bash("git commit -m a"))
+        self.work()
+        sh(self.repo, "git", "checkout", "-q", "main")
+        self.assertIsNone(self.bash("git commit -m a"))
+
+    def test_delivery_sandboxes_stay_silent(self):
+        self.commit("a.rs")
+        os.environ["IS_SANDBOX"] = "1"
+        self.assertIsNone(self.bash("git commit -m a"))
+
+    def test_stop_gate_blocks_once_when_nothing_reached_the_thread_since_the_commit(self):
+        self.work()
+        self.commit("a.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("Nothing from this session reached the thread since the last commit", reason)
+        self.assertIn("Raise the change only when the work is done", reason)
+        self.assertIsNone(self.run_hook("stop"))
+        self.shared(f"threads/{THREAD}/comments?key=c1", NOW + dt.timedelta(minutes=1))
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+        self.commit("b.rs", NOW + dt.timedelta(minutes=2))
+        self.assertIn("Nothing from this session", self.run_hook("stop", session="s2")["reason"])
+
+    def test_stop_gate_asks_to_join_and_respects_progress_no(self):
+        self.commit("a.rs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("join it first", reason)
+        self.work(joined="joined: yes\nprogress: no\n")
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+
+
+class DesignSignalTest(Base):
+    """Each design-choice signal, found in tracked changes since the base."""
+
+    def setUp(self):
+        super().setUp()
+        sh(self.repo, "git", "checkout", "-q", "main")
+        self.write("package.json", json.dumps({"name": "app", "dependencies": {"react": "^18"},
+                                               "scripts": {"build": "vite"}}, indent=2))
+        self.write("Cargo.toml", '[package]\nname = "app"\n\n[dependencies]\nserde = "1"\n')
+        self.write("pyproject.toml", '[project]\nname = "app"\nauthors = ["A"]\n'
+                   'dependencies = [\n  "requests>=2",\n]\n')
+        self.write("go.mod", "module example.com/app\n\nrequire (\n\tgithub.com/a/b v1.0.0\n)\n")
+        self.write("server/migrations/0001_init.sql", "create table a();")
+        self.write("server/src/system_mcp/ontology.md", "# Ontology\n\n## threads\n")
+        self.write("server/src/lib.rs")
+        self.write("apps/web/index.ts")
+        for n in range(12):
+            self.write(f"old/f{n}.txt")
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-q", "-m", "base")
+        sh(self.repo, "git", "checkout", "-q", "-b", "work")
+        self.base = hooks.merge_base(self.repo) or "main"
+
+    def found(self):
+        return design.signals(self.repo, "main")
+
+    def commit_all(self):
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-q", "-m", "change")
+
+    def test_a_quiet_branch_has_no_signals(self):
+        self.write("server/src/lib.rs", "fn main() {}")
+        self.write("apps/web/index.ts", "export {}")
+        self.write("package.json", json.dumps({"name": "app", "dependencies": {"react": "^19"},
+                                               "scripts": {"build": "vite", "dev": "vite"}}))
+        self.write("Cargo.toml", '[package]\nname = "app"\nversion = "2"\n\n[dependencies]\nserde = "2"\n')
+        self.write("pyproject.toml", '[project]\nname = "app"\nauthors = ["A", "B"]\n'
+                   'dependencies = [\n  "requests>=3",\n]\n')
+        self.commit_all()
+        self.write("shots/home.png")  # untracked: never a signal
+        self.write("notes/scratch.md")
+        self.assertEqual(self.found(), {})
+
+    def test_new_dependencies_in_each_manifest(self):
+        self.write("package.json", json.dumps({"name": "app", "dependencies": {"react": "^18"},
+                                               "devDependencies": {"shadcn": "^2"}}))
+        self.write("Cargo.toml", '[package]\nname = "app"\n\n[dependencies]\nserde = "1"\n'
+                   'tokio = { version = "1" }\n\n[dev-dependencies.insta]\nversion = "1"\n')
+        self.write("pyproject.toml", '[project]\nname = "app"\ndependencies = ["requests>=2", '
+                   '"httpx"]\n\n[tool.poetry.dependencies]\npython = "^3.11"\nrich = "*"\n')
+        self.write("go.mod", "module example.com/app\n\nrequire (\n\tgithub.com/a/b v1.0.0\n"
+                   "\tgithub.com/c/d v0.2.0\n)\nrequire golang.org/x/e v1.1.0\n")
+        self.write("apps/web/package.json", json.dumps({"dependencies": {"zod": "3"}}))
+        self.commit_all()
+        keys = set(self.found())
+        self.assertEqual(keys, {
+            "dependency:package.json:shadcn", "dependency:Cargo.toml:tokio",
+            "dependency:Cargo.toml:insta", "dependency:pyproject.toml:httpx",
+            "dependency:pyproject.toml:rich", "dependency:go.mod:github.com/c/d",
+            "dependency:go.mod:golang.org/x/e", "dependency:apps/web/package.json:zod",
+        })
+
+    def test_an_uncommitted_dependency_counts(self):
+        self.write("package.json", json.dumps({"dependencies": {"react": "^18", "lodash": "4"}}))
+        self.assertEqual(set(self.found()), {"dependency:package.json:lodash"})
+
+    def test_new_migration(self):
+        self.write("server/migrations/0002_add.sql", "alter table a add b int;")
+        self.write("server/migrations/0001_init.sql", "create table a(b int);")  # edit: no
+        self.commit_all()
+        self.assertEqual(set(self.found()), {"migration:server/migrations/0002_add.sql"})
+
+    def test_new_config_and_agent_rule_files(self):
+        for path in ("AGENTS.md", "web/components.json", ".mcp.json", ".claude/settings.json",
+                     ".codex/hooks.json", "plugin/hooks/hooks.json", "web/CLAUDE.md"):
+            self.write(path, "{}")
+        self.commit_all()
+        configs = {k for k in self.found() if k.startswith("config:")}
+        self.assertEqual(configs, {
+            "config:AGENTS.md", "config:web/components.json", "config:.mcp.json",
+            "config:.claude/settings.json", "config:.codex/hooks.json",
+            "config:plugin/hooks/hooks.json", "config:web/CLAUDE.md"})
+
+    def test_new_mcp_route_or_ontology_section(self):
+        self.write("server/src/system_mcp/ontology.md", "# Ontology\n\n## threads\n\n## widgets\n")
+        self.write("server/src/system_mcp/routes/widgets.rs", "// route")
+        self.commit_all()
+        self.assertEqual(set(self.found()), {
+            "mcp:server/src/system_mcp/ontology.md:widgets",
+            "mcp:server/src/system_mcp/routes/widgets.rs"})
+
+    def test_new_top_level_area(self):
+        self.write("billing/src/lib.rs")
+        self.write("apps/admin/main.ts")
+        self.write("apps/web/new.ts")  # existing area
+        self.write("server/src/new.rs")  # existing area
+        self.write("README.md")  # a root file is no area
+        self.commit_all()
+        self.assertEqual(set(self.found()), {"area:billing", "area:apps/admin"})
+
+    def test_removed_subsystem_but_not_a_rename(self):
+        sh(self.repo, "git", "mv", "old", "renamed")
+        self.commit_all()
+        self.assertNotIn("removed", " ".join(self.found()))
+        sh(self.repo, "git", "rm", "-q", "-r", "renamed")
+        self.commit_all()
+        self.assertIn("removed:12", self.found())
+
+
+class DesignNudgeTest(Base):
+    """The commit nudge, the proposal record and the stop gate for design choices."""
+
+    def setUp(self):
+        super().setUp()
+        self.connect_claude()
+        self.link_project()
+        self.write(".hamster-oss/work.md",
+                   f"# Idea\nscale: feature\nthread: https://foundry.tryhamster.dev/#thread={THREAD}\n"
+                   "joined: yes\nchange: none\n\n## Lessons\n")
+
+    def post(self, at=NOW, **payload):
+        body = json.dumps({"cwd": str(self.repo), "session_id": "s1", **payload})
+        out = hooks.main(["post", "--client", "claude"], io.StringIO(body), self.home, at)
+        return out and out["hookSpecificOutput"]["additionalContext"]
+
+    def commit(self, name, text="x"):
+        self.write(name, text)
+        sh(self.repo, "git", "add", "-A")
+        sh(self.repo, "git", "commit", "-q", "-m", name)
+        return self.post(tool_name="Bash", tool_input={"command": f"git commit -m {name}"})
+
+    def propose(self, at=NOW):
+        return self.post(at, tool_name="mcp__foundry__create",
+                         tool_input={"path": f"knowledge/decisions/ui-kit.md?key=d1&thread={THREAD}",
+                                     "body": "---\ntype: decision\n---\n# Use shadcn"},
+                         tool_response='{"documentId":"d1"}')
+
+    def test_a_dependency_nudges_once_for_a_proposal(self):
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2"}}))
+        self.assertIn("this looks like a design choice (new dependency shadcn in package.json)",
+                      text)
+        self.assertIn("the choice, the options considered, why this one, and the consequences",
+                      text)
+        self.assertIn(f"knowledge/decisions/<slug>.md?key=<key>&thread={THREAD}", text)
+        later = self.commit("src.ts", "export {}")
+        self.assertNotIn("design choice", later or "")
+        again = self.commit("README.md", "more")
+        self.assertNotIn("design choice", again or "")
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2", "zod": "3"}}))
+        self.assertIn("new dependency zod", text)
+
+    def test_a_proposal_made_first_covers_the_later_dependency(self):
+        self.assertIsNone(self.propose())
+        fields = hooks.parse_work((self.repo / ".hamster-oss/work.md").read_text())["fields"]
+        self.assertEqual(fields["proposed"], "2026-11-20T00:00:00Z")
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2"}}))
+        self.assertNotIn("design choice", text or "")
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
+
+    def test_a_revision_counts_as_the_proposal(self):
+        doc = "8a7ff55c-64f8-4562-a1e9-6dd1ba20c232"
+        self.assertIsNone(self.post(NOW, tool_name="mcp__foundry__create",
+                                    tool_input={"path": f"knowledge/{doc}/revisions?key=r1&revision=x",
+                                                "body": "---\ntype: decision\n---\n# Use shadcn"},
+                                    tool_response='{"documentId":"%s"}' % doc))
+        fields = hooks.parse_work((self.repo / ".hamster-oss/work.md").read_text())["fields"]
+        self.assertEqual(fields["proposed"], "2026-11-20T00:00:00Z")
+        text = self.commit("package.json", json.dumps({"dependencies": {"shadcn": "2"}}))
+        self.assertNotIn("design choice", text or "")
+
+    def test_small_fixes_get_nothing(self):
+        text = self.commit("src.ts", "export {}")
+        self.assertNotIn("design choice", text or "")
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
+
+    def test_stop_blocks_once_without_a_proposal_and_decision_none_settles_it(self):
+        self.commit("server/migrations/0001.sql", "create table a();")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("new migration server/migrations/0001.sql", reason)
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop")))
+        hooks.set_fields(self.repo / ".hamster-oss/work.md", {"decision": "none"})
+        self.assertNotIn("design choice", json.dumps(self.run_hook("stop", session="s2")))
+
+    def test_start_says_propose_first_for_a_design_choice(self):
+        self.assertIn("publish a decision proposal on the thread first", self.context())
+
+
+REPO = Path(__file__).resolve().parents[4]
+POST_MATCHER = "^(Bash|mcp__.+__(create|update|message))$"
+FAKE_HOOKS = "import sys\nopen(sys.argv[0] + '.log', 'a').write(sys.stdin.read().strip() + '\\n')\n"
+
+
+class PostHookCommandTest(unittest.TestCase):
+    """The after-tool hook runs only for shell commands and instance writes, and its shell
+    prefilter starts Python only for a commit, a push, media or a thread write."""
+
+    CONFIGS = {
+        "claude": REPO / "apps/studio/agent-kit/claude/plugin/hooks/hooks.json",
+        "codex": REPO / "apps/studio/agent-kit/codex/hooks.json",
+        "claude-project": REPO / ".claude/settings.json",
+        "codex-project": REPO / ".codex/hooks.json",
+    }
+    STARTS = [
+        {"tool_name": "Bash", "tool_input": {"command": "git commit -qm a"}},
+        {"tool_name": "Bash", "tool_input": {"command": "git push -u origin feature"}},
+        {"tool_name": "Bash", "tool_input": {"command": "agent-browser screenshot shots/a.png"}},
+        {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": {"stdout": "demo.webm"}},
+        {"tool_name": "mcp__foundry__create",
+         "tool_input": {"path": "threads/t1/comments?key=c1", "body": "done"}},
+        {"tool_name": "mcp__foundry__create",
+         "tool_input": {"path": "media?key=m&type=image/png&size=1&sha256=a&target=thread:t1"}},
+    ]
+    QUIET = [
+        {"tool_name": "Bash", "tool_input": {"command": "git status"}},
+        {"tool_name": "Bash", "tool_input": {"command": "cargo test"}, "tool_response": {"stdout": "ok"}},
+        {"tool_name": "mcp__foundry__create", "tool_input": {"path": "discovery?key=d1"}},
+    ]
+
+    def post_group(self, name):
+        return json.loads(self.CONFIGS[name].read_text())["hooks"]["PostToolUse"][0]
+
+    def test_matcher_is_shell_and_instance_writes_only(self):
+        for name in self.CONFIGS:
+            matcher = self.post_group(name)["matcher"]
+            self.assertEqual(matcher, POST_MATCHER, name)
+            pattern = re.compile(matcher)
+            for tool in ("Bash", "mcp__foundry__create", "mcp__hamster__update",
+                         "mcp__foundry__message"):
+                self.assertTrue(pattern.search(tool), (name, tool))
+            for tool in ("Write", "Edit", "Read", "mcp__foundry__read", "mcp__foundry__search",
+                         "BashOutput"):
+                self.assertFalse(pattern.search(tool), (name, tool))
+
+    def run_command(self, name, payload, marker_minutes=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            if marker_minutes is not None:
+                marker = root / ".hamster-oss" / ".shared"
+                marker.parent.mkdir()
+                marker.touch()
+                at = dt.datetime.now().timestamp() - marker_minutes * 60
+                os.utime(marker, (at, at))
+            script = root / "apps/studio/agent-kit/scripts/hooks.py"
+            script.parent.mkdir(parents=True)
+            script.write_text(FAKE_HOOKS)
+            (root / "scripts").symlink_to(script.parent)
+            sh(root, "git", "init", "-q")
+            command = self.post_group(name)["hooks"][0]["command"]
+            command = command.replace("{{HOOKS_PY}}", str(script))
+            env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(root)}
+            done = subprocess.run(["/bin/sh", "-c", command], cwd=root, env=env, text=True,
+                                  input=json.dumps(payload), capture_output=True, timeout=10)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            log = Path(str(script) + ".log")
+            return json.loads(log.read_text()) if log.exists() else None
+
+    def test_an_idle_marker_30_minutes_old_starts_python_for_a_quiet_call(self):
+        quiet = self.QUIET[0]
+        for name in self.CONFIGS:
+            self.assertEqual(self.run_command(name, quiet, marker_minutes=31), quiet, name)
+            self.assertIsNone(self.run_command(name, quiet, marker_minutes=5), name)
+        os.environ["HAMSTER_OSS_IDLE_MINUTES"] = "2"
+        try:
+            for name in self.CONFIGS:
+                self.assertEqual(self.run_command(name, quiet, marker_minutes=3), quiet, name)
+        finally:
+            del os.environ["HAMSTER_OSS_IDLE_MINUTES"]
+
+    def test_prefilter_starts_python_only_when_the_call_can_matter(self):
+        for name in self.CONFIGS:
+            for payload in self.STARTS:
+                self.assertEqual(self.run_command(name, payload), payload, (name, payload))
+            for payload in self.QUIET:
+                self.assertIsNone(self.run_command(name, payload), (name, payload))
+
+
+class KitTest(Base):
+    def build(self):
+        version_dir = hooks.kit_home(self.home) / "pending"
+        result = build_kit.main(["--mcp-url", URL, "--release", "r1", "--out", str(version_dir)])
+        final = version_dir.parent / result["version"]
+        version_dir.rename(final)
+        return result["version"], final
+
+    def kit_command(self, kit_dir, *args):
+        done = subprocess.run(
+            [sys.executable, "-I", str(kit_dir / "scripts" / "hooks.py"), *args],
+            capture_output=True, text=True, cwd=self.repo,
+            env={**os.environ, "HOME": str(self.home)},
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)
+
+    def test_build_is_stable_and_fills_in_only_the_instance(self):
+        files = build_kit.source_files()
+        one = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
+                               build_kit.instance(URL))
+        two = build_kit.bundle(files, build_kit.kit_version(files, "r1"),
+                               build_kit.instance("https://acme.tryhamster.dev/mcp"))
+        self.assertEqual(json.loads(one["manifest.json"])["version"],
+                         json.loads(two["manifest.json"])["version"])
+        self.assertEqual(json.loads(two["instance.json"])["name"], "acme")
+        plugin = json.loads(one["claude/plugin/.claude-plugin/plugin.json"])
+        self.assertEqual(plugin["name"], "hamster-oss")
+        self.assertIn("claude/plugin/skills/hamster-oss/SKILL.md", one)
+        self.assertIn("claude/plugin/scripts/hooks.py", one)
+        self.assertNotIn("scripts/hooks_test.py", one)
+        self.assertNotIn("scripts/build_kit.py", one)
+        with self.assertRaises(SystemExit):
+            build_kit.instance("https://acme.tryhamster.dev")
+
+    def test_codex_install_doctor_and_uninstall_keep_the_persons_hooks(self):
+        version, kit_dir = self.build()
+        mine = {"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "mine"}]}]}}
+        hooks._write_json(self.home / ".codex" / "hooks.json", mine)
+        result = self.kit_command(kit_dir, "install", "--client", "codex")
+        self.assertEqual(result["version"], version)
+        config = json.loads((self.home / ".codex" / "hooks.json").read_text())
+        commands = [h["command"] for g in config["hooks"]["SessionStart"] for h in g["hooks"]]
+        self.assertEqual(commands[0], "mine")
+        current = hooks.kit_home(self.home) / "current"
+        self.assertIn(str(current / "scripts" / "hooks.py"), commands[1])
+        self.assertTrue((self.home / ".agents" / "skills" / "hamster-oss" / "SKILL.md").is_file())
+        self.assertIn("/hooks", result["next"])
+        again = self.kit_command(kit_dir, "install", "--client", "codex")  # again: no duplicates
+        self.assertIn("stay approved", again["next"])  # same command: Codex keeps the approval
+        config = json.loads((self.home / ".codex" / "hooks.json").read_text())
+        self.assertEqual(len(config["hooks"]["SessionStart"]), 2)
+        self.assertEqual(len(config["hooks"]["Stop"]), 1)
+        report = self.kit_command(kit_dir, "doctor", "--client", "codex")
+        self.assertTrue(report["ok"], report)
+        self.assertEqual(report["client_setup"], {"skill": True, "hooks": 3})
+        self.assertEqual(report["installed"], version)
+        git = report["git"][0]
+        self.assertEqual((git["origin"], git["helper"], git["state"]),
+                         ("https://foundry.tryhamster.dev", True, "not_signed_in"))
+        helpers = git_credential.configured("https://foundry.tryhamster.dev")
+        self.assertEqual(len(helpers), 2)  # the reset, then the kit's helper; no duplicates
+        self.assertIn(f'"{current / "scripts" / "hooks.py"}" git-credential', helpers[1])
+        self.kit_command(kit_dir, "uninstall", "--client", "codex")
+        config = json.loads((self.home / ".codex" / "hooks.json").read_text())
+        self.assertEqual(config, mine)
+        self.assertEqual(git_credential.configured("https://foundry.tryhamster.dev"), [])
+        self.assertFalse((self.home / ".agents" / "skills" / "hamster-oss").exists())
+
+    def test_an_update_keeps_the_version_before_and_removes_older_ones(self):
+        base = hooks.kit_home(self.home)
+        dirs = []
+        for release in ("r1", "r2", "r3"):
+            out = base / "pending"
+            result = build_kit.main(["--mcp-url", URL, "--release", release, "--out", str(out)])
+            out.rename(base / result["version"])
+            dirs.append(base / result["version"])
+            # Once per client: a second client's install keeps the same version before.
+            self.kit_command(dirs[-1], "install", "--client", "codex")
+            self.kit_command(dirs[-1], "install", "--client", "codex")
+        self.assertEqual([d.exists() for d in dirs], [False, True, True])
+        self.assertEqual((base / "current").resolve(), dirs[-1].resolve())
+
+    def test_install_refuses_the_unbuilt_source(self):
+        done = subprocess.run(
+            [sys.executable, "-I", str(Path(hooks.__file__)), "install", "--client", "codex"],
+            capture_output=True, text=True, env={**os.environ, "HOME": str(self.home)})
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn("not a built kit", done.stderr)
+
+    def test_hook_command_exits_zero_outside_git(self):
+        done = subprocess.run(
+            [sys.executable, str(Path(hooks.__file__)), "stop"],
+            input=json.dumps({"cwd": self.tmp.name}), text=True,
+            capture_output=True, cwd=self.tmp.name,
+        )
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
+
+
+
+class FakeStudio(BaseHTTPRequestHandler):
+    """Studio's OAuth, revoke and Git routes, as far as the helper uses them."""
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, status, body=b"{}"):
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):  # noqa: N802
+        studio = self.server.studio
+        token = self.headers.get("Authorization", "")
+        live = any(git_credential._basic(t) == token for t in studio["live"])
+        if self.path.startswith("/git/"):
+            studio["probes"].append(self.path)
+            push = "git-receive-pack" in self.path
+            self._send(401 if not live else 403 if push and studio["readOnly"] else 200)
+        else:
+            self._send(404)
+
+    def do_POST(self):  # noqa: N802
+        studio = self.server.studio
+        form = dict(urllib.parse.parse_qsl(self.rfile.read(
+            int(self.headers["Content-Length"])).decode()))
+        if self.path == "/oauth/device_authorization":
+            studio["deviceRequests"].append(form)
+            body = {"device_code": "d" * 43, "user_code": "BCDF-GHJK",
+                    "verification_uri": f"{studio['origin']}/device",
+                    "verification_uri_complete": f"{studio['origin']}/device?user_code=BCDF-GHJK",
+                    "expires_in": 600, "interval": 5}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/token" and form.get("grant_type", "").endswith("device_code"):
+            studio["devicePolls"].append(form)
+            answer = studio["deviceAnswers"].pop(0) if studio["deviceAnswers"] else None
+            if answer:
+                self._send(400, json.dumps({"error": answer}).encode())
+                return
+            studio["tokenRequests"].append(form)
+            issued = f"hog_t{len(studio['tokenRequests'])}"
+            studio["live"].add(issued)
+            body = {"access_token": issued, "token_type": "Bearer", "expires_in": 2592000,
+                    "scope": "git:write"}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/token":
+            studio["tokenRequests"].append(form)
+            issued = f"hog_t{len(studio['tokenRequests'])}"
+            studio["live"].add(issued)
+            body = {"access_token": issued, "token_type": "Bearer", "expires_in": 2592000,
+                    "scope": "git:write"}
+            self._send(200, json.dumps(body).encode())
+        elif self.path == "/oauth/revoke":
+            studio["live"].discard(form.get("token"))
+            self._send(200)
+        else:
+            self._send(404)
+
+
+class GitCredentialTest(Base):
+    def setUp(self):
+        super().setUp()
+        os.environ["HAMSTER_OSS_HOME"] = str(self.home / ".hamster-oss")
+        self.server = HTTPServer(("127.0.0.1", 0), FakeStudio)
+        self.studio = {"live": set(), "tokenRequests": [], "probes": [], "readOnly": False,
+                       "approvals": [], "deviceRequests": [], "devicePolls": [],
+                       "deviceAnswers": []}
+        self.server.studio = self.studio
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.studio["origin"] = self.origin
+        self.host = self.origin.split("://")[1]
+        self.store = git_credential.FileStore()
+        self.quiet = git_credential._say
+        git_credential._say = lambda text: None
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        git_credential._say = self.quiet
+        super().tearDown()
+
+    def approve(self, url):
+        """The member approves in the browser: Studio redirects to the loopback callback."""
+        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        self.studio["approvals"].append(query)
+        back = query["redirect_uri"] + "?" + urllib.parse.urlencode(
+            {"code": "c" * 43, "state": query["state"], "iss": self.origin})
+        threading.Thread(target=lambda: urllib.request.urlopen(back, timeout=5).read()).start()
+        return True
+
+    def get(self, host=None):
+        out = io.StringIO()
+        request = f"protocol=http\nhost={host or self.host}\n\n"
+        approve = lambda origin: git_credential.browser_approval(  # noqa: E731
+            origin, open_browser=self.approve, seconds=5)
+        git_credential.credential("get", self.origin, io.StringIO(request), out, self.store,
+                                  approve=approve)
+        return dict(line.split("=", 1) for line in out.getvalue().splitlines())
+
+    def test_first_get_approves_in_the_browser_then_reuses_the_token(self):
+        first = self.get()
+        self.assertEqual((first["username"], first["password"]), ("hamster-oss", "hog_t1"))
+        approval = self.studio["approvals"][0]
+        self.assertEqual((approval["client_id"], approval["resource"], approval["scope"],
+                          approval["code_challenge_method"]),
+                         ("hamster-git", self.origin + "/git", "git:write", "S256"))
+        self.assertTrue(approval["redirect_uri"].startswith("http://127.0.0.1:"))
+        self.assertTrue(approval["label"])
+        exchange = self.studio["tokenRequests"][0]
+        self.assertEqual(git_credential.base64.urlsafe_b64encode(git_credential.hashlib.sha256(
+            exchange["code_verifier"].encode()).digest()).rstrip(b"=").decode(),
+            approval["code_challenge"])
+        self.assertEqual((exchange["redirect_uri"], exchange["resource"]),
+                         (approval["redirect_uri"], self.origin + "/git"))
+        self.assertEqual(self.get()["password"], "hog_t1")  # no second approval
+        self.assertEqual(len(self.studio["approvals"]), 1)
+        self.assertEqual(oct(self.store.path.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(self.get(host="elsewhere.example"), {})  # another host: nothing
+
+    def test_a_revoked_or_expired_token_approves_again(self):
+        self.get()
+        self.studio["live"].clear()  # revoked in Settings
+        self.assertEqual(self.get()["password"], "hog_t2")
+        record = self.store.get(self.origin)
+        self.store.put(self.origin, {**record, "expiresAt": 1})  # 30 days later
+        self.assertEqual(self.get()["password"], "hog_t3")
+        self.assertEqual(len(self.studio["approvals"]), 3)
+
+    def test_no_browser_answers_nothing_and_erase_forgets_the_failed_token(self):
+        os.environ["HAMSTER_OSS_GIT_NO_BROWSER"] = "1"
+        self.assertEqual(self.get(), {})
+        del os.environ["HAMSTER_OSS_GIT_NO_BROWSER"]
+        token = self.get()["password"]
+        git_credential.credential("erase", self.origin, io.StringIO(
+            f"protocol=http\nhost={self.host}\npassword=other\n\n"), io.StringIO(), self.store)
+        self.assertIsNotNone(self.store.get(self.origin))  # not the stored token: kept
+        git_credential.credential("erase", self.origin, io.StringIO(
+            f"protocol=http\nhost={self.host}\npassword={token}\n\n"), io.StringIO(), self.store)
+        self.assertIsNone(self.store.get(self.origin))
+
+    def device_get(self, open_browser=lambda url: False, environ=None):
+        """A `get` through the real sign-in choice, with no waiting between polls."""
+        out = io.StringIO()
+        waits = []
+        approve = lambda origin: git_credential.sign_in(  # noqa: E731
+            origin, open_browser=open_browser, sleep=waits.append)
+        with mock.patch.dict(os.environ, environ or {}):
+            git_credential.credential("get", self.origin, io.StringIO(
+                f"protocol=http\nhost={self.host}\n\n"), out, self.store, approve=approve)
+        return dict(line.split("=", 1) for line in out.getvalue().splitlines()), waits
+
+    def test_a_headless_machine_signs_in_with_a_device_code(self):
+        self.studio["deviceAnswers"] = ["authorization_pending", "slow_down"]
+        opened = []
+        answer, waits = self.device_get(open_browser=opened.append,
+                                        environ={"SSH_CONNECTION": "10.0.0.1 22 10.0.0.2 22"})
+        self.assertEqual(answer["password"], "hog_t1")
+        self.assertEqual(opened, [])  # never opened a browser over SSH
+        asked = self.studio["deviceRequests"][0]
+        self.assertEqual((asked["client_id"], asked["scope"], asked["resource"]),
+                         ("hamster-git", "git:write", self.origin + "/git"))
+        self.assertTrue(asked["label"])
+        self.assertEqual(waits, [5, 5, 10])  # slow_down adds five seconds
+        self.assertEqual({p["device_code"] for p in self.studio["devicePolls"]}, {"d" * 43})
+        self.assertEqual(self.store.get(self.origin)["token"], "hog_t1")
+
+    def test_no_browser_falls_back_to_the_device_sign_in(self):
+        answer, _ = self.device_get(environ={"HAMSTER_OSS_GIT_SIGN_IN": "browser"})
+        self.assertEqual(answer["password"], "hog_t1")
+        self.assertEqual(len(self.studio["deviceRequests"]), 1)
+
+    def test_a_denied_device_code_answers_nothing(self):
+        self.studio["deviceAnswers"] = ["access_denied"]
+        with self.assertRaises(git_credential.HelperError):
+            self.device_get(environ={"HAMSTER_OSS_GIT_SIGN_IN": "device"})
+        self.assertIsNone(self.store.get(self.origin))
+
+    def test_headless_detection(self):
+        headless = git_credential.headless
+        self.assertTrue(headless({"SSH_TTY": "/dev/pts/0"}, "Darwin"))
+        self.assertTrue(headless({}, "Linux"))
+        self.assertFalse(headless({"DISPLAY": ":0"}, "Linux"))
+        self.assertFalse(headless({}, "Darwin"))
+        self.assertTrue(headless({"HAMSTER_OSS_GIT_SIGN_IN": "device"}, "Darwin"))
+        self.assertFalse(headless({"HAMSTER_OSS_GIT_SIGN_IN": "browser", "SSH_TTY": "x"}, "Linux"))
+
+    def test_git_runs_the_configured_helper_and_logout_revokes(self):
+        self.get()
+        git_credential.configure(self.origin, Path(hooks.__file__))
+        done = subprocess.run(
+            ["git", "credential", "fill"], input=f"url={self.origin}/git/a/b.git\n\n",
+            capture_output=True, text=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("password=hog_t1", done.stdout)
+        result = hooks.git_main(["git-logout", "--origin", self.origin])
+        self.assertEqual((result["hadToken"], result["revoked"]), (True, True))
+        self.assertEqual(self.studio["live"], set())
+        self.assertIsNone(self.store.get(self.origin))
+
+    def doctor(self, ls_remote=None):
+        url = f"{self.origin}/mcp"
+        hooks._write_json(hooks.instances_path(self.home), {url: {"repositories": [
+            {"fullName": "a/b", "cloneUrl": f"{self.origin}/git/a/b.git"}]}})
+        listed = ls_remote or (lambda clone_url: {"ok": True, "detail": ""})
+        return kit_module().git_check(self.origin, self.home, ls_remote=listed)
+
+    def test_doctor_reports_each_state(self):
+        self.assertEqual(self.doctor()["state"], "not_configured")
+        git_credential.configure(self.origin, Path(hooks.__file__))
+        self.assertEqual(self.doctor()["state"], "not_signed_in")
+        self.get()
+        report = self.doctor()
+        self.assertEqual((report["state"], report["canPush"], report["lsRemote"]["ok"]),
+                         ("ok", True, True))
+        self.studio["readOnly"] = True
+        self.assertIn("Write Git", self.doctor()["next"])
+        revoked = lambda url: (self.store.delete(self.origin), {"ok": False, "detail": "401"})[1]  # noqa: E731
+        self.assertEqual(self.doctor(revoked)["state"], "revoked")
+        self.get()
+        self.store.put(self.origin, {**self.store.get(self.origin), "expiresAt": 1})
+        self.assertEqual(self.doctor()["state"], "expired")
+
+
+def kit_module():
+    import kit  # noqa: PLC0415
+
+    return kit
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -59,6 +59,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(slug)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(id).bind(org).execute(&pool).await?;
     }
     let user = CurrentUser {
         user_id: actor,
@@ -80,7 +81,8 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             Json(input("main"))
         )
         .await,
-        Err(AppError::NotFound)
+        // A project that does not exist has no Git permission to check.
+        Err(AppError::NotFound | AppError::Forbidden)
     ));
     assert!(matches!(
         enroll(
@@ -169,4 +171,19 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     Ok(())
+}
+
+/// A repository held by several projects names each one the member lacks Merge Git in.
+#[test]
+fn a_claim_refusal_names_every_project_missing_merge_git() {
+    let refusal = claim_refusal(
+        "gethamster/oss-sre",
+        &[("Platform".into(), false), ("oss-sre".into(), true)],
+    );
+    assert_eq!(
+        refusal.answer().1["error"],
+        "gethamster/oss-sre is also in the project Platform and the archived project oss-sre. \
+         To add it here, you need Merge Git there too. An admin of this instance can give it in \
+         Settings > Access."
+    );
 }

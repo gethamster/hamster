@@ -13,7 +13,7 @@ const DIGEST_QUOTED: usize = 5;
 
 /// When the message was sent, in words, once it is older than a live alert would be:
 /// "2 days ago". `None` for a message sent in the last two minutes.
-fn sent_ago(sent_at: &Value, now: DateTime<Utc>) -> Option<String> {
+pub(crate) fn sent_ago(sent_at: &Value, now: DateTime<Utc>) -> Option<String> {
     let sent = DateTime::parse_from_rfc3339(sent_at.as_str()?).ok()?;
     let minutes = (now - sent.with_timezone(&Utc)).num_minutes();
     let (count, unit) = match minutes {
@@ -138,7 +138,9 @@ pub fn payload(change: &str, status: &Value) -> Value {
         "replyTo": status["replyTo"],
         "sentAt": status["sentAt"],
         "sentIn": status["sentIn"],
-        "untrusted": ["from", "to", "body", "sentIn"],
+        "thread": status["thread"],
+        "media": status["media"],
+        "untrusted": ["from", "to", "body", "sentIn", "thread", "media"],
     });
     if let Some(state) = status["yourState"].as_str() {
         data["yourState"] = json!(state);
@@ -172,15 +174,33 @@ pub fn facts(change: &str, data: &Value) -> (String, bool, String, Option<(&'sta
     let when = sent_ago(&data["sentAt"], Utc::now())
         .map(|ago| format!(" {ago}"))
         .unwrap_or_default();
-    // A message sent in another project than the event's names it.
-    let place = match (data["sentIn"]["name"].as_str(), &data["project"]["id"]) {
+    // A message sent in another project than the event's names it; one about a thread names it.
+    let mut place = match (data["sentIn"]["name"].as_str(), &data["project"]["id"]) {
         (Some(name), project) if data["sentIn"]["projectId"] != *project => format!(" in {name}"),
         _ => String::new(),
     };
-    let summary = format!(
+    if let Some(title) = data["thread"]["title"].as_str() {
+        place.push_str(&format!(" on the thread “{title}”"));
+    }
+    let mut summary = format!(
         "{from} {verb}{place}{when}: {}",
         quote(&data["body"], QUOTE_CHARS)
     );
+    // Images go with the message itself: show their previews, not just the thread's link.
+    let shown: Vec<&str> = data["media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["previewUrl"].as_str().or(m["url"].as_str()))
+        .collect();
+    if !shown.is_empty() {
+        let what = if shown.len() == 1 { "image" } else { "images" };
+        summary.push_str(&format!(
+            " With {} {what}: {}",
+            shown.len(),
+            shown.join(" ")
+        ));
+    }
     let answer = (data["yourState"] == "pending").then(|| {
         (
             "answerWith",
@@ -452,6 +472,24 @@ mod tests {
             .await?;
         let older = run(&state, &bob, "messages.get", json!({"messageId": old})).await?;
         assert_eq!(older["body"], "Older words.", "{older}");
+
+        // A teammate whose only connection is the incident hand-off's has no agent to tell them.
+        let dee = super::super::roleplay_eval::teammate(&state, &ana, "Dee").await?;
+        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1")
+            .bind(dee.id)
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Incident hand-off',md5($1::text),now()+interval '30 days')")
+            .bind(uuid::Uuid::new_v4()).bind(dee.actor_id).bind(dee.org_id).bind(dee.project_id).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&pool).await?;
+        let listed = run(&state, &ana, "teammates.list", json!({})).await?;
+        let dee = listed["teammates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["name"] == "Dee")
+            .expect("Dee is listed");
+        assert_eq!(dee["connected"], false, "{listed}");
+        assert_eq!(dee["reason"], "not_connected", "{listed}");
         Ok(())
     }
 
@@ -465,7 +503,8 @@ mod tests {
                 migrations: std::borrow::Cow::Owned(
                     studio_db::MIGRATOR
                         .iter()
-                        .filter(|m| m.version < 142)
+                        // Migration 156 adds the access tiers that organization setup needs.
+                        .filter(|m| m.version < 142 || m.version == 156)
                         .cloned()
                         .collect(),
                 ),
@@ -530,7 +569,8 @@ mod tests {
         .await?;
         studio_db::migrate(&pool).await?;
         let after: Vec<Value> = sqlx::query_scalar(
-            "SELECT to_jsonb(t)-'digest_version' FROM team_messages t ORDER BY id",
+            // Columns added since are new, and empty on rows written before them.
+            "SELECT to_jsonb(t)-'digest_version'-'thread_id'-'media_ids' FROM team_messages t ORDER BY id",
         )
         .fetch_all(&pool)
         .await?;
@@ -719,7 +759,8 @@ mod tests {
         assert_eq!(root["pendingMessages"], pending, "{response}");
         let help = super::super::settings::help(state, member).await?;
         assert_eq!(help["messageDelivery"], expected, "{help}");
-        if connection == "receiving" {
+        // A member who receives updates on another connection is not offered the step again.
+        if connection == "receiving" || reach == "receiving" {
             assert!(root.get("messageDeliveryNextStep").is_none(), "{root}");
             assert!(root.get("suggestion").is_none(), "{root}");
             assert!(help.get("suggestion").is_none(), "{help}");
@@ -858,7 +899,8 @@ mod tests {
             root["suggestion"]["howToAsk"]
                 .as_str()
                 .expect("offer cadence")
-                .contains("once per conversation"),
+                .to_lowercase()
+                .contains("ask once"),
             "{root}"
         );
     }
@@ -990,6 +1032,7 @@ mod tests {
                 url,
                 authorization: None,
                 events: vec![MESSAGE_UPDATED.to_owned()],
+                batch: None,
             },
             &crate::webhooks::Sender::loopback(),
         )
@@ -1101,6 +1144,7 @@ mod tests {
             url,
             authorization: None,
             events: vec![super::super::THREAD_UPDATED.to_owned()],
+            batch: None,
         };
         settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
         sqlx::query("DELETE FROM mcp_event_subscriptions WHERE event=$1")
@@ -1164,6 +1208,7 @@ mod tests {
             url,
             authorization: None,
             events: vec![MESSAGE_UPDATED.to_owned()],
+            batch: None,
         };
         settings::configure(&state, &bob, webhook, &crate::webhooks::Sender::loopback()).await?;
 

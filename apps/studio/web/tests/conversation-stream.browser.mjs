@@ -229,7 +229,8 @@ try {
   await page.getByRole('button', { name: 'Send message', exact: true }).waitFor();
 
   await page.getByRole('button', { name: 'Threads', exact: true }).click();
-  await waitFor(() => reads.threads > beforeRenewal.threads && reads.organization > 0 && streams.at(-1).destroyed);
+  await waitFor(() => reads.threads > beforeRenewal.threads && streams.at(-1).destroyed);
+  assert.equal(reads.organization, 0, 'The threads page reads no goal, initiative or measure records.');
   const refusal = await page.evaluate(async () => {
     const { consumeNdjson } = await import('/src/api.ts');
     try {
@@ -284,7 +285,7 @@ try {
     await assertOwnMark(false, `${terminal} ends only Chief's own activity.`);
     const failedTurn = page.getByRole('log', { name: 'Conversation', exact: true }).locator('p.failed-turn[role="alert"]');
     if (terminal.endsWith('.failed')) {
-      assert.equal(await failedTurn.filter({ hasText: 'Chief couldn’t complete this reply. Try again.' }).count(), 1, `${terminal} shows one failed-turn row in the conversation`);
+      assert.equal(await failedTurn.filter({ hasText: 'Chief stopped before it finished. Send a message to continue.' }).count(), 1, `${terminal} shows one failed-turn row in the conversation`);
       assert.equal(await composerAlerts(), 0, `${terminal} puts nothing in the composer's error slot`);
     } else assert.equal(await failedTurn.count(), 0, `${terminal} shows no failed-turn row`);
     assert.equal(fixture.streams.at(-1).writableEnded, false, 'Terminal work is consumed before HTTP EOF.');
@@ -299,8 +300,9 @@ try {
   // event is the one the agent emits for Studio's coded 409 (`fixtures/failed-turns.json`,
   // checked against the agent's real output in `model_broker`'s end-to-end test). An agent from
   // before agent-harness level 2 sends Studio's sentence as the message instead, which shows only
-  // when it is exactly one of Studio's sentences. Without either Chief shows its fixed line; the
-  // agent's message (here a provider's upstream text) is nowhere on the page.
+  // when it is exactly one of Studio's sentences. The harness's typed failure reads as Studio's
+  // sentence for its code, and an untyped one as a failed model call; the agent's message (here
+  // a provider's upstream text) is nowhere on the page.
   {
     const { coded, upstream } = JSON.parse(await readFile(new URL('./fixtures/failed-turns.json', import.meta.url), 'utf8'));
     const { sentences, earlierSentences } = JSON.parse(await readFile(new URL('../src/model-refusals.json', import.meta.url), 'utf8'));
@@ -308,7 +310,12 @@ try {
     for (const [name, data, shown] of [
       ['chief-coded-refusal', { ...coded.data, message: upstream }, sentences[coded.data.details.personFacingReason]],
       ['chief-earlier-agent', { code: 'MODEL_CALL_FAILED', message: earlierSentences[0] }, earlierSentences[0]],
-      ['chief-uncoded-failure', { code: 'MODEL_CALL_FAILED', message: upstream }, 'Chief couldn’t get a response from the selected model. Try again.'],
+      ['chief-uncoded-failure', { code: 'MODEL_CALL_FAILED', message: upstream }, 'A model call failed. The work before it stands. Send a message to continue.'],
+      // Foundry, 25 November 2026: Studio could not admit the call. The row says Studio failed,
+      // not the model, and names the harness's error id.
+      ['chief-call-not-started', { code: 'MODEL_CALL_FAILED', message: 'Hosted model broker is unavailable.', details: { errorId: 'err_7c1' },
+        failure: { success: false, code: 'model_call_not_started', reason: 'The model call did not start.', effect: 'none', retryable: false, next: 'Send a message.' } },
+        'Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error err_7c1)'],
     ]) {
       const fixture = await freshOwnScenario();
       await consumed(fixture, event('turn.started', `${name}-turn`));

@@ -63,7 +63,7 @@ const MODEL_TOOLS = [...PATH_TOOLS];
  * the tool itself as an action instead. */
 const CARD_TITLES = {
   open_decisions: 'Decisions', find_decisions: 'Find decisions', show_decision: 'Decision',
-  capture: 'Capture', show_thread: 'Delivery thread', get_guidance: 'Guidance',
+  capture: 'Capture', show_thread: 'Thread', get_guidance: 'Guidance',
 };
 const DECIDE_TOOL = 'decide_proposal';
 // The card's own actions: hidden from the model, callable only by the card.
@@ -821,7 +821,7 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'inline', expectText: /Freeze ClickHouse events table DDL[\s\S]*Accepted by/, expand: 'Expand' },
       // OpenAI's text-resize check: at 200% text nothing overlaps, clips or scrolls sideways.
       { state: 'zoom-200', zoom: 2, widths: ['desktop', 'narrow'], expectText: /Freeze ClickHouse events table DDL/ },
-      // The longest title beside a long pill ("Accepted guidance"): it wraps and never runs into the pill.
+      // The longest title beside a pill ("Accepted"): it wraps and never runs into the pill.
       { state: 'long-title', widths: ['w680', 'phone', 'w320'], expectText: /is signed off/ },
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Owner: Marcus Rodriguez/ },
       { state: 'error', args: { document_id: random }, expectText: /isn't in this project/ },
@@ -851,13 +851,13 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Shard reads are what caused the July timeouts/ },
     ] },
     { variant: 'retired', kind: 'decision', tool: 'show_decision', args: { document_id: doc('24') }, states: [
-      { state: 'inline', expectText: /Retired[\s\S]*Retired by/ },
+      { state: 'inline', expectText: /Archived[\s\S]*Archived by/ },
     ] },
     { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
       ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
       { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
-      { state: 'failed', result: 'capture-failed.shaped', expectText: /Change the wording to capture again/ },
+      { state: 'failed', result: 'capture-failed.shaped', expectText: /Studio could not start the model call/ },
       { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
@@ -886,7 +886,7 @@ function cells({ threadId, haveWorking, live }) {
     ] },
     { variant: 'threads', kind: 'threads', tool: 'show_thread', args: {}, states: [
       { state: 'inline', expectText: /Frankfurt cutover/i },
-      { state: 'empty', mcp: 'empty', expectText: /No delivery threads yet/ },
+      { state: 'empty', mcp: 'empty', expectText: /No threads yet/ },
       { state: 'error', result: 'refusal-unavailable.shaped', expectText: /Try again in a moment/ },
     ] },
     { variant: 'guidance', kind: 'guidance', tool: 'get_guidance', args: { request: 'Run the Frankfurt cutover 100% step' }, states: [
@@ -951,7 +951,7 @@ async function acceptFromCard(browser, token) {
     const frame = await openScratch(page, id);
     const accept = acceptButton(frame);
     await accept.click({ timeout: 10_000 });
-    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     assert.equal(await accept.count(), 0, 'An accepted decision offers no Accept.');
   });
   await assertAccepted(token, id);
@@ -970,7 +970,7 @@ async function acceptStaleCard(browser, token) {
   await withPages(browser, 2, 'accept-stale-card', async (first, second) => {
     const frames = [await openScratch(first, ids[0]), await openScratch(second, ids[1])];
     await acceptButton(frames[0]).click({ timeout: 10_000 });
-    await frames[0].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frames[0].getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     const accept = acceptButton(frames[1]);
     await accept.click({ timeout: 10_000 });
     await frames[1].getByRole('status').filter({ hasText: CHANGED }).waitFor({ timeout: 30_000 });
@@ -978,7 +978,7 @@ async function acceptStaleCard(browser, token) {
     assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after the card re-reads the proposal.');
     assert.equal(await frames[1].locator('[data-actions]').getByRole('button', { name: 'Reject', exact: true }).getAttribute('aria-disabled'), null, 'Reject stays usable too.');
     await accept.click({ timeout: 10_000 });
-    await frames[1].getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frames[1].getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
   });
   for (const id of ids) await assertAccepted(token, id);
   return ids;
@@ -1054,7 +1054,7 @@ async function outageThenRetry(browser, token) {
     await frame.getByText(CARD_WORDS.unreachableOrStudio, { exact: true }).waitFor({ timeout: 30_000 });
     assert.equal(await accept.getAttribute('aria-disabled'), null, 'Accept stays usable after a transient fault.');
     await accept.click({ timeout: 10_000 });
-    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
   });
   await assertAccepted(token, id);
   return id;
@@ -1091,7 +1091,7 @@ async function rereadOnScrollBack(browser, token) {
     await frame.getByText(rationale).waitFor({ timeout: 30_000 });
     assert.ok(await frame.evaluate(() => document.activeElement === document.body || document.activeElement === null), 'The re-read moves no focus.');
     assert.equal(await page.evaluate(() => window.scrollY), 0, 'The re-read moves no scroll.');
-    assert.ok(await frame.getByText('Proposal', { exact: true }).count() > 0, 'The card still shows the proposal.');
+    assert.ok(await frame.getByText('Proposed', { exact: true }).count() > 0, 'The card still shows the proposal.');
   });
   return id;
 }
@@ -1127,10 +1127,10 @@ async function staleRereadAfterAccept(browser, token) {
     await page.evaluate(() => window.scrollTo(0, 0));
     await read.promise;
     await accept.click({ timeout: 10_000 });
-    await frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+    await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     release.resolve();
     await page.waitForTimeout(1_000);
-    assert.equal(await frame.getByText('Proposal', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
+    assert.equal(await frame.getByText('Proposed', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
     assert.equal(await frame.locator('[data-actions]').getByRole('button', { name: /^(Accept|Reject)$/ }).count(), 0, 'An accepted card offers no Accept or Reject.');
   });
   await assertAccepted(token, id);
@@ -1306,7 +1306,7 @@ async function auditGrid(browser, context, token, scratch) {
     const { id } = JSON.parse(body);
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ jsonrpc: '2.0', id, result: DECIDED.forbidden }) });
   });
-  const accepted = frame => frame.getByText('Accepted guidance', { exact: true }).first().waitFor({ timeout: 30_000 });
+  const accepted = frame => frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
 
   // Inline states (built once the stress fixtures exist): `id` or `tool` names what to show, or `fresh` the seeded
   // proposal each cell copies; `act` (optional) drives the card and calls `shoot(state)` for each state it reaches.

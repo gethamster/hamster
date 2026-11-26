@@ -91,6 +91,7 @@ fn input_tag(backend: &impl Backend, record: &Value) -> Result<String> {
 }
 struct Candidate {
     root: PathBuf,
+    sdk: PathBuf,
     package: PathBuf,
     output: PathBuf,
     commit: String,
@@ -101,11 +102,24 @@ struct Candidate {
 fn candidate_inputs(arguments: &[String], backend: &impl Backend) -> Result<Candidate> {
     let values = super::options(
         arguments,
-        &["--repository", "--inputs", "--native-package", "--output"],
+        &[
+            "--repository",
+            "--inputs",
+            "--native-package",
+            "--output",
+            "--sdk-repository",
+        ],
     )?;
     let root = PathBuf::from(&values["--repository"])
         .canonicalize()
         .context("repository missing")?;
+    let sdk = PathBuf::from(
+        values
+            .get("--sdk-repository")
+            .context("--sdk-repository <adam checkout> required: Studio links Adam crates")?,
+    )
+    .canonicalize()
+    .context("SDK repository missing")?;
     let output = PathBuf::from(&values["--output"]);
     ensure!(!output.exists(), "candidate output already exists");
     let output_parent = output
@@ -169,6 +183,7 @@ fn candidate_inputs(arguments: &[String], backend: &impl Backend) -> Result<Cand
     }
     Ok(Candidate {
         root,
+        sdk,
         package,
         output,
         commit,
@@ -182,6 +197,7 @@ fn artifact(
     candidate: &Candidate,
     recipe: &Recipe,
     tags: &BTreeMap<String, String>,
+    sdk_context: &Path,
 ) -> Result<Value> {
     let tag = format!("system-host-candidate:{}-{}", recipe.name, candidate.commit);
     let mut build = args(&[
@@ -211,6 +227,12 @@ fn artifact(
             &format!("SYSTEM_SOURCE_COMMIT={}", candidate.commit),
         ]));
     }
+    if recipe.sdk {
+        build.extend(args(&[
+            "--build-context",
+            &format!("adam-sdk={}", sdk_context.display()),
+        ]));
+    }
     build.push(candidate.root.clone().into_os_string());
     backend.call("docker", &build, true)?;
     let image = inspect(backend, &tag)?;
@@ -238,9 +260,21 @@ pub(super) fn candidate_with(arguments: &[String], backend: &impl Backend) -> Re
     {
         tags.insert(name.clone(), input_tag(backend, record)?);
     }
+    // The Adam SDK is private, so recipes that link it read a bundle, not the network.
+    let sdk_context = tempfile::tempdir()?;
+    let bundle = sdk_context.path().join("sdk.bundle");
+    let mut git = args(&["-C"]);
+    git.push(candidate.sdk.clone().into_os_string());
+    git.extend(args(&["bundle", "create"]));
+    git.push(bundle.into_os_string());
+    git.push("--all".into());
+    backend.call("git", &git, false)?;
     let mut images = BTreeMap::new();
     for recipe in Recipes::all() {
-        images.insert(recipe.name, artifact(backend, &candidate, &recipe, &tags)?);
+        images.insert(
+            recipe.name,
+            artifact(backend, &candidate, &recipe, &tags, sdk_context.path())?,
+        );
     }
     let result = json!({"composition_profile":"host-docker","images":images,"nativePackageManifestSha256":candidate.package_hash,"nativeDeploymentId":candidate.native["artifacts"]["nativeDeploymentId"]});
     let mut file = fs::OpenOptions::new()

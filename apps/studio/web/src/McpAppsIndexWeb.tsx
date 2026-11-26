@@ -1,6 +1,12 @@
-import { useState, type ReactNode } from "react";
+import { JumpToLatest } from "./components/JumpToLatest";
+import { useState, type CSSProperties, type ReactNode } from "react";
+import "@/components/reorderable-panels.css";
+import "@/components/resize-handle.css";
+import { ChangeReviewActions, ChangeReviewHeader } from "@/ChangeReviewHeader";
+import { ChangeCollection } from "@/ChangeCollection";
+import type { ReleaseChange } from "@/release-changes";
 import { Menu } from "@base-ui/react/menu";
-import { CircleCheck, FileText, History, KeyRound, Plus, Share2 } from "lucide-react";
+import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
 import { ActionMenuContent } from "@/components/ActionMenuContent";
 import { BackButton } from "@/components/BackButton";
@@ -35,26 +41,168 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { AccessView } from "./admin/AccessPage";
 import type { Access, AccessData } from "./admin/admin-types";
 import { AgentConsentForm, type ConsentView } from "./AgentConsent";
+import { GitDeviceDone, GitDeviceForm, type GitDeviceView } from "./GitDevice";
 import { AgentWebhook } from "./AgentWebhook";
+import { ThreadInbox } from "./ThreadInbox";
+import { ThreadTable, type ThreadTableGroup } from "./ThreadTable";
 import type { AgentWebhook as Webhook } from "./agent-connections";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeList } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import type { DocumentView, Summary } from "./knowledge-types";
-import "./knowledge.css";
+import { ThreadWork } from "./ThreadWork";
+import { TimelineEventLine } from "./TimelineEventLine";
+import { MediaCard } from "./MediaCard";
+import { mediaCards, messageMediaCard, referencedMedia, walkthroughCard, type MediaCardModel } from "./media-card.mjs";
+import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type TimelineEvent } from "./thread-timeline.mjs";
+import { foldedNodes } from "./TimelineFold";
+import { AboutPill, ClampedText } from "./components/MessageAbout";
+import { inTimeOrder } from "./timeline-order.mjs";
+import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
+import walkthroughFixture from "./mcp-apps/fixtures/walkthrough.json";
+import type { ThreadDetail } from "./thread-shapes";
+import { EvidenceView, type Listing } from "./EvidenceSection";
+import { CommitId, DetailHeader, DetailTitle, MetaLine, ReleaseDetail } from "./release-parts";
 
 const nothing = () => {};
+/** A flow's media have no stored file: each tile shows a drawn stand-in with its caption, so the card's layout is real. */
+const standIn = (name: string, video: boolean) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#e7ecf5"/><rect x="80" y="80" width="1120" height="560" rx="24" fill="#fff" stroke="#c4cddc" stroke-width="4"/>${video ? '<path d="M600 300v120l100-60z" fill="#7b879c"/>' : ""}<text x="640" y="${video ? 500 : 370}" font-family="sans-serif" font-size="40" text-anchor="middle" fill="#4a5568">${name.replace(/[<>&"]/g, "")}</text></svg>`)}`;
+const drawn = (card: MediaCardModel): MediaCardModel => ({ ...card, rows: card.rows.map(row => row.map(tile => ({
+  ...tile, src: tile.kind === "video" ? tile.src : standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}),
+}))) });
 
+/** A stand-in screenshot for a flow's media item, drawn from its caption: no file is fetched. */
+function fixtureStill(caption: string, tone: "before" | "after" | null | undefined) {
+  const accent = tone === "before" ? "#9ca3af" : "#2563eb";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400"><rect width="640" height="400" fill="#f8fafc"/><rect width="640" height="44" fill="#e2e8f0"/><rect x="24" y="72" width="280" height="20" rx="4" fill="#cbd5e1"/><rect x="24" y="108" width="592" height="140" rx="8" fill="#ffffff" stroke="#e2e8f0"/><rect x="48" y="132" width="220" height="14" rx="4" fill="#cbd5e1"/><rect x="48" y="160" width="360" height="14" rx="4" fill="#e2e8f0"/><rect x="48" y="196" width="140" height="32" rx="16" fill="${accent}"/><text x="24" y="300" font-family="sans-serif" font-size="18" fill="#475569">${caption.replace(/[<&>"]/g, "")}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
+}
+
+/** A change review or a Releases build with its Evidence section as loaded; Add evidence uploads nothing here. */
+function EvidenceScreen({ title, headSha, listing, adding, of }: { title: string; headSha?: string; listing: Listing; adding?: boolean; of: "change" | "build" }) {
+  const sides = new Map(listing.media.map(entry => [entry.media.id, entry.attachment.side]));
+  return <ReleaseDetail label={title}>
+    <DetailHeader><DetailTitle>{title}</DetailTitle>{headSha && <MetaLine><CommitId sha={headSha} length={12} /></MetaLine>}</DetailHeader>
+    <EvidenceView key={`${of}:${headSha ?? ""}:${listing.media.length}:${adding ? 1 : 0}`} listing={listing} headSha={headSha} adding={adding} of={of} onAdd={async () => {}}
+      linksFor={media => { const still = fixtureStill(media.caption, sides.get(media.id)); return { src: still, still }; }} />
+  </ReleaseDetail>;
+}
 /** The Studio web screens a flow step can name (`web` in src/flows), each the real component given the step's `data`
  * as its props' content, with no API. This map is where flow data meets web components. */
 export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
-  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[]; layout: "grid" | "table" }} onOpen={nothing} onPrefetch={nothing} />,
-  "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" onClose={nothing} onSaved={nothing}
+  "knowledge-list": data => <KnowledgeList {...data as { items: Summary[] }} onOpen={nothing} onPrefetch={nothing} />,
+  "knowledge-document": data => <KnowledgeDocument view={data as DocumentView} projectId="tessera" orgId="tessera" currentUserId="" onShared={nothing} onClose={nothing} onSaved={nothing}
     rationale="" setRationale={nothing} decisionError="" pending={false} open={nothing} decide={async () => {}} />,
   /** "fixture" is no connection id (Studio's route takes a UUID), so Test and save is refused before it writes. */
   "agent-webhook": data => <AgentWebhook connectionId="fixture" initial={data as Webhook | null} onClose={nothing} />,
   /** A loaded request; Connect agent, Cancel and Create project go to the loader, which isn't here. */
   "agent-consent": data => <AgentConsentForm view={data as ConsentView} busy={false} error="" onDecide={nothing} onCreateProject={async () => ""} />,
+  /** A headless machine's Git sign-in, loaded by its code; Allow and Deny go to the loader, which isn't here. */
+  "git-device": data => <GitDeviceForm view={data as GitDeviceView} busy={false} error="" onDecide={nothing} />,
+  "git-device-done": data => <GitDeviceDone outcome={data as Parameters<typeof GitDeviceDone>[0]["outcome"]} />,
+  /** Studio's threads page with the rows `data.rows` lists: its search, Status filter and grouping, every thread the
+   * same way. Nothing here filters, groups or opens. */
+  "thread-list": data => {
+    const { rows } = data as { rows: { id: string; title: string; description: string; status: string }[] };
+    return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group="None" onGroup={nothing} onAskChief={nothing}>
+      {rows.map(row => <ListRow key={row.id} icon={<MessageCircle size={20} aria-hidden="true" />} title={row.title} subtitle={row.description} trailing={row.status} onClick={nothing} />)}
+    </ThreadInbox>;
+  },
+  /** Studio's threads page as it lists threads, one table under the page's header and toolbar, grouped by `data.groups`
+   * (a label each, "" for none). Rows hold only text; sorting and opening do nothing. */
+  "thread-table": data => {
+    const { groups } = data as { groups: ThreadTableGroup[] };
+    return <ThreadInbox query="" onQuery={nothing} filter={[]} onFilter={nothing} group={groups.some(group => group.label) ? "Status" : "None"} onGroup={nothing} onAskChief={nothing}>
+      <ThreadTable groups={groups} sort={{ key: "updated", direction: "desc" }} onSort={nothing} onOpen={nothing} />
+    </ThreadInbox>;
+  },
+  /** The thread page's work (Changes, Artifacts, Releases, Media, Follows, People), as under its timeline and in its
+   * side panel, for a loaded thread; opening rows and starting delivery do nothing. */
+  "thread-artifacts": data => {
+    const thread = data as ThreadDetail;
+    return <ThreadWork panel thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing}
+      drawMedia={tile => ({ ...tile, src: standIn(tile.name, false), ...(tile.poster ? { poster: standIn(tile.name, true) } : {}) })} />;
+  },
+  /** The thread page's timeline: its messages with what happened around them by time, then its work (not with
+   * `data.conversationOnly`), for a loaded thread. Nothing here opens or sends. */
+  "thread-timeline": data => {
+    const thread = data as ThreadDetail;
+    // People's words read as bubbles: thread messages and teammate messages that name the thread,
+    // by time, the viewer's own on the right.
+    // A person's local-session join rides on their first action; long runs of system lines fold.
+    const joined = mergeJoins(timelineEvents(thread), [...shownMessages(thread, thread.messages ?? []), ...exchangeMessages(thread)]
+      .sort((a, b) => Date.parse(a.at ?? "") - Date.parse(b.at ?? "")));
+    const messages = joined.messages;
+    const placed = timelinePlacements(messages, joined.events);
+    const media = mediaCards(messages, thread.media, referencedMedia(messages), placed.map(entry => entry.event.at));
+    const at = (index: number) => foldedNodes(inTimeOrder<{ at?: string | null; node: ReactNode; event?: TimelineEvent }>([
+      ...placed.filter(entry => entry.index === index)
+        .map(entry => ({ at: entry.event.at, event: entry.event, node: <TimelineEventLine key={entry.event.key} event={entry.event} onOpenArtifact={nothing} /> })),
+      ...media.filter(entry => entry.index === index).map(entry => ({ at: entry.at, node: <MediaCard key={entry.card.key} card={drawn(entry.card)} /> })),
+    ]));
+    const own = (message: (typeof messages)[number]) => {
+      const card = messageMediaCard(message, thread.media);
+      return card ? <MediaCard card={drawn(card)} bare /> : undefined;
+    };
+    return <>
+      {messages.map((message, index) => <div key={message.id}>
+        {at(index)}
+        <MessageBubble id={"exchange" in message ? message.id : undefined} author={message.author} attachments={own(message)}
+          about={"about" in message && message.about ? <AboutPill about={message.about} /> : undefined}
+          outgoing={"outgoing" in message ? message.outgoing : !!thread.viewerId && message.authorId === thread.viewerId}>{"exchange" in message ? <ClampedText>{message.text}</ClampedText> : message.text}</MessageBubble>
+      </div>)}
+      {at(messages.length)}
+      {!(data as { conversationOnly?: boolean }).conversationOnly && <ThreadWork thread={thread} onOpenArtifact={nothing} onOpenGuidance={nothing} onStartDelivery={nothing} />}
+    </>;
+  },
+  /** The thread page on a desktop with its side panel docked at `data.side` and kept at `data.size` pixels out of
+   * `data.span` (its width beside the chat, its height above or below it), as the viewer last left it on any thread.
+   * The panes are drawn in place: nothing drags or resizes here. */
+  "thread-docked": data => {
+    const { side, size, span, thread } = data as { side: "left" | "right" | "top" | "bottom"; size: number; span: number; thread: ThreadDetail };
+    const first = side === "left" || side === "top";
+    const share = Math.min(0.8, Math.max(0.2, size / span));
+    return <div className="reorderable-panels is-split h-[36rem]" data-orientation={side === "left" || side === "right" ? "horizontal" : "vertical"}
+      style={{ "--pane-ratio": first ? share : 1 - share } as CSSProperties}>
+      <section className="reorderable-panel" data-surface="page" data-position={first ? 1 : 0} aria-label="Chat pane">
+        <div className="pane-content">{WEB_SCREENS["thread-timeline"](thread)}</div>
+      </section>
+      <div className="pane-resizer resize-handle" aria-hidden="true" />
+      <section className="reorderable-panel" data-position={first ? 0 : 1} aria-label="Thread work pane">
+        <div className="pane-content">{WEB_SCREENS["thread-artifacts"](thread)}</div>
+      </section>
+    </div>;
+  },
+  /** The thread page's conversation as a chat: `data.state` "latest" shows it opened at its newest message;
+   * "away" shows a reader further up with the Jump to latest button; "new-activity" the same reader after
+   * something new arrived, the button saying so. Drawn in place: nothing scrolls here. */
+  "thread-at-latest": data => {
+    const { state, thread } = data as { state: "latest" | "away" | "new-activity"; thread: ThreadDetail };
+    return <div className="relative flex h-[36rem] flex-col overflow-hidden" data-state={state}>
+      <div className={state === "latest" ? "mt-auto" : undefined}>{WEB_SCREENS["thread-timeline"]({ ...thread, conversationOnly: true })}</div>
+      {state !== "latest" && <JumpToLatest visible unseen={state === "new-activity"} onJump={nothing} />}
+    </div>;
+  },
+  /** The thread page's Walkthrough card for one sandbox generation: each item's caption and side as `data.items`
+   * lists them, in index order, drawn with the MCP card fixtures' shared images (by position), since a fixture has no
+   * Studio session to fetch a thread's own. */
+  "thread-walkthrough": data => {
+    const { items } = data as { items: { caption: string; side?: "before" | "after" }[] };
+    const shown = items.flatMap((item, index) =>
+      walkthroughImage(index, item.caption, item.side, walkthroughFixture[index % walkthroughFixture.length].src) ?? []);
+    return <MediaCard card={walkthroughCard({ key: "fixture", rows: walkthroughRows(shown) })} />;
+  },
+  /** The change review screen's Evidence: before and after side by side, "taken at" an older head. */
+  "change-evidence": data => <EvidenceScreen of="change" {...data as { title: string; headSha?: string; listing: Listing; adding?: boolean }} />,
+  /** The head of a change review in Releases, as it stands: approved and waiting for its merge, or merged. */
+  "change-review": data => <ReleaseDetail label="Change review">
+    <ChangeReviewHeader change={data as ReleaseChange} />
+    <ChangeReviewActions change={data as ReleaseChange} busy={false} acceptable={false} onApprove={nothing} onAccept={nothing} onReject={nothing} />
+  </ReleaseDetail>,
+  /** Releases' list of changes as loaded, in its table: each change by its own title, its thread as context. */
+  "change-list": data => <ChangeCollection changes={(data as { changes: ReleaseChange[] }).changes} loading={false} error={false} projectId="fixture" orgId="fixture" />,
+  /** A Releases build's Evidence, added by hand. */
+  "build-evidence": data => <EvidenceScreen of="build" {...data as { title: string; listing: Listing; adding?: boolean }} />,
   /** A project's access as loaded; every change goes through `mutate`, which here changes nothing. */
   "project-access": data => {
     const { admin, access } = data as { admin: AccessData; access: Access };

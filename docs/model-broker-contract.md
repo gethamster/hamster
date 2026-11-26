@@ -100,11 +100,11 @@ The native wrapper validates text-only bounded inputs and calls existing authent
   "modelId": "<model>",
   "inputBytes": 123,
   "inputTokens": null,
-  "requestedOutputTokens": 4096
+  "requestedOutputTokens": 16384
 }
 ```
 
-Existing trusted lineage/external-grant scope fields remain supported. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
+The external-grant scope field remains supported. A scope that names a parent session or another agent (`parentSessionId`, `parentCallId`, `specialist`) is refused: System has two agents, Chief and a thread's delivery agent, and neither starts child sessions. Studio checks current Casbin authority, tenant placement, active grants, connection, and finite tenant/org aggregate and conversation budgets. An unset hosted policy denies; interactive `unmetered` never authorizes paid use. `strict_tokens` is rejected until separately authorized exact counting is implemented.
 
 Successful reservation retains the existing response shape and adds a real opaque permit:
 
@@ -155,30 +155,42 @@ Studio consumes the permit atomically and records the wire digest. This digest i
 
 Broker requires exact enrolled connection UUID/revision, provider, model allowlist, tenant, nonempty scope, and finite limits. Hard pilot maxima are 2 MiB request bytes, 16 MiB response bytes, 64,000 output tokens, 30 minutes per call, four concurrent calls per tenant, and 60 admitted attempts per tenant per minute. Incoming headers and internal credentials are stripped. Upstream provider auth is created inside the broker. One provider 401 refresh is allowed internally; other uncertain upstream sends are not retried.
 
-A send the provider may have received without a response the broker can relay (a failure or cancellation after the connection was made, or a success without an event stream) gets 502 with the error type `model_relay_outcome_unknown` and settles `unknown`. The native client fails that call so that neither its wait nor the harness retry sends it again: in a conversation without an HTTP status, which parks the turn for the user, and in a task run with the status 425, which fails the task (see below). A provider error status (a 429, an overload, a 5xx), or a request that never left (no provider credential, not buildable, no connection), gets a plain 502 (`model_broker_error`) and settles `failed`; the harness may retry it with a fresh permit.
+A send the provider may have received without a response the broker can relay (a failure or cancellation after the connection was made, or a success without an event stream) gets 502 with the error type `model_relay_outcome_unknown` and settles `unknown`. The native client reports that call to Adam's harness as a failed call whose effect is `unknown`. Neither its wait nor the harness retry sends the same call again on its permit; the harness reissues the step as a new call with a new reservation (see [An outcome-unknown call is reissued](#an-outcome-unknown-call-is-reissued)). A provider error status (a 429, an overload, a 5xx), or a request that never left (no provider credential, not buildable, no connection), gets a plain 502 (`model_broker_error`) and settles `failed`; the harness may retry it with a fresh permit.
 
-A connection that breaks before response headers follows the same split as the relay owner's `is_connect`. Once the native client's connection to the broker (or to the sandbox relay) was made, the broker may have the call, so the client fails it as outcome unknown. If the connection was never made, nothing was sent, and the client waits it out with a fresh permit like a 503. Adam reports both as one network error, so each call uses its own client, which records whether its connection was made. The cost is that broker connections are not pooled: each hosted call opens its own connection and TLS session.
+A connection that breaks before response headers follows the same split as the relay owner's `is_connect`. Once the native client's connection to the broker (or to the sandbox relay) was made, the broker may have the call, so the client reports it as outcome unknown. If the connection was never made, nothing was sent, and the client waits it out with a fresh permit like a 503. Adam reports both as one network error, so each call uses its own client, which records whether its connection was made. The cost is that broker connections are not pooled: each hosted call opens its own connection and TLS session.
 
-After response headers the same rule holds for the body. A failure the provider reports in its own event (`error`, `response.failed`, or a Google `error` that is not null) is relayed as written, the body ends cleanly, and the call settles `failed`; the client classifies it as the provider reported it, so the harness may retry an overload. An OpenAI `response.incomplete` (the output-token limit or a content filter) is not a failure: like `response.completed`, a Google `MAX_TOKENS` or an Anthropic `message_stop`, it is a terminal receipt. The body ends cleanly, the call settles `completed` with the usage the provider billed, and the client reads it as a finish with a length or content-filter reason, not as an error. Every other Google `finishReason` is a terminal receipt too, because the client reads any non-empty one as a finish: `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII` and `IMAGE_SAFETY` as a content filter, `MALFORMED_FUNCTION_CALL` as an error finish, any other as `Other`. So is a prompt Google blocked before any candidate (`promptFeedback.blockReason`). Google leaves out `candidatesTokenCount` when it generated nothing; the broker reads it as zero only when `totalTokenCount` proves it, so a blocked prompt settles `completed` with its billed input. Adam's own Google receipt still requires the count, so the client records no verified usage for such a call, though it reads it as a finish. Any other unfinished body (the upstream breaks or ends without a terminal receipt, an output overrun, revocation, the deadline) is interrupted with a body error and settles `unknown`, `failed` or `cancelled`. The native client cannot tell that from a dropped connection, so it fails the call without a retryable error and never sends it again.
+After response headers the same rule holds for the body. A failure the provider reports in its own event (`error`, `response.failed`, or a Google `error` that is not null) is relayed as written, the body ends cleanly, and the call settles `failed`; the client classifies it as the provider reported it, so the harness may retry an overload. An OpenAI `response.incomplete` (the output-token limit or a content filter) is not a failure: like `response.completed`, a Google `MAX_TOKENS` or an Anthropic `message_stop`, it is a terminal receipt. The body ends cleanly, the call settles `completed` with the usage the provider billed, and the client reads it as a finish with a length or content-filter reason, not as an error. Every other Google `finishReason` is a terminal receipt too, because the client reads any non-empty one as a finish: `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII` and `IMAGE_SAFETY` as a content filter, `MALFORMED_FUNCTION_CALL` as an error finish, any other as `Other`. So is a prompt Google blocked before any candidate (`promptFeedback.blockReason`). Google leaves out `candidatesTokenCount` when it generated nothing; the broker reads it as zero only when `totalTokenCount` proves it, so a blocked prompt settles `completed` with its billed input. Adam's own Google receipt still requires the count, so the client records no verified usage for such a call, though it reads it as a finish. Any other unfinished body (the upstream breaks or ends without a terminal receipt, an output overrun, revocation, the deadline) is interrupted with a body error and settles `unknown`, `failed` or `cancelled`. The native client cannot tell that from a dropped connection, so it reports the call as outcome unknown, and the harness reissues the step.
 
-Hosted Google long decode is not supported. A `CONTINUATION` finish settles that part `completed` with its usage like any other finish. The client then asks for the rest by sending the request again with a `continuationToken`, on the permit the first part already spent. The broker's Google policy admits no `continuationToken`, so it refuses that request with 400 before any claim, and neither Studio nor the provider sees it. The native client fails that call as final (no status in a conversation, 425 in a task run), so it is never resent and the first part is paid for once. The broker relays that billed first part in full, but the native client fails the call on the continuation error, so the turn or task ends with only that error; the first part's text may already have streamed as message deltas but is never kept in the conversation or the task result.
+Hosted Google long decode is not supported. A `CONTINUATION` finish settles that part `completed` with its usage like any other finish. The client then asks for the rest by sending the request again with a `continuationToken`, on the permit the first part already spent. The broker's Google policy admits no `continuationToken`, so it refuses that request with 400 before any claim, and neither Studio nor the provider sees it. The native client reports that call with the effect `done`: the provider finished and billed the first part, and only its reply cannot be used. The harness never makes a call again that was done, so it is not reissued and the first part is paid for once: a conversation parks the turn, and a task run fails with the failure as its output. The broker relays that billed first part in full, but the native client fails the call on the continuation error, so the turn or task stops with only that error; the first part's text may already have streamed as message deltas but is never kept in the conversation or the task result.
 
-"Without a retryable error" covers Adam's durable step retry too. A conversation parks the turn on that error for the user to send again. A task run has nobody to ask: Adam runs a task step again when its model error is recoverable, as an error without a status is, which would resend the call (a retryable error would be resent by the harness retry instead). So in a task run, and only there, the native client fails an outcome-unknown call (the marked 502 or a broken body) with the status 425 instead of none (Too Early: a request the server will not risk replaying). Adam classifies that as terminal, and the task fails with that error.
+### An outcome-unknown call is reissued
 
-The same holds in a task run for any other failure after headers that Adam classifies as recoverable rather than retryable: a failure the provider reported (OpenAI's `error` or `response.failed`, a Google `error`) or one Adam's client raises itself (a malformed event). The broker had the call and the provider may already have billed it, so the task fails with that message and status 425 instead of a durable step retry sending the whole call again. A retryable provider failure (an Anthropic overload) is still retried by the harness, as for any known failure, and a conversation still parks on a recoverable one.
+Until [ADR 0014](adr/0014-failed-call-does-not-end-a-turn.md) this contract had the rule that an uncertain model send is never replayed. The native client failed an outcome-unknown call without an HTTP status in a conversation, which parked the turn, and with the status 425 in a task run, which failed the task. The rule protected against paying for one call twice. A person who sent "continue" caused the same second call, later and by hand, and from 15 to 18 November 2026 a lost reply ended 8 of 170 Chief turns on Foundry.
 
-A claim Studio cannot take (no connection, or a 502-504 while its single replica restarts) gets 503 and nothing is sent upstream. Any other claim failure gets 403, including Studio's own 500 and a claim with no reply within 5 seconds: Studio may already have committed that lease (a 500 can come from a failed commit), so a retry would strand its reservation. The native client waits up to 45 seconds for a 503, or for a reservation Studio did not take (no connection, or a 502-504 from the relay), and reserves a fresh permit for each attempt. It never reuses the earlier permit. When the wait runs out, the call fails without an HTTP status ("Studio did not answer, so the model call did not start. Try again in a few minutes."), so the harness does not retry it and start another wait. Any other reservation failure is not waited out or retried by the harness either. A refusal (4xx) other than 403 carries Studio's own reason unchanged, because Studio writes it for the person (for example, the organization has no hosted model turned on, or the model budget is used up). A 403 reads "Studio refused the model call for this session. Start the work again. If it fails again, ask your Supabuild administrator.", and Studio logs the refused check as `hosted model admission denied`. Any other failure reads "Studio could not start the model call. Start the work again. If it fails again, ask your Supabuild administrator."
+The rule now has two parts. The permit of a failed call is never used again. And the harness, not the person, makes the next call:
 
-The broker writes one warning for each call refused for one of two reasons the person cannot see:
+- The native client states how far the call got in Adam's failure type (`ModelError::CallFailed` with `effect`, `retryable` and `retry_after_ms`). An outcome-unknown call (the marked 502, a connection that broke after it was made, a broken body) has the effect `unknown`. The effect is no longer encoded in the presence or absence of an HTTP status, and the status 425 is no longer used.
+- Adam's harness does not send the same call again. It reissues the step: a new model call on the same conversation, which ends with a framework note that the earlier call gave no reply and that the work before it stands. The new call has its own request hash, its own reservation and its own permit, so Studio claims and settles each call once and its accounting stays exact. The cost is at most one provider call paid twice for each reissue.
+- Reissues share one budget for the turn: 5 recovered failures, or 3 minutes of waiting in total, with pauses that grow from 2 seconds. When the budget is used up, a conversation parks the turn (`turn.failed` with the failure envelope, then `session.waiting`; the session stays open), and a task run fails with the envelope as its output.
+- This holds in a conversation and in a task run. The harness does not hand such a failure to Adam's durable step retry, so no second layer sends the call again.
+
+The same holds for any other failure after headers that Adam cannot classify: a failure the provider reported (OpenAI's `error` or `response.failed`, a Google `error`) or one Adam's client raises itself (a malformed event). Nobody knows how far such a call got, so the harness takes its effect as unknown and reissues it inside the same budget. A retryable provider failure (an Anthropic overload) is first retried by the harness, as for any known failure, and reissued when those retries are used up.
+
+A call that did not start is different. The client waits where waiting helps (a 503, a reservation Studio did not take), and reports a call Studio did not admit, or one the wait did not recover, with the effect `none` and not retryable. The harness neither retries nor reissues it: a second layer that also waits multiplies the delay.
+
+A claim Studio cannot take (no connection, or a 502-504: from its proxy while its single replica restarts, or Studio's own 503 when it could not admit the claim in time) gets 503 and nothing is sent upstream. Studio gives a claim 4 seconds: if the provider credential or a budget row is not ready by then, it answers 503 and the permit stays unclaimed, so its answer never arrives after the broker has stopped waiting, and it logs `hosted model claim not taken in time` with the step it had reached. Any other claim failure gets 403, including Studio's own 500 and a claim with no reply within 5 seconds: Studio may already have committed that lease (a 500 can come from a failed commit), so a retry would strand its reservation. The native client waits up to 45 seconds for a 503, or for a reservation Studio did not take (no connection, or a 502-504 from the relay), and reserves a fresh permit for each attempt. It never reuses the earlier permit. When the wait runs out, the call fails as a call that did not start ("Studio did not answer, so the model call did not start. Try again in a few minutes."): its effect is `none` and it is not retryable, so the harness neither retries nor reissues it and does not start another wait. Any other reservation failure is not waited out, retried or reissued by the harness either. A refusal (4xx) other than 403 carries Studio's own reason unchanged, because Studio writes it for the person (for example, the organization has no hosted model turned on, or the model budget is used up). A 403 reads "Studio refused the model call for this session. Start the work again. If it fails again, ask your Supabuild administrator.", and Studio logs the refused check as `hosted model admission denied`. Any other failure reads "Studio could not start the model call. Start the work again. If it fails again, ask your Supabuild administrator."
+
+The broker writes one warning for each call refused for one of three reasons the person cannot see:
 
 | Line | When | Fields |
 |---|---|---|
-| `studio_unreachable` | A claim the instance's server could not take (the 503 above). | `tenant`, `server` (the Studio address from the entry), and `failure`: `certificate not trusted` (the server's certificate is not signed by the entry's pinned bundle, as after a renewal the list has not caught up with), `connection refused`, `timed out`, `its proxy answered 502-504`, or `other`. |
+| `studio_unreachable` | A claim the instance's server could not take (the 503 above). | `tenant`, `server` (the Studio address from the entry), and `failure`: `certificate not trusted` (the server's certificate is not signed by the entry's pinned bundle, as after a renewal the list has not caught up with), `connection refused`, `timed out`, `Studio or its proxy answered 502` (or `503`, `504`: the status does not say which of the two answered), or `other`. |
+| `claim_refused` | A claim that reached Studio and got no lease (the 403 above). | `tenant`, `server`, and `reason`: `Studio answered <status>`, `no reply within 5 seconds`, `the connection ended before the reply was complete`, or `the reply was not a lease`. For `Studio answered 403`, Studio's own `hosted model claim refused` line names the check. |
 | `lease_connection_not_listed` | A lease from Studio names a connection id that the instance's entry does not list (403). | `tenant`, `connection_id` (the lease's), and `connections_listed` (how many connections the entry lists). |
 
-Ids and addresses are escaped and cut after 64 characters, as in `tenant_skipped`; no line carries a token, a digest of one or a request body. Each comes after the per-tenant rate window (60 calls a minute), so a caller with a valid ingress credential can make the broker write at most one line per call it is allowed to make, and the second only for leases Studio itself issued.
+Ids and addresses are escaped and cut after 64 characters, as in `tenant_skipped`; no line carries a token, a digest of one or a request body. Each comes after the per-tenant rate window (60 calls a minute), so a caller with a valid ingress credential can make the broker write at most one line per call it is allowed to make, and `lease_connection_not_listed` only for leases Studio itself issued.
 
-These failures before any send are recoverable, not terminal: a conversation parks the turn, and in a task run Adam's durable step retry runs the step again, reserving a fresh permit for each of up to three retries. A reservation for the same request (the same request hash) from the same session replaces that session's earlier unclaimed reservation for it when that reservation has more than 60 seconds left, and takes over its expiry, so such a retry adds no call count and never extends the hold. Otherwise the earlier reservation is not replaced: it keeps its call count and holds no more bytes, and the new one gets a fresh 110 seconds. A permit that is never claimed is never settled but expires on its own: it holds bytes only until its expiry (at most 110 seconds after it was issued) or its deadline, whichever is first, and uses one call count until it is replaced or its window ends. A lease Studio claimed but nothing settled charges its actual wire input and holds output bytes only until its deadline. A lease settled `failed` with no output byte (every refusal in this section after the claim) counts nothing: no call, no input and no output. All of this is in `apps/studio/server/src/model_access/permits.rs`: `permit_expires_at` on issue, the replacement in `reserve_owned`, `wire_input_bytes` on claim, and the usage query.
+These failures before any send do not end a session. The client waits out the 503 as above. When that wait runs out, and for the 403, a conversation parks the turn and a task run fails with the failure as its output. The harness does not reissue either, and Adam's durable step retry does not run the step again: the client already waited for a Studio that restarts, and a refused call would be refused the same way. A reservation for the same request (the same request hash) from the same session replaces that session's earlier unclaimed reservation for it when that reservation has more than 60 seconds left, and takes over its expiry, so an attempt of the client's wait adds no call count and never extends the hold. Otherwise the earlier reservation is not replaced: it keeps its call count and holds no more bytes, and the new one gets a fresh 110 seconds. A permit that is never claimed is never settled but expires on its own: it holds bytes only until its expiry (at most 110 seconds after it was issued) or its deadline, whichever is first, and uses one call count until it is replaced or its window ends. A lease Studio claimed but nothing settled charges its actual wire input and holds output bytes only until its deadline. A lease settled `failed` with no output byte (every refusal in this section after the claim) counts nothing: no call, no input and no output. All of this is in `apps/studio/server/src/model_access/permits.rs`: `permit_expires_at` on issue, the replacement in `reserve_owned`, `wire_input_bytes` on claim, and the usage query.
 
 A platform-funded call then reserves payment with the billing authority. An unreachable billing authority (no connection, or a 502-504) also gets 503; a refusal or a late reply gets 402. Either way the claimed lease settles as failed with no output byte, which counts nothing, and nothing is sent upstream.
 
@@ -251,6 +263,81 @@ before `verified:true` and administrator selection. Local simulated-provider
 tests do not authorize activation. When paid calls are disallowed, keep the
 connection pending and report that live inference remains unverified.
 
+## Decision-model calls
+
+Studio's decision calls (TypeSafe's Jev, used by chat engagement) go through the broker so
+no tenant holds the platform key, and each call is billed to the calling instance.
+
+- `POST /sessions/decision`, authenticated like `/sessions/vertex`: `Authorization: Bearer`
+  with the tenant's Studio broker authority. No permit or claim.
+- The body is TypeSafe's own request: a JSON object with `model`, a `state` string and a
+  `questions` object, at most 64 KiB. `model` must be a pinned version, as TypeSafe
+  (`jev-1.14.0`) or OpenRouter (`typesafe/jev-1.14`) names it; anything else, including a
+  moving alias, is `400 invalid_request`. The broker forwards only `model`, `state` and
+  `questions`, with the model as OpenRouter names it.
+- Attribution: the request header `x-decision-attribution` carries a JSON object with
+  `organization`, `project`, `channel` and `tier`, each a string of 1 to 512 bytes or null.
+  Studio sends the organization and project ids, the chat channel and the tier (`addressee`
+  or `ambient_engagement`). Any other key or value is `400 invalid_request`. Attribution
+  goes on the billing receipt only, never upstream. It is a header so that a broker from
+  before attribution, which forwards the body as sent, never passes it on. A call without
+  it is billed with null tags.
+- A team's own key: the request header `x-openrouter-key` carries the team's OpenRouter key
+  (16 to 512 visible ASCII bytes, else `400 invalid_request`). The broker uses it instead of
+  the platform key, with no credit check and no receipt: the team pays OpenRouter. Studio
+  sends it when an organization stores a key for Jev.
+- An install's own key: on a broker with no platform key, `MODEL_BROKER_INSTALL_OPENROUTER_API_KEY`
+  (Standalone from its operator key file, local dev from `.env`) is the broker's key. Like a
+  team key, it has no credit check and no receipt: the operator pays OpenRouter. The broker
+  never infers this from a missing billing setting. Beside `MODEL_BROKER_OPENROUTER_API_KEY`,
+  beside `MODEL_SESSION_BILLING_URL`, or for a tenant with a `billing` entry, the route answers
+  `503 not_configured` and logs a warning, so a hosted broker cannot give free calls by mistake.
+  A team key still wins over it.
+- App attribution: every call carries OpenRouter's app headers with an anonymous per-tenant
+  id only: 16 hex characters of HMAC-SHA256(`MODEL_BROKER_ATTRIBUTION_SALT`, tenant id). On
+  Standalone and local dev the tenant id is the install's own, so it is an opaque install id.
+  `HTTP-Referer: https://<id>.apps.tryhamster.com/`, `X-OpenRouter-Title: tenant-<id>` and
+  `X-OpenRouter-App-Visibility: hidden`, so a new app stays out of OpenRouter's public rankings.
+  No tenant, organization or project name is sent. The salt is a long-lived broker secret (at
+  least 32 visible bytes), generated once and never rotated with an OpenRouter key, so ids
+  survive key rotation. Without a usable salt the broker sends no attribution headers and warns
+  once; decisions still work.
+- Studio's broker address: `STUDIO_VERTEX_BROKER_URL` (an origin; default the hosted
+  `https://model-broker.platform-models.svc.cluster.local`) and `STUDIO_VERTEX_BROKER_CA_FILE`
+  (default `/etc/platform/ca.crt`). `https` with any host, or `http` to a literal loopback
+  address only (local dev, no CA read). A trailing `/` is dropped.
+- Credits: on the platform key, before anything goes upstream, the broker runs the same read-only check as a
+  Vertex session (`/api/internal/billing/model-session` for the tenant). No credits (a
+  refusal) is `402 payment_required`. No billing authority, or one that does not answer,
+  is `503 billing_unavailable`. Neither is sent upstream or charged; Studio treats both as
+  a failed decision, so the bot stays silent.
+- Upstream: the broker posts to `https://openrouter.ai/api/v1/systemone` with
+  `Authorization: Bearer <MODEL_BROKER_OPENROUTER_API_KEY>` and adds
+  `provider: {"zdr": true, "allow_fallbacks": false}`, so only zero-data-retention endpoints
+  serve the call and OpenRouter never falls back to another model. OpenRouter's catalog
+  (24 Nov 2026) lists `typesafe/jev-1.14` as snapshot `typesafe/jev-1.14-20261014` from
+  provider TypeSafe, with a `typesafe/zdr` endpoint, at $0.042 per million input tokens and
+  free output. Studio has no other path to Jev: no instance holds a Jev or OpenRouter key,
+  and an installation without a broker has no Jev.
+- It returns the upstream's status and JSON body, at most 256 KiB, with
+  `cache-control: no-store` and `x-decision-upstream: openrouter`. OpenRouter's body
+  carries `usage.cost` (USD).
+- Billing: after an answered call on the platform key, the broker stores a receipt for the calling instance and
+  returns its id in `x-billing-event-id`. The receipt is the billing authority's usage
+  record: `resourceId` (the tenant id), `eventId` (a new UUID), `meter: decision`,
+  `connectionOwnership: platform`, `units` (the cost in billionths of a USD: OpenRouter's
+  `usage.cost`, else the input tokens at the catalog price), `attribution` and the call time
+  as `periodStart` and `periodEnd`. It waits in
+  `<MODEL_BROKER_OUTBOX_DIR>/decisions/<sha256 of the tenant id>` (or `<billing
+  outbox>/decisions` for a tenant with its own billing) and the broker's delivery round
+  posts it to `/api/internal/billing/usage` of the tenant's billing authority, as stored,
+  until it is taken, then removes it. The authority records an event once. An upstream
+  error is not billed. An answer that reports no usage stores no receipt and is logged for
+  reconciliation.
+- Without a key the route answers `503 not_configured`; the broker still starts and
+  serves every other route. An unknown authority is `401`. The call counts against the
+  tenant's share (4 at once, 60 a minute, across all routes).
+
 ## OpenShell sandbox transport
 
 Bound Discovery and Delivery runtimes use the same broker through an
@@ -282,9 +369,10 @@ request gets 403 at once. Studio's own token exchange with its identity service 
 the service the same way, so an identity outage reaches the owner as Studio's 503 and
 a refusal or failed TLS handshake as a 4xx. Once the broker may have received the request, a
 failure gets 502 with the error type `model_relay_outcome_unknown`. The native client
-fails that call, and a body interrupted after headers, as final (without an HTTP status
-in a conversation, with 425 in a task run), so neither its wait nor the harness retry
-sends it again: there is no replay of an uncertain model send. Sandbox callbacks use
+reports that call, and a body interrupted after headers, with the effect `unknown`.
+Neither its wait nor the harness retry sends the same call again on its permit; the
+harness reissues the step as a new call with a new reservation
+([An outcome-unknown call is reissued](#an-outcome-unknown-call-is-reissued)). Sandbox callbacks use
 the same rule for the binding token (`minion_owner::relay::authority_unanswered`): a
 refusal gets 403, and a token step Studio or the identity service did not answer gets
 503. A forwarded callback Studio did not answer (no connection, a
@@ -305,13 +393,15 @@ recheck after the token that opened it expires. A poll that loses its stream pol
 A response upload that loses its stream loses the call, so the owner sends each upload on
 a new connection, whose stream opens with a token that has at least four fifths of its
 lifetime left (240 seconds by default). With such a sandbox access a response that streams
-for longer than that is still interrupted, and the call is not sent again.
+for longer than that is still interrupted. Its outcome is unknown, so the harness reissues
+the step as a new call.
 
 The probe that tells the owner the guest's consumer is gone stops the broker
 call only on the guest's own answer, or after five probes in a row got none.
 
 A restart of sandbox access or of the owner must not end a call in progress, because the
-call cannot be sent again. Both services therefore wait on a stop request (SIGTERM), for
+provider may already have billed it and a reissue pays for it again. Both services therefore
+wait on a stop request (SIGTERM), for
 at most 45 seconds each:
 
 - The owner tells sandbox access about each call: it holds `POST /v1/owner/model-calls`

@@ -71,6 +71,87 @@ async fn postgres_quiet_sweep_skips_protected_running_chief() -> anyhow::Result<
     idle_workspace_case("quiet_sweep").await
 }
 
+/// Under a budget with no configured period, a quiet workspace sleeps and the one used
+/// most recently stays on. A configured period sleeps that one too.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_the_workspace_used_most_recently_stays_on() -> anyhow::Result<()> {
+    let _harness = crate::integrations::conversations::fake_harness::Environment::capture();
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_WORKSPACE_IDLE_SECONDS",
+        "STUDIO_THREAD_SANDBOX_CONCURRENCY",
+        "STUDIO_THREAD_SANDBOX_LIMIT",
+    ]);
+    studio_db::test_util::isolated("workspace_keep_latest", |pool| async move {
+        // SAFETY: this ignored test runs alone; Environment restores configuration.
+        unsafe {
+            std::env::set_var("STUDIO_THREAD_SANDBOX_CONCURRENCY", "3");
+            std::env::set_var("STUDIO_THREAD_SANDBOX_LIMIT", "8");
+            std::env::remove_var("STUDIO_WORKSPACE_IDLE_SECONDS");
+        }
+        let state = workspace_test_state(&pool, String::new()).await?;
+        let actor = Uuid::new_v4();
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Workspace contract')")
+            .bind(actor).execute(&mut *tx).await?;
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        let (quiet, recent) = (Uuid::new_v4(), Uuid::new_v4());
+        for (project, hours) in [(quiet, 3), (recent, 2)] {
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Workspace',$1::text)")
+                .bind(project).bind(org).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
+                .bind(project).bind(org).bind(actor).execute(&mut *tx).await?;
+            sqlx::query("INSERT INTO team_workspaces(project_id,org_id,phase,last_activity_at) VALUES($1,$2,'active',now()-make_interval(hours=>$3))")
+                .bind(project).bind(org).bind(hours).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        // SAFETY: as above. A Chief conversation needs the organization's execution settings.
+        unsafe {
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", SECRET);
+            std::env::set_var("STUDIO_HARNESS_URL", "http://127.0.0.1:9");
+            std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+            std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({org.to_string():{
+                "tenantId":"workspace-contract","projectId":"contract","runtimeUrl":"http://127.0.0.1:9",
+                "applicationId":"system-agent","revision":"contract"
+            }}).to_string());
+        }
+        let phase = |project: Uuid| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT phase FROM team_workspaces WHERE project_id=$1")
+                    .bind(project).fetch_one(&pool).await
+            }
+        };
+        assert!(workspace::idle_one(&state).await?);
+        assert_eq!(phase(quiet).await?, "idle");
+        // A background copy or an open browser tab leaves it asleep; a message wakes it.
+        let chief = crate::integrations::conversations::ensure(
+            &state, actor, org, None, Some(quiet), &Uuid::new_v4().to_string(),
+        ).await?;
+        for sleeping in ["idle", "stopping", "suspended"] {
+            sqlx::query("UPDATE team_workspaces SET phase=$2 WHERE project_id=$1")
+                .bind(quiet).bind(sleeping).execute(&pool).await?;
+            let refused = workspace::route_without_activity(&state, chief).await.unwrap_err();
+            assert!(workspace::is_starting(&refused), "{sleeping}: {refused}");
+            assert_eq!(phase(quiet).await?, sleeping);
+        }
+        let waking = || sqlx::query_scalar::<_, bool>("SELECT wake_requested_at IS NOT NULL FROM team_workspaces WHERE project_id=$1")
+            .bind(quiet).fetch_one(&pool);
+        assert!(!waking().await?, "no wake request from a background read");
+        assert!(workspace::route(&state, chief).await.is_err());
+        assert!(waking().await?, "a message asks for the wake");
+        sqlx::query("UPDATE team_workspaces SET phase='idle',wake_requested_at=NULL WHERE project_id=$1")
+            .bind(quiet).execute(&pool).await?;
+        assert!(!workspace::idle_one(&state).await?, "the last one used stays on");
+        assert_eq!(phase(recent).await?, "active");
+        unsafe { std::env::set_var("STUDIO_WORKSPACE_IDLE_SECONDS", "900") };
+        assert!(workspace::idle_one(&state).await?, "a configured period sleeps every quiet one");
+        assert_eq!(phase(recent).await?, "idle");
+        Ok(())
+    })
+    .await
+}
+
 async fn idle_workspace_case(case: &'static str) -> anyhow::Result<()> {
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     // The idle pause these cases turn on must not outlive them: later tests expect it off.

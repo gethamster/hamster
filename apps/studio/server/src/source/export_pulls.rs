@@ -11,6 +11,7 @@ use crate::{
     variables::secret_store,
 };
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 enum Done {
@@ -29,6 +30,7 @@ pub(super) async fn reconcile(state: &AppState) -> AppResult<()> {
                   s.repository_id,s.thread_id,s.state,s.head_sha
            FROM source_submissions s
            JOIN source_export_targets t ON t.repository_id=s.repository_id
+           WHERE s.source_branch IS NULL
            ORDER BY s.repository_id,s.thread_id,s.created_at DESC
          ), due AS (
            SELECT l.repository_id,l.thread_id
@@ -108,6 +110,7 @@ async fn attempt(
          JOIN LATERAL (
            SELECT s.state,s.head_sha,s.merge_sha FROM source_submissions s
            WHERE s.repository_id=x.repository_id AND s.thread_id=x.thread_id
+             AND s.source_branch IS NULL
            ORDER BY s.created_at DESC LIMIT 1
          ) s ON true
          LEFT JOIN resources e ON e.id=x.thread_id
@@ -160,12 +163,12 @@ async fn attempt(
         let title: Option<String> = row.get("title");
         let title: String = title
             .filter(|title| !title.trim().is_empty())
-            .unwrap_or_else(|| "Change from Supabuild".into())
+            .unwrap_or_else(|| concat!("Change from ", studio_core::product_name!()).into())
             .chars()
             .take(200)
             .collect();
         let text = format!(
-            "This pull request is a copy of a change in Supabuild.\n\nReview, approve and merge it in Supabuild: {}\n\nDo not merge it here. After the merge in Supabuild, the base branch here gets the same commits.",
+            "This pull request is a copy of a change in {PRODUCT_NAME}.\n\nReview, approve and merge it in {PRODUCT_NAME}: {}\n\nDo not merge it here. After the merge in {PRODUCT_NAME}, the base branch here gets the same commits.",
             crate::system_mcp::links::thread(state.config.origin(), &thread.to_string())
         );
         let base: String = row.get("base_branch");
@@ -180,7 +183,7 @@ async fn attempt(
     };
     let calls = if submission == "merged" {
         let merge: Option<String> = row.get("merge_sha");
-        let text = format!("Merged in Supabuild as {}.", merge.unwrap_or_default());
+        let text = format!("Merged in {PRODUCT_NAME} as {}.", merge.unwrap_or_default());
         hosts::merged(kind, &remote, &number, &text)?
     } else {
         vec![hosts::close(kind, &remote, &number)?]

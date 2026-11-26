@@ -1,10 +1,10 @@
 import { repositoryLabel } from '../../repository-label.mjs';
 import { useEffect, useRef, useState } from "react";
-import { GitPullRequest, MessageCircleQuestion, Network, Truck } from "lucide-react";
+import { GitPullRequest, MessageCircleQuestion, Network, Play, Truck } from "lucide-react";
 import { ListRow } from "@/components/ListRow";
 import { StatusPill } from "@/components/StatusPill";
 import { SubmitField } from "@/components/SubmitField";
-import { cardModel, changeStep, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
+import { cardModel, changeEvidence, changeStep, commentPosted, DELIVERY_LABELS, decideOutcome, fence, operationFor, POLL_FLOOR_MS, settleChangeOutcome, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress, type MediaImage, type ThreadAction, type ThreadCard, type ThreadDelivery, type ThreadsCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { EmptyList } from "@/components/EmptyList";
 import { Actions, CardFrame, ExpandButton, Heading, Rows, Section, studioAction, useCardAction, useRowLimit, type Action } from "./shared";
@@ -65,7 +65,8 @@ type ChangeAct = "submit" | "approve";
  * sends the same operation_id, and every outcome but a retryable fault re-reads the thread, which shows the change's
  * new state. After a refusal the re-read settles it, as a decision card's does: a change past the clicked step (an
  * earlier attempt landed, or someone else acted) is done; one still at that step (it moved to a new head) offers it
- * again under a new operation. A refusal that retrying can't help leaves `exit`, the change's Studio page. */
+ * again under a new operation; any other keeps the refusal Studio gave. A refusal that retrying can't help leaves
+ * `exit`, the change's Studio page. */
 function useChangeActions(card: ThreadCard) {
   const { run, busy, locked, exit, notice } = useCardAction(
     key => key === "submit" ? THREAD_WORDS.submitting : THREAD_WORDS.approving,
@@ -82,9 +83,7 @@ function useChangeActions(card: ThreadCard) {
     const outcome = decideOutcome(result, change.studioUrl || card.studioUrl, THREAD_WORDS);
     if (outcome.done) void bridge.updateModelContext(`The person ${action === "submit" ? "submitted for review" : "approved and merged"} the change from ${fence(card.title)} on its card.`);
     const read = outcome.done || outcome.refresh ? await refresh(card.threadId) : null;
-    const settled = !outcome.done && read
-      ? changeStep(read.change).act === action ? { ...outcome, retry: true, calm: true, studioUrl: undefined } : { done: true, message: "", retry: false, refresh: false }
-      : outcome;
+    const settled = settleChangeOutcome(outcome, read, action);
     // A host refusal may have reached Studio: keep its key, so sending again replays rather than acting twice.
     pending.current = (settled.retry && !settled.calm) || (outcome.host && !settled.done) ? operation : null;
     return settled;
@@ -105,36 +104,67 @@ function useThreadActions(card: ThreadCard) {
   return { actions, notice };
 }
 
-/** The walkthrough inline: up to three thumbnails across the card's width, then how many more. With fullscreen it
- * opens the gallery. */
+/** One tile of the inline strip: an image's thumbnail, or a video's poster (or a play tile without one) with a play
+ * mark. */
+function Thumb({ image }: { image: MediaImage }) {
+  if (!image.video) return <img className="mcp-apps-thumb" src={image.src} alt={image.name} />;
+  return <span className="mcp-apps-thumb mcp-apps-thumb-video" role="img" aria-label={image.name}>
+    {image.src && <img src={image.src} alt="" />}
+    <Play size={20} aria-hidden="true" />
+  </span>;
+}
+
+/** The media inline: up to three thumbnails across the card's width, then how many more. With fullscreen it opens the
+ * gallery, where video plays. */
 function Strip({ card }: { card: ThreadCard }) {
-  const { images } = card.walkthrough;
+  const { images } = card.media;
   if (!images.length) return null;
   const shown = images.slice(0, 3);
   const more = images.length - shown.length;
   const tiles = <>
-    {shown.map(image => <img key={image.index} className="mcp-apps-thumb" src={image.src} alt={image.name} />)}
+    {shown.map(image => <Thumb key={image.index} image={image} />)}
     {more > 0 && <span className="mcp-apps-thumb-more">+{more}</span>}
   </>;
   return bridge.canExpand()
-    ? <button type="button" className="mcp-apps-strip" data-count={shown.length} title="Show the walkthrough" onClick={() => void bridge.expand()}>{tiles}</button>
+    ? <button type="button" className="mcp-apps-strip" data-count={shown.length} title={THREAD_WORDS.showMedia} onClick={() => void bridge.expand()}>{tiles}</button>
     : <div className="mcp-apps-strip" data-count={shown.length}>{tiles}</div>;
 }
 
-/** Fullscreen's walkthrough: each image at the column's width with its caption under it, a Before / After pair side by
- * side. */
+/** One item at the column's width with its caption under it: an image, or a video that plays here from its member
+ * link, with its poster until it starts. */
+function Figure({ image, note }: { image: MediaImage; note?: string }) {
+  return <figure>
+    {image.video
+      ? <video controls preload="metadata" playsInline poster={image.src || undefined} src={image.video} aria-label={image.name} />
+      : <img src={image.src} alt="" />}
+    <figcaption dir="auto">{image.name}{note && <span className="mcp-apps-muted"> · {note}</span>}</figcaption>
+  </figure>;
+}
+
+/** Fullscreen's media: each item at the column's width with its caption under it, a Before / After pair side by side. */
 function Gallery({ card }: { card: ThreadCard }) {
-  if (!card.walkthrough.rows.length) return null;
-  return <Section label={THREAD_WORDS.walkthrough}>
+  if (!card.media.rows.length) return null;
+  return <Section label={THREAD_WORDS.mediaSection}>
     <div className="mcp-apps-gallery">
-      {card.walkthrough.rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
-        {row.map(image => <figure key={image.index}>
-          <img src={image.src} alt="" />
-          <figcaption dir="auto">{image.name}</figcaption>
-        </figure>)}
+      {card.media.rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
+        {row.map(image => <Figure key={image.index} image={image} />)}
       </div>)}
     </div>
   </Section>;
+}
+
+/** The change's evidence: the media attached to it, a pair side by side, each taken at an older head saying so. */
+function Evidence({ card }: { card: ThreadCard }) {
+  const rows = changeEvidence(card.media, card.change);
+  if (!rows.length) return null;
+  return <div className="mcp-apps-stack-tight">
+    <p className="mcp-apps-muted">{THREAD_WORDS.evidence}</p>
+    <div className="mcp-apps-gallery">
+      {rows.map(row => <div key={row[0].index} className="mcp-apps-gallery-row" data-pair={row.length > 1 || undefined}>
+        {row.map(image => <Figure key={image.index} image={image} note={image.takenAt ? THREAD_WORDS.takenAt(image.takenAt) : undefined} />)}
+      </div>)}
+    </div>
+  </div>;
 }
 
 function SourceChangeLinks({ card }: { card: ThreadCard }) {
@@ -161,6 +191,7 @@ function Changes({ card }: { card: ThreadCard }) {
       {change.state === "merged" && change.mergeSha && <p className="mcp-apps-prose">{THREAD_WORDS.mergedAs(change.mergeSha)}</p>}
       {note && <p className="mcp-apps-prose" role="status">{note}</p>}
     </div>
+    <Evidence card={card} />
     {change.files.length > 0 && <ul className="mcp-apps-files">
       {change.files.map(file => <li key={file.path}>
         <span className="mcp-apps-file-path" dir="auto">{file.path}</span>
@@ -195,8 +226,9 @@ function Composer({ card }: { card: ThreadCard }) {
       ? await bridge.callTool("ask_for_changes", { thread_id: card.threadId, message, operation_id: operation.id, approval })
       : await bridge.callTool("message", { path: `threads/${card.threadId}?key=${operation.id}`, body: message });
     const outcome = decideOutcome(result, card.studioUrl, { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
+    // A refusal that says the message was posted as a comment is as good as sent: the box empties, so Send can't post it twice.
+    if (outcome.done || (mode === "ask" && commentPosted(outcome))) setText("");
     if (outcome.done) {
-      setText("");
       setSent(mode === "ask" ? THREAD_WORDS.asked : THREAD_WORDS.sent);
       void bridge.updateModelContext(`The person ${mode === "ask" ? "asked for changes to" : "messaged"} ${fence(card.title)} from its card: ${fence(message)}`);
     }
@@ -220,7 +252,7 @@ function Composer({ card }: { card: ThreadCard }) {
   </Section>;
 }
 
-/** The thread's full page: title and pill, and the meta line; the walkthrough, the change, the agent's progress,
+/** The thread's full page: title and pill, and the meta line; the media, the change with its evidence, the agent's progress,
  * questions and any delivery that hasn't landed; then, below the scrolling page, the composer and the change's
  * actions. */
 function ThreadDetail({ card }: { card: ThreadCard }) {
@@ -256,7 +288,7 @@ function ThreadDetail({ card }: { card: ThreadCard }) {
 }
 
 /** The inline card, the decision card's anatomy: title and pill (the change's state once it has one) with Expand on
- * one row, the muted meta line, the walkthrough strip, what stops this person from acting, then at most two actions.
+ * one row, the muted meta line, the media strip, what stops this person from acting, then at most two actions.
  * A delivered thread's title opens Studio. */
 function Compact({ card }: { card: ThreadCard }) {
   const { actions, notice } = useThreadActions(card);
@@ -286,7 +318,7 @@ export function Thread({ card, full }: { card: ThreadCard; full: boolean }) {
 export function Threads({ card, full }: { card: ThreadsCard; full: boolean }) {
   const { limit, action } = useRowLimit(card.threads.length);
   return <CardFrame full={full} studioUrl={card.studioUrl}>
-    {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No delivery threads yet. Ask for a change in this chat to start one." />}
+    {card.threads.length ? <ThreadRows card={card} limit={full ? card.threads.length : limit} /> : <EmptyList message="No threads yet. Ask for a change in this chat to start one." />}
     {!full && <Actions actions={[studioAction(card.studioUrl), action]} />}
   </CardFrame>;
 }

@@ -58,7 +58,7 @@ export function walkthroughs(threadId, messages, shots) {
     generations.set(key, generation);
   }
   return [...generations.values()].map(({ key, items, at }) => ({
-    index: timelineIndex(messages, at),
+    index: timelineIndex(messages, at), at,
     walkthrough: { key, rows: walkthroughRows([...items.values()].sort((a, b) => a.image.index - b.image.index)) },
   }));
 }

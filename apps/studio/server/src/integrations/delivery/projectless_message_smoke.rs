@@ -148,7 +148,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, org, thread, teammate)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Projectless shared work','No repository is required for conversation')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Projectless shared work','No repository is required for conversation')").bind(thread).execute(&mut *tx).await?;
     tx.commit().await?;
     state.authz.check(teammate, org, thread, "comment").await?;
     let native = Native {

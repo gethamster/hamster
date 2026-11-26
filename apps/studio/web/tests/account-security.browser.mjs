@@ -1,5 +1,7 @@
 // Settings → Security and Appearance: action results toast, lasting states stay in place.
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -9,6 +11,22 @@ const server = await createServer({ root: fileURLToPath(new URL('..', import.met
 await server.listen();
 const origin = server.resolvedUrls.local[0];
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const screenshotRoot = process.env.SETTINGS_PERSONAL_SCREENSHOT_DIR;
+async function capture(page, name) {
+  if (!screenshotRoot) return;
+  await mkdir(screenshotRoot, { recursive: true });
+  const originalClass = await page.locator('html').getAttribute('class');
+  const viewport = page.viewportSize();
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(theme => document.documentElement.classList.toggle('dark', theme === 'dark'), theme);
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.screenshot({ path: join(screenshotRoot, `${name}-${theme}-${width}.png`), fullPage: true, animations: 'disabled' });
+    }
+  }
+  await page.evaluate(value => document.documentElement.className = value ?? '', originalClass);
+  await page.setViewportSize(viewport);
+}
 const errors = [];
 const reply = (route, body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 const inlineAlert = (page, text) => page.locator('[role="alert"]').filter({ hasText: text });
@@ -29,7 +47,8 @@ async function open(path, routes = {}) {
   }));
   await page.route('**/auth/session/end', route => routes.signOut ? routes.signOut(route) : reply(route, {}));
   await page.route('**/api/v1/identity/me/providers', route => reply(route, { providers: [{ id: 'github', name: 'GitHub', connected: true }] }));
-  await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 8, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
+  await page.route('**/api/v1/identity/me/account', route => reply(route, { accountId: 'fixture-account-id' }));
+  await page.route('**/api/v1/identity/me/password-policy', route => reply(route, { minLength: 12, hasUppercase: false, hasLowercase: false, hasNumber: false, hasSymbol: false }));
   await page.route('**/api/v1/identity/me/password', route => {
     if (route.request().method() === 'POST' && routes.password) return routes.password(route);
     return reply(route, { configured: routes.passwordConfigured ?? true });
@@ -51,10 +70,22 @@ try {
         ? reply(route, { error: sentence, code: 'password_policy' }, 400) : reply(route, {}),
     });
 
+    if (configured) {
+      assert.equal(await page.getByLabel('Account ID', { exact: true }).count(), 0, 'Account details do not crowd the password form.');
+      await page.getByRole('tab', { name: 'Connected accounts', exact: true }).click();
+      const account = page.getByLabel('Account ID', { exact: true });
+      await account.getByText('fixture-account-id', { exact: true }).waitFor();
+      await capture(page, 'security-accounts');
+      await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin });
+      await account.getByRole('button', { name: 'Copy account id', exact: true }).click();
+      assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'fixture-account-id');
+      await page.getByRole('tab', { name: 'Password', exact: true }).click();
+    }
     const current = page.getByLabel('Current password', { exact: true });
     const form = page.getByRole('form', { name: configured ? 'Change password' : 'Add password' });
     const password = form.getByLabel(configured ? 'New password' : 'Password', { exact: true });
     const submit = page.getByRole('button', { name: configured ? 'Update' : 'Add', exact: true });
+    if (configured) await capture(page, 'security-password');
     if (configured) await current.fill('old-password');
     await password.fill('short');
     await submit.click();
@@ -68,7 +99,7 @@ try {
     assert.equal(await password.getAttribute('aria-describedby'), await refusal.getAttribute('id'));
     assert.equal(await page.getByRole('alert').count(), 1);
     assert.equal(await toastWith(page, sentence).count(), 0);
-    const requirements = refusal.getByText('At least 8 characters.', { exact: true });
+    const requirements = refusal.getByText('At least 12 characters.', { exact: true });
     assert.equal(await requirements.isVisible(), true);
     assert.equal(await requirements.evaluate(element =>
       element.classList.contains('text-muted-foreground')), true);
@@ -77,7 +108,7 @@ try {
       && element.selectionStart === 0 && element.selectionEnd === element.value.length
       && element.value.length === 5), true);
 
-    await password.fill('Valid-retry');
+    await password.fill('Valid-retry-password');
     assert.equal(await refusal.count(), 0);
     if (configured) assert.equal(await current.evaluate(element => element.value.length > 0), true);
 
@@ -105,7 +136,7 @@ try {
   {
     // A successful provider return says nothing more: the provider row already reads connected.
     const page = await open('?identityConnected=1#settings/security');
-    await page.getByRole('button', { name: 'GitHub connected', exact: true }).waitFor();
+    await page.getByLabel('Connected accounts', { exact: true }).getByText('Connected', { exact: true }).waitFor();
     await settle(page);
     assert.equal(await page.getByText('Account connected.', { exact: true }).count(), 0, 'No connected notice duplicates the row.');
     assert.equal(await toastWith(page, 'Account connected.').count(), 0, 'No connected toast duplicates the row.');
@@ -140,10 +171,15 @@ try {
     await page.route('**/api/v1/identity/me/passkeys/passkey-2', route => rejected ? reply(route, { error: 'This passkey is already registered.' }, 400) : reply(route, {}));
     await page.getByRole('tab', { name: 'Passkeys', exact: true }).click();
     await page.getByText('Laptop', { exact: true }).waitFor();
+    await capture(page, 'security-passkeys');
     await page.getByRole('button', { name: 'Add a passkey', exact: true }).click();
     await inlineAlert(page, 'This passkey is already registered.').waitFor();
     await settle(page);
     assert.equal(await toastWith(page, 'This passkey is already registered.').count(), 0, 'The rejection does not toast as well.');
+    assert.equal(await page.getByRole('form', { name: 'Add a passkey' }).getByRole('alert').count(), 1, 'The registration failure stays with its form.');
+    await page.getByRole('tab', { name: 'Password', exact: true }).click();
+    assert.equal(await inlineAlert(page, 'This passkey is already registered.').count(), 0, 'An operation error does not follow the user to another section.');
+    await page.getByRole('tab', { name: 'Passkeys', exact: true }).click();
     rejected = false;
     await page.getByRole('button', { name: 'Add a passkey', exact: true }).click();
     await toastWith(page, warning).waitFor();

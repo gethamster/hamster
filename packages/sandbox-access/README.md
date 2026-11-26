@@ -100,6 +100,15 @@ configured issuer and audience; each tenant runtime retains its separately enrol
 Secrets must be materialized privately by the installation. The policy principal
 is distinct from the tenant runtime principal. Access holds no JWT signing key.
 
+On a Standalone installation the policy identity names the identity service's
+loopback listener: the installer sets `SYSTEM_ISSUER_TRANSPORT_ORIGIN` in the service's
+environment, or the identity launcher writes `issuer_transport_origin` in the file (the
+file wins). `SYSTEM_ISSUER_TRANSPORT_CA_FILE` names the CA for an HTTPS origin.
+Sandbox access then reads the discovery document and the keys for a registered token
+on that listener when the token's issuer is the policy identity's own issuer. The
+token is still verified against the public issuer. An HTTPS origin in the file does
+not change registered-token checks; the template above serves that case.
+
 The outer private TLS proxy must preserve HTTP/2 gRPC on
 `/openshell.v1.OpenShell/` using `grpc_pass`, while ordinary JSON/discovery routes
 use HTTP proxying. Do not expose port 8080 directly outside its pod. The gateway must configure `federation_registry_url` to this service’s private
@@ -240,7 +249,7 @@ provisioner. Runtime and Studio callers are refused.
 
 A hosted operator may set `owner_image_repository` (`host/project/repository`).
 The provisioner can then give an enrolled tenant its own owner images, the
-delivery thread images of the release track the tenant follows:
+delivery sandbox images of the release track the tenant follows:
 `PUT /v1/tenants/{tenant}/workspace/owner-images` with
 `{"docker": {"thread-minion": ..., "team-workspace": ...}, "standard": {...}}`
 (`standard` exactly when the normal runtime is configured). Every image must be
@@ -618,7 +627,7 @@ Studio as `providers` for authorization against the requesting actor.
 
 ### Dependency preparation images
 
-Every Delivery thread uses its runtime's pinned `thread-minion` placement. Access
+Every delivery sandbox uses its runtime's pinned `thread-minion` placement. Access
 reports that exact image in the `x-system-start-image` header on admitted
 `CreateSandbox` responses as `{"source":"thread-image","image":"...","reason":"standard-image"}`.
 The lifecycle owner records it with the thread and uses it to match prepared

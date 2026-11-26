@@ -4,7 +4,9 @@
 //! without both Studio starts nothing. Studio writes the configuration itself from its
 //! environment, so one copy of the rules serves every installation:
 //!
-//! - The plain listener refuses `/internal` and serves `/sandbox-previews` and `/git/`.
+//! - The plain listener refuses `/internal` and serves `/sandbox-previews`, `/git/` and
+//!   the member-scoped media links at `/m/`, which reach Studio with no cookie or
+//!   credential and only as reads.
 //! - `STUDIO_PROXY_TLS_LISTEN`, `STUDIO_PROXY_TLS_CERT` and `STUDIO_PROXY_TLS_KEY` add the
 //!   private TLS listener, which keeps `/internal` open.
 //! - `STUDIO_PROXY_IDENTITY_UPSTREAM` sends the sign-in routes to the identity service and
@@ -12,8 +14,17 @@
 //! - `STUDIO_SANDBOX_PREVIEW_UPSTREAM` sends `/sandbox-previews` to the preview service.
 //!   Without it the route answers 404, as before previews are turned on.
 //! - `STUDIO_GIT_AUTH_URL` (Our Git) adds the `/git/` transfer rule.
+//! - `STUDIO_PROXY_TRUSTED_PROXIES` lists the proxies in front of the plain listener,
+//!   addresses or ranges separated by commas. When one of them connects, the plain
+//!   listener takes the client address from the rightmost `X-Forwarded-For` entry that is
+//!   not one of them. Without it, the client address is whoever connected.
 //!
-//! Every other path goes to Studio with the public host from `STUDIO_PUBLIC_ORIGIN`.
+//! Every other path goes to Studio with the public host from `STUDIO_PUBLIC_ORIGIN`, with
+//! `X-Real-IP` set to the client address, and with a secret Studio creates at each start
+//! in `x-studio-proxy-secret`, both replacing whatever a client sent. Studio's request
+//! limits count `X-Real-IP` only from a request that carries the secret
+//! (`studio_core::http::client_address`).
+use crate::http::{OwnProxy, PROXY_SECRET_HEADER};
 use crate::our_git_child::{FIRST_RESTART_DELAY, Group, MAX_RESTART_DELAY, SETTLED};
 use anyhow::{Context, bail};
 use std::{
@@ -50,11 +61,16 @@ struct Proxy {
     preview: Option<String>,
     resolver: Option<String>,
     git: bool,
+    /// The proxies whose `X-Forwarded-For` entries the plain listener believes.
+    trusted: Vec<String>,
 }
 
 /// Write the configuration and start the supervisor when this installation asks
 /// Studio to run its proxy. A setting that cannot be used stops Studio's start.
-pub fn start(studio: SocketAddr) -> anyhow::Result<Option<tokio::task::JoinHandle<()>>> {
+/// Requests the proxy sends to Studio carry the returned [`OwnProxy`]'s secret.
+pub fn start(
+    studio: SocketAddr,
+) -> anyhow::Result<Option<(tokio::task::JoinHandle<()>, OwnProxy)>> {
     let get = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
     let Some(program) = get("STUDIO_PROXY_PROGRAM") else {
         return Ok(None);
@@ -69,14 +85,22 @@ pub fn start(studio: SocketAddr) -> anyhow::Result<Option<tokio::task::JoinHandl
     std::fs::create_dir_all(&directory)
         .with_context(|| format!("create {}", directory.display()))?;
     let config = directory.join("nginx.conf");
-    std::fs::write(&config, proxy.render(&directory.display().to_string()))
-        .with_context(|| format!("write {}", config.display()))?;
-    tracing::info!(target: LOG_TARGET, listen = %proxy.listen, tls = proxy.tls.is_some(), identity = proxy.identity.is_some(), previews = proxy.preview.is_some(), git = proxy.git, "Studio proxy configured");
-    Ok(Some(tokio::spawn(supervise(
-        program.into(),
-        directory,
-        config,
-    ))))
+    let secret = secret()?;
+    std::fs::write(
+        &config,
+        proxy.render(&directory.display().to_string(), &secret),
+    )
+    .with_context(|| format!("write {}", config.display()))?;
+    tracing::info!(target: LOG_TARGET, listen = %proxy.listen, tls = proxy.tls.is_some(), identity = proxy.identity.is_some(), previews = proxy.preview.is_some(), git = proxy.git, trusted_proxies = proxy.trusted.len(), "Studio proxy configured");
+    let supervisor = tokio::spawn(supervise(program.into(), directory, config));
+    Ok(Some((supervisor, OwnProxy::new(secret))))
+}
+
+/// This start's proxy secret: 32 random bytes, hex-encoded.
+fn secret() -> anyhow::Result<String> {
+    let mut bytes = [0_u8; 32];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("random: {error}"))?;
+    Ok(hex::encode(bytes))
 }
 
 impl Proxy {
@@ -129,6 +153,10 @@ impl Proxy {
         if preview.is_some() && resolver.is_none() {
             bail!("STUDIO_SANDBOX_PREVIEW_UPSTREAM needs a nameserver in {RESOLV_CONF}");
         }
+        let trusted = get("STUDIO_PROXY_TRUSTED_PROXIES")
+            .map(|value| trusted_proxies("STUDIO_PROXY_TRUSTED_PROXIES", &value))
+            .transpose()?
+            .unwrap_or_default();
         Ok(Some(Self {
             listen,
             tls,
@@ -140,19 +168,30 @@ impl Proxy {
             preview,
             resolver,
             git: get("STUDIO_GIT_AUTH_URL").is_some(),
+            trusted,
         }))
     }
 
     /// The whole nginx configuration. `directory` holds its process and temporary files,
-    /// so the container's root filesystem can stay read-only.
-    fn render(&self, directory: &str) -> String {
-        let mut servers = vec![self.server(&format!("listen {};", self.listen), "", true)];
+    /// so the container's root filesystem can stay read-only. `secret` goes to Studio on
+    /// every request the proxy sends it.
+    fn render(&self, directory: &str, secret: &str) -> String {
+        let to_studio = format!(
+            "proxy_set_header X-Real-IP $remote_addr; proxy_set_header {PROXY_SECRET_HEADER} {secret};"
+        );
+        let mut servers =
+            vec![self.server(&format!("listen {};", self.listen), "", true, &to_studio)];
         if let Some(tls) = &self.tls {
             let certificate = format!(
                 "ssl_certificate {}; ssl_certificate_key {}; ssl_protocols TLSv1.2 TLSv1.3;",
                 tls.cert, tls.key
             );
-            servers.push(self.server(&format!("listen {} ssl;", tls.listen), &certificate, false));
+            servers.push(self.server(
+                &format!("listen {} ssl;", tls.listen),
+                &certificate,
+                false,
+                &to_studio,
+            ));
         }
         // ponytail: one worker. The sidecar image's `auto` counts the node's cores, not
         // the pod's CPU limit; raise it only if one worker measurably falls short.
@@ -183,15 +222,16 @@ http {{
         )
     }
 
-    fn server(&self, listener: &str, tls: &str, public: bool) -> String {
+    /// One listener. `to_studio` sets the headers Studio believes from its own proxy.
+    fn server(&self, listener: &str, tls: &str, public: bool, to_studio: &str) -> String {
         let host = &self.host;
         let scheme = self.scheme;
         let name = &self.name;
         let studio = format!("http://127.0.0.1:{}", self.studio_port);
-        let public_routes = if public {
-            self.public_routes(&studio)
+        let (real_ip, public_routes) = if public {
+            (self.real_ip(), self.public_routes(&studio, to_studio))
         } else {
-            String::new()
+            (String::new(), String::new())
         };
         let identity = self.identity.as_deref().map_or(String::new(), |upstream| {
             format!(
@@ -214,11 +254,12 @@ http {{
   {listener}
   server_name {name};
   {tls}
-  client_max_body_size 128m;{public_routes}{identity}
+  client_max_body_size 128m;{real_ip}{public_routes}{identity}
   location / {{
     proxy_pass {studio};
     proxy_http_version 1.1; proxy_set_header Host {host};
     proxy_set_header X-Forwarded-Proto {scheme};
+    {to_studio}
     proxy_read_timeout 3600s; proxy_buffering off;
     proxy_set_header Upgrade $http_upgrade; proxy_set_header Connection $connection_upgrade;
   }}
@@ -226,8 +267,22 @@ http {{
         )
     }
 
+    /// How the plain listener works out the client address. Callers of the private
+    /// listener are in the cluster, so it believes no forwarded address.
+    fn real_ip(&self) -> String {
+        if self.trusted.is_empty() {
+            return String::new();
+        }
+        let trusted: String = self
+            .trusted
+            .iter()
+            .map(|proxy| format!("\n  set_real_ip_from {proxy};"))
+            .collect();
+        format!("{trusted}\n  real_ip_header X-Forwarded-For;\n  real_ip_recursive on;")
+    }
+
     /// Routes only the plain listener has: it faces the public ingress.
-    fn public_routes(&self, studio: &str) -> String {
+    fn public_routes(&self, studio: &str, to_studio: &str) -> String {
         let host = &self.host;
         let scheme = self.scheme;
         // The preview Service exists only where the installation places it, so its
@@ -267,6 +322,7 @@ http {{
     proxy_pass {studio};
     proxy_http_version 1.1; proxy_set_header Host {host};
     proxy_set_header X-Forwarded-Proto {scheme};
+    {to_studio}
     client_max_body_size 0;
     proxy_request_buffering off; proxy_buffering off;
     proxy_read_timeout 3600s; proxy_send_timeout 3600s;
@@ -275,7 +331,22 @@ http {{
         } else {
             String::new()
         };
-        format!("\n  location ~ ^/internal(?:/|$) {{ return 404; }}{previews}{git}")
+        // Member-scoped media links (`media/link.rs`) are the one public route that serves
+        // a client with no session: the link alone is the authority, so the proxy sends no
+        // cookie or credential with it and takes reads only.
+        let media_links = format!(
+            r#"
+  location ^~ /m/ {{
+    limit_except GET {{ deny all; }}
+    proxy_pass {studio};
+    proxy_http_version 1.1; proxy_set_header Host {host};
+    proxy_set_header X-Forwarded-Proto {scheme};
+    {to_studio}
+    proxy_set_header Cookie ""; proxy_set_header Authorization "";
+    proxy_read_timeout 300s; proxy_buffering off;
+  }}"#
+        );
+        format!("\n  location ~ ^/internal(?:/|$) {{ return 404; }}{previews}{git}{media_links}")
     }
 }
 
@@ -283,6 +354,35 @@ fn address(name: &str, value: &str) -> anyhow::Result<SocketAddr> {
     value
         .parse()
         .with_context(|| format!("{name} must be an address such as 0.0.0.0:8081"))
+}
+
+/// Addresses and ranges separated by commas, each written into the configuration as
+/// nginx reads it. An empty list trusts no proxy.
+fn trusted_proxies(name: &str, value: &str) -> anyhow::Result<Vec<String>> {
+    if value.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    value
+        .split(',')
+        .map(|entry| {
+            trusted_proxy(entry.trim()).with_context(|| {
+                format!(
+                    "{name} must list addresses or ranges such as 10.0.0.0/8, \
+                     separated by commas; `{entry}` is not one"
+                )
+            })
+        })
+        .collect()
+}
+
+fn trusted_proxy(entry: &str) -> Option<String> {
+    let Some((address, prefix)) = entry.split_once('/') else {
+        return Some(entry.parse::<std::net::IpAddr>().ok()?.to_string());
+    };
+    let address: std::net::IpAddr = address.parse().ok()?;
+    let bits = if address.is_ipv4() { 32 } else { 128 };
+    let prefix: u8 = prefix.parse().ok().filter(|prefix| *prefix <= bits)?;
+    Some(format!("{address}/{prefix}"))
 }
 
 /// An HTTP origin, written into the configuration as `http://host:port`.

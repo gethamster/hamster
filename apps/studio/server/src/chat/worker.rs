@@ -1,0 +1,1828 @@
+//! Turns queued chat events into Discovery asks and posts each answer back in its thread, for
+//! every provider. The provider only reads its event into a `Message` and posts text.
+//!
+//! Two short steps, so no claim is held while Chief works: `next_event` starts or continues an
+//! ask as the linked member and records the thread in `chat_asks`; `next_answer` reads each
+//! open ask and posts its answer once.
+use super::{Install, Message, channels, install};
+use crate::{
+    AppState, agent_access,
+    agent_access::Grant,
+    error::{AppError, AppResult},
+    integrations::external_agents,
+};
+use serde_json::{Value, json};
+use sqlx::Row;
+use std::time::Duration;
+use studio_core::PRODUCT_NAME;
+use uuid::Uuid;
+
+/// How many times an event is tried before it is marked failed. A claim counts as a try, so
+/// an event that stops the process each time also ends here.
+const MAX_ATTEMPTS: i64 = 5;
+/// How long an ask may stay open (working or waiting for answers in Studio) before the thread
+/// stops following it.
+const ASK_LIMIT_HOURS: i32 = 24;
+/// How often finished rows are deleted.
+const PRUNE_EVERY: Duration = Duration::from_secs(3600);
+
+pub fn start(state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut pruned = tokio::time::Instant::now() - PRUNE_EVERY;
+        loop {
+            let mut busy = false;
+            // Each step runs as its own task, so a panic in one event loses that step, not the worker.
+            let step = state.clone();
+            match tokio::spawn(async move { next_event(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat event processing pending"),
+                Err(error) => tracing::error!(%error, "chat event processing stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { next_answer(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat answer check pending"),
+                Err(error) => tracing::error!(%error, "chat answer check stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::prompts::post_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat prompt post pending"),
+                Err(error) => tracing::error!(%error, "chat prompt post stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::prompts::summary_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat summary pending"),
+                Err(error) => tracing::error!(%error, "chat summary stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::prompts::settle_messages_next(&step).await })
+                .await
+            {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat message check pending"),
+                Err(error) => tracing::error!(%error, "chat message check stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::prompts::show_next(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "chat prompt outcome pending"),
+                Err(error) => tracing::error!(%error, "chat prompt outcome stopped"),
+            }
+            let step = state.clone();
+            match tokio::spawn(async move { super::ambient::step(&step).await }).await {
+                Ok(Ok(found)) => busy |= found,
+                Ok(Err(error)) => tracing::warn!(%error, "ambient decision pending"),
+                Err(error) => tracing::error!(%error, "ambient decision stopped"),
+            }
+            // Delivery phases are posted from the event bridge (`post_bridge_event`), not by
+            // polling the thread. The Discovery answer above is still this worker's.
+            if pruned.elapsed() >= PRUNE_EVERY {
+                pruned = tokio::time::Instant::now();
+                if let Err(error) = prune(&state).await {
+                    tracing::warn!(%error, "chat rows not pruned");
+                }
+            }
+            if !busy {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    })
+}
+
+/// Deletes finished events (they hold message text), used or expired link offers, and app
+/// setups nobody finished, with their secrets.
+async fn prune(state: &AppState) -> AppResult<()> {
+    super::setup::revoke_secrets(prune_rows(&state.pool).await?).await;
+    Ok(())
+}
+
+/// Deletes the rows [`prune`] removes and returns the expired setups' secrets to revoke.
+async fn prune_rows(pool: &sqlx::PgPool) -> AppResult<super::setup::Secrets> {
+    sqlx::query("DELETE FROM chat_events WHERE state IN ('done','ignored','failed') AND updated_at<now()-interval '3 days'")
+        .execute(pool)
+        .await?;
+    super::ambient::prune(pool).await?;
+    super::prompts::prune(pool).await?;
+    sqlx::query("DELETE FROM chat_link_offers WHERE expires_at<now()-interval '1 day'")
+        .execute(pool)
+        .await?;
+    Ok(sqlx::query_as(
+        "DELETE FROM chat_setups WHERE expires_at<now() RETURNING install_id,array_remove(ARRAY[client_reference,verification_reference],NULL)",
+    )
+    .fetch_all(pool)
+    .await?)
+}
+
+/// Takes the next due event, counting the claim as an attempt. An event left 'processing' by a
+/// stopped process is taken again after five minutes.
+async fn claim_event(pool: &sqlx::PgPool) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query(
+        "UPDATE chat_events SET state='processing',attempts=attempts+1,updated_at=now() WHERE (install_id,event_id)=(SELECT install_id,event_id FROM chat_events WHERE (state='queued' AND next_attempt_at<=now()) OR (state='processing' AND updated_at<now()-interval '5 minutes') ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,event_id,envelope,attempts",
+    )
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Posts `text` to `user` in their direct conversation with the app.
+pub(crate) async fn tell_direct(
+    state: &AppState,
+    install_id: Uuid,
+    user: &str,
+    text: &str,
+) -> AppResult<()> {
+    let install = install(state, install_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    install.provider.post_direct(&install, user, text).await
+}
+
+/// The private note to a person who mentions the app where it is muted. `thread` is the mute's
+/// own thread id, empty for a channel mute.
+fn muted_note(thread: &str) -> String {
+    if thread.is_empty() {
+        "I am muted in this channel, so I did not answer. Run `/hamster unmute` here to bring me back. Direct messages still work.".into()
+    } else {
+        "I am muted in this thread, so I did not answer. Run `/hamster unmute thread <message link>` here to bring me back. Direct messages still work.".into()
+    }
+}
+
+/// Answers the sender of `message` so only they see it: in their DM, or privately in the channel.
+pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> AppResult<()> {
+    let thread = message.in_thread.then_some(message.thread.as_str());
+    if message.direct {
+        install
+            .provider
+            .post(install, &message.conversation, Some(&message.thread), text)
+            .await
+    } else {
+        install
+            .provider
+            .post_private(install, &message.conversation, &message.user, thread, text)
+            .await
+    }
+}
+
+/// Answers in the message's thread, where everyone in the conversation sees it.
+pub(super) async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
+    install
+        .provider
+        .post(install, &message.conversation, Some(&message.thread), text)
+        .await
+}
+
+/// Takes one due event and acts on it. Returns whether there was one.
+async fn next_event(state: &AppState) -> AppResult<bool> {
+    let Some(row) = claim_event(&state.pool).await? else {
+        return Ok(false);
+    };
+    let (install_id, event_id): (Uuid, String) = (row.get("install_id"), row.get("event_id"));
+    let attempts: i64 = row.get("attempts");
+    let outcome = if attempts > MAX_ATTEMPTS {
+        Err(AppError::Unavailable(
+            "The event stopped processing too many times.".into(),
+        ))
+    } else {
+        act(
+            state,
+            install_id,
+            &event_id,
+            &row.get::<Value, _>("envelope"),
+        )
+        .await
+    };
+    let (next, code) = match &outcome {
+        Ok(true) => ("done", None),
+        Ok(false) => ("ignored", None),
+        Err(_) if attempts < MAX_ATTEMPTS => ("queued", None),
+        Err(error) => (
+            "failed",
+            Some(error.to_string().chars().take(200).collect::<String>()),
+        ),
+    };
+    if let Err(error) = &outcome {
+        tracing::warn!(%install_id, %event_id, attempts, %error, "chat event not handled");
+    }
+    sqlx::query("UPDATE chat_events SET state=$3,failure_code=$4,next_attempt_at=now()+make_interval(secs=>attempts*15),updated_at=now() WHERE install_id=$1 AND event_id=$2")
+        .bind(install_id)
+        .bind(&event_id)
+        .bind(next)
+        .bind(code)
+        .execute(&state.pool)
+        .await?;
+    Ok(true)
+}
+
+/// Acts on one event. `Ok(false)` when the app ignores it.
+async fn act(
+    state: &AppState,
+    install_id: Uuid,
+    event_id: &str,
+    envelope: &Value,
+) -> AppResult<bool> {
+    let Some(install) = install(state, install_id).await? else {
+        return Ok(false);
+    };
+    // A click on "Ask this as my own question" or "Ask Supabuild" names the message it is for.
+    if let Some(click) = AskClick::of(envelope) {
+        return ask_click(state, &install, click).await;
+    }
+    // A button click on a prompt is not a message.
+    if let Some(click) = super::prompts::Click::of(envelope) {
+        return super::prompts::click(state, &install, click, event_id).await;
+    }
+    let Some((message, unsure)) = read_message(state, &install, envelope) else {
+        return Ok(false);
+    };
+    route(state, &install, event_id, message, unsure).await
+}
+
+/// The message an event carries. A message that calls the app by name is read as a mention
+/// ([`super::named`]); `true` with it when the name may be meant for the app.
+fn read_message(state: &AppState, install: &Install, envelope: &Value) -> Option<(Message, bool)> {
+    let provider = install.provider;
+    let mut message = provider
+        .message(envelope, &install.app_user_id)
+        .or_else(|| {
+            provider
+                .ambient_message(envelope, &install.app_user_id)
+                .map(|(message, _)| message)
+        })?;
+    let mut unsure = false;
+    if !message.direct && !message.mention {
+        match super::named(&message.text, &super::app_label(state.config.origin())) {
+            super::Named::Clear(rest) => {
+                message.mention = true;
+                message.text = rest;
+            }
+            super::Named::Unsure => unsure = true,
+            super::Named::No => {}
+        }
+    }
+    Some((message, unsure))
+}
+
+/// Acts on one message. `unsure`: it names the app but may not be meant for it.
+async fn route(
+    state: &AppState,
+    install: &Install,
+    event_id: &str,
+    message: Message,
+    unsure: bool,
+) -> AppResult<bool> {
+    // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
+    // message. A person who mentions it gets one private note on how to unmute.
+    if !message.direct
+        && let Some(mute) = channels::muting(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+        )
+        .await?
+    {
+        if message.mention
+            && channels::first_mute_note(
+                &state.pool,
+                install.id,
+                &message.conversation,
+                &mute,
+                &message.user,
+            )
+            .await?
+        {
+            tell(install, &message, &muted_note(&mute.0)).await?;
+        }
+        return Ok(false);
+    }
+    let ask = thread_ask(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+        &message.user,
+    )
+    .await?;
+    let own = ask.as_ref().is_none_or(|row| row.get::<bool, _>("own"));
+    // A message that may call the app by name, where nothing else would answer it, gets one
+    // private question instead of an answer.
+    if unsure && ask.is_none() {
+        if buttons(install) {
+            tell_button(
+                install,
+                &message,
+                "Did you mean to ask me?",
+                super::Button::Action {
+                    label: concat!("Ask ", studio_core::product_name!()),
+                    value: &format!("{ASK_NAMED}{event_id}"),
+                },
+            )
+            .await?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    // A stop word from a participant ends the app's turns there. Unmentioned replies then run no
+    // turn until someone mentions the app again.
+    if let Some(row) = ask.as_ref().filter(|_| own && !message.direct) {
+        if message.is_stop() {
+            sqlx::query("UPDATE chat_asks SET stopped_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+                .bind(install.id)
+                .bind(&message.conversation)
+                .bind(&message.thread)
+                .execute(&state.pool)
+                .await?;
+            say(
+                install,
+                &message,
+                "Okay, I will stay quiet in this thread. Mention me to start again.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        if !message.mention && row.get::<bool, _>("stopped") {
+            return Ok(false);
+        }
+    }
+    // A plain reply from someone outside the ask joins it only when Tier 1 judges it addressed
+    // to the app; outside an ask thread it is not for the app.
+    let mut judged = false;
+    if !message.direct && !message.mention && (ask.is_none() || !own) {
+        let Some(row) = &ask else {
+            return Ok(false);
+        };
+        let starter: String = row.get("starter");
+        if message.runs_no_turn()
+            || !super::addressee::engages_reply(state, install, &message, event_id, &starter)
+                .await?
+        {
+            return Ok(false);
+        }
+        judged = true;
+    }
+    let Some(project) = install.project_id else {
+        tell(install, &message, &format!(
+            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+            install.provider.label()
+        )).await?;
+        return Ok(true);
+    };
+    let first = (message.mention || message.direct)
+        && first_time(&state.pool, install.id, &message.user).await?;
+    let Some((link, grant)) =
+        linked(state, install, &message, project, Some(event_id), first).await?
+    else {
+        return Ok(true);
+    };
+    if first {
+        tell(install, &message, &intro(install.provider)).await?;
+    }
+    // A linked member who addresses the app in the thread joins its ask.
+    if ask.is_some() && !own {
+        let via = if message.mention {
+            "mention"
+        } else {
+            "addressed_reply"
+        };
+        join(&state.pool, install.id, &message, grant.actor_id, via).await?;
+    }
+    if message.text.is_empty() {
+        tell(
+            install,
+            &message,
+            "Write your question in the message, and I will ask your team's agent.",
+        )
+        .await?;
+        return Ok(true);
+    }
+    // A reply under a prompt answers it, as the member who replied (`prompts`).
+    if let Some(sentence) =
+        super::prompts::reply(state, install, &message, &grant, event_id).await?
+    {
+        say(install, &message, &sentence).await?;
+        return Ok(true);
+    }
+    // "What's pending", alone in a new direct message, gets the summary of what waits for the
+    // member, built here as them. It starts no ask, so it works when the agent cannot answer.
+    if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
+        let (text, total) =
+            super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        let origin = state.config.origin().trim_end_matches('/');
+        let button = (buttons(install) && !origin.is_empty() && total > 0)
+            .then_some((concat!("Open in ", studio_core::product_name!()), origin));
+        install
+            .provider
+            .post_note(
+                install,
+                &message.conversation,
+                Some(&message.thread),
+                &text,
+                button,
+                None,
+            )
+            .await?;
+        return Ok(true);
+    }
+    // A reply while a delivery question is open answers that question, rather than starting
+    // another ask. The delivery decides whether the answer can be taken.
+    if let Some(row) = sqlx::query(
+        "SELECT resource_id AS delivery_id, open_question FROM intelligence_channel_threads WHERE connection_id=$1 AND origin_channel=$2 AND origin_thread=$3 AND open_question IS NOT NULL",
+    )
+    .bind(install.id)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .fetch_optional(&state.pool)
+    .await?
+    {
+        let delivery: Uuid = row.get("delivery_id");
+        let question: Uuid = row.get("open_question");
+        match run(
+            state,
+            &grant,
+            "team.answer",
+            json!({
+                "threadId": delivery,
+                "questionId": question,
+                "operationId": format!("chat:{event_id}"),
+                "answer": message.text,
+            }),
+        )
+        .await
+        {
+            Ok(_) => {
+                sqlx::query("UPDATE intelligence_channel_threads SET open_question=NULL WHERE connection_id=$1 AND resource_id=$2 AND open_question=$3")
+                    .bind(install.id)
+                    .bind(delivery)
+                    .bind(question)
+                    .execute(&state.pool)
+                    .await?;
+                say(install, &message, "I passed your answer to the delivery.").await?;
+            }
+            Err(error) => {
+                say(
+                    install,
+                    &message,
+                    &format!("I could not pass that answer to the delivery. {error}"),
+                )
+                .await?;
+            }
+        }
+        return Ok(true);
+    }
+    // Tier 0: in a thread that holds an ask, a reply that only acknowledges or hands off to
+    // another person runs no turn. An ask waiting for answers in Studio still says so.
+    if ask
+        .as_ref()
+        .is_some_and(|row| row.get::<String, _>("state") != "waiting")
+        && message.runs_no_turn()
+    {
+        return Ok(false);
+    }
+    // Tier 1: the starter's unmentioned reply in a thread with other people is run only when the
+    // decision model judges it addressed to the app. The starter alone makes no model call.
+    if let Some(row) = &ask
+        && !message.direct
+        && !message.mention
+        && !judged
+    {
+        let starter: String = row.get("starter");
+        if !super::addressee::engages_reply(state, install, &message, event_id, &starter).await? {
+            return Ok(false);
+        }
+    }
+    // The provider's event id makes a retried event reuse the same ask.
+    let key = format!("chat:{event_id}");
+    // The speaker's own ask continues only while the conversation's audience is the one its
+    // reads were kept to; otherwise the turn starts a new ask, as for another speaker.
+    let widened_or_narrowed = match &ask {
+        Some(row)
+            if row.get::<bool, _>("last_speaker")
+                && row.get::<String, _>("last_event_id") != event_id
+                && !matches!(
+                    row.get::<String, _>("state").as_str(),
+                    "working" | "posting" | "waiting"
+                ) =>
+        {
+            audience_moved(
+                state,
+                install,
+                &grant,
+                &message.conversation,
+                row.get("invocation_id"),
+                project,
+            )
+            .await?
+        }
+        _ => false,
+    };
+    match ask {
+        // A re-run of the event that started or continued this ask (a retry after a crash or
+        // restart) already did its work.
+        Some(row) if row.get::<String, _>("last_event_id") == event_id => {}
+        None => {
+            narrow(state, install, &grant, &message.conversation, &key, project).await?;
+            let started = run(
+                state,
+                &grant,
+                "chief.start",
+                json!({"idempotencyKey": key, "message": chief_text(state, install, &message, &grant).await?}),
+            )
+            .await?;
+            let invocation = started["invocationId"]
+                .as_str()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
+            let added = sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
+                .execute(&state.pool).await?.rows_affected();
+            if added == 1 {
+                join(
+                    &state.pool,
+                    install.id,
+                    &message,
+                    grant.actor_id,
+                    "originator",
+                )
+                .await?;
+                working(install, &message.conversation, &message.thread, None).await?;
+            }
+        }
+        Some(row)
+            if matches!(
+                row.get::<String, _>("state").as_str(),
+                "working" | "posting"
+            ) =>
+        {
+            say(install, &message, "I am still working on the earlier message in this thread. Send this again after I answer.").await?;
+        }
+        // The agent waits for answers in Studio and takes no new message until it has them.
+        Some(row) if row.get::<String, _>("state") == "waiting" => {
+            say(install, &message, &answer_in_studio(state)).await?;
+        }
+        // Another participant spoke last. A Discovery ask belongs to the member who started
+        // it, so this turn is a new ask as the speaker, with the shared history compacted to
+        // the thread's posted messages; the chat ask moves to it.
+        Some(row) if !row.get::<bool, _>("last_speaker") || widened_or_narrowed => {
+            narrow(state, install, &grant, &message.conversation, &key, project).await?;
+            let started = run(
+                state,
+                &grant,
+                "chief.start",
+                json!({"idempotencyKey": key, "message": chief_text(state, install, &message, &grant).await?}),
+            )
+            .await?;
+            let invocation = started["invocationId"]
+                .as_str()
+                .and_then(|v| Uuid::parse_str(v).ok())
+                .ok_or_else(|| AppError::Unavailable("Discovery did not return an ask.".into()))?;
+            working(install, &message.conversation, &message.thread, None).await?;
+            sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,invocation_id=$5,last_event_id=$6,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+                .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(invocation).bind(event_id)
+                .execute(&state.pool).await?;
+        }
+        Some(row) => {
+            let earlier: Uuid = row.get("invocation_id");
+            continue_ask(
+                state, install, &message, &grant, link, earlier, &key, event_id,
+            )
+            .await?;
+        }
+    }
+    Ok(true)
+}
+
+/// The text of a new Chief turn: the speaker's words, led by the teammate message they reply
+/// to when they reply under one (`prompts::message_context`).
+async fn chief_text(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+) -> AppResult<String> {
+    let text = super::addressee::ask_text(state, install, message).await;
+    Ok(
+        match super::prompts::message_context(state, install, message, grant).await? {
+            Some(context) => format!("{context}\n{text}"),
+            None => text,
+        },
+    )
+}
+
+/// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
+/// last turn ran as, `last_speaker` whether that is `user`, `own` whether `user` takes part.
+async fn thread_ask(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+    user: &str,
+) -> AppResult<Option<sqlx::postgres::PgRow>> {
+    Ok(sqlx::query("SELECT a.invocation_id,a.state,a.last_event_id,a.stopped_at IS NOT NULL AS stopped,l.external_user_id=$4 AS last_speaker,l.external_user_id AS starter,(l.external_user_id=$4 OR EXISTS(SELECT 1 FROM chat_ask_participants p WHERE p.install_id=a.install_id AND p.conversation_id=a.conversation_id AND p.thread_id=a.thread_id AND p.external_user_id=$4)) AS own FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=$1 AND a.conversation_id=$2 AND a.thread_id=$3")
+        .bind(install)
+        .bind(conversation)
+        .bind(thread)
+        .bind(user)
+        .fetch_optional(pool)
+        .await?)
+}
+
+/// Records that `member` takes part in the thread's ask. Joining again changes nothing.
+/// Keeps the reads of the ask `key` starts to what the shared `conversation`'s audience may
+/// read (feature faee83e1 section 3.3), before the ask is sent: Chief's reads for it then also
+/// need each of [`super::audience::readers`]. A direct message keeps the speaker's own reach.
+pub(crate) async fn narrow(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    key: &str,
+    project: Uuid,
+) -> AppResult<()> {
+    if install.provider.private_conversation(conversation) {
+        return Ok(());
+    }
+    let creation = crate::integrations::external_agents::ask_creation_operation(project, key)?;
+    let readers =
+        super::audience::readers(state, install, grant.org_id, project, conversation).await?;
+    sqlx::query("INSERT INTO chat_ask_audiences(org_id,actor_id,creation_operation,audience) VALUES($1,$2,$3,$4) ON CONFLICT(org_id,actor_id,creation_operation) DO UPDATE SET audience=excluded.audience,updated_at=now()")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(&creation)
+        .bind(&readers)
+        .execute(&state.pool)
+        .await?;
+    Ok(())
+}
+
+/// Whether the shared `conversation`'s audience is no longer the one the ask `earlier` keeps
+/// its reads to, so its session may hold what the audience now may not read. An ask with no
+/// audience on record (one from before the check) counts as moved. A direct message never moves.
+async fn audience_moved(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    earlier: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    if install.provider.private_conversation(conversation) {
+        return Ok(false);
+    }
+    let kept: Option<Vec<Uuid>> = sqlx::query_scalar("SELECT a.audience FROM agent_conversations c JOIN chat_ask_audiences a ON a.org_id=c.org_id AND a.actor_id=c.creator_id AND a.creation_operation=c.creation_operation WHERE c.id=$1")
+        .bind(earlier)
+        .fetch_optional(&state.pool)
+        .await?;
+    let now = super::audience::readers(state, install, grant.org_id, project, conversation).await?;
+    Ok(kept.as_ref() != Some(&now))
+}
+
+async fn join(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    message: &Message,
+    member: Uuid,
+    via: &str,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO chat_ask_participants(install_id,conversation_id,thread_id,member_id,external_user_id,joined_via) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+        .bind(install)
+        .bind(&message.conversation)
+        .bind(&message.thread)
+        .bind(member)
+        .bind(&message.user)
+        .bind(via)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Continues the thread's ask `earlier`, which the speaker behind `grant` started.
+#[allow(clippy::too_many_arguments)]
+async fn continue_ask(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    link: Uuid,
+    earlier: Uuid,
+    key: &str,
+    event_id: &str,
+) -> AppResult<()> {
+    let text = super::addressee::follow_up_text(state, install, message).await;
+    let continued = run(
+        state,
+        grant,
+        "chief.start",
+        json!({"idempotencyKey": key, "message": text, "continueInvocationId": earlier}),
+    )
+    .await;
+    // The ask still waits for answers in Studio (the thread stopped following it).
+    if let Err(AppError::Conflict(_)) = continued {
+        say(install, message, &answer_in_studio(state)).await?;
+        return Ok(());
+    }
+    continued?;
+    working(install, &message.conversation, &message.thread, None).await?;
+    sqlx::query("UPDATE chat_asks SET stopped_at=NULL,state='working',link_id=$4,last_event_id=$5,next_check_at=now(),started_at=now(),updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3")
+        .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(link).bind(event_id)
+        .execute(&state.pool).await?;
+    Ok(())
+}
+
+fn answer_in_studio(state: &AppState) -> String {
+    format!(
+        "The agent is waiting for your answers in Studio. Answer there to continue: {}",
+        state.config.origin().trim_end_matches('/')
+    )
+}
+
+/// The sender's link and grant on `project`. When there is no usable link, sends a new link
+/// offer privately and returns `None`.
+/// `event` is the message that needed the link, answered once the link is confirmed; `greet`
+/// puts the one-time introduction in the offer.
+pub(super) async fn linked(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    project: Uuid,
+    event: Option<&str>,
+    greet: bool,
+) -> AppResult<Option<(Uuid, Grant)>> {
+    let row = sqlx::query("SELECT id,actor_id,connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL")
+        .bind(install.id)
+        .bind(&message.user)
+        .fetch_optional(&state.pool)
+        .await?;
+    if let Some(row) = row {
+        let (link, actor, connection): (Uuid, Uuid, Uuid) =
+            (row.get("id"), row.get("actor_id"), row.get("connection_id"));
+        match agent_access::home_grant(state, connection).await {
+            Ok(grant) if grant.project_id == project => return Ok(Some((link, grant))),
+            // The admin chose another project: the member's connection moves to it, if the
+            // member can read it.
+            Ok(_) => {
+                let provider = install.provider;
+                match agent_access::create_internal(
+                    state,
+                    actor,
+                    project,
+                    provider.as_str(),
+                    provider.label(),
+                )
+                .await
+                {
+                    Ok(grant) => {
+                        // Moves only from the connection read above; when another event moved
+                        // it first, this new connection is dropped and the event tried again.
+                        let moved = sqlx::query("UPDATE chat_links SET connection_id=$2 WHERE id=$1 AND connection_id=$3")
+                            .bind(link).bind(grant.id).bind(connection)
+                            .execute(&state.pool).await?.rows_affected() == 1;
+                        sqlx::query("UPDATE agent_connections SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL")
+                            .bind(if moved { connection } else { grant.id })
+                            .execute(&state.pool).await?;
+                        if !moved {
+                            return Err(AppError::Unavailable(
+                                "The link moved to the new project at the same time.".into(),
+                            ));
+                        }
+                        return Ok(Some((link, grant)));
+                    }
+                    Err(AppError::Forbidden | AppError::NotFound) => {
+                        tell(install, message, "You cannot read the project this app is set up for. Ask an admin of this instance for access.").await?;
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            // The connection ended (revoked, expired, or the member lost access): link again.
+            // ponytail: connections last 30 days, so a member links again monthly; renew
+            // silently if that proves a nuisance.
+            Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
+                sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE id=$1")
+                    .bind(link)
+                    .execute(&state.pool)
+                    .await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    if let Some(url) = super::link::offer(state, install.id, &message.user, event).await? {
+        let text = link_text(install.provider, greet, event.is_some());
+        if buttons(install) {
+            let button = super::Button::Link {
+                label: "Link my account",
+                url: &url,
+            };
+            tell_button(install, message, &text, button).await?;
+        } else {
+            // An app without buttons gets the link as a label, never the token as text.
+            tell(
+                install,
+                message,
+                &format!("{text} [Link my account]({url})"),
+            )
+            .await?;
+        }
+    }
+    Ok(None)
+}
+
+/// The private note that offers the one-time link.
+fn link_text(provider: super::Provider, greet: bool, resumes: bool) -> String {
+    let then = if resumes {
+        "then I answer this message"
+    } else {
+        "so I act as you"
+    };
+    let link = format!(
+        "Link your {} account once, {then}. The button works for 15 minutes.",
+        provider.label()
+    );
+    if greet {
+        format!("{} {link}", intro(provider))
+    } else {
+        link
+    }
+}
+
+/// The one-time introduction, the first time a person addresses the app.
+fn intro(provider: super::Provider) -> String {
+    let how = provider.how_to_ask();
+    let mut chars = how.chars();
+    let how: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("Hi, I am your team's agent. {how}, and I answer with your own {PRODUCT_NAME} access.")
+}
+
+/// Records that `user` got the introduction. `true` only the first time, per install.
+async fn first_time(pool: &sqlx::PgPool, install: Uuid, user: &str) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "INSERT INTO chat_intros(install_id,external_user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+    )
+    .bind(install)
+    .bind(user)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// Whether the app can show buttons (its manifest has interactivity).
+fn buttons(install: &Install) -> bool {
+    install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+}
+
+/// A private note with one button, for the sender of `message`.
+async fn tell_button(
+    install: &Install,
+    message: &Message,
+    text: &str,
+    button: super::Button<'_>,
+) -> AppResult<()> {
+    let thread = message.in_thread.then_some(message.thread.as_str());
+    install
+        .provider
+        .post_private_button(
+            install,
+            &message.conversation,
+            &message.user,
+            thread,
+            text,
+            button,
+        )
+        .await
+}
+
+/// The click value of "Ask Supabuild": run the message it names as if it mentioned the app.
+const ASK_NAMED: &str = "named:";
+
+/// A click on "Ask Supabuild": who clicked, and the message (by its event) it is for.
+struct AskClick {
+    user: String,
+    event: String,
+}
+
+impl AskClick {
+    fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"] != super::prompts::Click::KIND {
+            return None;
+        }
+        let event = envelope["value"].as_str()?.strip_prefix(ASK_NAMED)?;
+        Some(Self {
+            user: envelope["user"].as_str()?.to_owned(),
+            event: event.to_owned(),
+        })
+    }
+}
+
+/// Acts on "Ask Supabuild": only for the person who sent the message it names, and only while
+/// that message is still kept.
+async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<bool> {
+    let envelope: Option<Value> =
+        sqlx::query_scalar("SELECT envelope FROM chat_events WHERE install_id=$1 AND event_id=$2")
+            .bind(install.id)
+            .bind(&click.event)
+            .fetch_optional(&state.pool)
+            .await?;
+    let Some((mut message, _)) = envelope.and_then(|e| read_message(state, install, &e)) else {
+        return Ok(false);
+    };
+    if message.user != click.user {
+        return Ok(false);
+    }
+    message.mention = true;
+    route(state, install, &click.event, message, false).await
+}
+
+/// How long starting an ask waits for Chief before it returns `working`; the answer is posted
+/// later by `next_answer`, so the worker is never held by a long turn.
+const ASK_HOLD: Duration = Duration::from_secs(2);
+
+/// Runs one Discovery operation as the grant, exactly as `create` and `read discovery` do over
+/// MCP: an ask sent while Chief's workspace starts is queued and sent once it is up.
+pub(super) async fn run(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: Value,
+) -> AppResult<Value> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    external_agents::call(
+        state,
+        guard,
+        grant,
+        operation,
+        &args,
+        ASK_HOLD,
+        |_, _| async {},
+    )
+    .await
+}
+
+/// A failed ask as the Slack thread reads it: what failed and what to do, from the ask's typed
+/// failure (`TurnFailure`), the step (a reply when one can help), and the error id an operator
+/// can find.
+fn failed_ask(error: &Value) -> String {
+    let failure = &error["failure"];
+    let sentence = |field: &str| failure[field].as_str().filter(|text| !text.is_empty());
+    let Some(reason) = sentence("reason") else {
+        let reason = error["message"].as_str().unwrap_or("It stopped.");
+        return format!(
+            "Chief could not finish this ask. {reason} Reply in this thread to continue it."
+        );
+    };
+    // A reply in the thread is the next message, so it is the step when one can help.
+    let next = match sentence("next") {
+        _ if failure["retryable"] == true => "Reply in this thread to continue it.",
+        Some(next) => next,
+        None => "Replying again will not help until that is fixed.",
+    };
+    let mut text = format!("Chief could not finish this ask. {reason} {next}");
+    if let Some(id) = failure["errorId"].as_str() {
+        text.push_str(&format!(" Error `{id}`."));
+    }
+    text
+}
+
+/// Reads one due open ask and posts its answer once it has one. Returns whether there was one.
+async fn next_answer(state: &AppState) -> AppResult<bool> {
+    let Some(row) = sqlx::query(
+        "UPDATE chat_asks SET next_check_at=now()+CASE WHEN state='waiting' THEN interval '30 seconds' ELSE interval '5 seconds' END WHERE (install_id,conversation_id,thread_id)=(SELECT install_id,conversation_id,thread_id FROM chat_asks WHERE state IN ('working','waiting') AND next_check_at<=now() ORDER BY next_check_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING install_id,conversation_id,thread_id,link_id,invocation_id,state,updated_at<now()-interval '60 seconds' AS stale_status,started_at<now()-make_interval(hours=>$1) AS expired",
+    )
+    .bind(ASK_LIMIT_HOURS)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let ask = Ask {
+        install: row.get("install_id"),
+        conversation: row.get("conversation_id"),
+        thread: row.get("thread_id"),
+        state: if row.get::<String, _>("state") == "waiting" {
+            "waiting"
+        } else {
+            "working"
+        },
+    };
+    let (link, invocation): (Uuid, Uuid) = (row.get("link_id"), row.get("invocation_id"));
+    let stale_status: bool = row.get("stale_status");
+    let Some(install) = install(state, ask.install).await? else {
+        ask.set(state, ask.state, "failed").await?;
+        return Ok(true);
+    };
+    if row.get::<bool, _>("expired") {
+        let text = if ask.state == "waiting" {
+            format!(
+                "I stopped following this ask after {ASK_LIMIT_HOURS} hours. {}",
+                answer_in_studio(state)
+            )
+        } else {
+            format!(
+                "I stopped following this ask after {ASK_LIMIT_HOURS} hours. Reply in this thread to continue it."
+            )
+        };
+        ask.post_once(state, &install, ask.state, "failed", &text)
+            .await?;
+        return Ok(true);
+    }
+    let connection: Option<Uuid> = sqlx::query_scalar(
+        "SELECT connection_id FROM chat_links WHERE id=$1 AND revoked_at IS NULL",
+    )
+    .bind(link)
+    .fetch_optional(&state.pool)
+    .await?;
+    let read = match connection {
+        Some(connection) => match agent_access::home_grant(state, connection).await {
+            Ok(grant) => run(
+                state,
+                &grant,
+                "chief.get",
+                json!({"invocationId": invocation}),
+            )
+            .await
+            .map(|result| (grant, result)),
+            Err(error) => Err(error),
+        },
+        None => Err(AppError::Unauthorized),
+    };
+    let (grant, result) = match read {
+        Ok(read) => read,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
+            ask.post_once(state, &install, ask.state, "failed",
+                "I can no longer read this ask as you, because your link to Studio ended. Send me a message to link again.").await?;
+            return Ok(true);
+        }
+        Err(error) => return Err(error),
+    };
+    match result["status"].as_str() {
+        Some("completed") => {
+            remember_deliveries(state, &ask, link, &result).await?;
+            let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
+            let text = format!("{}{}", answer(&result), media.text);
+            ask.post_once_with(state, &install, ask.state, "answered", &text, &media.images)
+                .await?
+        }
+        Some("failed") => {
+            remember_deliveries(state, &ask, link, &result).await?;
+            let media = media_section(state, &install, &grant, &ask.conversation, &result).await;
+            let text = format!("{}{}", failed_ask(&result["error"]), media.text);
+            ask.post_once_with(state, &install, ask.state, "failed", &text, &media.images)
+                .await?;
+        }
+        // The thread gets the questions once. One open request is asked there, and the
+        // starter's reply answers it (`prompts`); several are answered in Studio.
+        Some("input_required") if ask.state == "working" => {
+            let starter: Option<String> =
+                sqlx::query_scalar("SELECT external_user_id FROM chat_links WHERE id=$1")
+                    .bind(link)
+                    .fetch_optional(&state.pool)
+                    .await?;
+            let here = match starter {
+                Some(starter) => {
+                    super::prompts::ask_in_thread(
+                        &state.pool,
+                        install.id,
+                        &ask.conversation,
+                        &ask.thread,
+                        &starter,
+                        invocation,
+                        &result,
+                        state.config.origin().trim_end_matches('/'),
+                    )
+                    .await?
+                }
+                None => None,
+            };
+            let text = here.unwrap_or_else(|| questions(&result, state.config.origin()));
+            ask.post_once(state, &install, "working", "waiting", &text)
+                .await?;
+        }
+        // Still working: refresh the status before the provider drops it.
+        Some("working") if ask.state == "working" && stale_status => {
+            let status = status_line(&result["progress"]);
+            if let Err(error) = install
+                .provider
+                .show_working(&install, &ask.conversation, &ask.thread, &status)
+                .await
+            {
+                tracing::debug!(%error, "chat working status not refreshed");
+            }
+            ask.set(state, "working", "working").await?;
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+/// The media on the threads an answer names, for the member behind `grant`, or nothing.
+/// Media never holds up the answer: when it cannot be listed, the answer is posted without it.
+/// Images show inline in the member's private conversation, and in a shared one only when
+/// every person there can read every thread ([`super::audience`]).
+async fn media_section(
+    state: &AppState,
+    install: &Install,
+    grant: &Grant,
+    conversation: &str,
+    result: &Value,
+) -> super::media::Section {
+    use super::media::{MAX_THREADS, Reach, Section};
+    let none = || Section {
+        text: String::new(),
+        images: Vec::new(),
+    };
+    let threads = super::media::threads_named(result, state.config.origin());
+    if threads.is_empty() {
+        return none();
+    }
+    let shown = &threads[..threads.len().min(MAX_THREADS)];
+    let reach = if install.provider.private_conversation(conversation) {
+        Reach::Member
+    } else if super::audience::may_inline(state, install, grant, conversation, shown).await {
+        Reach::Readers
+    } else {
+        Reach::Shared
+    };
+    match super::media::section(state, grant, shown, reach).await {
+        Ok(section) => section.unwrap_or_else(none),
+        Err(error) => {
+            tracing::warn!(%error, install = %install.id, "chat answer posted without its media");
+            none()
+        }
+    }
+}
+
+/// Shows that the agent is working on the ask in `thread`. Where the provider cannot show a
+/// status there, says so in a short reply instead.
+async fn working(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    progress: Option<&Value>,
+) -> AppResult<()> {
+    let status = progress.map_or_else(|| "is asking your team's agent…".to_owned(), status_line);
+    if let Err(error) = install
+        .provider
+        .show_working(install, conversation, thread, &status)
+        .await
+    {
+        tracing::debug!(%error, "chat working status not shown; replying instead");
+        install
+            .provider
+            .post(
+                install,
+                conversation,
+                Some(thread),
+                "Asking your team's agent. I will answer in this thread.",
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// The working status from an ask's progress, as Studio shows it, short enough for a status line.
+fn status_line(progress: &Value) -> String {
+    let steps = progress["stepsCompleted"].as_u64().unwrap_or(0);
+    let last = progress["recentTools"]
+        .as_array()
+        .and_then(|t| t.last())
+        .and_then(Value::as_str);
+    let line = match last {
+        None if steps == 0 => "is thinking…".to_owned(),
+        None => format!("is working ({steps} steps done)…"),
+        Some(tool) => format!("is working: {tool} ({steps} steps done)…"),
+    };
+    // Slack's assistant status is short; adam applies its limit and Markdown stripping.
+    adam_channel_slack::limits::truncate_typing_status(&line)
+}
+
+/// An open ask, as `next_answer` read it.
+struct Ask {
+    install: Uuid,
+    conversation: String,
+    thread: String,
+    state: &'static str,
+}
+
+impl Ask {
+    async fn set(&self, state: &AppState, from: &str, to: &str) -> AppResult<bool> {
+        Ok(sqlx::query("UPDATE chat_asks SET state=$5,updated_at=now() WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4")
+            .bind(self.install).bind(&self.conversation).bind(&self.thread).bind(from).bind(to)
+            .execute(&state.pool).await?.rows_affected() == 1)
+    }
+
+    /// Posts `text` in the thread and moves the ask from `from` to `to`. 'posting' is taken
+    /// before the post: a crash during it leaves the ask there, never posting twice.
+    async fn post_once(
+        &self,
+        state: &AppState,
+        install: &Install,
+        from: &str,
+        to: &str,
+        text: &str,
+    ) -> AppResult<()> {
+        self.post_once_with(state, install, from, to, text, &[])
+            .await
+    }
+
+    /// [`Ask::post_once`] with `images` shown inline below the text.
+    async fn post_once_with(
+        &self,
+        state: &AppState,
+        install: &Install,
+        from: &str,
+        to: &str,
+        text: &str,
+        images: &[super::media::Image],
+    ) -> AppResult<()> {
+        if self.set(state, from, "posting").await? {
+            // A post the provider refused leaves the ask as it was, to post at the next check.
+            let posted = if images.is_empty() {
+                install
+                    .provider
+                    .post(install, &self.conversation, Some(&self.thread), text)
+                    .await
+            } else {
+                install
+                    .provider
+                    .post_with_images(
+                        install,
+                        &self.conversation,
+                        Some(&self.thread),
+                        text,
+                        images,
+                    )
+                    .await
+            };
+            if let Err(error) = posted {
+                self.set(state, "posting", from).await?;
+                return Err(error);
+            }
+            self.set(state, "posting", to).await?;
+        }
+        Ok(())
+    }
+}
+
+fn answer(result: &Value) -> String {
+    let mut text = result["result"]["text"]
+        .as_str()
+        .unwrap_or("The agent finished without a reply.")
+        .to_owned();
+    for thread in result["startedThreads"].as_array().into_iter().flatten() {
+        if let Some(url) = thread["studioUrl"].as_str().or(thread["url"].as_str()) {
+            // A link label, never the raw address; the delivery's status card follows here.
+            let label: String = thread["title"]
+                .as_str()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .unwrap_or(concat!("open it in ", studio_core::product_name!()))
+                .chars()
+                .filter(|c| !"[]()<>\\`*_|~".contains(*c) && !c.is_control())
+                .take(150)
+                .collect();
+            text.push_str(&format!(
+                "\n• Delivery started: [{label}]({url}). Its status card follows in this thread."
+            ));
+        }
+    }
+    text
+}
+
+/// Records the Slack thread that started the ask as the origin of the delivery it started.
+/// One channel thread is one piece of work (`intelligence_channel_threads`, keyed
+/// `<channel>:<thread>`). A second delivery in that same thread keeps the first origin.
+/// The phase already on the thread is the baseline: the answer itself says it started.
+async fn remember_deliveries(
+    state: &AppState,
+    ask: &Ask,
+    link: Uuid,
+    result: &Value,
+) -> AppResult<()> {
+    let Some(threads) = result["startedThreads"].as_array() else {
+        return Ok(());
+    };
+    for thread in threads {
+        let Some(delivery) = thread["threadId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            continue;
+        };
+        let current = sqlx::query("SELECT phase, revision FROM workspace_threads WHERE id=$1")
+            .bind(delivery)
+            .fetch_optional(&state.pool)
+            .await?;
+        let noticed = current.map(|row| {
+            format!(
+                "{}:{}",
+                row.get::<String, _>("phase"),
+                row.get::<i32, _>("revision")
+            )
+        });
+        // The install id is the channel connection. The member who asked is the audience
+        // this row records; a missing resource is not an origin yet, so the answer still posts.
+        sqlx::query(
+            "INSERT INTO intelligence_channel_threads(org_id,connection_id,provider_workspace,thread_key,resource_id,conversation_id,initiating_actor_id,audience,last_notice,origin_channel,origin_thread) SELECT i.org_id,i.id,i.workspace_id,$2 || ':' || $3,$4,(SELECT c.id FROM agent_conversations c WHERE c.org_id=i.org_id AND c.thread_id=$4 AND NOT c.isolated LIMIT 1),l.actor_id,ARRAY[l.actor_id],$5,$2,$3 FROM chat_installs i JOIN chat_links l ON l.id=$6 AND l.install_id=i.id JOIN resources r ON r.org_id=i.org_id AND r.id=$4 WHERE i.id=$1 ON CONFLICT DO NOTHING",
+        )
+        .bind(ask.install)
+        .bind(&ask.conversation)
+        .bind(&ask.thread)
+        .bind(delivery)
+        .bind(noticed.as_deref())
+        .bind(link)
+        .execute(&state.pool)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Shows one `thread.updated` event in the chat thread that started that delivery, as its live
+/// status card ([`super::notice`]).
+pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
+    super::notice::deliver(state, body).await
+}
+
+/// One post per change, shared by every subscription that observes it.
+pub(super) fn bridge_key(change: &str, data: &Value) -> String {
+    let source = data["sourceChange"]["id"].as_str().unwrap_or("");
+    let question = data["questions"]
+        .as_array()
+        .and_then(|questions| questions.first())
+        .and_then(|question| question["id"].as_str())
+        .unwrap_or("");
+    format!("{change}:{source}:{question}")
+}
+
+/// The latest change recorded for a delivery, from `source_submissions`.
+#[cfg(test)]
+struct Submission {
+    id: Uuid,
+    state: String,
+    head_sha: String,
+    merge_sha: Option<String>,
+}
+
+/// Notices not yet posted, in the order a person should read them.
+/// A submitted change is still reported when the delivery has also failed or the change is
+/// merged. A rejected change is reported on its own. A merge is not also called a rejection.
+/// Each key is posted once; a later check does not repeat it.
+#[cfg(test)]
+fn delivery_outcomes(
+    posted: &str,
+    work: Option<&str>,
+    submission: Option<&Submission>,
+) -> Vec<(String, String)> {
+    let mut notices = Vec::new();
+    let mut push = |key: String, text: String| {
+        if !posted.split_whitespace().any(|item| item == key.as_str()) {
+            notices.push((key, text));
+        }
+    };
+    if let Some(submission) = submission {
+        let submitted = format!("submitted:{}", submission.id);
+        let merged = submission.merge_sha.is_some() || submission.state == "merged";
+        let rejected = submission.state == "rejected";
+        let waiting = submission.state == "pending" || submission.state == "approved";
+        if waiting || merged {
+            push(
+                submitted,
+                format!("A change was submitted: {}.", submission.head_sha),
+            );
+        }
+        if rejected && !merged {
+            push(
+                format!("rejected:{}", submission.id),
+                "The change was not accepted.".to_owned(),
+            );
+        }
+        if let Some(sha) = submission.merge_sha.as_deref() {
+            push(
+                format!("merged:{}", submission.id),
+                format!("The change is merged as {sha}."),
+            );
+        }
+    }
+    if work == Some("failed") {
+        push("failed".to_owned(), "The delivery failed.".to_owned());
+    } else if posted.split_whitespace().any(|item| item == "failed") {
+        // The failure was recorded, then the delivery left that state. Say so, and forget the
+        // failure, so a later failure is posted again instead of being treated as the old one.
+        push(
+            "running".to_owned(),
+            "The delivery is running again.".to_owned(),
+        );
+    }
+    notices
+}
+
+/// The outcome record after `key` is posted. A failure and a recovery replace each other.
+#[cfg(test)]
+fn remember(posted: &str, key: &str) -> String {
+    let drop: &[&str] = if key == "failed" || key == "running" {
+        &["failed", "running"]
+    } else {
+        &[]
+    };
+    let mut parts: Vec<&str> = posted
+        .split_whitespace()
+        .filter(|item| !drop.contains(item) && *item != key)
+        .collect();
+    parts.push(key);
+    parts.join(" ")
+}
+
+/// One Slack message for an open delivery question. A reply in the thread is the answer.
+#[cfg(test)]
+fn delivery_question(question: &str, url: &str) -> String {
+    let mut text = format!(
+        "The delivery has a question for you. Reply in this thread to answer it.\n• {question}"
+    );
+    if !url.is_empty() {
+        text.push('\n');
+        text.push_str(url);
+    }
+    text
+}
+
+/// One Slack line for a delivery phase change. `url` may be empty.
+#[cfg(test)]
+fn phase_notice(title: &str, phase: &str, url: &str) -> String {
+    let name = match title.trim() {
+        "" => "Delivery",
+        other => other,
+    };
+    let sentence = match phase {
+        "released" => format!("{name} is released."),
+        "review" => format!("{name} is in review."),
+        "building" => format!("{name} is building."),
+        "prototype" => format!("{name} has a prototype."),
+        other => format!("{name} is {other}."),
+    };
+    match url {
+        "" => sentence,
+        url => format!("{sentence} {url}"),
+    }
+}
+
+fn questions(result: &Value, origin: &str) -> String {
+    let mut text = String::from(
+        "The agent has a question for you. Answer it in Studio, and I will post the answer here.",
+    );
+    for request in result["inputRequests"]
+        .as_object()
+        .into_iter()
+        .flat_map(|m| m.values())
+    {
+        if let Some(prompt) = request["prompt"].as_str() {
+            text.push_str(&format!("\n• {prompt}"));
+        }
+    }
+    text.push('\n');
+    text.push_str(origin.trim_end_matches('/'));
+    text
+}
+
+#[cfg(test)]
+pub(in crate::chat) mod tests {
+    use super::bridge_key;
+
+    /// A failed ask names what failed, the step, and the error id; a failure a reply cannot
+    /// fix does not invite one.
+    #[test]
+    fn a_failed_ask_says_what_failed_and_whether_replying_helps() {
+        let not_started = serde_json::json!({"code":-32000,"message":"…","failure":{
+            "code":"model_call_not_started",
+            "reason":"Studio could not start the model call, so the model was not asked.",
+            "next":"Ask the people who run this Studio installation to check Studio, then send your message again.",
+            "retryable":false,"errorId":"01JDXV"}});
+        assert_eq!(
+            super::failed_ask(&not_started),
+            "Chief could not finish this ask. Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. Error `01JDXV`."
+        );
+        let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
+            "reason":"The model gave an empty reply.","next":"Send a message to continue.",
+            "retryable":true,"errorId":null}});
+        assert_eq!(
+            super::failed_ask(&empty),
+            "Chief could not finish this ask. The model gave an empty reply. Reply in this thread to continue it."
+        );
+        let liveness = serde_json::json!({"message":"Chief stopped responding."});
+        assert_eq!(
+            super::failed_ask(&liveness),
+            "Chief could not finish this ask. Chief stopped responding. Reply in this thread to continue it."
+        );
+    }
+
+    #[test]
+    fn a_first_timer_is_introduced_and_offered_the_link_as_a_button() {
+        let slack = crate::chat::Provider::Slack;
+        assert_eq!(
+            super::intro(slack),
+            concat!(
+                "Hi, I am your team's agent. Message me, or mention me in a channel, and I answer with your own ",
+                studio_core::product_name!(),
+                " access."
+            )
+        );
+        let first = super::link_text(slack, true, true);
+        assert!(first.starts_with("Hi, I am your team's agent.") && first.ends_with("Link your Slack account once, then I answer this message. The button works for 15 minutes."), "{first}");
+        assert!(
+            !first.contains("http"),
+            "the one-time link is a button, never text"
+        );
+        assert_eq!(
+            super::link_text(slack, false, false),
+            "Link your Slack account once, so I act as you. The button works for 15 minutes."
+        );
+    }
+
+    #[test]
+    fn one_subscription_does_not_post_the_same_change_twice() {
+        let data = json!({"sourceChange": {"id": "c1"}, "questions": [{"id": "q1"}]});
+        assert_eq!(
+            bridge_key("submitted", &data),
+            bridge_key("submitted", &data)
+        );
+        assert_ne!(
+            bridge_key("submitted", &data),
+            bridge_key("approved", &data)
+        );
+    }
+
+    use serde_json::json;
+    use sqlx::Row;
+    use uuid::Uuid;
+
+    /// An organization with an active Slack install; returns the install id.
+    pub(in crate::chat) async fn install(pool: &sqlx::PgPool) -> anyhow::Result<(Uuid, Uuid)> {
+        let (org, install) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Chat test',$2)")
+            .bind(org)
+            .bind(format!("chat-{org}"))
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version) VALUES($1,$2,'slack','T1','UBOT','token-ref',1)")
+            .bind(install).bind(org).execute(pool).await?;
+        Ok((org, install))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_an_event_that_keeps_stopping_the_process_runs_out_of_attempts()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_claim", |pool| async move {
+            let (_, install) = install(&pool).await?;
+            // Left 'processing' by a stopped process, already claimed MAX_ATTEMPTS times.
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state,attempts,updated_at) VALUES($1,'Ev1','{}','processing',$2,now()-interval '10 minutes')")
+                .bind(install).bind(super::MAX_ATTEMPTS).execute(&pool).await?;
+            // A fresh claim by another process is not taken.
+            sqlx::query("INSERT INTO chat_events(install_id,event_id,envelope,state,updated_at) VALUES($1,'Ev2','{}','processing',now())")
+                .bind(install).execute(&pool).await?;
+            let row = super::claim_event(&pool).await?.expect("the stale event is due");
+            assert_eq!(row.get::<String, _>("event_id"), "Ev1");
+            assert!(row.get::<i64, _>("attempts") > super::MAX_ATTEMPTS, "the claim counts, so the worker fails it without acting");
+            assert!(super::claim_event(&pool).await?.is_none(), "an event another process holds is not taken");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_pruning_keeps_live_rows_and_returns_expired_secrets() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_prune", |pool| async move {
+            let (org, install) = install(&pool).await?;
+            for (id, state, age) in [("old-done", "done", "4 days"), ("new-done", "done", "1 hour"), ("old-queued", "queued", "4 days")] {
+                sqlx::query(&format!("INSERT INTO chat_events(install_id,event_id,envelope,state,updated_at) VALUES($1,$2,'{{}}',$3,now()-interval '{age}')"))
+                    .bind(install).bind(id).bind(state).execute(&pool).await?;
+            }
+            for (hash, expired) in [("a", "2 days"), ("b", "-10 minutes")] {
+                sqlx::query(&format!("INSERT INTO chat_link_offers(token_hash,install_id,external_user_id,expires_at) VALUES($1,$2,'U1',now()-interval '{expired}')"))
+                    .bind(hash.repeat(64)).bind(install).execute(&pool).await?;
+            }
+            let setup = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_setups(install_id,org_id,provider,app_id,client_id,client_reference,verification_reference,app_version,state_hash,expires_at) VALUES($1,$2,'slack','A1','1.2','client-ref','verify-ref',1,$3,now()-interval '1 minute')")
+                .bind(setup).bind(org).bind("c".repeat(64)).execute(&pool).await?;
+
+            let secrets = super::prune_rows(&pool).await?;
+            assert_eq!(secrets, vec![(setup, vec!["client-ref".to_owned(), "verify-ref".to_owned()])]);
+            let events: Vec<String> = sqlx::query_scalar("SELECT event_id FROM chat_events ORDER BY event_id").fetch_all(&pool).await?;
+            assert_eq!(events, ["new-done", "old-queued"], "finished rows go after 3 days; unfinished ones stay");
+            let offers: i64 = sqlx::query_scalar("SELECT count(*) FROM chat_link_offers").fetch_one(&pool).await?;
+            assert_eq!(offers, 1, "an offer goes a day after it expires");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_setups").fetch_one(&pool).await?, 0);
+            Ok(())
+        })
+        .await
+    }
+
+    /// A member with a chat link on `install`; returns (member, link).
+    async fn linked_member(
+        pool: &sqlx::PgPool,
+        org: Uuid,
+        install: Uuid,
+        user: &str,
+    ) -> anyhow::Result<(Uuid, Uuid)> {
+        let (member, connection, link) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+            .bind(member)
+            .bind(user)
+            .execute(pool)
+            .await?;
+        let project: Uuid = sqlx::query_scalar(
+            "INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3) RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .bind(org)
+        .bind(format!("p-{connection}"))
+        .fetch_one(pool)
+        .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack','Slack',now()+interval '1 hour')")
+            .bind(connection).bind(member).bind(org).bind(project).execute(pool).await?;
+        sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,$3,$4,$5)")
+            .bind(link).bind(install).bind(user).bind(member).bind(connection).execute(pool).await?;
+        Ok((member, link))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_teammate_who_addresses_the_app_joins_the_threads_one_ask()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_participants", |pool| async move {
+            let (org, install) = install(&pool).await?;
+            let (max, max_link) = linked_member(&pool, org, install, "UMAX").await?;
+            let (andrew, _) = linked_member(&pool, org, install, "UAND").await?;
+            sqlx::query("INSERT INTO chat_asks(install_id,conversation_id,thread_id,link_id,invocation_id,last_event_id) VALUES($1,'C1','1.1',$2,$3,'Ev1')")
+                .bind(install).bind(max_link).bind(Uuid::new_v4()).execute(&pool).await?;
+            let message = |user: &str| crate::chat::Message {
+                user: user.into(), conversation: "C1".into(), thread: "1.1".into(), in_thread: true,
+                text: "what next?".into(), direct: false, mention: true, mentions_other: false,
+            };
+            super::join(&pool, install, &message("UMAX"), max, "originator").await?;
+            let seen = |user: &'static str| {
+                let pool = pool.clone();
+                async move {
+                    let row = super::thread_ask(&pool, install, "C1", "1.1", user).await?.expect("the thread holds an ask");
+                    anyhow::Ok((row.get::<bool, _>("own"), row.get::<bool, _>("last_speaker"), row.get::<String, _>("starter")))
+                }
+            };
+            assert_eq!(seen("UMAX").await?, (true, true, "UMAX".into()));
+            assert_eq!(seen("UAND").await?, (false, false, "UMAX".into()), "a teammate is not a participant until they address the app");
+            super::join(&pool, install, &message("UAND"), andrew, "mention").await?;
+            super::join(&pool, install, &message("UAND"), andrew, "addressed_reply").await?;
+            assert_eq!(seen("UAND").await?, (true, false, "UMAX".into()), "joined, and the last turn is still Max's, so Andrew's turn starts a compacted ask");
+            let via: Vec<(String, String)> = sqlx::query_as("SELECT external_user_id,joined_via FROM chat_ask_participants ORDER BY joined_at,external_user_id")
+                .fetch_all(&pool).await?;
+            assert_eq!(via, [("UMAX".into(), "originator".into()), ("UAND".into(), "mention".into())], "joining again changes nothing");
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_person_is_introduced_once_per_install() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_intro", |pool| async move {
+            let (_, install) = install(&pool).await?;
+            assert!(super::first_time(&pool, install, "U1").await?);
+            assert!(!super::first_time(&pool, install, "U1").await?);
+            assert!(super::first_time(&pool, install, "U2").await?);
+            Ok(())
+        })
+        .await
+    }
+
+    #[test]
+    fn an_answer_lists_the_deliveries_it_started() {
+        let text = super::answer(
+            &json!({"result":{"text":"Done."},"startedThreads":[{"url":"https://x/t/1"}]}),
+        );
+        assert_eq!(
+            text,
+            concat!(
+                "Done.\n• Delivery started: [open it in ",
+                studio_core::product_name!(),
+                "](https://x/t/1). Its status card follows in this thread."
+            )
+        );
+        let linked = super::answer(&json!({
+            "result": {"text": "Done."},
+            "startedThreads": [{"threadId": "13bd2396-7067-497c-9191-b55055d70eae", "studioUrl": "https://x/t/2", "title": "Fix [login](x)"}]
+        }));
+        assert_eq!(
+            linked,
+            "Done.\n• Delivery started: [Fix loginx](https://x/t/2). Its status card follows in this thread."
+        );
+        assert_eq!(
+            super::phase_notice("Billing", "building", "https://x/t/2"),
+            "Billing is building. https://x/t/2"
+        );
+        assert_eq!(
+            super::phase_notice("", "released", ""),
+            "Delivery is released."
+        );
+        assert_eq!(
+            super::delivery_outcomes("", Some("failed"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery failed.".to_owned()]
+        );
+        assert_eq!(
+            super::delivery_outcomes("failed", Some("ready"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery is running again.".to_owned()]
+        );
+        let recovered = super::remember("failed", "running");
+        assert_eq!(recovered, "running");
+        assert_eq!(
+            super::delivery_outcomes(&recovered, Some("failed"), None)
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The delivery failed.".to_owned()]
+        );
+        let head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let merge = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let submitted = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "pending".into(),
+            head_sha: head.into(),
+            merge_sha: None,
+        };
+        assert_eq!(
+            super::delivery_outcomes("", None, Some(&submitted))
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec![format!("A change was submitted: {head}.")]
+        );
+        let merged = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "pending".into(),
+            head_sha: head.into(),
+            merge_sha: Some(merge.into()),
+        };
+        let both = super::delivery_outcomes("", Some("failed"), Some(&merged));
+        assert_eq!(
+            both.iter()
+                .map(|(_, text)| text.clone())
+                .collect::<Vec<_>>(),
+            vec![
+                format!("A change was submitted: {head}."),
+                format!("The change is merged as {merge}."),
+                "The delivery failed.".to_owned()
+            ]
+        );
+        assert!(
+            super::delivery_outcomes(&both[0].0, Some("failed"), Some(&merged))
+                .iter()
+                .all(|(key, _)| key != &both[0].0),
+            "a notice already posted is not repeated"
+        );
+        let rejected = super::Submission {
+            id: uuid::Uuid::nil(),
+            state: "rejected".into(),
+            head_sha: head.into(),
+            merge_sha: None,
+        };
+        assert_eq!(
+            super::delivery_outcomes("", None, Some(&rejected))
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>(),
+            vec!["The change was not accepted.".to_owned()]
+        );
+        let delivery_asked = super::delivery_question("Which file?", "https://x/t/2");
+        assert!(
+            delivery_asked.contains("Reply in this thread")
+                && delivery_asked.contains("• Which file?")
+        );
+        assert!(delivery_asked.ends_with("https://x/t/2"));
+        let asked = super::questions(
+            &json!({"inputRequests":{"a":{"prompt":"Which repo?"}}}),
+            "https://x/",
+        );
+        assert!(asked.contains("• Which repo?") && asked.ends_with("https://x"));
+        assert_eq!(
+            super::status_line(&json!({"stepsCompleted":0,"recentTools":[]})),
+            "is thinking…"
+        );
+        assert_eq!(
+            super::status_line(&json!({"stepsCompleted":3,"recentTools":["read","search"]})),
+            "is working: search (3 steps done)…"
+        );
+        let long = super::status_line(
+            &json!({"stepsCompleted":12,"recentTools":["a_very_long_tool_name_that_overflows_the_status"]}),
+        );
+        assert!(
+            long.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
+            "{long}"
+        );
+    }
+}

@@ -53,17 +53,29 @@ pub(crate) async fn authorize_credential(
             Ok(())
         }
         "organization" => {
+            let org: Uuid = row.get("org_id");
+            // An Our Git repository's credential belongs to its project: a member who can
+            // merge Git there creates it (source::our_git). Other organization credentials
+            // stay with the organization administrator.
+            let project: Option<Uuid> = if row.get::<String, _>("library_id") == "our-git" {
+                sqlx::query_scalar(
+                    "SELECT COALESCE(access_project_id,project_id) FROM our_git_repositories WHERE id=$1",
+                )
+                .bind(id)
+                .fetch_optional(pool)
+                .await?
+            } else {
+                None
+            };
+            let (resource, action) = match project {
+                Some(project) => (project, "git_merge"),
+                None => (org, "manage_org"),
+            };
             let authz = crate::authz::Authorization::new(pool.clone()).await?;
             let mut tx = pool.begin().await?;
             authz
                 .for_callback_reads()
-                .check_in_tx(
-                    &mut tx,
-                    actor,
-                    row.get("org_id"),
-                    row.get("org_id"),
-                    "manage_org",
-                )
+                .check_in_tx(&mut tx, actor, org, resource, action)
                 .await
         }
         _ => Err(AppError::Forbidden),
@@ -98,14 +110,26 @@ pub(crate) async fn selected(
     org: Uuid,
     actor: Option<Uuid>,
 ) -> AppResult<std::collections::BTreeMap<String, String>> {
+    if tenant().is_err() {
+        return Ok(Default::default());
+    }
+    selected_on(&mut *pool.acquire().await?, org, actor).await
+}
+
+/// [`selected`], read through `conn` alone, for a caller that holds a transaction.
+pub(crate) async fn selected_on(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    actor: Option<Uuid>,
+) -> AppResult<std::collections::BTreeMap<String, String>> {
     let Ok(tenant) = tenant() else {
         return Ok(Default::default());
     };
     if let Some(actor) = actor {
-        import_legacy(pool, actor).await?;
+        import_legacy_on(&mut *conn, actor).await?;
     }
     let rows=sqlx::query(&format!("SELECT slot,provider_name,scope,owner_user_id FROM provider_connections,{ONE_SANDBOX} WHERE {SANDBOX_CONNECTIONS} ORDER BY CASE scope WHEN 'instance' THEN 0 WHEN 'organization' THEN 1 ELSE 2 END,id"))
-        .bind(tenant).bind(org).bind(actor).fetch_all(pool).await?;
+        .bind(tenant).bind(org).bind(actor).fetch_all(&mut *conn).await?;
     let mut by_slot = std::collections::BTreeMap::new();
     for row in rows {
         by_slot.insert(

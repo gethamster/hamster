@@ -66,17 +66,20 @@ try {
   const base=server.resolvedUrls.local[0];
   await page.goto(`${base}tests/source-branches.html#settings/projects/project-1/source`);
   await page.getByRole('combobox',{name:'Source provider settings',exact:true}).click();
-  await page.getByRole('option',{name:'Our Git',exact:true}).click();
+  await page.getByRole('option',{name:'Built-in Git',exact:true}).click();
   await page.getByText('fixture/repo: main',{exact:true}).waitFor();
   assert.equal(await page.getByRole('heading',{name:'Review and merge',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Submit for review',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Review imported revision',exact:true}).count(),0);
   await page.goto(`${base}tests/managed-releases.html#releases?project=project-1`);
   await page.getByRole('button',{name:/Fix login/}).click();
-  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
+  await page.getByRole('button',{name:'Diff',exact:true}).click();
+ await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
+  if(process.argv.includes('--narrow')) await page.setViewportSize({width:390,height:844});
   assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0,'a stale submission cannot be approved');
   await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
   await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
+  assert.equal(await page.getByRole('link',{name:'View thread',exact:true}).getAttribute('href'),'#thread=thread-1','The source thread remains reachable when its title is omitted');
   assert.match(page.url(),/change=thread%3Athread-1/);
   assert.equal(submitted.length,0,'opening the current diff does not submit a moving branch');
   assert.equal(await page.getByLabel('Commit to review',{exact:true}).count(),0,'normal review requires no copied SHA');
@@ -98,7 +101,7 @@ try {
   await painted();
   assert.equal(await uncertainMerge.count(),0,'a good read resolves the uncertain merge');
   await approve.click();
-  await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+  await page.getByRole('region',{name:'Change review',exact:true}).getByText('Merged',{exact:true}).waitFor();
   assert.equal(approvals.length,2);
   assert.deepEqual(approvals[0],approvals[1],'uncertain source approval reuses the same operation and reviewed head');
   assert.equal(approvals[0].headSha,available.headSha);
@@ -107,6 +110,7 @@ try {
   // A held change shows only its own diff and why it is held; a Write Git member can reject it.
   await page.getByRole('button',{name:/Clarify the README/}).click();
   await page.getByText(held.blockers[0],{exact:true}).waitFor();
+  await page.getByRole('button',{name:'Diff',exact:true}).click();
   await page.getByLabel('Diff for README.md',{exact:true}).waitFor();
   assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),0,'a held change is not accepted until it is current');
   await page.getByRole('button',{name:'Reject',exact:true}).click();
@@ -126,7 +130,7 @@ try {
   assert.equal(await toastWith(page, 'Reject response was interrupted').count(),0,'an uncertain rejection stays inline and does not toast');
   await page.getByRole('button',{name:'Reject',exact:true}).click();
   await page.getByRole('button',{name:'Reject change',exact:true}).click();
-  await page.getByLabel('Change review').getByText('Rejected',{exact:true}).waitFor();
+  await page.getByRole('region',{name:'Change review',exact:true}).getByText('Rejected',{exact:true}).waitFor();
   assert.equal(await uncertainReject.count(),0,'the retried rejection clears the uncertain outcome');
   assert.equal(await page.getByRole('button',{name:'Reject',exact:true}).count(),0);
   assert.match(page.url(),/change=submission%3Arejected-1/);

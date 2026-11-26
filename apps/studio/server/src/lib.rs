@@ -4,8 +4,12 @@ pub use studio_core::{error, http};
 pub use studio_identity::{
     AppState, agent_access, auth, authz, coding_subscriptions, config, sandbox_access,
 };
+pub mod agent_kit;
 pub mod alerts;
+pub mod chat;
 pub mod cli;
+pub mod db_lock;
+pub mod db_watch;
 pub mod dependency_preparations;
 pub mod evidence_support;
 pub mod github;
@@ -14,6 +18,7 @@ pub mod intelligence;
 pub mod knowledge_files;
 mod log_redact;
 pub mod managed_releases;
+pub mod media;
 pub mod model_access;
 pub mod our_git_child;
 pub mod platform_telemetry;
@@ -202,7 +207,11 @@ pub fn router(state: AppState) -> Router {
         .merge(system_updates::router())
         .merge(agent_access::router())
         .merge(system_mcp::router(state.clone()))
+        .merge(agent_kit::router())
+        .merge(system_mcp::hosted_feedback::router())
+        .merge(chat::router())
         .merge(system_mcp::events::settings::router())
+        .merge(system_mcp::events::updates::router())
         .merge(integrations::external_agents::router())
         .merge(authz::router())
         .merge(model_access::router())
@@ -216,9 +225,11 @@ pub fn router(state: AppState) -> Router {
         .merge(telemetry::router())
         .merge(alerts::router())
         .merge(knowledge_files::router())
+        .merge(media::router())
         .merge(vocabulary::router())
         .merge(team_work::minion::router())
         .merge(team_work::preview::router())
+        .merge(team_work::actions::router())
         .merge(team_work::screenshot::router())
         .merge(team_work::usage::router())
         .merge(team_work::oauth_vault::router())
@@ -350,3 +361,4 @@ mod health_tests {
 
 pub mod team_messages;
 pub mod team_work;
+pub mod thread_conversation;

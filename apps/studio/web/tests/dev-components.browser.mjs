@@ -208,7 +208,8 @@ try {
   const overviewRows = OVERVIEW.strips.map(strip => strip.boxes);
   assert.deepEqual(await overview.locator('.overview-row > li').evaluateAll(items => items.map(item => ({
     connector: !['none', 'normal'].includes(getComputedStyle(item, '::after').content),
-    separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0,
+    // A box off the path is set apart by a gap; one that breaks the path starts a new line of its strip.
+    separated: parseFloat(getComputedStyle(item).marginInlineStart) > 0 || getComputedStyle(item).gridColumnStart === '1',
   }))), overviewRows.flatMap(row => row.map((box, index) => {
     const next = row[index + 1];
     return {
@@ -425,7 +426,8 @@ try {
       screen.conversation ? flatScreens(screen.conversation.screens) : [screen]);
     const authoredScreens = flatScreens(screens);
     const turns = authoredScreens.flatMap(screen => screen.chat ?? []);
-    const bubbles = panel.locator('.chat-message');
+    // A Studio page drawn as a web screen (the thread timeline) has its own messages.
+    const bubbles = panel.locator('.chat-message:not(.mcp-index-web-screen .chat-message)');
     assert.equal(await bubbles.count(), turns.length, `${context}: no invented or dropped authored bubbles`);
     const plainInline = text => text.replace(/\*\*([^]+?)\*\*|`([^`]+)`|\[((?:[^[\]]|\[[^\]]*\])+)\]\([^)]*\)/g,
       (_, bold, code, link) => bold ?? code ?? link);
@@ -515,7 +517,7 @@ try {
       assert.deepEqual(callMoves.map(move => move.call.caller), ['card', 'card'], 'accept and refresh belong to the card, not the bot');
       assert.ok(callMoves.every(move => move.call.anchor?.kind === 'cardaction' && move.call.anchor.screen === 0));
       await panel.frameLocator('[data-card-stage="before"] iframe').getByRole('button', { name: 'Accept', exact: true }).waitFor();
-      await panel.frameLocator('[data-card-stage="after"] iframe').getByText('Accepted guidance', { exact: true }).waitFor();
+      await panel.frameLocator('[data-card-stage="after"] iframe').getByText('Accepted', { exact: true }).waitFor();
     }
     for (const payload of await panel.locator('.mcp-talk-payload dd').allTextContents()) {
       assert.ok(payload.trim(), `${context}: no empty payload label`);
@@ -588,8 +590,23 @@ try {
       if (id === 'B8') assert.ok(STEP_PANELS[id].calls.tools.every(operation =>
         !['read source/repositories', 'update source/repositories'].includes(operation.name)),
       'GitHub connection does not inherit later repository-selection calls');
-      if (id === 'C1') assert.deepEqual(STEP_PANELS[id].calls.tools.map(operationKey), ['account:invite_teammate'],
-        'the invite path does not inherit the full team capability group');
+
+      if (id === 'C1') {
+        const { calls, moves } = STEP_PANELS[id];
+        assert.deepEqual(calls.tools.map(operationKey), [
+          'instance:read invitations', 'instance:create invitations?email=<address>',
+        ]);
+        assert.deepEqual(moves.filter(move => move.kind === 'call').map(({ call }) => [
+          call.operation, call.arguments, call.payload.inputFields,
+        ]), [
+          ['instance:read invitations', { path: 'invitations' }, []],
+          ['instance:create invitations?email=<address>',
+            { path: 'invitations?email=people-one@example.com', body: 'People One' }, ['body']],
+          ['instance:create invitations?email=<address>',
+            { path: 'invitations?email=people-two@example.com', body: 'People Two' }, ['body']],
+        ]);
+      }
+
       if (id === 'E1' && !STEP_PANELS[id].conversation.length) {
         assert.equal(await panelFor(id).locator('.chat-message').count(), 0, 'an unexplained request does not acquire an invented conversation');
       }
@@ -707,15 +724,29 @@ try {
     assert.equal(await matrix.locator('[data-call-mark="potential"]').count(), JOURNEY_FLOW.matrix.rows.reduce((count, row) => count + Object.values(row.cells).filter(cell => cell.potentialRefs.length > 0).length, 0), 'every potential crossing is visible, including mixed cells');
     assert.deepEqual(await overview.locator('.overview-catches li').allTextContents(), OVERVIEW.catches, 'matrix retains the same catches once');
     const coreIds = OVERVIEW.strips.filter(strip => !strip.optional).flatMap(strip => strip.boxes.map(box => box.id));
+    // The matrix grows with every action and call, so it scrolls inside the artboard instead of fitting the view: the
+    // action column and the column labels stay in place, and the last core row and last column can be reached.
     const matrixGeometry = await matrix.evaluate((table, coreIds) => {
       const scroll = table.closest('.overview-matrix-scroll');
-      const viewport = table.closest('.journey-canvas-viewport').getBoundingClientRect();
+      const artboard = table.closest('.journey-artboard').getBoundingClientRect();
+      const within = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
       const coreRows = [...table.querySelectorAll('[data-matrix-row]')].filter(row => coreIds.includes(row.dataset.matrixRow));
-      return { noHorizontalScroll: scroll.scrollWidth <= scroll.clientWidth + 1,
-        allColumnsFit: table.getBoundingClientRect().right <= viewport.right + 1,
-        coreRowsFit: coreRows.every(row => row.getBoundingClientRect().bottom <= Math.min(viewport.bottom, scroll.getBoundingClientRect().bottom) + 1) };
+      const lastRow = coreRows.at(-1);
+      const scrollInArtboard = scroll.getBoundingClientRect().right <= artboard.right + 1;
+      scroll.scrollTo({ left: scroll.scrollWidth, top: scroll.scrollHeight });
+      const box = scroll.getBoundingClientRect();
+      const result = {
+        scrollInArtboard,
+        actionColumnStays: Math.abs(lastRow.querySelector('th').getBoundingClientRect().left - box.left) <= 1,
+        labelsStay: Math.abs(table.querySelector('thead th:last-child').getBoundingClientRect().top - box.top) <= 1,
+        lastCoreRowReachable: lastRow.getBoundingClientRect().bottom <= box.bottom + 1,
+        lastColumnReachable: within(table.querySelector('thead th:last-child').getBoundingClientRect(), box),
+      };
+      scroll.scrollTo({ left: 0, top: 0 });
+      return result;
     }, coreIds);
-    assert.deepEqual(matrixGeometry, { noHorizontalScroll: true, allColumnsFit: true, coreRowsFit: true }, `${theme}: core rows and all columns fit at default 1568×1000 zoom`);
+    assert.deepEqual(matrixGeometry, { scrollInArtboard: true, actionColumnStays: true, labelsStay: true, lastCoreRowReachable: true, lastColumnReachable: true },
+      `${theme}: the matrix scrolls inside the artboard with its action column and column labels in place`);
     const newTab = page.context().waitForEvent('page');
     await matrixRow('C1').click({ button: 'middle' });
     const modifiedPage = await newTab;
@@ -1010,7 +1041,7 @@ try {
       // A chat turn's first line reads as rendered: bold, code and link markup gone, a link left as its words. Its
       // paragraphs render in one block, so the first line is found within it.
       if (screen.chat) await rendered.locator('.mcp-index-chat').getByText(shownLine(screen.chat[0].text)).first().waitFor();
-      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).waitFor();
+      if (screen.web) await rendered.locator(`[data-web="${screen.web}"]`).first().waitFor();
       if (screen.wireframe) await (screen.wireframe.title
         ? rendered.locator('.mcp-index-wireframe strong', { hasText: screen.wireframe.title })
         : rendered.locator('.mcp-index-wireframe').getByText(screen.wireframe.elements[0], { exact: true })).first().waitFor();
@@ -1032,7 +1063,8 @@ try {
       const article = region.getByRole('article', { name: ours(each, step.title, step), exact: true });
       await article.waitFor();
       // One frame per place the person is: a bot's chat and cards share one, a page has its own.
-      assert.equal(await article.locator('figure').count(), frameCount(step.screens), `${each.id}: ${step.title}`);
+      // Only outermost frames: a web screen's own figures (a media card's images) sit inside its frame.
+      assert.equal(await article.locator('figure:not(figure figure)').count(), frameCount(step.screens), `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.mcp-index-friction').count(), step.friction ? 1 : 0, `${each.id}: ${step.title}`);
       assert.equal(await article.locator('.journey-step-details').getByText('Friction').count(), 0, `${each.id}: ${step.title}: friction inside the scenario`);
       await assertToolCalls(article.locator('.mcp-index-step-text'), callsForStep(each, step), `${each.id}#${step.id}: step-through`);
@@ -1135,7 +1167,7 @@ try {
   await page.getByRole('columnheader', { name: 'Can approve on a card', exact: true }).waitFor();
   const captions = await page.locator('.mcp-index-states figcaption').allTextContents();
   assert.deepEqual(captions, SURFACES.flatMap(surface => surface.states.map(state => `${surface.name} · ${state.label}`)));
-  await page.locator('.mcp-index-vocabulary').getByText('Accepted guidance', { exact: true }).waitFor();
+  await page.locator('.mcp-index-vocabulary').getByText('Accepted', { exact: true }).waitFor();
   assert.match(page.url(), /view=mcp$/);
   const cardFrames = page.locator('.mcp-index-states iframe');
   assert.equal(await cardFrames.count(), captions.length);

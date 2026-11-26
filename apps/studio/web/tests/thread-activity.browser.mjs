@@ -25,8 +25,8 @@ try {
   const settle = () => settleFrames(page);
 
   async function expectActivity(animate, label) {
-    // The status line is shown once, above the composer; Shared work does not repeat it.
-    assert.equal(await surface('summary').count(), 0, 'Shared work does not repeat the status line');
+    // The status line is shown once, above the composer; the artifacts list does not repeat it.
+    assert.equal(await surface('summary').count(), 0, 'The artifacts list does not repeat the status line');
     for (const name of ['conversation']) {
       const indicator = surface(name);
       await indicator.waitFor({ state: 'visible' });
@@ -41,13 +41,20 @@ try {
     }
   }
 
+  /** Ended work (attention Done) has no bar above the composer: the timeline and the delivery
+   * sandbox entry say how it ended. Its last mark is gone with the bar. */
+  async function expectEnded() {
+    await surface('conversation').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('[data-thread-activity-mark]').count(), 0, 'Ended work has no moving mark');
+  }
+
   async function mount(options = {}) {
     generation++;
     fixture.set(snapshot(options));
     await page.goto('about:blank');
     await page.goto(`${fixture.base}#thread=${threadId}`);
     await page.getByText('Thread detail loaded', { exact: true }).first().waitFor();
-    await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+    await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
   }
 
   async function refresh(options) {
@@ -95,9 +102,9 @@ try {
   await evidence(page, 'active.png');
 
   await refresh({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
-  await expectActivity(false, 'Execution complete');
+  await expectEnded();
   await evidence(page, 'completed.png');
-  console.log('PASS active -> completed: both surfaces remove their marks and say Execution complete.');
+  console.log('PASS active -> completed: the mark and the bar go; ended work is told by the timeline.');
 
   // Even a later-dated active response cannot resurrect an execution that already ended.
   await refresh({ kind: 'active' });
@@ -106,20 +113,20 @@ try {
 
   await mount({ kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' });
   await expectActivity(false, 'Execution failed');
-  // A viewer explicitly asks for a retry; its command response is a fresh observation of a new execution.
+  // A viewer's comment goes through the App's command path; its response is a fresh observation of a new execution.
   generation++;
   const retry = snapshot();
   fixture.command(retry);
   fixture.hold();
   const beforeCommand = fixture.commands.length;
-  await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
-  await page.getByRole('button', { name: 'Send message' }).click();
-  await until(() => fixture.commands.length > beforeCommand, 'The retry request uses the actual App command path');
-  assert.equal(fixture.commands.at(-1).action, 'message');
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).fill('Retry this work in a new execution.');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await until(() => fixture.commands.length > beforeCommand, 'The comment uses the actual App command path');
+  assert.equal(fixture.commands.at(-1).action, 'comment');
   await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
   await expectActivity(true, activeLabel);
   fixture.release();
-  console.log('PASS explicit retry: a command response with a new execution identity can animate.');
+  console.log('PASS command response: a command response with a new execution identity can animate.');
 
   const outcomes = [
     { name: 'failed', options: { kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '' }, label: 'Execution failed' },
@@ -148,13 +155,14 @@ try {
       assert.equal(observed.teamWork.activity.kind, 'waiting');
       assert.equal(observed.teamWork.activity.reason, options.reason);
     }
-    await expectActivity(false, label);
-    console.log(`PASS active -> ${name}: correct static label and no mark above the composer.`);
+    if (observed.teamWork.attention.state === 'Done') await expectEnded();
+    else await expectActivity(false, label);
+    console.log(`PASS active -> ${name}: correct static label, or no bar for ended work, and no mark above the composer.`);
   }
 
   await mount({ kind: 'terminal', reason: 'completed', state: 'completed', stage: 'Execution complete', progress: '' });
-  await expectActivity(false, 'Execution complete');
-  console.log('PASS terminal-at-mount: both surfaces are static on their first successful observation.');
+  await expectEnded();
+  console.log('PASS terminal-at-mount: ended work shows no bar on its first successful observation.');
 
   await mount();
   await expectActivity(true, activeLabel);

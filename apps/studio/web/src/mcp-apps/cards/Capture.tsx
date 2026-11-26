@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { answerOutcome, answerPath, CAPTURE_WORDS, captureCard, captureStoppedContext, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
+import { answerOutcome, answerPath, CAPTURE_WORDS, captureCard, captureStoppedContext, captureStudioUrl, elapsed, keepPolling, nextPollDelay, POLL_CEILING_MS, pollStep, refusal, type CaptureCard } from "../../mcp-apps-cards.mjs";
 import { bridge } from "../bridge";
 import { Actions, CardFrame, Heading, studioAction, useCardAction } from "./shared";
 
@@ -98,8 +98,8 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
         <h2 className="mcp-apps-title">Chief has a question</h2>
         <Answer key={card.requests[0]?.requestId} card={card} />
       </>;
-    // A listed document is one Studio's receipt says Chief saved. The card says only that: the turn may
-    // also have recorded a decision on it, and a person may decide later, so Studio shows where it stands.
+    // A listed document is one Studio's receipt says Chief saved. The card says only that, and that agents follow it
+    // once it is accepted: the turn may also have recorded a decision on it, and a person may decide later.
     // An empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found
     // an existing proposal. Chief's reply names paths and revisions, so it reaches only the model context,
     // unless nothing was saved: then it is the answer, and it says why.
@@ -109,7 +109,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
           <h2 className="mcp-apps-title" dir="auto">{card.title || CAPTURE_WORDS.savedTitle}</h2>
           <p className="mcp-apps-muted">{CAPTURE_WORDS.saved}</p>
         </div>
-        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
+        {!full && <Actions actions={[studioAction(captureStudioUrl(card))]} />}
       </>;
       if (card.proposed) return <div className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture"}</h2>
@@ -131,17 +131,17 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
           <p className="mcp-apps-muted">{CAPTURE_WORDS.savedThenFailed}</p>
           {card.errorMessage && <p className="mcp-apps-muted" dir="auto">{card.errorMessage}</p>}
         </div>
-        {!full && <Actions actions={[studioAction(card.proposed[0].studioUrl || card.studioUrl)]} />}
+        {!full && <Actions actions={[studioAction(captureStudioUrl(card))]} />}
       </>;
       return <div role="alert" className="mcp-apps-stack-tight">
         <h2 className="mcp-apps-title">Capture failed</h2>
         {card.errorMessage && <p className="mcp-apps-prose" dir="auto">{card.errorMessage}</p>}
-        <p className="mcp-apps-muted">Change the wording to capture again.</p>
+        {!card.errorTyped && <p className="mcp-apps-muted">Change the wording to capture again.</p>}
       </div>;
   }
 }
 
 export function Capture({ card, full }: { card: CaptureCard; full: boolean }) {
   // Nothing on a capture card asks for a review: Studio shows where its document stands.
-  return <CardFrame full={full} studioUrl={card.studioUrl}><Body card={card} full={full} /></CardFrame>;
+  return <CardFrame full={full} studioUrl={captureStudioUrl(card)}><Body card={card} full={full} /></CardFrame>;
 }

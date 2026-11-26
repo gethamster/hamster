@@ -312,7 +312,13 @@ pub(super) async fn list(
     if rows.is_empty() {
         return Ok(vec![]);
     }
-    let openable = Openable::of(&state.pool, thread, starter_can_run(state, thread).await?).await?;
+    // The starter's role is read from the identity service; while it does not answer,
+    // `active` and `canOpen` are false and the rest of the read goes on.
+    let starter = match starter_can_run(state, thread).await {
+        Err(AppError::Unavailable(_)) => false,
+        starter => starter?,
+    };
+    let openable = Openable::of(&state.pool, thread, starter).await?;
     let project: Uuid = sqlx::query_scalar("SELECT project_id FROM team_work WHERE thread_id=$1")
         .bind(thread)
         .fetch_one(&state.pool)

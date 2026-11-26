@@ -130,12 +130,15 @@ test("coverage keys resolve real numbered journey steps and describe only explic
   }
 });
 
-test("stale invitation wording does not invent account read evidence", () => {
+test("the invitation group contains only instance operations", () => {
   const invitations = atlas.capabilityGroups.find(group => group.id === "invitations");
-  assert.ok(invitations);
-  const accountReads = atlas.operations.filter(operation => operation.server === "account" && operation.kind === "read" &&
-    invitations.operations.includes(toolKey(operation)));
-  assert.deepEqual(accountReads[0].journeySteps, [], "stale wording does not evidence a call to the new waiting-invitation read");
+  assert.ok(invitations?.operations.length);
+  assert.ok(invitations.operations.every(operation => operation.startsWith("instance:")));
+
+  const legacyInvite = "account:invite_teammate";
+  const inviteMoves = map.actions.C1.moves;
+  assert.ok(inviteMoves.every(move => move.call?.operation !== legacyInvite));
+  assert.equal(Object.hasOwn(atlas.payloadSchemas.tools, legacyInvite), false);
 });
 
 test("tool index retains inventory fallback and aggregates distinct first use", () => {
@@ -483,11 +486,11 @@ test("verified moves retain classifications and missing equivalent evidence", ()
   }
 });
 
-test("ownership exits retain unavailable hosted invitation and Source branches without changing classifications", () => {
+test("ownership exits retain unavailable Source branches without changing classifications", () => {
   const model = buildJourneyFlow({
     map, groups, actions: cards, actors: overview.actors, catalog: atlas, flowFiles,
   });
-  for (const [actionId, pathId] of [["C1", "hosted-instance-only"], ["B9", "non-admin"], ["B9", "our-git"]]) {
+  for (const [actionId, pathId] of [["B9", "non-admin"], ["B9", "our-git"]]) {
     const action = model.byId[actionId];
     const path = action.otherPaths.find(path => path.id === pathId);
     assert.ok(path, `${actionId}/${pathId}: authoritative alternative exists`);
@@ -508,6 +511,7 @@ test("ownership exits retain unavailable hosted invitation and Source branches w
     }
   }
   const invitation = model.byId.C1;
+  assert.equal(invitation.otherPaths.some(path => path.id === "hosted-instance-only"), false);
   const privatePath = invitation.otherPaths.find(path => path.id === "self-hosted-private-invitation");
   assert.equal(privatePath.moves.filter(move => move.flowKind === "direct-link").length, 1);
   const peoplePlace = invitation.exitPlaces.find(place => place.place === "studio-people");
@@ -566,7 +570,7 @@ test("every primary call resolves fields validated against stored source excerpt
 test("root, repository and subscription projections omit fields belonging to other source branches", () => {
   const root = deriveCallPayload(atlas.payloadSchemas, "instance:read /", { result: "success" });
   const fields = atlas.payloadSchemas.operations["instance:read /"].resultVariants.success.fields;
-  for (const name of ["source", "suggestion", "messageDeliveryNextStep"]) {
+  for (const name of ["source", "suggestion", "messageDeliveryNextStep", "access"]) {
     assert.equal(fields.find(field => field.name === name).conditional, true);
     assert.equal(root.outputFields.includes(name), false);
   }
@@ -661,10 +665,6 @@ test("path calls name their path once while retaining body and named-tool inputs
   assert.ok(workingCapture.outputFields.includes("pollAfterMs"));
   assert.ok(workingCapture.outputFields.includes("studioUrl"));
   assert.doesNotMatch(workingCapture.getsBack, /\+\d/);
-  const invite = projection("C1", "move-2");
-  assert.ok(invite.inputFields.includes("teammates[].email"));
-  assert.equal(invite.inputFields.includes("teammates[].role"), false);
-  assert.equal(invite.inputFields.includes("sendAgain"), false);
   assert.deepEqual(projection("E3", "send-answer").inputFields, ["body"]);
   assert.equal(projection("E3", "send-answer").sends, "body");
   const save = map.actions.B9.moves.find(move => move.call?.operation === "instance:update source/repositories").call;

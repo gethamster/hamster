@@ -1,0 +1,4072 @@
+{
+  "id": "local-dev",
+  "title": "Build an idea locally with your coding agent",
+  "story": "Priya builds an idea on her own machine; her coding agent joins the idea's thread, saves what it learns and raises her pushed branch as a change on it.",
+  "done": {
+    "given": "Priya's coding agent is connected to the team's Supabuild and she starts a larger feature on a branch",
+    "when": "she builds it locally until her change is merged",
+    "then": "her teammates could see she was on the idea, the lessons and choices she made, and her change on the idea's thread",
+    "falsifier": "A teammate starts the same idea unaware, a lesson or choice is lost, or her change does not show on the idea's thread"
+  },
+  "steps": [
+    {
+      "id": "connect-and-see-when-the-sign-in-ends",
+      "label": "See sign-in end",
+      "title": "Your coding agent connects and says when the sign-in ends",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The instance root names when this connection's sign-in ends, and an expired or invalid sign-in is refused with a reconnect hint."
+        }
+      ],
+      "given": "Priya's coding agent on her own machine is connected to the team's Supabuild over MCP",
+      "when": "the agent starts a session and reads the instance root",
+      "then": "it tells Priya how many teammate messages wait and when her sign-in ends; near the end it offers once to reconnect, and after it every call is refused with a hint to sign in again",
+      "falsifier": "The root gives no end, the agent learns of the end only from a failed call, or an expired sign-in is refused without saying to sign in again"
+    },
+    {
+      "id": "check-for-overlapping-work",
+      "label": "Check overlap",
+      "title": "Before coding, the agent checks for overlapping work",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The agent reads threads by words, open changes and open proposals for the same idea, and stops if someone is actively on it."
+        }
+      ],
+      "given": "Priya asks her coding agent to start a larger feature on a branch",
+      "when": "the agent runs the overlap check",
+      "then": "it lists matching threads by words, open changes in only the open states, and open proposals, and tells Priya whether anyone is on the idea",
+      "falsifier": "The check needs every thread or change read and filtered by the agent, or misses an open change for the idea"
+    },
+    {
+      "id": "find-and-join-the-ideas-thread",
+      "label": "Join the thread",
+      "title": "The agent finds the idea's thread and joins it",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "A thread for the idea exists and Priya is starting to build it on her own branch",
+      "when": "her agent finds it by words and, with her yes, joins it naming the repository and branch",
+      "then": "the thread lists Priya as a participant working from a local session on that branch, with no new authority and no delivery started",
+      "falsifier": "The thread is not found by its words, joining starts delivery or grants authority, or the thread does not show her local session"
+    },
+    {
+      "id": "ask-chief-for-a-thread-without-delivery",
+      "label": "Ask Chief",
+      "title": "With no thread for the idea, the agent asks Chief to open one without delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Chief opens a thread record for the idea with no delivery sandbox, and the agent then joins it."
+        }
+      ],
+      "given": "No thread matches Priya's idea",
+      "when": "her agent asks Chief to open a thread for it with no delivery sandbox",
+      "then": "Chief opens one thread for the idea, starts no delivery, and the agent finds and joins it",
+      "falsifier": "Chief starts delivery, opens nothing, or the agent has to open a thread some other way"
+    },
+    {
+      "id": "claim-the-idea",
+      "label": "Claim the idea",
+      "title": "On an instance without joins, the agent publishes a claim note instead",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": true,
+            "document": {
+              "id": "claim",
+              "type": "note",
+              "title": "Claim: saved carts",
+              "standing": "reference",
+              "status": null,
+              "revision": "fixture-current",
+              "path": "notes/claims/oss-system--priya-saved-carts--20261120.md",
+              "content": "---\ntype: note\ntitle: 'Claim: saved carts'\nsupabuild:\n  rationale: 'Short-lived claim from a local session: Priya is working on this idea on oss-system branch priya/saved-carts. Reference only.'\n---\n\n# Claim: saved carts\n\n- **Who:** Priya\n- **Branch:** priya/saved-carts\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-20\n- **Related work:** none\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "given": "The instance cannot list threads by words or let a local session join one, and Priya agrees to note that she is working on the idea",
+      "when": "the agent publishes the claim note",
+      "then": "the note is published at reference standing and a later overlap check finds it under notes/claims/",
+      "falsifier": "The claim needs an approver, or the claims listing does not show it"
+    },
+    {
+      "id": "save-a-lesson-as-you-go",
+      "label": "Save lessons",
+      "title": "The agent saves a lesson and a design choice as they happen",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "lesson",
+                "title": "Cargo started from the xcrun python3 shim fails to link",
+                "standing": "reference",
+                "revision": "fixture-current",
+                "path": "lessons/cargo-from-xcrun-python.md",
+                "snippet": "Run the script with Homebrew Python first on PATH."
+              },
+              {
+                "id": "choice",
+                "type": "decision",
+                "title": "Saved carts keep one cart per member",
+                "standing": "proposed",
+                "revision": "fixture-current",
+                "path": "decisions/saved-carts-one-cart-per-member.md"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's agent hits a lesson worth keeping and a real design choice while it works",
+      "when": "the agent saves the lesson (type lesson, no status) and raises the choice as a decision proposal that links its guidance and the record it replaces by path",
+      "then": "both are published; the lesson applies at once with no decision waiting; the proposal's links and supersedes resolve, and accepting it makes the replaced record historical",
+      "falsifier": "A link or supersedes written as a path from the knowledge root shows as unresolved, or the replaced record stays accepted after acceptance"
+    },
+    {
+      "id": "refresh-the-claim-in-place",
+      "label": "Refresh claim",
+      "title": "On an instance without joins, the agent refreshes Priya's claim in place",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": true,
+            "document": {
+              "id": "claim",
+              "type": "note",
+              "title": "Claim: saved carts",
+              "standing": "reference",
+              "status": null,
+              "revision": "fixture-current",
+              "path": "notes/claims/oss-system--priya-saved-carts--20261120.md",
+              "content": "---\ntype: note\ntitle: 'Claim: saved carts'\nsupabuild:\n  rationale: 'Short-lived claim from a local session: Priya is working on this idea on oss-system branch priya/saved-carts. Reference only.'\n---\n\n# Claim: saved carts\n\n- **Who:** Priya\n- **Branch:** priya/saved-carts\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-21\n- **Related work:** none\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        }
+      ],
+      "given": "Priya's claim was last touched on an earlier day and the work continues",
+      "when": "the agent replaces the claim's text with Last touched set to today",
+      "then": "the same document, at the same path, has the new text, with no agent turn and no approver",
+      "falsifier": "A refresh creates a second claim, needs Chief or an approver, or someone else can replace Priya's text"
+    },
+    {
+      "id": "raise-the-pushed-branch-as-a-change",
+      "label": "Raise the change",
+      "title": "The agent raises Priya's pushed branch as a change",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/saved-carts",
+                  "requestedBy": "Priya"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch is pushed to the team's Our Git",
+      "when": "the agent raises it for merge",
+      "then": "a pending change for that branch, frozen at the pushed commit, shows in the open changes and on the thread as raised by Priya from her branch; Supabuild never writes to or deletes the branch",
+      "falsifier": "The pushed branch never appears as a change, appears without the thread, or Studio writes a commit to or deletes Priya's branch"
+    },
+    {
+      "id": "each-change-has-its-own-title",
+      "label": "Each change named",
+      "title": "Each change on the thread shows its own title and a short description",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-list",
+          "data": {
+            "changes": [
+              {
+                "id": "submission:1",
+                "provider": "our_git",
+                "title": "Save a cart to come back to later",
+                "threadTitle": "Saved carts",
+                "description": "Adds **Save for later** to the cart, so a shopper keeps their items across visits. Checked with the cart tests and by saving and reopening a cart in the browser.",
+                "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+                "repository": "tesseralabs/tessera-app",
+                "branch": "priya/saved-carts",
+                "baseBranch": "main",
+                "headSha": "4f2a9c1e7b3d",
+                "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                "author": "Priya",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:2",
+                "provider": "our_git",
+                "title": "Count items in a saved cart",
+                "threadTitle": "Saved carts",
+                "description": "Shows how many items a saved cart holds next to its name. Checked with a unit test for empty and full carts.",
+                "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+                "repository": "tesseralabs/tessera-app",
+                "branch": "priya/cart-count",
+                "baseBranch": "main",
+                "headSha": "9b1e3d5f2a7c",
+                "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                "author": "Priya",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              }
+            ]
+          }
+        },
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/saved-carts",
+                  "sourceBranch": "priya/saved-carts",
+                  "requestedBy": "Priya",
+                  "subject": "Save a cart to come back to later",
+                  "description": "Adds **Save for later** to the cart, so a shopper keeps their items across visits. Checked with the cart tests and by saving and reopening a cart in the browser.",
+                  "raisedAt": "2026-11-25T01:10:00Z",
+                  "updatedAt": "2026-11-25T01:10:00Z"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "priya/cart-count",
+                  "sourceBranch": "priya/cart-count",
+                  "requestedBy": "Priya",
+                  "subject": "Count items in a saved cart",
+                  "description": "Shows how many items a saved cart holds next to its name. Checked with a unit test for empty and full carts.",
+                  "raisedAt": "2026-11-25T01:40:00Z",
+                  "updatedAt": "2026-11-25T01:40:00Z"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's agent raised two branches on the Saved carts thread, each with its own title and a 2–4 line description of what changed, why and how it was checked",
+      "when": "Lena opens Releases, a change's review and the thread, and her bot reads the changes",
+      "then": "each change shows its own title, with \"on Saved carts\" as context; the review shows its description under the title, the thread's Changes rows and timeline show it on one line with Show more, and read changes returns title, description and threadTitle",
+      "falsifier": "Either change shows the thread's name as its title, the two read the same, or a description is missing where it was given"
+    },
+    {
+      "id": "a-merge-shows-merged-at-once",
+      "label": "Merged at once",
+      "title": "Approve and merge shows the change Merged without a refresh",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:3",
+            "provider": "our_git",
+            "title": "Count items in a saved cart",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/cart-count",
+            "baseBranch": "main",
+            "headSha": "3f1c9a7e52d04b8a9e61c0d7f2a4b5c6d7e8f901",
+            "baseSha": "8a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "checks": [],
+            "state": "approved"
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:3",
+            "provider": "our_git",
+            "title": "Count items in a saved cart",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/cart-count",
+            "baseBranch": "main",
+            "headSha": "3f1c9a7e52d04b8a9e61c0d7f2a4b5c6d7e8f901",
+            "baseSha": "8a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "checks": [],
+            "state": "merged",
+            "mergeSha": "c41d7e09b3a25f8e6d1c0b9a8f7e6d5c4b3a2f10"
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the idea's thread and waits for approval; Lena holds Merge Git",
+      "when": "Lena opens the change in Releases › Changes and presses Approve and merge",
+      "then": "the review shows Approved at once with no Approve and merge button, then Merged with its merge as soon as Studio lands it, without a refresh",
+      "falsifier": "After the approval the review offers Approve and merge again or moves back to Awaiting approval, or Merged shows only after a refresh"
+    },
+    {
+      "id": "the-review-loads-after-main-moves",
+      "label": "Review after main",
+      "title": "The review loads after main moves and says whether the change still merges",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Review after main moved",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/totals",
+            "baseBranch": "main",
+            "headSha": "5b1e0c2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "blockers": [],
+            "canReview": true,
+            "canApprove": true,
+            "canReject": true,
+            "state": "pending",
+            "id": "submission:6",
+            "merge": {
+              "baseSha": "ad507f12911a5714c165620e6d82a2a2433a81f1",
+              "clean": true
+            }
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Review after main moved",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "branch": "priya/totals",
+            "baseBranch": "main",
+            "headSha": "5b1e0c2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "blockers": [],
+            "canReview": true,
+            "canApprove": true,
+            "canReject": true,
+            "state": "pending",
+            "id": "submission:6",
+            "merge": {
+              "baseSha": "06519ab0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6",
+              "clean": false,
+              "conflicts": [
+                "totals.txt"
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change, and main then moves; Our Git may fail for a moment",
+      "when": "Lena opens the change in Releases › Changes",
+      "then": "the review loads with its diff and says it merges cleanly into main as it is now, or names the files that conflict; when Our Git can't be reached the review says so in plain words and offers Try again, which loads it once Our Git is back",
+      "falsifier": "The review fails with 'Our Git revision changed or could not be read', says nothing about merging, or a moment of Our Git trouble leaves it unavailable with no way to try again"
+    },
+    {
+      "id": "a-change-merges-past-a-moved-main",
+      "label": "Merges past main",
+      "title": "A change whose main moved on still merges when nothing conflicts",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Saved lists",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:4",
+            "branch": "priya/saved-lists",
+            "headSha": "083cd8f4d80b1294293e73cc6d2f2b4486a605ef",
+            "baseSha": "60e6b07a1d2c3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "state": "merged",
+            "mergeSha": "2e553a9a99ce18d1f580cb0f6c402b53fdfc4d2e"
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Cart totals",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:5",
+            "branch": "priya/cart-totals",
+            "headSha": "e83bfd853a47c0d1e2f3a4b5c6d7e8f9a0b1c2d3",
+            "baseSha": "61db694a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e",
+            "blockers": [
+              "priya/cart-totals conflicts with main in totals.txt. Merge main into priya/cart-totals, resolve the conflicts, push, and raise it again."
+            ],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": true,
+            "state": "held"
+          }
+        }
+      ],
+      "given": "Priya's branch is raised as a change on the idea's thread, and main then moves with commits that touch other files; Lena holds Merge Git",
+      "when": "Lena presses Approve and merge in Releases › Changes, or her bot approves the change at its head",
+      "then": "the change stays Awaiting approval with no blocker after main moves, and approving it merges Priya's exact head into main as it is then with a merge commit; Priya's branch is untouched and nobody is asked to merge main and raise it again. A branch that changes a file main also changed is held, and its blocker names the conflicting files and says to merge main, resolve them, push and raise it again",
+      "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
+    },
+    {
+      "id": "releases-reads-like-the-thread-page",
+      "label": "Releases like threads",
+      "title": "Releases shows changes, their review and builds with the thread page's rows, states and spacing, on any width",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-list",
+          "data": {
+            "changes": [
+              {
+                "id": "submission:12645fdb-879f-887a-9fda-b22259cde30a",
+                "provider": "our_git",
+                "title": "Name who decided each knowledge version",
+                "threadTitle": "Knowledge page without repeated version notes",
+                "description": "Each version in a document's history now names the person who accepted or rejected it, or says someone on the team when the receipt has no name.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "fix/knowledge-version-reviewer",
+                "baseBranch": "main",
+                "headSha": "beb5c7bc0845",
+                "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                "author": "Local founder",
+                "state": "held",
+                "blockers": [
+                  "fix/knowledge-version-reviewer conflicts with main in apps/studio/web/src/KnowledgeVersions.tsx. Merge main into fix/knowledge-version-reviewer, resolve the conflicts, push, and raise it again."
+                ],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:7d37e10f-218c-8e3d-b758-e4c23fe853c5",
+                "provider": "our_git",
+                "title": "Releases page on shadcn components",
+                "threadTitle": "Studio UI on shadcn: Releases",
+                "description": "The Changes list, change review, Builds and Tracks are rebuilt on the shadcn components and tokens the thread page uses.\n\nRows line up, the state reads with the same dot as on a thread, and on a phone the tables stack instead of scrolling sideways.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "maxtuzz/releases-shadcn",
+                "baseBranch": "main",
+                "headSha": "d46ac1506757",
+                "threadId": "f51c7637-e718-4158-949c-b249f968a04c",
+                "author": "Local founder",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:43aa9c94-0c3f-8169-90ac-bb436bcf11de",
+                "provider": "our_git",
+                "title": "Knowledge page shows each version note once",
+                "threadTitle": "Knowledge page without repeated version notes",
+                "description": "A version's status now carries only what the history reads, so the knowledge page no longer repeats the same note under every version.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "fix/knowledge-page-without-repeats",
+                "baseBranch": "main",
+                "headSha": "913950e2d8d3",
+                "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                "author": "Local founder",
+                "state": "merged",
+                "mergeSha": "923e22657cce7c3bc3bd481154db9d25bf36f843",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              },
+              {
+                "id": "submission:43b2e431-31c3-89be-9c76-450cafbce0a8",
+                "provider": "our_git",
+                "title": "Slack decision buttons still count after later publishes",
+                "threadTitle": "Slack decision buttons count after later publishes",
+                "description": "A Slack Accept or Reject now records the decision even after other knowledge was published in between, instead of refusing it as stale.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "chowed/slack-decision-buttons",
+                "baseBranch": "main",
+                "headSha": "77ac6ac4f358",
+                "threadId": "c7fc88c9-b29d-4e22-add4-ab2d265b05bc",
+                "author": "Local founder",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              },
+              {
+                "id": "submission:26151040-04b5-8ed5-a402-e614781ca9c0",
+                "provider": "our_git",
+                "title": "Open sign-in and connect flows in one shared popup",
+                "threadTitle": "Open sign-in and connect pages in one shared popup",
+                "description": "GitHub, provider and agent sign-ins now open in **one shared popup** instead of a new tab each time.\n\nThe popup closes itself when the flow finishes and Studio reloads the state. Checked by hand in Chrome and Safari.",
+                "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                "branch": "chowed/oauth-popup",
+                "baseBranch": "main",
+                "headSha": "0912249f1445",
+                "threadId": "4627f63d-48f4-4159-a96d-a480a2962e61",
+                "author": "Local founder",
+                "state": "pending",
+                "blockers": [],
+                "canReview": true,
+                "canApprove": true,
+                "canReject": true,
+                "checks": []
+              }
+            ]
+          }
+        },
+        {
+          "web": "change-review",
+          "data": {
+            "id": "submission:12645fdb-879f-887a-9fda-b22259cde30a",
+            "provider": "our_git",
+            "title": "Name who decided each knowledge version",
+            "threadTitle": "Knowledge page without repeated version notes",
+            "description": "Each version in a document's history now names the person who accepted or rejected it, or says someone on the team when the receipt has no name.",
+            "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+            "repository": "system-84d04140f694461b905e791bc5b68155/system",
+            "branch": "fix/knowledge-version-reviewer",
+            "baseBranch": "main",
+            "headSha": "beb5c7bc0845",
+            "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+            "author": "Local founder",
+            "state": "held",
+            "blockers": [
+              "fix/knowledge-version-reviewer conflicts with main in apps/studio/web/src/KnowledgeVersions.tsx. Merge main into fix/knowledge-version-reviewer, resolve the conflicts, push, and raise it again."
+            ],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": true,
+            "checks": []
+          }
+        }
+      ],
+      "given": "Changes raised on several threads wait in Releases: some awaiting approval, one merged, one held on a conflict with main",
+      "when": "Lena opens Releases › Changes, switches to Kanban, opens a held change's review, then Builds and Tracks, in light, in dark and on a phone",
+      "then": "each change reads as one row: its own title, the thread and repository under it, one line of description, its state with the same dot as on the thread (blue waiting, orange needs attention, green merged), its branch and commit, and who raised it; on a phone the row stacks and the page never scrolls sideways. The review puts the state and its one step beside the title, the conflict in a notice naming the file, and the diff's file list and patch side by side (stacked on a phone). Builds list the same way, and Tracks show each track as a card with its components in a table",
+      "falsifier": "A row's state, branch or author sits out of line with its title; a long title or branch widens the page on a phone; a change's state reads differently in Releases and on its thread; or a Releases screen keeps its own hand-written stylesheet"
+    },
+    {
+      "id": "close-out-and-release-the-claim",
+      "label": "Release claim",
+      "title": "On an instance without joins, the agent releases Priya's claim at close-out",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "claim",
+              "type": "note",
+              "title": "Claim: saved carts",
+              "standing": "historical",
+              "status": "retired",
+              "revision": "fixture-current",
+              "path": "notes/claims/oss-system--priya-saved-carts--20261120.md",
+              "content": "---\ntype: note\ntitle: 'Claim: saved carts'\nsupabuild:\n  rationale: 'Short-lived claim from a local session: Priya is working on this idea on oss-system branch priya/saved-carts. Reference only.'\n---\n\n# Claim: saved carts\n\n- **Who:** Priya\n- **Branch:** priya/saved-carts\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-21\n- **Related work:** none\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "fixture-retire",
+                "action": "retire",
+                "reviewedRevision": "fixture-edited",
+                "revision": "fixture-current",
+                "rationale": "Merged.",
+                "actor": "Priya",
+                "at": "2026-11-21T00:00:00Z",
+                "superseded": [],
+                "channel": "mcp-app"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's change is merged and she has edit but not approve permission",
+      "when": "the agent retires her claim with one sentence saying why",
+      "then": "the receipt reads retire, the claim is historical and the overlap check no longer lists it",
+      "falsifier": "Releasing her own claim needs approve permission, records a reject, or the claim still lists as live"
+    },
+    {
+      "id": "threads-start-only-from-chief",
+      "label": "Chief starts threads",
+      "title": "A thread is a record started from Chief, never opened to mark local work",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Opening a thread outside Chief is refused, and the refusal points to Chief."
+        }
+      ],
+      "given": "Priya's agent wants the team to see her local work",
+      "when": "it tries to open a thread directly",
+      "then": "the call is refused with a recovery through Chief, Studio has no button or route that opens a thread, and asking Chief starts one",
+      "falsifier": "A thread is created outside Chief, the refusal gives no way forward, or a New thread control remains"
+    },
+    {
+      "id": "a-thread-is-a-thread",
+      "label": "No thread types",
+      "title": "A thread is a thread: no types, no type filter, threads only",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "Saved carts keep one cart per member",
+                "description": "Let a customer save a cart for later",
+                "status": "Needs your input"
+              },
+              {
+                "id": "t2",
+                "title": "Frankfurt label on the home page",
+                "description": "Show the Frankfurt region on the home page",
+                "status": "In progress"
+              },
+              {
+                "id": "t3",
+                "title": "Grow checkout conversion this quarter",
+                "description": "Stored as a goal thread before thread types were removed",
+                "status": "No action needed"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Threads Chief opened, some of them stored as goals or initiatives before types were removed, each with its knowledge documents (a Result note, lessons, decisions), prototypes and discussions, and goal, initiative and measure records in Knowledge",
+      "when": "Priya opens Studio's threads page and her bot reads the threads",
+      "then": "the page lists one row per thread and nothing else: no type label, Type filter or Type grouping, no goal, initiative or measure record, and none of a thread's documents, prototypes, releases or discussions, which open inside their thread; search and the Status filter and grouping still work; thread reads in Studio and over MCP carry no threadKind or parentThreadIds, and a thread stored as a goal still opens",
+      "falsifier": "The page shows Goals, Initiatives or Briefs anywhere, a type filter or group remains, a goal, initiative or measure record or a thread's Result note, decision, prototype, release or discussion is listed as a row, a read still carries a type or parents, or a thread stored with a type fails to open"
+    },
+    {
+      "id": "a-record-thread-waits-for-nobody",
+      "label": "Waits for nobody",
+      "title": "A thread built in a local session reads In progress, not Needs your input",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "A quieter thread timeline",
+                "description": "Built in Priya's local session on oss-system",
+                "status": "In progress"
+              },
+              {
+                "id": "t2",
+                "title": "Saved carts keep one cart per member",
+                "description": "A change raised on it waits for a person with Merge Git",
+                "status": "Needs your input"
+              },
+              {
+                "id": "t3",
+                "title": "Frankfurt label on the home page",
+                "description": "Opened by Chief, nobody on it yet",
+                "status": "Open"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Threads Chief opened without delivery for work built in local sessions: one Priya's session joined and comments on, one with a raised change waiting for approval, and one nobody has touched",
+      "when": "Priya opens Studio's threads page and her bot reads threads, with and without a state filter",
+      "then": "the thread her session works on reads In progress (state Working, stage In progress) with nothing waiting; the one with a raised change reads Needs your input because a person must review it; the untouched one reads Open (state Open, stage Shape the idea) and waits for nobody; Studio's Status filter and read threads?state=needsYou, working or open agree with the rows; merged and completed threads stay Done",
+      "falsifier": "A thread with nothing waiting (waitingFor null) reads Needs you or Needs your input, a worked-on record thread reads Open, an untouched one reads In progress, or the list, its filters and read threads/<id> disagree"
+    },
+    {
+      "id": "the-thread-shows-what-it-produced",
+      "label": "Thread artifacts",
+      "title": "The idea's thread shows what it produced",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Idea",
+                "state": "Working",
+                "waitingFor": null
+              },
+              "sourceChanges": [
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "merged",
+                  "branch": "priya/saved-carts",
+                  "requestedBy": "Priya"
+                },
+                {
+                  "id": "thread:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "available",
+                  "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "requestedBy": "Delivery"
+                }
+              ],
+              "workspace": null,
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's merged change is linked to the idea's thread",
+      "when": "a teammate opens the thread",
+      "then": "it shows the thread's artifacts, Priya's change among them, and her local session as involved",
+      "falsifier": "The thread page shows only a single delivery, or Priya's change and session are missing"
+    },
+    {
+      "id": "the-thread-tells-its-story",
+      "label": "Thread timeline",
+      "title": "The thread page tells the thread's story",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:02:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": "completed",
+              "progress": "Added saved carts behind the cart menu.",
+              "updatedAt": "2026-11-23T10:00:00Z",
+              "attention": {
+                "stage": "Execution complete",
+                "state": "Done",
+                "waitingFor": null
+              },
+              "workspace": {
+                "phase": "suspended",
+                "generation": 1,
+                "observedAt": "2026-11-23T10:01:00Z"
+              },
+              "startImages": [
+                {
+                  "sandboxId": "sb-1",
+                  "source": "thread-image",
+                  "reason": "standard-image",
+                  "dependencyPreparation": {
+                    "status": "installing_normally"
+                  },
+                  "at": "2026-11-23T09:56:30Z"
+                }
+              ],
+              "questions": [
+                {
+                  "id": "q1",
+                  "question": "Should a saved cart keep its prices or refresh them?",
+                  "respondentId": "lena",
+                  "answer": "Refresh them when the cart is reopened.",
+                  "answeredBy": "lena",
+                  "answeredAt": "2026-11-23T09:58:00Z"
+                }
+              ],
+              "results": [
+                {
+                  "fileId": "r1",
+                  "at": "2026-11-23T10:00:00Z",
+                  "validationRuns": [
+                    {
+                      "command": [
+                        "npm",
+                        "test"
+                      ],
+                      "exitCode": 0
+                    }
+                  ],
+                  "delivered": {
+                    "title": "Save a cart for later",
+                    "details": "Added saved carts behind the cart menu. Prices refresh when a saved cart is reopened.",
+                    "repositories": []
+                  }
+                }
+              ],
+              "sourceChanges": [
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "pending",
+                  "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "requestedBy": "Lena",
+                  "raisedAt": "2026-11-23T10:03:00Z",
+                  "subject": "feat(cart): save a cart for later"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "raisedAt": "2026-11-23T10:02:00Z",
+                  "subject": "feat(cart): saved carts survive sign-out",
+                  "approvedBy": "Lena",
+                  "approvedAt": "2026-11-23T10:04:00Z"
+                },
+                {
+                  "id": "submission:3",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "rejected",
+                  "sourceBranch": "priya/cart-badge",
+                  "raisedBy": "Priya",
+                  "raisedAt": "2026-11-23T10:02:00Z",
+                  "subject": "feat(cart): show a saved-cart badge",
+                  "rejectedAt": "2026-11-23T10:05:00Z"
+                }
+              ],
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "A thread Chief opened, whose delivery sandbox asked a question and finished, with changes raised, merged and rejected and a local session joined",
+      "when": "a teammate opens the thread",
+      "then": "its messages read among what happened, by time: the Chief conversation it started from, the sandbox starting, its question and answer, its finish and pause, each change raised, merged or rejected under its own title, with the changes in their own section above Artifacts, and the session joining; the Delivery sandbox entry gives a short status and plain summary with ids behind Details",
+      "falsifier": "The page shows only the opening message, a change is named by its repository, or the sandbox entry shows repository ids or full commits outside Details"
+    },
+    {
+      "id": "the-side-panel-is-the-threads-work",
+      "label": "Thread work panel",
+      "title": "The thread's side panel is its work, in one presentation",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+            "projectId": "tessera",
+            "title": "Save a cart for later",
+            "revision": 1,
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts",
+                "branch": "priya/cart-count",
+                "at": "2026-11-23T22:22:30Z"
+              }
+            ],
+            "records": {
+              "artifacts": [
+                {
+                  "id": "p",
+                  "documentId": "p",
+                  "fileId": "p",
+                  "kind": "decision",
+                  "title": "A saved cart refreshes its prices when reopened",
+                  "path": "decisions/saved-cart-prices.md",
+                  "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                  "at": "2026-11-23T22:22:00Z"
+                },
+                {
+                  "id": "a",
+                  "documentId": "a",
+                  "fileId": "a",
+                  "kind": "decision",
+                  "title": "Saved carts last 30 days",
+                  "path": "decisions/saved-carts-last-30-days.md",
+                  "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                  "at": "2026-11-23T22:22:05Z"
+                },
+                {
+                  "id": "l",
+                  "documentId": "l",
+                  "fileId": "l",
+                  "kind": "note",
+                  "title": "Cart session cookies are cleared at sign-out",
+                  "path": "notes/lessons/cart-cookies.md",
+                  "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                  "at": "2026-11-23T22:22:10Z"
+                }
+              ],
+              "prototypes": [],
+              "approvals": [],
+              "releases": [
+                {
+                  "id": "r1",
+                  "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                  "title": "Version 1",
+                  "revision": 1,
+                  "prototypeId": "pr1",
+                  "artifactIds": [],
+                  "artifactVersions": null,
+                  "at": "2026-11-23T22:30:00Z"
+                }
+              ]
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "p",
+                "revision": "78e3fce9",
+                "current": true,
+                "headRevision": "78e3fce9",
+                "applicability": "checkout",
+                "file": {
+                  "id": "p",
+                  "path": "decisions/saved-cart-prices.md",
+                  "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                }
+              }
+            ],
+            "acceptedKnowledge": [
+              {
+                "id": "g",
+                "fileId": "g",
+                "path": "vocabulary/brief.md",
+                "revision": "78e3fce9",
+                "type": "term",
+                "title": "Brief",
+                "status": "accepted",
+                "appliesTo": []
+              }
+            ],
+            "media": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000b1",
+                "attachmentId": "b1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "The cart before saved carts",
+                "side": "before",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:40Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b2",
+                "attachmentId": "b2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Save this cart for later, with its Saved badge",
+                "side": "after",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:41Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b3",
+                "attachmentId": "b3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "A saved cart counts its items",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:42Z"
+              }
+            ],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Review the change",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:3",
+                  "repository": "tesseralabs/carts",
+                  "state": "held",
+                  "sourceBranch": "priya/cart-count",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): count items in a saved cart"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/carts",
+                  "state": "rejected",
+                  "sourceBranch": "priya/cart-badge",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): show a saved-cart badge"
+                },
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/carts",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "approvedBy": "Lena",
+                  "subject": "feat(cart): saved carts survive sign-out"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "A thread with changes raised, merged and rejected, a proposed and an accepted decision and a lesson on it, three screenshots, accepted guidance it follows, a release and a local session joined",
+      "when": "a teammate opens the thread's side panel",
+      "then": "the panel shows the same groups as under the timeline: Changes with each state and a dot, who raised it and who merged it, Review while it waits and Open after; Artifacts with each kind's icon and standing, and Accept and Reject on a current proposal; Releases on their own card; then Media as tiles, Follows (accepted guidance the thread did not produce) and People with Add person; while it is open the timeline does not repeat it",
+      "falsifier": "The panel shows a separate file list, a group repeats what the timeline or another group already shows, a heading names the panel the toolbar already names, or a release sits among the artifacts"
+    },
+    {
+      "id": "artifacts-are-what-the-thread-produced",
+      "label": "Relevant guidance",
+      "title": "The side panel is one list: what the thread produced, then only the few followed documents most relevant to it",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+            "projectId": "tessera",
+            "title": "Save a cart for later",
+            "revision": 1,
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts",
+                "branch": "priya/cart-count",
+                "at": "2026-11-23T22:22:30Z"
+              }
+            ],
+            "records": {
+              "artifacts": [
+                {
+                  "id": "p",
+                  "documentId": "p",
+                  "fileId": "p",
+                  "kind": "decision",
+                  "title": "A saved cart refreshes its prices when reopened",
+                  "path": "decisions/saved-cart-prices.md",
+                  "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  applies_to: [carts]\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                  "at": "2026-11-23T22:22:00Z"
+                },
+                {
+                  "id": "a",
+                  "documentId": "a",
+                  "fileId": "a",
+                  "kind": "decision",
+                  "title": "Saved carts last 30 days",
+                  "path": "decisions/saved-carts-last-30-days.md",
+                  "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  applies_to: [carts]\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                  "at": "2026-11-23T22:22:05Z"
+                },
+                {
+                  "id": "l",
+                  "documentId": "l",
+                  "fileId": "l",
+                  "kind": "note",
+                  "title": "Cart session cookies are cleared at sign-out",
+                  "path": "notes/lessons/cart-cookies.md",
+                  "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                  "at": "2026-11-23T22:22:10Z"
+                }
+              ],
+              "prototypes": [],
+              "approvals": [],
+              "releases": [
+                {
+                  "id": "r1",
+                  "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                  "title": "Version 1",
+                  "revision": 1,
+                  "prototypeId": "pr1",
+                  "artifactIds": [],
+                  "artifactVersions": null,
+                  "at": "2026-11-23T22:30:00Z"
+                }
+              ]
+            },
+            "knowledgeProposals": [
+              {
+                "fileId": "p",
+                "revision": "78e3fce9",
+                "current": true,
+                "headRevision": "78e3fce9",
+                "applicability": "checkout",
+                "file": {
+                  "id": "p",
+                  "path": "decisions/saved-cart-prices.md",
+                  "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                }
+              }
+            ],
+            "acceptedKnowledge": [
+              {
+                "id": "g0",
+                "fileId": "g0",
+                "path": "decisions/checkout-retries-once.md",
+                "revision": "78e3fce9",
+                "type": "decision",
+                "title": "A failed payment is retried once",
+                "status": "accepted",
+                "appliesTo": [
+                  "checkout"
+                ]
+              },
+              {
+                "id": "g1",
+                "fileId": "g1",
+                "path": "decisions/carts-belong-to-accounts.md",
+                "revision": "78e3fce9",
+                "type": "decision",
+                "title": "Carts belong to the account, not the browser",
+                "status": "accepted",
+                "appliesTo": [
+                  "carts"
+                ]
+              },
+              {
+                "id": "g2",
+                "fileId": "g2",
+                "path": "decisions/prices-in-minor-units.md",
+                "revision": "78e3fce9",
+                "type": "decision",
+                "title": "Prices are stored in minor units",
+                "status": "accepted",
+                "appliesTo": []
+              },
+              {
+                "id": "g3",
+                "fileId": "g3",
+                "path": "decisions/one-currency-per-store.md",
+                "revision": "78e3fce9",
+                "type": "decision",
+                "title": "A store sells in one currency",
+                "status": "accepted",
+                "appliesTo": []
+              },
+              {
+                "id": "g4",
+                "fileId": "g4",
+                "path": "decisions/emails-from-one-sender.md",
+                "revision": "78e3fce9",
+                "type": "decision",
+                "title": "Order emails come from one sender",
+                "status": "accepted",
+                "appliesTo": []
+              },
+              {
+                "id": "g5",
+                "fileId": "g5",
+                "path": "scopes/saved-carts.md",
+                "revision": "78e3fce9",
+                "type": "scope",
+                "title": "Saved carts",
+                "status": "accepted",
+                "appliesTo": [
+                  "carts"
+                ]
+              },
+              {
+                "id": "g6",
+                "fileId": "g6",
+                "path": "scopes/checkout.md",
+                "revision": "78e3fce9",
+                "type": "scope",
+                "title": "Checkout",
+                "status": "accepted",
+                "appliesTo": [
+                  "checkout"
+                ]
+              },
+              {
+                "id": "g7",
+                "fileId": "g7",
+                "path": "vocabulary/brief.md",
+                "revision": "78e3fce9",
+                "type": "term",
+                "title": "Brief",
+                "status": "accepted",
+                "appliesTo": []
+              },
+              {
+                "id": "g8",
+                "fileId": "g8",
+                "path": "vocabulary/cart.md",
+                "revision": "78e3fce9",
+                "type": "term",
+                "title": "Cart",
+                "status": "accepted",
+                "appliesTo": [
+                  "carts"
+                ]
+              },
+              {
+                "id": "g9",
+                "fileId": "g9",
+                "path": "notes/lessons/cart-cookies-on-safari.md",
+                "revision": "78e3fce9",
+                "type": "lesson",
+                "title": "Safari drops the cart cookie after seven days",
+                "status": "accepted",
+                "appliesTo": [
+                  "carts"
+                ]
+              },
+              {
+                "id": "own",
+                "fileId": "a",
+                "path": "decisions/saved-carts-last-30-days.md",
+                "revision": "78e3fce9",
+                "type": "decision",
+                "title": "Saved carts last 30 days",
+                "status": "accepted",
+                "appliesTo": [
+                  "carts"
+                ]
+              }
+            ],
+            "media": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000b1",
+                "attachmentId": "b1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "The cart before saved carts",
+                "side": "before",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:40Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b2",
+                "attachmentId": "b2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Save this cart for later, with its Saved badge",
+                "side": "after",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:41Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b3",
+                "attachmentId": "b3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "A saved cart counts its items",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:42Z"
+              }
+            ],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Review the change",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:3",
+                  "repository": "tesseralabs/carts",
+                  "state": "held",
+                  "sourceBranch": "priya/cart-count",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): count items in a saved cart"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/carts",
+                  "state": "rejected",
+                  "sourceBranch": "priya/cart-badge",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): show a saved-cart badge"
+                },
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/carts",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "approvedBy": "Lena",
+                  "subject": "feat(cart): saved carts survive sign-out"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "A thread that produced a few things (a change, its own decisions, a lesson, screenshots) and follows many accepted decisions, scopes, terms and lessons it did not produce",
+      "when": "a teammate opens the thread's side panel on Artifacts",
+      "then": "one list shows the thread's changes, its own documents, releases and media, then at most three followed documents, the ones that apply to the thread's own areas or share words with its title, most relevant first, as plain rows; guidance that relates to nothing the thread did is not listed, the thread's own documents are not listed twice, and the list has no separate Follows section, headings or filenames; reading the thread over the MCP keeps the split (knowledge is what it produced, guidance what it follows)",
+      "falsifier": "Every followed document is listed, a followed document unrelated to the thread's areas and title shows, more than three followed rows show, a separate Follows section or heading appears further down, or the MCP read lists followed guidance as the thread's knowledge"
+    },
+    {
+      "id": "knowledge-goes-on-the-thread",
+      "label": "Thread knowledge",
+      "title": "What the session publishes shows on the idea's thread",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "projectId": "tessera",
+            "title": "Saved carts",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m1",
+                "authorId": "lena",
+                "author": "Lena",
+                "text": "Let a customer save a cart for later",
+                "at": "2026-11-23T09:56:00Z"
+              }
+            ],
+            "origin": {
+              "conversationId": null,
+              "at": "2026-11-23T09:56:00Z",
+              "by": "Lena"
+            },
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "tessera-app",
+                "branch": "priya/saved-carts",
+                "at": "2026-11-23T10:00:00Z"
+              }
+            ],
+            "records": {
+              "artifacts": [
+                {
+                  "id": "lesson",
+                  "documentId": "lesson",
+                  "fileId": "lesson",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "kind": "document",
+                  "title": "Saved carts vanish after sign-out — key the cache by account",
+                  "path": "notes/lessons/saved-carts-cache.md",
+                  "status": "draft",
+                  "reviews": [],
+                  "pinned": false,
+                  "revision": 0,
+                  "version": 1,
+                  "knowledgeRevision": "rev",
+                  "sequence": 1,
+                  "body": "",
+                  "content": "---\ntype: note\ntitle: 'Saved carts vanish after sign-out — key the cache by account'\n---\n",
+                  "permissions": {
+                    "read": true
+                  },
+                  "at": "2026-11-23T10:05:00Z",
+                  "attachedBy": "Priya",
+                  "messages": [],
+                  "producer": "Studio",
+                  "versions": [],
+                  "reviewEvents": [],
+                  "conversationId": null
+                },
+                {
+                  "id": "decision",
+                  "documentId": "decision",
+                  "fileId": "decision",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "kind": "decision",
+                  "title": "Saved carts expire after 30 days",
+                  "path": "decisions/saved-carts-expire.md",
+                  "status": "draft",
+                  "reviews": [],
+                  "pinned": false,
+                  "revision": 0,
+                  "version": 1,
+                  "knowledgeRevision": "rev",
+                  "sequence": 1,
+                  "body": "",
+                  "content": "---\ntype: decision\ntitle: 'Saved carts expire after 30 days'\nsupabuild:\n  status: accepted\n---\n",
+                  "permissions": {
+                    "read": true
+                  },
+                  "at": "2026-11-23T10:08:00Z",
+                  "attachedBy": "Priya",
+                  "messages": [],
+                  "producer": "Studio",
+                  "versions": [],
+                  "reviewEvents": [],
+                  "conversationId": null,
+                  "acceptedAt": "2026-11-23T10:20:00Z",
+                  "acceptedBy": "Lena"
+                },
+                {
+                  "id": "result",
+                  "documentId": "result",
+                  "fileId": "result",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "kind": "document",
+                  "title": "Result: saved carts on the account page",
+                  "path": "notes/results/tessera--priya-saved-carts.md",
+                  "status": "draft",
+                  "reviews": [],
+                  "pinned": false,
+                  "revision": 0,
+                  "version": 1,
+                  "knowledgeRevision": "rev",
+                  "sequence": 1,
+                  "body": "",
+                  "content": "---\ntype: note\ntitle: 'Result: saved carts on the account page'\n---\n",
+                  "permissions": {
+                    "read": true
+                  },
+                  "at": "2026-11-23T10:30:00Z",
+                  "attachedBy": "Priya",
+                  "messages": [],
+                  "producer": "Studio",
+                  "versions": [],
+                  "reviewEvents": [],
+                  "conversationId": null
+                }
+              ],
+              "prototypes": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Merged",
+                "state": "Done",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/tessera-app",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "raisedAt": "2026-11-23T10:25:00Z",
+                  "subject": "feat(account): show the saved cart on the account page",
+                  "approvedBy": "Lena",
+                  "approvedAt": "2026-11-23T10:28:00Z"
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Priya's agent joined the idea's thread from her local session",
+      "when": "it publishes a lesson, a decision proposal and a result note with the thread, Lena accepts the proposal and Priya's change merges",
+      "then": "the thread lists each in Artifacts with its kind and standing (Lesson · Reference, Decision · Accepted, Result · Reference), its timeline says who published, proposed and accepted each, and the thread reads Merged · Done",
+      "falsifier": "A note the session published is missing from the thread, a proposal decided elsewhere still reads Review needed, or a thread whose change merged still asks for input"
+    },
+    {
+      "id": "a-lesson-applies-without-an-accept",
+      "label": "Lessons apply",
+      "title": "A lesson applies as soon as it is published, and a near-copy is refused",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "lesson",
+                "title": "Notes export breaks on commas in titles — quote every CSV field",
+                "standing": "reference",
+                "revision": "fixture-current",
+                "path": "lessons/notes-csv-quoting.md",
+                "snippet": "Quote every CSV field and double any quote inside it (RFC 4180)."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's local session joined thread A (a record thread Chief opened for a spreadsheet import) and the export broke on a comma in a note title",
+      "when": "her agent publishes the lesson on thread A as type lesson with applies_to csv export and no status, then tries to publish a near-copy of it for the same work",
+      "then": "the lesson reads reference standing with no decision waiting; the near-copy is refused, naming the existing lesson and saying to revise it or publish with supersedes",
+      "falsifier": "The lesson waits for an accept, never reaches later work until someone accepts it, or a second lesson saying the same for the same work is published"
+    },
+    {
+      "id": "the-next-thread-knows-the-lesson",
+      "label": "Next thread knows",
+      "title": "The next matching delivery gets the lesson with its text, and Follows shows it",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+            "projectId": "tessera",
+            "title": "Notes app: CSV export of all notes behind an Export button",
+            "revision": 1,
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "priya",
+                "name": "Priya",
+                "role": "member"
+              }
+            ],
+            "localSessions": [
+              {
+                "memberId": "priya",
+                "name": "Priya",
+                "repository": "carts",
+                "branch": "priya/cart-count",
+                "at": "2026-11-23T22:22:30Z"
+              }
+            ],
+            "records": {
+              "artifacts": [],
+              "prototypes": [],
+              "approvals": [],
+              "releases": [
+                {
+                  "id": "r1",
+                  "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                  "title": "Version 1",
+                  "revision": 1,
+                  "prototypeId": "pr1",
+                  "artifactIds": [],
+                  "artifactVersions": null,
+                  "at": "2026-11-23T22:30:00Z"
+                }
+              ]
+            },
+            "knowledgeProposals": [],
+            "acceptedKnowledge": [
+              {
+                "id": "73cd4ef1",
+                "fileId": "73cd4ef1",
+                "path": "lessons/notes-csv-quoting.md",
+                "revision": "581d4d02",
+                "type": "lesson",
+                "title": "Notes export breaks on commas in titles — quote every CSV field",
+                "status": null,
+                "standing": "reference",
+                "appliesTo": [
+                  "csv export"
+                ]
+              }
+            ],
+            "media": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000b1",
+                "attachmentId": "b1",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "The cart before saved carts",
+                "side": "before",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:40Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b2",
+                "attachmentId": "b2",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "Save this cart for later, with its Saved badge",
+                "side": "after",
+                "pair": "c",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:41Z"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000b3",
+                "attachmentId": "b3",
+                "kind": "image",
+                "mediaType": "image/png",
+                "caption": "A saved cart counts its items",
+                "source": "local",
+                "byId": "lena",
+                "by": "Lena",
+                "at": "2026-11-23T22:22:42Z"
+              }
+            ],
+            "teamWork": {
+              "state": null,
+              "progress": null,
+              "attention": {
+                "stage": "Review the change",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "workspace": null,
+              "previews": [],
+              "sourceChanges": [
+                {
+                  "id": "submission:3",
+                  "repository": "tesseralabs/carts",
+                  "state": "held",
+                  "sourceBranch": "priya/cart-count",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): count items in a saved cart"
+                },
+                {
+                  "id": "submission:2",
+                  "repository": "tesseralabs/carts",
+                  "state": "rejected",
+                  "sourceBranch": "priya/cart-badge",
+                  "raisedBy": "Priya",
+                  "subject": "feat(cart): show a saved-cart badge"
+                },
+                {
+                  "id": "submission:1",
+                  "repository": "tesseralabs/carts",
+                  "state": "merged",
+                  "sourceBranch": "priya/saved-carts",
+                  "raisedBy": "Priya",
+                  "approvedBy": "Lena",
+                  "subject": "feat(cart): saved carts survive sign-out"
+                }
+              ]
+            },
+            "guidance": {
+              "basis": "binding",
+              "revision": "581d4d02",
+              "decisions": [],
+              "method": [],
+              "lessons": [
+                {
+                  "id": "73cd4ef1",
+                  "fileId": "73cd4ef1",
+                  "path": "lessons/notes-csv-quoting.md",
+                  "revision": "581d4d02",
+                  "type": "lesson",
+                  "title": "Notes export breaks on commas in titles — quote every CSV field",
+                  "status": null,
+                  "standing": "reference",
+                  "appliesTo": [
+                    "csv export"
+                  ],
+                  "excerpt": "Quote every CSV field and double any quote inside it (RFC 4180). Add a test with a comma and a quote in a title.",
+                  "recorded": "2026-11-25"
+                }
+              ],
+              "vocabulary": []
+            }
+          }
+        }
+      ],
+      "given": "Priya's lesson from thread A is published and nobody accepted it; Lena asks Chief for a CSV export of all notes, which starts delivery thread B",
+      "when": "thread B is bound and its delivery sandbox runs the coding session",
+      "then": "B's binding lists the lesson under lessons; the delivery prompt and the coding session's task carry it under Lessons to know with its text; the coding session quotes every field and tests a title with a comma and a quote; Follows on B lists exactly that lesson, and read threads/B/guidance returns it with its text (basis binding)",
+      "falsifier": "The lesson is missing from B's prompt, task, Follows or guidance read, binds B like a decision, or Follows lists every accepted record in the project instead of what B follows"
+    },
+    {
+      "id": "a-local-session-starts-from-the-threads-guidance",
+      "label": "Starts from guidance",
+      "title": "A local session on the thread starts from the same guidance as its delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "lesson",
+                "type": "lesson",
+                "title": "Notes export breaks on commas in titles — quote every CSV field",
+                "standing": "reference",
+                "revision": "581d4d02",
+                "path": "lessons/notes-csv-quoting.md",
+                "snippet": "From read threads/<thread B>/guidance: a lesson to know, with its text."
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Thread B delivered the export; Priya picks it up in a local session with the agent kit",
+      "when": "her session starts on a work file naming thread B, joins it and follows the skill",
+      "then": "the session-start context tells it to read threads/B/guidance before any code; that read and knowledge/context for the request return the same lesson with its text that B's delivery got",
+      "falsifier": "The local session works without the thread's guidance, or gets different lessons than the delivery sandbox on the same thread"
+    },
+    {
+      "id": "session-hooks-prompt-and-stay-quiet-in-delivery",
+      "label": "Session hooks",
+      "title": "Session hooks prompt the loop locally and stay quiet inside delivery",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The session-start hook says to read the instance root first and the stop hook asks once per reason for what was skipped; both are silent inside a delivery sandbox."
+        }
+      ],
+      "given": "Priya's checkout has the repository's session hooks and a configured Supabuild",
+      "when": "a session starts, and later ends a turn with changes but no claim",
+      "then": "the start adds context to read the root and check overlap, the stop asks once about a claim, and with IS_SANDBOX=1 both say nothing",
+      "falsifier": "A hook prompts inside a delivery sandbox, repeats the same ask in one session, or fails the session"
+    },
+    {
+      "id": "lists-keep-their-headers",
+      "label": "Headers stay put",
+      "title": "On a list page the title, filters and table headings stay put while only the list scrolls",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-table",
+          "data": {
+            "groups": [
+              {
+                "label": "",
+                "rows": [
+                  {
+                    "id": "t1",
+                    "title": "Saved carts keep one cart per member",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Lena",
+                    "updatedAt": "2026-11-24T20:00:00Z"
+                  },
+                  {
+                    "id": "t2",
+                    "title": "Frankfurt label on the home page",
+                    "status": "Needs your input",
+                    "state": "Needs you",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-24T19:00:00Z"
+                  },
+                  {
+                    "id": "t3",
+                    "title": "Grow checkout conversion this quarter",
+                    "status": "Open",
+                    "state": "Open",
+                    "creator": "Marcus",
+                    "updatedAt": "2026-11-24T18:00:00Z"
+                  },
+                  {
+                    "id": "t4",
+                    "title": "A quieter thread timeline",
+                    "status": "No action needed",
+                    "state": "Done",
+                    "creator": "Lena",
+                    "updatedAt": "2026-11-24T17:00:00Z"
+                  },
+                  {
+                    "id": "t5",
+                    "title": "Count items in a saved cart",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-24T16:00:00Z"
+                  },
+                  {
+                    "id": "t6",
+                    "title": "Receipt emails after an order",
+                    "status": "Needs your input",
+                    "state": "Needs you",
+                    "creator": "Marcus",
+                    "updatedAt": "2026-11-24T15:00:00Z"
+                  },
+                  {
+                    "id": "t7",
+                    "title": "Signals alert on failed payments",
+                    "status": "Open",
+                    "state": "Open",
+                    "creator": "Lena",
+                    "updatedAt": "2026-11-24T14:00:00Z"
+                  },
+                  {
+                    "id": "t8",
+                    "title": "Release notes for the January build",
+                    "status": "No action needed",
+                    "state": "Done",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-24T13:00:00Z"
+                  },
+                  {
+                    "id": "t9",
+                    "title": "Saved carts keep one cart per member (follow-up)",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Marcus",
+                    "updatedAt": "2026-11-23T12:00:00Z"
+                  },
+                  {
+                    "id": "t10",
+                    "title": "Frankfurt label on the home page (follow-up)",
+                    "status": "Needs your input",
+                    "state": "Needs you",
+                    "creator": "Lena",
+                    "updatedAt": "2026-11-23T11:00:00Z"
+                  },
+                  {
+                    "id": "t11",
+                    "title": "Grow checkout conversion this quarter (follow-up)",
+                    "status": "Open",
+                    "state": "Open",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-23T10:00:00Z"
+                  },
+                  {
+                    "id": "t12",
+                    "title": "A quieter thread timeline (follow-up)",
+                    "status": "No action needed",
+                    "state": "Done",
+                    "creator": "Marcus",
+                    "updatedAt": "2026-11-23T09:00:00Z"
+                  },
+                  {
+                    "id": "t13",
+                    "title": "Count items in a saved cart (follow-up)",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Lena",
+                    "updatedAt": "2026-11-23T08:00:00Z"
+                  },
+                  {
+                    "id": "t14",
+                    "title": "Receipt emails after an order (follow-up)",
+                    "status": "Needs your input",
+                    "state": "Needs you",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-23T07:00:00Z"
+                  },
+                  {
+                    "id": "t15",
+                    "title": "Signals alert on failed payments (follow-up)",
+                    "status": "Open",
+                    "state": "Open",
+                    "creator": "Marcus",
+                    "updatedAt": "2026-11-23T06:00:00Z"
+                  },
+                  {
+                    "id": "t16",
+                    "title": "Release notes for the January build (follow-up)",
+                    "status": "No action needed",
+                    "state": "Done",
+                    "creator": "Lena",
+                    "updatedAt": "2026-11-23T05:00:00Z"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "The Threads page holds more threads than fit on the screen, and Knowledge holds more documents than fit",
+      "when": "Lena scrolls down the Threads page, groups it by status and scrolls again, then opens Knowledge and a thread's side panel and scrolls each",
+      "then": "each page's title, search, filters and Display stay where they were and only the rows scroll; the table's heading row stays at the top of the list across every status group; the side panel's tabs and Close stay at its top; the same at phone width, where Threads' rows stack and it has no heading row",
+      "falsifier": "The title or filters scroll away, the heading row scrolls away or holds only for the first group, rows show through the heading row, or the page itself scrolls as well as the list"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "a-merge-shows-merged-at-once",
+        "title": "Approve and merge shows Approved, then Merged with its merge commit, and never offers Approve and merge again",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "id": "submission:077bfdec-95d7-8898-bb4f-0ba6fc3470d9",
+              "provider": "our_git",
+              "title": "Count items in a saved cart",
+              "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+              "repository": "carts",
+              "branch": "priya/after-slow",
+              "baseBranch": "main",
+              "headSha": "dce81caa37db",
+              "author": "Local founder",
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "checks": [],
+              "state": "approved"
+            }
+          },
+          {
+            "web": "change-review",
+            "data": {
+              "id": "submission:077bfdec-95d7-8898-bb4f-0ba6fc3470d9",
+              "provider": "our_git",
+              "title": "Count items in a saved cart",
+              "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+              "repository": "carts",
+              "branch": "priya/after-slow",
+              "baseBranch": "main",
+              "headSha": "dce81caa37db",
+              "author": "Local founder",
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "checks": [],
+              "state": "merged",
+              "mergeSha": "33a987808ce3"
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (no sandboxes) with a thread seeded by the operator command; over the MCP the founder raised a pushed Our Git branch as a change on it, pending at its head",
+        "when": "the founder opens the change in Releases › Changes and presses Approve and merge, with each queue read in the page answering 3 seconds late, as an instance with slow Git reads does",
+        "then": "the review showed Approving…, then Approved with no Approve and merge button, then about 11 seconds later Merged with \"Merged as 33a987808ce3\", Open thread and View builds, without a refresh; MCP read the change merged at that commit. The same run without the fix showed Approved, then went back to Awaiting approval with Approve and merge and stayed there while MCP read the change merged, until the button was pressed again",
+        "ranBy": "The seeded founder account standing in for Lena, in Studio on a local cargo dev stack, with the change raised over the live-eval MCP harness",
+        "departs": "The thread was seeded with the operator command, not opened by Chief. The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes, and branches were pushed with the slot's Source token. The late queue reads were made in the page by wrapping its fetch; on this stack the reads answer fast enough that the race shows only sometimes. The build is main at 2f853440 with this change on top.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 2f853440"
+        }
+      },
+      {
+        "step": "connect-and-see-when-the-sign-in-ends",
+        "title": "read / returns connection.expiresAt; near the end a detail, after it HTTP 401 invalid_token with a reconnect description",
+        "who": "Priya",
+        "given": "A local cargo dev stack with the founder's OAuth connection made by the harness; the end of the connection was moved in the local database to test the near and past cases",
+        "when": "the harness reads the instance root",
+        "then": "the root returned pendingMessages 0 and connection.expiresAt 30 days ahead; with 2 days left it added connection.detail \"This sign-in ends in 1 day(s) and does not renew. Tell the person once, and offer to help them sign in again before it ends.\"; past the end, and with a made-up token, /mcp answered HTTP 401 with WWW-Authenticate error=\"invalid_token\" and error_description \"The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again.\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "read /",
+              "elements": [
+                "connection.expiresAt 2026-12-20T03:48:29Z",
+                "connection.detail: This sign-in ends in 1 day(s) and does not renew. Tell the person once, and offer to help them sign in again before it ends.",
+                "HTTP 401 error=invalid_token: The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again."
+              ],
+              "actions": [
+                "read /"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "With just under 2 days left the detail reads 1 day(s), because the count rounds down.",
+        "setup": "The connection's end was moved in the local database rather than waiting for it to near.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "check-for-overlapping-work",
+        "title": "threads?q= finds the idea's thread; open changes list only the open states, now with a raised change",
+        "who": "Priya",
+        "given": "A local cargo dev stack with a thread seeded by the operator command and one change raised on it",
+        "when": "the harness runs the skill's overlap reads",
+        "then": "read threads?q=saved carts returned the seeded thread under result and a nonsense query returned none; read changes?state=available,pending,held&limit=10 listed only the pending raised change with its threadId and branch; state=merged excluded it and limit=1 capped the list",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Overlap check",
+              "elements": [
+                "read threads?q=saved carts → result [Saved carts keep one cart per member]",
+                "read changes?state=available,pending,held&limit=10 → [submission:… pending e2e/raise-… threadId …]",
+                "read changes?state=merged → no pending change"
+              ],
+              "actions": [
+                "read threads",
+                "read changes"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        },
+        "note": "An earlier run on oss-system 65d7f037 had no changes to filter; that run's departure no longer holds."
+      },
+      {
+        "step": "find-and-join-the-ideas-thread",
+        "title": "Joining lists the member as participant with a local-session record; the thread page shows it under Who is involved",
+        "who": "Priya",
+        "given": "A thread in the teammate's project seeded by the founder with studio threads create",
+        "when": "the harness, as the teammate, sends create threads/<threadId>/participants?key=<key>&repository=tessera-app&branch=priya/export-checklist with one line as body",
+        "then": "the call returned role member and the record \"Demo teammate is working on this from a local session on tessera-app priya/export-checklist.\"; read threads/<threadId> listed the founder as owner and the teammate as member with that session; Studio's thread page read \"Participant · Working from a local session on tessera-app priya/export-checklist\"",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "tessera-app",
+                  "branch": "priya/export-checklist"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the operator command, not opened by Chief.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        }
+      },
+      {
+        "step": "ask-chief-for-a-thread-without-delivery",
+        "title": "Chief opens the thread as a record with no delivery sandbox, and the session joins it",
+        "who": "Priya",
+        "given": "A local cargo dev stack with Chief on a Vertex model and no thread for the idea",
+        "when": "the harness sends create discovery asking Chief to open a thread for 'gift wrap option at checkout' with no delivery sandbox, built locally on consolidation-live priya/gift-wrap",
+        "then": "Chief answered \"Opened the thread … in Supabuild as an idea record (record state), with no delivery sandbox, no scope, and no delivery started.\" with the thread's link; read threads showed exactly one new thread with no deliveries; threads?q found it and the session joined it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "create discovery",
+              "elements": [
+                "Chief: Opened the thread gift wrap option at checkout … as an idea record (record state), with no delivery sandbox, no scope, and no delivery started.",
+                "read threads/<threadId> → deliveries [], sourceChanges []",
+                "create threads/<threadId>/participants → Local founder is working on this from a local session on consolidation-live priya/gift-wrap."
+              ],
+              "actions": [
+                "create discovery",
+                "create threads"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "note": "An earlier run on oss-system 0abf3b51, before create_thread took startDelivery, declined; one on 28403325 opened the thread but answered 500 until the record skipped the delivery table. On 2026-11-21 a rerun on the merged revision 631915f3 could not reach Chief: after the machine's container engine hung and restarted, Chief's workspace sandbox stayed stuck behind a pending sandbox driver operation, so the ask waited on \"Chief's workspace is starting\". The merge changed none of the create_thread path this step uses.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        }
+      },
+      {
+        "step": "claim-the-idea",
+        "title": "The claim note publishes at reference standing and the notes/claims/ listing finds it",
+        "who": "Priya",
+        "given": "A local cargo dev stack where the teammate account has edit but not approve permission",
+        "when": "the harness publishes the claim note with create knowledge/notes/claims/<repo>--<branch>--20261120.md and a key",
+        "then": "the call returned the document id, path and revision; read knowledge?path=notes/claims/ listed it and search knowledge?q=consolidation&path=notes/claims/ found it",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "599f3ce0",
+              "head": "599f3ce0",
+              "canDecide": false,
+              "canEdit": true,
+              "document": {
+                "id": "11a90f6a",
+                "type": "note",
+                "title": "Claim: live consolidation check",
+                "standing": "reference",
+                "status": null,
+                "revision": "599f3ce0",
+                "path": "notes/claims/oss-system--priya-live-claim-test-live-d4c2d684--20261120.md",
+                "content": "# Claim: live consolidation check\n\n- **Who:** Demo teammate\n- **Branch:** priya/live-claim-test\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-20\n"
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "save-a-lesson-as-you-go",
+        "title": "A lesson note publishes; a proposal's path link and path supersedes resolve, and accepting it supersedes the old record",
+        "who": "Priya",
+        "given": "A local cargo dev stack; for the proposal, an accepted decision and a reference published by the founder account in the same project",
+        "when": "the harness publishes a lesson note, then a decision whose links target references/<name>.md and whose supersedes is decisions/<old>.md",
+        "then": "the proposal's links listed both targets with nothing unresolved; accepting it returned superseded [the old decision], which then read historical with status superseded",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "f8957f06",
+              "head": "f8957f06",
+              "canDecide": false,
+              "canEdit": true,
+              "document": {
+                "id": "0a6d16e9",
+                "type": "decision",
+                "title": "New consolidation choice live-c210bf46",
+                "standing": "accepted",
+                "status": "accepted",
+                "revision": "f8957f06",
+                "path": "decisions/consolidation-new-live-c210bf46.md",
+                "content": "# New choice\n\nUse the new approach."
+              },
+              "links": {
+                "outgoing": [
+                  {
+                    "rel": "references",
+                    "document": {
+                      "id": "1e2c1d86",
+                      "path": "references/consolidation-target-live-c210bf46.md",
+                      "revision": "29217612",
+                      "type": "reference",
+                      "title": "Consolidation link target live-c210bf46",
+                      "standing": "reference"
+                    }
+                  },
+                  {
+                    "rel": "supersedes",
+                    "document": {
+                      "id": "95f797b2",
+                      "path": "decisions/consolidation-old-live-c210bf46.md",
+                      "revision": "29217612",
+                      "type": "decision",
+                      "title": "Old consolidation choice live-c210bf46",
+                      "standing": "historical",
+                      "status": "superseded"
+                    }
+                  }
+                ],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "The proposal was published and accepted by the same founder account, so no separate approver took part.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "refresh-the-claim-in-place",
+        "title": "The author replaces the claim's text in place; same id and path, new revision",
+        "who": "Priya",
+        "given": "The claim published in the claim step, written by the teammate account",
+        "when": "the harness sends update knowledge/<documentId>?key=<key>&revision=<revision> with the whole note and Last touched moved a day",
+        "then": "the call returned the same document id and path with a new revision, and reading it back showed the new Last touched line",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "ad292f3d",
+              "head": "ad292f3d",
+              "canDecide": false,
+              "canEdit": true,
+              "document": {
+                "id": "11a90f6a",
+                "type": "note",
+                "title": "Claim: live consolidation check",
+                "standing": "reference",
+                "status": null,
+                "revision": "ad292f3d",
+                "path": "notes/claims/oss-system--priya-live-claim-test-live-d4c2d684--20261120.md",
+                "content": "# Claim: live consolidation check\n\n- **Who:** Demo teammate\n- **Branch:** priya/live-claim-test\n- **Started:** 2026-11-20\n- **Last touched:** 2026-11-21\n"
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "raise-the-pushed-branch-as-a-change",
+        "title": "A pushed branch is raised, re-frozen, refused, rejected and merged, and Studio never writes to it",
+        "who": "Priya",
+        "given": "A local cargo dev stack with an Our Git repository selected for the project, a seeded thread, and branches pushed with the slot's Source token",
+        "when": "the harness sends create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=e2e/raise-…&head=<sha>",
+        "then": "the receipt was submission:… pending on the branch with the threadId, and the thread's sourceChanges held it; threads/…, never-pushed, wrong-head and main were refused as conflict with recoveries; after a second push raising again returned the same change at the new head; after main moved, the change was held in the listing within 15 seconds with \"Merge the base branch into e2e/raise-…, push, and raise it again.\", approving it kept it held, and the branch was untouched; rejection kept the branch; after merging main and raising again, approval merged it with a mergeSha and the branch still existed",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "consolidation-live",
+                  "branch": "e2e/raise-9fd1933d"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "merged",
+                    "branch": "e2e/raise-072679c7",
+                    "requestedBy": "Priya"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "pending",
+                    "branch": "e2e/raise-9fd1933d",
+                    "requestedBy": "Priya"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "setup": "Branches were pushed with the slot's Source token, not Priya's own credential.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        },
+        "note": "On oss-system 24f6e970 approval after the base moved was refused as a conflict instead; that departure is fixed."
+      },
+      {
+        "step": "close-out-and-release-the-claim",
+        "title": "The teammate retires her own claim without approve; the receipt reads retire and the claim drops out of the listing",
+        "who": "Priya",
+        "given": "The refreshed claim; the teammate account has no approve permission in the project",
+        "when": "the harness sends update knowledge/<documentId>/decision with the body retire and one sentence",
+        "then": "the receipt came back with action retire and repaired \"retired reference text\"; the claim read historical with status retired and one retire receipt by the teammate, and read knowledge?path=notes/claims/&standing=reference no longer listed it",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "e818cda2",
+              "head": "e818cda2",
+              "canDecide": false,
+              "canEdit": false,
+              "document": {
+                "id": "11a90f6a",
+                "type": "note",
+                "title": "Claim: live consolidation check",
+                "standing": "historical",
+                "status": "retired",
+                "revision": "e818cda2",
+                "path": "notes/claims/oss-system--priya-live-claim-test-live-d4c2d684--20261120.md",
+                "content": "# Claim: live consolidation check\n\n- **Who:** Demo teammate\n- **Last touched:** 2026-11-21\n"
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": [
+                {
+                  "id": "7afb4bb5",
+                  "action": "retire",
+                  "reviewedRevision": "ad292f3d",
+                  "revision": "e818cda2",
+                  "rationale": "Live check finished; the idea is dropped.",
+                  "actor": "Priya",
+                  "at": "2026-11-20T03:48:16Z",
+                  "superseded": [],
+                  "channel": "mcp-app"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded teammate account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": "The claim was retired as dropped, not after a merged change.",
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 65d7f037"
+        }
+      },
+      {
+        "step": "threads-start-only-from-chief",
+        "title": "MCP create threads and POST /api/v1/threads are refused; Studio has no New thread control; asking Chief starts a thread",
+        "who": "Priya",
+        "given": "A local cargo dev stack with Chief on a Vertex model and the founder's Codex sign-in imported",
+        "when": "the harness sends create threads?key=<key> with a body asking to mark local work",
+        "then": "the call was refused as method_not_allowed with recovery \"Threads start through Chief: create discovery?key=<key> with the request in body.\"; a signed-in POST /api/v1/threads answered 405; Threads showed no New thread button, only an Ask Chief icon; create discovery \"Start a thread: add a PRINT.md …\" made Chief start one thread, which read threads listed and which ran to a change on its threads/<id> branch; the external agents operation threads.create, called with the runtime's own service token, answered 400 \"Threads start from Chief. Send the idea with chief.start, and Chief decides whether to start a thread.\" and threads.list was unchanged",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Threads start from Chief",
+              "elements": [
+                "create threads → method_not_allowed: Threads start through Chief: create discovery?key=<key> with the request in body.",
+                "POST /api/v1/threads → 405",
+                "create discovery → Started the thread Add PRINT.md with invoice printing instructions"
+              ],
+              "actions": [
+                "create threads",
+                "create discovery"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        },
+        "note": "Seeded threads, opened by the same create path the removed route used, open as ordinary threads in Studio (J7); the delivery's coding task read \"You are the coding session in the delivery sandbox of System thread <id>\" and its prompt began \"# Delivery sandbox\"."
+      },
+      {
+        "step": "the-thread-shows-what-it-produced",
+        "title": "The thread page lists raised and delivered changes, the delivery sandbox, and who is involved",
+        "who": "Priya",
+        "given": "Threads on a local cargo dev stack: one with raised changes and a joined local session, one that Chief started and delivered, and one with nothing produced",
+        "when": "the founder opens each thread in Studio",
+        "then": "the raised-change thread listed \"consolidation-live · Raised by Local founder from e2e/raise-…\" as Merged and Awaiting approval; the delivered thread listed \"consolidation-live · From the delivery sandbox · Changes available\" and a Delivery sandbox row; the empty thread read \"Nothing produced yet.\" with Start delivery; Who is involved listed the owner and \"Participant · Working from a local session on …\"; while a delivery ran, Stop work asked \"Stop this work? Its delivery sandbox takes no more messages and is deleted, and unpushed changes are lost.\" and the page said environment nowhere; the webhook's summaries read \"“…” started work.\" and \"“…” was merged.\"",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "thread:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "available",
+                    "branch": "threads/7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                    "requestedBy": "Delivery"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 322e50fd"
+        }
+      },
+      {
+        "step": "the-thread-tells-its-story",
+        "title": "The media thread: no title-only opening message, Changes apart from Artifacts, knowledge dated by its own history",
+        "who": "Priya",
+        "given": "A thread Chief opened on a local cargo dev stack, a decision proposed in the project, accepted a few minutes later and only then put on the thread, and a branch raised on the thread awaiting approval",
+        "when": "the founder opens the thread in Studio, light and dark, at desktop and phone width",
+        "then": "no bubble repeated the title under \"Started from Local founder's conversation with Chief\"; the timeline read \"proposed a decision\" at 2:37 PM, \"accepted the decision\" at 2:40 PM, then a quieter \"added the decision to this thread\" at 2:41 PM, then the change raised and the session joining; a Changes section listed \"Media store and model\" as Awaiting approval above Artifacts, which held the decision as Accepted; main on the same data showed the title as a bubble, \"accepted\" at 2:40 PM above \"proposed\" at 2:41 PM, and the change inside Artifacts",
+        "screens": [
+          {
+            "web": "thread-timeline",
+            "data": {
+              "id": "0881f85e-38d4-4c91-9fe2-914f40ef57f8",
+              "projectId": "tessera",
+              "title": "Media on threads, changes and releases",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "o",
+                  "authorId": "lena",
+                  "author": "Lena",
+                  "text": "Media on threads, changes and releases",
+                  "at": "2026-11-23T01:37:20Z",
+                  "operationId": "delegate-thread:media"
+                }
+              ],
+              "origin": {
+                "conversationId": null,
+                "at": "2026-11-23T01:37:19Z",
+                "by": "Lena"
+              },
+              "localSessions": [
+                {
+                  "memberId": "lena",
+                  "name": "Lena",
+                  "repository": "tessera-app",
+                  "branch": "lena/media-3-links",
+                  "at": "2026-11-23T01:41:40Z"
+                }
+              ],
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "m",
+                    "documentId": "m",
+                    "fileId": "m",
+                    "kind": "decision",
+                    "title": "Media is one stored item that attaches to threads, changes and releases",
+                    "path": "decisions/media-one-stored-item.md",
+                    "content": "---\ntype: decision\ntitle: Media is one stored item that attaches to threads, changes and releases\nsupabuild:\n  status: accepted\n---\n\nImages and short videos are stored once.\n",
+                    "at": "2026-11-23T01:41:35Z",
+                    "attachedAt": "2026-11-23T01:41:35Z",
+                    "attachedBy": "Lena",
+                    "publishedAt": "2026-11-23T01:37:40Z",
+                    "publishedBy": "Lena",
+                    "acceptedAt": "2026-11-23T01:40:20Z",
+                    "acceptedBy": "Lena"
+                  }
+                ]
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Review the change",
+                  "state": "Needs you",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "submission:m",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "pending",
+                    "sourceBranch": "lena/media-1-store",
+                    "raisedBy": "Lena",
+                    "raisedAt": "2026-11-23T01:41:38Z",
+                    "subject": "feat(studio): media store and model"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack, with main's web build served against the same Studio for the before pictures",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system ff0dd64a"
+        }
+      },
+      {
+        "step": "the-side-panel-is-the-threads-work",
+        "title": "The side panel shows Changes, Artifacts, Releases, Media, Follows and People, and the timeline stops repeating them",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a thread seeded by the operator command; over the MCP the founder raised three pushed Our Git branches as changes, merged one and rejected one, published a proposed decision, a decision he accepted and a lesson on the thread, and shared a Before / After pair and one screenshot; the teammate joined from a local session",
+        "when": "the founder opens the thread in Studio, opens the work panel, accepts the proposal from its row and opens Add person, light and dark, at desktop and phone width",
+        "then": "the panel listed \"Count items in a saved cart\" as Needs attention with Review, \"Show a saved-cart badge\" as Rejected and \"Saved carts survive sign-out\" as Merged with \"Merged by Local founder\"; the two decisions and the lesson with their icons, Proposed with Accept, Reject and \"Applies to checkout\", Accepted and Reference; three media tiles; Follows without the thread's own decisions; People with the local session and Add person; with the panel open the timeline ended at its media card; Accept on the row recorded the decision (MCP search read it accepted, the timeline added \"accepted the decision\"); at 390 px the panel covered the chat with nothing scrolling sideways",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+              "projectId": "tessera",
+              "title": "Save a cart for later",
+              "revision": 1,
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "carts",
+                  "branch": "priya/cart-count",
+                  "at": "2026-11-23T22:22:30Z"
+                }
+              ],
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "p",
+                    "documentId": "p",
+                    "fileId": "p",
+                    "kind": "decision",
+                    "title": "A saved cart refreshes its prices when reopened",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                    "at": "2026-11-23T22:22:00Z"
+                  },
+                  {
+                    "id": "a",
+                    "documentId": "a",
+                    "fileId": "a",
+                    "kind": "decision",
+                    "title": "Saved carts last 30 days",
+                    "path": "decisions/saved-carts-last-30-days.md",
+                    "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                    "at": "2026-11-23T22:22:05Z"
+                  },
+                  {
+                    "id": "l",
+                    "documentId": "l",
+                    "fileId": "l",
+                    "kind": "note",
+                    "title": "Cart session cookies are cleared at sign-out",
+                    "path": "notes/lessons/cart-cookies.md",
+                    "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                    "at": "2026-11-23T22:22:10Z"
+                  }
+                ],
+                "prototypes": [],
+                "approvals": [],
+                "releases": [
+                  {
+                    "id": "r1",
+                    "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                    "title": "Version 1",
+                    "revision": 1,
+                    "prototypeId": "pr1",
+                    "artifactIds": [],
+                    "artifactVersions": null,
+                    "at": "2026-11-23T22:30:00Z"
+                  }
+                ]
+              },
+              "knowledgeProposals": [
+                {
+                  "fileId": "p",
+                  "revision": "78e3fce9",
+                  "current": true,
+                  "headRevision": "78e3fce9",
+                  "applicability": "checkout",
+                  "file": {
+                    "id": "p",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                  }
+                }
+              ],
+              "acceptedKnowledge": [
+                {
+                  "id": "g",
+                  "fileId": "g",
+                  "path": "vocabulary/brief.md",
+                  "revision": "78e3fce9",
+                  "type": "term",
+                  "title": "Brief",
+                  "status": "accepted",
+                  "appliesTo": []
+                }
+              ],
+              "media": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b1",
+                  "attachmentId": "b1",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "The cart before saved carts",
+                  "side": "before",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:40Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b2",
+                  "attachmentId": "b2",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "Save this cart for later, with its Saved badge",
+                  "side": "after",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:41Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b3",
+                  "attachmentId": "b3",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "A saved cart counts its items",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:42Z"
+                }
+              ],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Review the change",
+                  "state": "Needs you",
+                  "waitingFor": null
+                },
+                "workspace": null,
+                "previews": [],
+                "sourceChanges": [
+                  {
+                    "id": "submission:3",
+                    "repository": "tesseralabs/carts",
+                    "state": "held",
+                    "sourceBranch": "priya/cart-count",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): count items in a saved cart"
+                  },
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/carts",
+                    "state": "rejected",
+                    "sourceBranch": "priya/cart-badge",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): show a saved-cart badge"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/carts",
+                    "state": "merged",
+                    "sourceBranch": "priya/saved-carts",
+                    "raisedBy": "Priya",
+                    "approvedBy": "Lena",
+                    "subject": "feat(cart): saved carts survive sign-out"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack, with the data made over the live-eval MCP harness",
+        "departs": "The thread was seeded with the operator command, not opened by Chief, since a stack without sandboxes has no Chief; the repository's enrollment was marked active in the slot database, and branches were pushed with the slot's Source token. The release shown in the journey's data is drawn: a record thread has no release of its own on this stack.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 556abcea"
+        }
+      },
+      {
+        "step": "artifacts-are-what-the-thread-produced",
+        "title": "One list: the thread's decision, lesson and two screenshots, then three of the eight followed documents",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) with a thread \"Chief failures say what went wrong\"; over the MCP the founder published and accepted seven decisions and a scope about Chief and Studio errors, a lesson and three terms in the project, then on the thread its own decision (accepted), a lesson and two screenshots; the thread follows eight of them",
+        "when": "the founder opens the thread in Studio on the Artifacts tab, light and dark, at desktop and phone width; and reads the thread over the MCP",
+        "then": "one list of seven rows: \"A failed Chief turn carries one typed failure to every reader\" (Accepted), \"Recreate a model call that did not start on cargo dev\" (Reference), the two screenshots, then \"Chief failures\", \"Chief turns stream their progress to every reader\" and \"A failed Chief turn can be retried from the chat\"; the other five followed documents were not listed; no Follows section or heading; at 390 px nothing scrolled sideways; the MCP read returned knowledge with only the thread's two documents and guidance with what it follows",
+        "screens": [
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+              "projectId": "tessera",
+              "title": "Save a cart for later",
+              "revision": 1,
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "carts",
+                  "branch": "priya/cart-count",
+                  "at": "2026-11-23T22:22:30Z"
+                }
+              ],
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "p",
+                    "documentId": "p",
+                    "fileId": "p",
+                    "kind": "decision",
+                    "title": "A saved cart refreshes its prices when reopened",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  applies_to: [carts]\n  status: proposed\n---\n\nPrices refresh when a saved cart is reopened.\n",
+                    "at": "2026-11-23T22:22:00Z"
+                  },
+                  {
+                    "id": "a",
+                    "documentId": "a",
+                    "fileId": "a",
+                    "kind": "decision",
+                    "title": "Saved carts last 30 days",
+                    "path": "decisions/saved-carts-last-30-days.md",
+                    "content": "---\ntype: decision\ntitle: Saved carts last 30 days\nsupabuild:\n  applies_to: [carts]\n  status: accepted\n---\n\nA saved cart is kept for 30 days.\n",
+                    "at": "2026-11-23T22:22:05Z"
+                  },
+                  {
+                    "id": "l",
+                    "documentId": "l",
+                    "fileId": "l",
+                    "kind": "note",
+                    "title": "Cart session cookies are cleared at sign-out",
+                    "path": "notes/lessons/cart-cookies.md",
+                    "content": "---\ntype: note\ntitle: Cart session cookies are cleared at sign-out\n---\n\nKeep saved carts on the account.\n",
+                    "at": "2026-11-23T22:22:10Z"
+                  }
+                ],
+                "prototypes": [],
+                "approvals": [],
+                "releases": [
+                  {
+                    "id": "r1",
+                    "threadId": "aee40d1f-223b-49e5-ba3c-5f71e5ce4ba1",
+                    "title": "Version 1",
+                    "revision": 1,
+                    "prototypeId": "pr1",
+                    "artifactIds": [],
+                    "artifactVersions": null,
+                    "at": "2026-11-23T22:30:00Z"
+                  }
+                ]
+              },
+              "knowledgeProposals": [
+                {
+                  "fileId": "p",
+                  "revision": "78e3fce9",
+                  "current": true,
+                  "headRevision": "78e3fce9",
+                  "applicability": "checkout",
+                  "file": {
+                    "id": "p",
+                    "path": "decisions/saved-cart-prices.md",
+                    "content": "---\ntype: decision\ntitle: A saved cart refreshes its prices when reopened\nsupabuild:\n  status: proposed\n---\n"
+                  }
+                }
+              ],
+              "acceptedKnowledge": [
+                {
+                  "id": "g0",
+                  "fileId": "g0",
+                  "path": "decisions/checkout-retries-once.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "A failed payment is retried once",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "checkout"
+                  ]
+                },
+                {
+                  "id": "g1",
+                  "fileId": "g1",
+                  "path": "decisions/carts-belong-to-accounts.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Carts belong to the account, not the browser",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "g2",
+                  "fileId": "g2",
+                  "path": "decisions/prices-in-minor-units.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Prices are stored in minor units",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g3",
+                  "fileId": "g3",
+                  "path": "decisions/one-currency-per-store.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "A store sells in one currency",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g4",
+                  "fileId": "g4",
+                  "path": "decisions/emails-from-one-sender.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Order emails come from one sender",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g5",
+                  "fileId": "g5",
+                  "path": "scopes/saved-carts.md",
+                  "revision": "78e3fce9",
+                  "type": "scope",
+                  "title": "Saved carts",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "g6",
+                  "fileId": "g6",
+                  "path": "scopes/checkout.md",
+                  "revision": "78e3fce9",
+                  "type": "scope",
+                  "title": "Checkout",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "checkout"
+                  ]
+                },
+                {
+                  "id": "g7",
+                  "fileId": "g7",
+                  "path": "vocabulary/brief.md",
+                  "revision": "78e3fce9",
+                  "type": "term",
+                  "title": "Brief",
+                  "status": "accepted",
+                  "appliesTo": []
+                },
+                {
+                  "id": "g8",
+                  "fileId": "g8",
+                  "path": "vocabulary/cart.md",
+                  "revision": "78e3fce9",
+                  "type": "term",
+                  "title": "Cart",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "g9",
+                  "fileId": "g9",
+                  "path": "notes/lessons/cart-cookies-on-safari.md",
+                  "revision": "78e3fce9",
+                  "type": "lesson",
+                  "title": "Safari drops the cart cookie after seven days",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                },
+                {
+                  "id": "own",
+                  "fileId": "a",
+                  "path": "decisions/saved-carts-last-30-days.md",
+                  "revision": "78e3fce9",
+                  "type": "decision",
+                  "title": "Saved carts last 30 days",
+                  "status": "accepted",
+                  "appliesTo": [
+                    "carts"
+                  ]
+                }
+              ],
+              "media": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b1",
+                  "attachmentId": "b1",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "The cart before saved carts",
+                  "side": "before",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:40Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b2",
+                  "attachmentId": "b2",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "Save this cart for later, with its Saved badge",
+                  "side": "after",
+                  "pair": "c",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:41Z"
+                },
+                {
+                  "id": "00000000-0000-4000-8000-0000000000b3",
+                  "attachmentId": "b3",
+                  "kind": "image",
+                  "mediaType": "image/png",
+                  "caption": "A saved cart counts its items",
+                  "source": "local",
+                  "byId": "lena",
+                  "by": "Lena",
+                  "at": "2026-11-23T22:22:42Z"
+                }
+              ],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Review the change",
+                  "state": "Needs you",
+                  "waitingFor": null
+                },
+                "workspace": null,
+                "previews": [],
+                "sourceChanges": [
+                  {
+                    "id": "submission:3",
+                    "repository": "tesseralabs/carts",
+                    "state": "held",
+                    "sourceBranch": "priya/cart-count",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): count items in a saved cart"
+                  },
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/carts",
+                    "state": "rejected",
+                    "sourceBranch": "priya/cart-badge",
+                    "raisedBy": "Priya",
+                    "subject": "feat(cart): show a saved-cart badge"
+                  },
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/carts",
+                    "state": "merged",
+                    "sourceBranch": "priya/saved-carts",
+                    "raisedBy": "Priya",
+                    "approvedBy": "Lena",
+                    "subject": "feat(cart): saved carts survive sign-out"
+                  }
+                ]
+              }
+            }
+          }
+        ],
+        "ranBy": "The seeded founder account standing in for Priya, in Studio on a local cargo dev stack, with the data made over the live-eval MCP harness",
+        "departs": "The thread was seeded with the studio operator command, since a stack without sandboxes has no Chief; it has no change, because no branch was pushed. The journey's data is drawn with more followed records and a change than the live thread had.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system c5be5329"
+        }
+      },
+      {
+        "step": "knowledge-goes-on-the-thread",
+        "title": "A joined session's lesson, result and proposals go on its thread; accepted and merged, the thread is done",
+        "who": "Priya",
+        "given": "Two record threads on a local cargo dev stack opened through Chief, a local session joined to each, and an Our Git repository with branches pushed from it",
+        "when": "the harness publishes a lesson and a decision proposal with &thread=, publishes a result without it and puts it on the thread with threads/<id>/knowledge, accepts the proposal over MCP, proposes a second decision and publishes a later lesson, accepts that one from the thread page, then raises and merges the branch",
+        "then": "each create returned thread.attached true with its standing; an unknown thread was refused not_found and nothing was published; putting the result there again returned attached false and another thread was refused conflict; read threads/<id> listed the documents in knowledge with links; the thread read Review needed while a proposal waited and not after the MCP acceptance; the thread page offered Accept on the second proposal after the later lesson moved the head and accepting it read \"Local founder accepted the decision\"; Artifacts read Lesson · Reference, Decision · Accepted, Result · Reference and the merged change; after the merge the thread read Merged · Done and the list No action needed; a thread with only a raised change read Review the change, then Merged · Done",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread page",
+              "by": "Studio",
+              "title": "Show saved carts on the account page",
+              "elements": [
+                "Local founder published a lesson · Saved carts vanish after sign-out — key the cache by account",
+                "Local founder proposed a decision · Saved carts expire after 30 days",
+                "Local founder published a result · Result: saved carts on the account page",
+                "Local founder accepted the decision · Saved carts expire after 30 days",
+                "Local founder merged a change · Show the saved cart on the account page",
+                "Artifacts: Lesson · Reference, Decision · Accepted, Result · Reference, Merged"
+              ],
+              "actions": [
+                "Accept this exact revision"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The live-eval harness as the seeded founder, standing in for Priya's agent, and the founder in Studio",
+        "departs": "Chief cannot put a document on a thread itself; the session puts what a Discovery ask published on the thread with threads/<id>/knowledge.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system 8831fdca"
+        }
+      },
+      {
+        "step": "session-hooks-prompt-and-stay-quiet-in-delivery",
+        "title": "The start hook adds context, the stop hook asks once, and both are silent with IS_SANDBOX=1",
+        "who": "Priya",
+        "given": "A throwaway worktree on a test branch, with a Claude Code configuration that points at the local stack's MCP address",
+        "when": "the session-start hook runs for a new session",
+        "then": "it added context to run the overlap check and offer to join the idea's thread or ask Chief to open one; with a work file naming thread: it said to resume that thread and read it; the stop hook blocked once offering to join the idea's thread; with IS_SANDBOX=1 both exited 0 with no output",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Claude Code session",
+              "by": "Claude Code",
+              "title": "Session hooks",
+              "elements": [
+                "SessionStart: Branch 'priya/saved-carts' has no thread or work file yet. … run the overlap check, then offer to join the idea's thread or to ask Chief to open one …",
+                "SessionStart: Resume the work file .supabuild/work.md (thread: …#thread=f7d956d8…; 1 unsaved lesson(s)). Read the thread …",
+                "IS_SANDBOX=1: no output, exit 0"
+              ],
+              "actions": [
+                "hooks.py start",
+                "hooks.py stop"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The hooks run directly with the hook's JSON on stdin, standing in for Claude Code",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-20",
+          "on": "test instance",
+          "build": "oss-system 24f6e970"
+        }
+      },
+      {
+        "step": "a-thread-is-a-thread",
+        "title": "Threads list, read and search show threads only, with no type or parents; a goal record stays out of Threads",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) on the branch, migrated through 0183, with three threads seeded through Studio's own create path by the operator command and one legacy goal record (a goal resource with its knowledge record) inserted in the database, as older instances hold",
+        "when": "the harness reads the threads over MCP and the founder opens Studio's threads page",
+        "then": "read threads returned the three threads only, read threads/<id> for each and read threads?q=checkout conversion carried no threadKind or parentThreadIds, read threads?q=Legacy goal found nothing and the goal's id was not readable as a thread; Studio's records read still returned the goal, and the threads page listed only the three threads with search, a Status filter and a Display menu of None and Status, grouped by Status as well. Before the change the team instance's read threads returned threadKind \"work\" and parentThreadIds [] on every row, and Studio's threads page listed goal, initiative and measure records among the threads.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Threads without a type",
+              "elements": [
+                "read threads → 3 threads, no threadKind, no parentThreadIds, no goal record",
+                "read threads/<id> ×3 → no threadKind, no parentThreadIds",
+                "read threads?q=Legacy goal → nothing; read threads/<goal id> → refused"
+              ],
+              "actions": [
+                "read threads",
+                "read threads/<id>",
+                "read threads?q="
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya, through the repository's live-eval MCP harness and agent-browser on a local cargo dev stack",
+        "departs": null,
+        "setup": "The stack started fresh, so no thread on it was ever stored as a goal or initiative; that upgrade is covered by the database upgrade test, which migrates a retained thread through 0183 and reads it back.",
+        "note": "Captures are media on the work's thread on the team instance: light media 12ce58fc-8233-8ad9-ae51-8e1bdc719f91, dark media 7a62de52-328b-8ecc-bf4b-d4c05b87f181, phone media 16026803-c7da-807d-9d38-5735ff3251ac, Display menu media d048807e-70ff-8e1f-956e-c8305b84aa14, grouped by Status media cd20391f-3ccc-8e1c-805d-c6402a8685c0.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 53882ea7"
+        }
+      },
+      {
+        "step": "the-review-loads-after-main-moves",
+        "title": "The review loaded after main moved, said it merged cleanly, then named the conflicting file; with Our Git down it said so and Try again loaded it",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Review after main moved",
+              "repositoryId": "fda77c21-9728-859a-82c2-7935221d0c2f",
+              "repository": "merge-demo",
+              "branch": "max/review-486971",
+              "baseBranch": "main",
+              "headSha": "5b1e0c2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c",
+              "threadId": "e5d20283-bd10-4ed9-8646-786cbba21112",
+              "author": "Local founder",
+              "checks": [],
+              "blockers": [
+                "Merge the base branch into max/review-486971, push, and raise it again."
+              ],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": true,
+              "state": "held",
+              "id": "submission:3d20d45b-f444-8d46-bfaf-163b560db00a",
+              "merge": {
+                "baseSha": "ad507f12911a5714c165620e6d82a2a2433a81f1",
+                "clean": true
+              }
+            }
+          },
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Review after main moved",
+              "repositoryId": "fda77c21-9728-859a-82c2-7935221d0c2f",
+              "repository": "merge-demo",
+              "branch": "max/review-486971",
+              "baseBranch": "main",
+              "headSha": "5b1e0c2d3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c",
+              "threadId": "e5d20283-bd10-4ed9-8646-786cbba21112",
+              "author": "Local founder",
+              "checks": [],
+              "blockers": [
+                "Merge the base branch into max/review-486971, push, and raise it again."
+              ],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": true,
+              "state": "held",
+              "id": "submission:3d20d45b-f444-8d46-bfaf-163b560db00a",
+              "merge": {
+                "baseSha": "06519ab",
+                "clean": false,
+                "conflicts": [
+                  "review-486971.txt"
+                ]
+              }
+            }
+          }
+        ],
+        "given": "A full local cargo dev stack (slot 8) with the Our Git repository merge-demo and a record thread the local Chief opened; the founder raised max/review-486971 over MCP and main took an unrelated commit",
+        "when": "the founder opened the change in Releases › Changes; then main changed the same file; then the slot's Our Git edge container was stopped and the review reloaded; then it was started again and Try again pressed",
+        "then": "over MCP and in Releases the review loaded with its diff and \"Merges cleanly into main as it is now.\"; after main changed the file, \"Conflicts with main in review-486971.txt.\"; with Our Git down the page showed \"Our Git can't be reached right now. Try again in a minute.\" with Try again, after the server tried the fetch three times and logged git's own words (\"Failed to connect … Couldn't connect to server\"), never \"revision changed\"; Try again after the edge came back loaded the review with its conflict. Light, dark and 390 px",
+        "ranBy": "The seeded founder account standing in for Lena, in Studio and over the live-eval MCP harness, on a local cargo dev stack",
+        "departs": "The change also read held with \"Merge the base branch …\", which is main's behaviour before the change that lets a clean change merge past a moved main. Branches were pushed with the slot's Source token. The Foundry failure itself (Our Git 5xx from 01:47 to 01:51 UTC) was read from Studio's log, not replayed",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 48baf589"
+        }
+      },
+      {
+        "step": "a-change-merges-past-a-moved-main",
+        "title": "Approved over MCP and from Releases after main moved, both merged with a merge commit of the current main and the approved head; a conflicting change was held naming its file",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Saved lists",
+              "repositoryId": "fda77c21-9728-859a-82c2-7935221d0c2f",
+              "repository": "merge-demo",
+              "baseBranch": "main",
+              "threadId": "e5d20283-bd10-4ed9-8646-786cbba21112",
+              "author": "Local founder",
+              "checks": [],
+              "id": "submission:6bc3b62f-2ae4-89c6-93ec-f17fca4ba43d",
+              "branch": "max/saved-lists-484316",
+              "headSha": "083cd8f4d80b",
+              "baseSha": null,
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "state": "merged",
+              "mergeSha": "2e553a9a99ce"
+            }
+          },
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Cart totals",
+              "repositoryId": "fda77c21-9728-859a-82c2-7935221d0c2f",
+              "repository": "merge-demo",
+              "baseBranch": "main",
+              "threadId": "e5d20283-bd10-4ed9-8646-786cbba21112",
+              "author": "Local founder",
+              "checks": [],
+              "id": "submission:e37a1c9b-e711-81fb-b0cf-5341e0446ec8",
+              "branch": "max/cart-totals-484316",
+              "headSha": "e83bfd853a47",
+              "baseSha": null,
+              "blockers": [
+                "max/cart-totals-484316 conflicts with main in totals-484316.txt. Merge main into max/cart-totals-484316, resolve the conflicts, push, and raise it again."
+              ],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": true,
+              "state": "held"
+            }
+          }
+        ],
+        "given": "A full local cargo dev stack (slot 8). Over the MCP the founder created the Our Git repository merge-demo, and the local Chief opened a record thread with no delivery (startDelivery false). Branches and main commits were pushed with the slot's Source token",
+        "when": "the founder raised max/saved-carts-484316 over MCP, main took an unrelated commit, and the founder approved it over MCP (update changes/<changeId>/approval at its head); then raised max/saved-lists-484316, main took three more commits, and the founder pressed Approve and merge in Releases › Changes; then raised max/cart-totals-484316, which changes a file main changed after the branch left it, and approved it over MCP",
+        "then": "after main moved, read changes/<changeId> gave pending, canApprove true and no blockers, and the listing showed it pending. The MCP approval returned approved and the change read merged within seconds; main's new commit had main as it was then (the unrelated commit) as first parent and the approved head as second, and the branch stayed at its head. In Releases the review showed Awaiting approval with Approve and merge, then Approved and Merged as 2e553a9a99ce, whose parents were main three commits past the raise and the approved head 083cd8f. The conflicting branch raised held, with the blocker \"max/cart-totals-484316 conflicts with main in totals-484316.txt. Merge main into max/cart-totals-484316, resolve the conflicts, push, and raise it again.\" over MCP, in the listing and in Releases; approving it kept it held and the branch untouched. A conflicting change held by the build before this one gained its file in the listing within a minute of restart, with nobody opening it",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "One account raised and approved, and git pushes used the slot's Source token rather than a member's kit credential. Screenshots: light, dark and 390 px of the merged review and the held conflict, and the thread page",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 4cdb7f7a"
+        }
+      },
+      {
+        "step": "a-record-thread-waits-for-nobody",
+        "title": "A record thread reads In progress while a local session works on it, Open while nobody does, and Needs you only with a proposal to decide",
+        "who": "Priya",
+        "given": "A local cargo dev stack (no sandboxes) on the branch with three threads seeded through Studio's own create path by the operator command, none with delivery: phase discovery, waitingFor null",
+        "when": "the harness joins one thread from a local session and comments on it, publishes a decision proposal on another, leaves the third alone, then reads each thread and read threads?state=needsYou, working and open over MCP, and the founder opens Studio's threads page",
+        "then": "before any of that all three read Shape the idea · Open with waitingFor null, and read threads?state=needsYou returned none of them; after it the joined thread read In progress · Working with waitingFor null, the thread with the proposal read Review needed · Needs you (waitingFor knowledge_acceptance), and the untouched one stayed Shape the idea · Open; each state filter kept exactly its thread, and the joined thread's conversation listed the join and the comment. A thread that only had a decision document put on it read In progress. Studio's threads page showed Review needed, In progress and Open, and the Open status filter kept only the untouched thread. Before the change Foundry's record thread \"A quieter thread timeline\" read Shape the idea · Needs you with waitingFor null while a local session built it.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "Record threads wait for nobody",
+              "elements": [
+                "read threads/<untouched> → Shape the idea · Open, waitingFor null",
+                "create threads/<id>/participants + comments → read threads/<id> → In progress · Working, waitingFor null",
+                "create knowledge/decision/…&thread=<id> (proposed) → Review needed · Needs you",
+                "read threads?state=needsYou | working | open → one thread each"
+              ],
+              "actions": [
+                "read threads/<id>",
+                "create threads/<id>/participants",
+                "read threads?state="
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Priya, through the repository's live-eval MCP harness and agent-browser on a local cargo dev stack",
+        "departs": "The threads were seeded with the operator command, not opened by Chief: Discovery needs sandboxes, which this stack ran without. The build is main at d9cf1a93 with this change on top.",
+        "note": "Captures are media on the work's thread on the team instance: light media 0d39b332-69a6-8e75-8f4e-b1d82e6fa32e, dark media 3dec6720-11c3-861d-bdd6-7b179b1d1648, phone media af2e189f-8459-8fee-ba82-0c3835737095, Open filter media 80c84e78-08e3-8fa8-a051-bdcd633c6c2b.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system d9cf1a93"
+        }
+      },
+      {
+        "step": "each-change-has-its-own-title",
+        "title": "Two changes raised on one thread read by their own titles and descriptions in Releases, on the thread and over MCP",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-list",
+            "data": {
+              "changes": [
+                {
+                  "id": "submission:1",
+                  "provider": "our_git",
+                  "title": "Save a cart to come back to later",
+                  "threadTitle": "Saved carts",
+                  "description": "Adds **Save for later** to the cart, so a shopper keeps their items across visits. Checked with the cart tests and by saving and reopening a cart in the browser.",
+                  "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+                  "repository": "tesseralabs/tessera-app",
+                  "branch": "priya/saved-carts",
+                  "baseBranch": "main",
+                  "headSha": "4f2a9c1e7b3d",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "author": "Priya",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:2",
+                  "provider": "our_git",
+                  "title": "Count items in a saved cart",
+                  "threadTitle": "Saved carts",
+                  "description": "Shows how many items a saved cart holds next to its name. Checked with a unit test for empty and full carts.",
+                  "repositoryId": "f1c10a18-9f1f-862f-a2ee-49ebedc33d88",
+                  "repository": "tesseralabs/tessera-app",
+                  "branch": "priya/cart-count",
+                  "baseBranch": "main",
+                  "headSha": "9b1e3d5f2a7c",
+                  "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+                  "author": "Priya",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                }
+              ]
+            }
+          },
+          {
+            "web": "thread-artifacts",
+            "data": {
+              "id": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+              "projectId": "tessera",
+              "title": "Saved carts",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "localSessions": [
+                {
+                  "memberId": "priya",
+                  "name": "Priya",
+                  "repository": "tessera-app",
+                  "branch": "priya/saved-carts"
+                }
+              ],
+              "records": {
+                "artifacts": []
+              },
+              "knowledgeProposals": [],
+              "teamWork": {
+                "state": null,
+                "progress": null,
+                "attention": {
+                  "stage": "Idea",
+                  "state": "Working",
+                  "waitingFor": null
+                },
+                "sourceChanges": [
+                  {
+                    "id": "submission:1",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "pending",
+                    "branch": "priya/saved-carts",
+                    "sourceBranch": "priya/saved-carts",
+                    "requestedBy": "Priya",
+                    "subject": "Save a cart to come back to later",
+                    "description": "Adds **Save for later** to the cart, so a shopper keeps their items across visits. Checked with the cart tests and by saving and reopening a cart in the browser.",
+                    "raisedAt": "2026-11-25T01:10:00Z",
+                    "updatedAt": "2026-11-25T01:10:00Z"
+                  },
+                  {
+                    "id": "submission:2",
+                    "repository": "tesseralabs/tessera-app",
+                    "state": "pending",
+                    "branch": "priya/cart-count",
+                    "sourceBranch": "priya/cart-count",
+                    "requestedBy": "Priya",
+                    "subject": "Count items in a saved cart",
+                    "description": "Shows how many items a saved cart holds next to its name. Checked with a unit test for empty and full carts.",
+                    "raisedAt": "2026-11-25T01:40:00Z",
+                    "updatedAt": "2026-11-25T01:40:00Z"
+                  }
+                ],
+                "workspace": null,
+                "previews": []
+              }
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 4, no sandboxes). The founder created the Our Git repository carts over MCP; its enrollment was marked active in the slot database, because its credential store needs sandboxes. The thread Saved carts was seeded in the database, not opened by Chief. Two branches were pushed with the slot's Source token",
+        "when": "the founder raised priya/saved-carts with &title=Save a cart to come back to later and a two-line description body, and priya/cart-count with a description and no title; then raised cart-count again with a new body, again with no body, and once with a 1,001-character body",
+        "then": "read changes gave \"Save a cart to come back to later\" and \"Count items in a saved cart\" (its first own commit's subject without \"feat: \", capitalised), each with its description and threadTitle Saved carts; changes/<id> and the thread's conversation (about.title, data.description) said the same. The new body replaced the description, no body kept it, and the long one was refused (invalid_input: \"Give the description as text of up to 1000 characters: what changed, why, and how it was checked.\"). Releases listed both by their own titles with \"on Saved carts\" and one line of description; the review showed the description under the title; the thread's timeline lines and Changes rows showed it on one line with Show more",
+        "ranBy": "The seeded founder account standing in for Priya and Lena, through the live-eval MCP harness (16 checks passed) and Studio in a browser, on a local cargo dev stack",
+        "departs": "One account raised and read, the thread and the repository enrollment were seeded in the database, and git pushes used the slot's Source token. No delivery sandbox ran: a delivery's title and description were checked by unit and database tests, and the delivery-title query against the slot's data in a rolled-back transaction. Screenshots: light, dark and 390 px of Releases, the review and the thread, on the thread Changes have their own title and a short description",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 32189adf"
+        }
+      },
+      {
+        "step": "lists-keep-their-headers",
+        "title": "Threads, Knowledge and a thread's side panel scrolled with their headers in place",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "thread-table",
+            "data": {
+              "groups": [
+                {
+                  "label": "",
+                  "rows": [
+                    {
+                      "id": "t1",
+                      "title": "Saved carts keep one cart per member",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-24T20:00:00Z"
+                    },
+                    {
+                      "id": "t2",
+                      "title": "Frankfurt label on the home page",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-24T19:00:00Z"
+                    },
+                    {
+                      "id": "t3",
+                      "title": "Grow checkout conversion this quarter",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-24T18:00:00Z"
+                    },
+                    {
+                      "id": "t4",
+                      "title": "A quieter thread timeline",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-24T17:00:00Z"
+                    },
+                    {
+                      "id": "t5",
+                      "title": "Count items in a saved cart",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-24T16:00:00Z"
+                    },
+                    {
+                      "id": "t6",
+                      "title": "Receipt emails after an order",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-24T15:00:00Z"
+                    },
+                    {
+                      "id": "t7",
+                      "title": "Signals alert on failed payments",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-24T14:00:00Z"
+                    },
+                    {
+                      "id": "t8",
+                      "title": "Release notes for the January build",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-24T13:00:00Z"
+                    },
+                    {
+                      "id": "t9",
+                      "title": "Saved carts keep one cart per member (follow-up)",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-23T12:00:00Z"
+                    },
+                    {
+                      "id": "t10",
+                      "title": "Frankfurt label on the home page (follow-up)",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-23T11:00:00Z"
+                    },
+                    {
+                      "id": "t11",
+                      "title": "Grow checkout conversion this quarter (follow-up)",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-23T10:00:00Z"
+                    },
+                    {
+                      "id": "t12",
+                      "title": "A quieter thread timeline (follow-up)",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-23T09:00:00Z"
+                    },
+                    {
+                      "id": "t13",
+                      "title": "Count items in a saved cart (follow-up)",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-23T08:00:00Z"
+                    },
+                    {
+                      "id": "t14",
+                      "title": "Receipt emails after an order (follow-up)",
+                      "status": "Needs your input",
+                      "state": "Needs you",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-23T07:00:00Z"
+                    },
+                    {
+                      "id": "t15",
+                      "title": "Signals alert on failed payments (follow-up)",
+                      "status": "Open",
+                      "state": "Open",
+                      "creator": "Marcus",
+                      "updatedAt": "2026-11-23T06:00:00Z"
+                    },
+                    {
+                      "id": "t16",
+                      "title": "Release notes for the January build (follow-up)",
+                      "status": "No action needed",
+                      "state": "Done",
+                      "creator": "Lena",
+                      "updatedAt": "2026-11-23T05:00:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 0, no sandboxes). 32 threads seeded with the operator command, 24 knowledge documents published over the live-eval MCP harness (six near-copy lessons were refused, as designed), and ten put on one thread over MCP",
+        "when": "the founder scrolled Threads to the bottom, grouped it by status and scrolled again, then scrolled Knowledge and the thread's side panel, in light, dark and at 390 px",
+        "then": "only the list area scrolled (the window stayed at 0); the title, search, filters and Display stayed put; the table heading row sat at the top of the list area in every case, across all status groups on Threads; at 390 px Threads' rows stacked with no heading row and Knowledge kept its heading row; the side panel's tabs, History and Close stayed at its top",
+        "ranBy": "The seeded founder account through the live-eval MCP harness and Studio in a browser (Playwright, signed in with the slot's password login), on a local cargo dev stack",
+        "departs": "Threads were seeded by the operator command, not opened by Chief: Chief's workspace needs sandboxes. Signals was not configured on the stack, so its tabs and toolbar were checked in the component, not with telemetry. Chief's history list was not shown live for the same reason",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system 0ff45590"
+        }
+      },
+      {
+        "step": "releases-reads-like-the-thread-page",
+        "title": "Releases on shadcn components: five real changes in every state, before and after, light, dark and 390 px",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-list",
+            "data": {
+              "changes": [
+                {
+                  "id": "submission:12645fdb-879f-887a-9fda-b22259cde30a",
+                  "provider": "our_git",
+                  "title": "Name who decided each knowledge version",
+                  "threadTitle": "Knowledge page without repeated version notes",
+                  "description": "Each version in a document's history now names the person who accepted or rejected it, or says someone on the team when the receipt has no name.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "fix/knowledge-version-reviewer",
+                  "baseBranch": "main",
+                  "headSha": "beb5c7bc0845",
+                  "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                  "author": "Local founder",
+                  "state": "held",
+                  "blockers": [
+                    "fix/knowledge-version-reviewer conflicts with main in apps/studio/web/src/KnowledgeVersions.tsx. Merge main into fix/knowledge-version-reviewer, resolve the conflicts, push, and raise it again."
+                  ],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:7d37e10f-218c-8e3d-b758-e4c23fe853c5",
+                  "provider": "our_git",
+                  "title": "Releases page on shadcn components",
+                  "threadTitle": "Studio UI on shadcn: Releases",
+                  "description": "The Changes list, change review, Builds and Tracks are rebuilt on the shadcn components and tokens the thread page uses.\n\nRows line up, the state reads with the same dot as on a thread, and on a phone the tables stack instead of scrolling sideways.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "maxtuzz/releases-shadcn",
+                  "baseBranch": "main",
+                  "headSha": "d46ac1506757",
+                  "threadId": "f51c7637-e718-4158-949c-b249f968a04c",
+                  "author": "Local founder",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:43aa9c94-0c3f-8169-90ac-bb436bcf11de",
+                  "provider": "our_git",
+                  "title": "Knowledge page shows each version note once",
+                  "threadTitle": "Knowledge page without repeated version notes",
+                  "description": "A version's status now carries only what the history reads, so the knowledge page no longer repeats the same note under every version.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "fix/knowledge-page-without-repeats",
+                  "baseBranch": "main",
+                  "headSha": "913950e2d8d3",
+                  "threadId": "c0c61174-ff5b-4ee2-b1ef-346eef9a621f",
+                  "author": "Local founder",
+                  "state": "merged",
+                  "mergeSha": "923e22657cce7c3bc3bd481154db9d25bf36f843",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                },
+                {
+                  "id": "submission:43b2e431-31c3-89be-9c76-450cafbce0a8",
+                  "provider": "our_git",
+                  "title": "Slack decision buttons still count after later publishes",
+                  "threadTitle": "Slack decision buttons count after later publishes",
+                  "description": "A Slack Accept or Reject now records the decision even after other knowledge was published in between, instead of refusing it as stale.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "chowed/slack-decision-buttons",
+                  "baseBranch": "main",
+                  "headSha": "77ac6ac4f358",
+                  "threadId": "c7fc88c9-b29d-4e22-add4-ab2d265b05bc",
+                  "author": "Local founder",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                },
+                {
+                  "id": "submission:26151040-04b5-8ed5-a402-e614781ca9c0",
+                  "provider": "our_git",
+                  "title": "Open sign-in and connect flows in one shared popup",
+                  "threadTitle": "Open sign-in and connect pages in one shared popup",
+                  "description": "GitHub, provider and agent sign-ins now open in **one shared popup** instead of a new tab each time.\n\nThe popup closes itself when the flow finishes and Studio reloads the state. Checked by hand in Chrome and Safari.",
+                  "repositoryId": "a7f97ebd-c864-49ac-9381-602137d13509",
+                  "repository": "system-84d04140f694461b905e791bc5b68155/system",
+                  "branch": "chowed/oauth-popup",
+                  "baseBranch": "main",
+                  "headSha": "0912249f1445",
+                  "threadId": "4627f63d-48f4-4159-a96d-a480a2962e61",
+                  "author": "Local founder",
+                  "state": "pending",
+                  "blockers": [],
+                  "canReview": true,
+                  "canApprove": true,
+                  "canReject": true,
+                  "checks": []
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A full local cargo dev stack (slot 4) with Our Git. This repository was loaded as the project's repository; Chief opened four record threads; four branches carrying real open work (three teammates' branches and this change) and one branch that conflicts with main were pushed with the slot's Source token",
+        "when": "the founder raised each branch on its thread over the live-eval MCP harness with &title= and a description, approved one, and opened Releases › Changes (table and Kanban) and the pending, held and merged reviews in a browser, first on main's web and then on this change",
+        "then": "read changes gave four Awaiting approval or Needs attention changes and one Merged, each with its own title, description and threadTitle. On main the rows were tall with the state floating mid-row, and at 390 px the table spilled past the page. On this change each row lined up on its title with the thread's state dots, the 390 px list stacked inside the page, the held review showed its conflict in a notice and the diff's file list kept its counts in view",
+        "ranBy": "The seeded founder account through the live-eval MCP harness and Studio in Chrome, on a local cargo dev stack",
+        "departs": "One account raised, approved and read. Builds and Tracks have no data on a local stack (no Releases service or System tracks): their screens come from the Releases browser tests' fixtures. Screenshots: before and after of Changes, Kanban and the reviews in light, dark and 390 px, on the thread Studio UI on shadcn: Releases",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance",
+          "build": "oss-system b286b70b"
+        }
+      }
+    ]
+  }
+}

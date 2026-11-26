@@ -1,0 +1,126 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { GitBranch } from 'lucide-react';
+import { Button } from './components/ui/button';
+import { PanelAddAction } from './components/PanelAddAction';
+import { Input } from './components/ui/input';
+import { DividedList } from './components/DividedList';
+import { DetailRow } from './components/DetailRow';
+import { ConfirmInline } from './components/ConfirmInline';
+import { CopyValue } from './components/CopyValue';
+import { LoadingPulse } from './components/LoadingPulse';
+import { SettingsActions, SettingsSection, SettingsRow, SettingsStatus } from './components/SettingsSection';
+import { Choice, Field, formClass } from './admin/AdminControls';
+import {
+  createGitConnection, gitSetupLines, loadGitConnections, revokeGitConnection,
+  type GitAccess, type GitConnection, type GitConnectionsData, type GitLifetime,
+} from './git-connections';
+import { userMessage } from './api-errors.mjs';
+import { runAction } from './run-action';
+
+const LABEL_MAX = 120;
+const ceilings = [{ id: 'write', name: 'Read and push' }, { id: 'read', name: 'Read only' }];
+const lifetimes = [{ id: '30', name: '30 days' }, { id: '7', name: '7 days' }];
+const day = (at: string) => new Date(at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+
+/** Where a connection was last used, or that it never was. */
+function lastUse(connection: GitConnection) {
+  if (!connection.lastUsedAt) return 'Not used yet';
+  const when = new Date(connection.lastUsedAt).toLocaleString();
+  return connection.lastUsedAddress ? `Last used ${when} from ${connection.lastUsedAddress}` : `Last used ${when}`;
+}
+
+function meta(connection: GitConnection) {
+  const access = connection.ceiling === 'write' ? 'Read and push' : 'Read only';
+  const ends = connection.status === 'expired' ? `Expired ${day(connection.expiresAt)}` : `Expires ${day(connection.expiresAt)}`;
+  return `${access} · Created ${day(connection.createdAt)} · ${ends}`;
+}
+
+/**
+ * Personal access tokens for repositories hosted on this instance.
+ */
+export function GitConnections() {
+  const [data, setData] = useState<GitConnectionsData | null>(null);
+  const [loadError, setLoadError] = useState('');
+  const errorId = useId();
+  const [formError, setFormError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [label, setLabel] = useState('');
+  const [ceiling, setCeiling] = useState<GitConnection['ceiling']>('write');
+  const [lifetime, setLifetime] = useState<GitLifetime>(30);
+  // The new token, shown once: a failed reload never drops it.
+  const [access, setAccess] = useState<GitAccess | null>(null);
+  const [revoking, setRevoking] = useState<string | null>(null);
+  const mounted = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    const controller = new AbortController();
+    void reload(controller.signal);
+    return () => { mounted.current = false; controller.abort(); };
+  }, []);
+
+  async function reload(signal?: AbortSignal) {
+    try {
+      const next = await loadGitConnections(signal);
+      if (mounted.current && !signal?.aborted) { setData(next); setLoadError(''); }
+    } catch (failure) {
+      if (mounted.current && !signal?.aborted) setLoadError(userMessage(failure));
+    }
+  }
+  async function act(work: () => Promise<void>, toastId?: string) {
+    if (busy) return;
+    setBusy(true); setFormError('');
+    try { await runAction(work, { toastId, onFormError: message => { if (mounted.current) setFormError(message); } }); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+  function close() { setAdding(false); setAccess(null); setLabel(''); setCeiling('write'); setLifetime(30); setFormError(''); }
+  function create() {
+    void act(async () => {
+      const next = await createGitConnection(label.trim(), ceiling, lifetime);
+      if (!mounted.current) return;
+      setAccess(next);
+      await reload();
+    });
+  }
+  function revoke(connection: GitConnection) {
+    void act(async () => {
+      try { await revokeGitConnection(connection.id); }
+      catch (failure) { throw new Error(`Couldn't revoke ${connection.label}: ${userMessage(failure)}`); }
+      if (mounted.current) setRevoking(null);
+      await reload();
+    }, 'git:revoke');
+  }
+
+  const listed = data?.connections.filter(connection => connection.status !== 'revoked') ?? [];
+  const toggle = <PanelAddAction label="Create access token" open={adding} disabled={busy || !data} onToggle={() => adding ? close() : (setAdding(true), setRevoking(null))} />;
+
+  return <SettingsSection label="Built-in Git access" actions={toggle} aria-busy={busy}
+    description="Clone and push repositories hosted on this instance from your laptop or coding tool.">
+    {!data && !loadError && <LoadingPulse label="Loading Git access tokens…" />}
+    {!data && loadError && <div className="grid gap-2"><p role="alert" className="text-sm text-destructive">{loadError}</p>
+      <Button variant="secondary" size="sm" className="justify-self-start" onClick={() => void act(() => reload())}>Try again</Button></div>}
+    {adding && data && <form aria-label="Create Git access token" aria-describedby={formError ? errorId : undefined} className={formClass} onSubmit={event => { event.preventDefault(); if (!access && label.trim()) create(); }}>
+      {!access ? <>
+        <Field label="Name"><Input value={label} required maxLength={LABEL_MAX} placeholder="My laptop" autoFocus disabled={busy} onChange={event => setLabel(event.target.value)} /></Field>
+        <Choice label="Access" items={ceilings} value={ceiling} disabled={busy} onValueChange={value => setCeiling(value === 'read' ? 'read' : 'write')} />
+        <Choice label="Expires after" items={lifetimes} value={String(lifetime)} disabled={busy} onValueChange={value => setLifetime(value === '7' ? 7 : 30)} />
+        {formError && <p id={errorId} role="alert" className="text-sm text-destructive">{formError}</p>}
+        <SettingsActions busy={busy} disabled={!label.trim()} submitLabel="Create access token" busyLabel="Creating…" />
+      </> : <fieldset aria-label="New Git access token">
+        <SettingsRow label="Token" control={<CopyValue value={access.token} label="Token" secret disabled={busy} toastId="git:copy-token" />} />
+        <p className="text-muted-foreground">Copy the token now. Studio shows the token only one time.</p>
+        <p>Copy the clone address from the project's Source page. Then run:</p>
+        <pre className="overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{gitSetupLines(data.gitUrl).join('\n')}</pre>
+        <p className="text-muted-foreground">Use the token as your Git password. It expires on {day(access.connection.expiresAt)}.</p>
+        <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={close}>Done</Button>
+      </fieldset>}
+    </form>}
+    {data && !listed.length && !access && <SettingsStatus label="No Git access tokens" />}
+    {data && listed.length > 0 && <DividedList card>{listed.map(connection => <DetailRow key={connection.id} icon={<GitBranch size={16} />} title={connection.label} meta={<>{meta(connection)}<br />{lastUse(connection)}</>}
+      actions={<Button variant="secondary" size="sm" disabled={busy} aria-expanded={revoking === connection.id} onClick={() => setRevoking(revoking === connection.id ? null : connection.id)}>Revoke</Button>}
+      panel={revoking === connection.id && <ConfirmInline label={`Revoke ${connection.label}`}
+        message={`Revoke ${connection.label}? Git stops accepting its token at the next clone, fetch or push. You cannot undo this.`}
+        confirmLabel="Revoke" busy={busy} onCancel={() => setRevoking(null)} onConfirm={() => revoke(connection)} />} />)}</DividedList>}
+  </SettingsSection>;
+}

@@ -1,0 +1,1247 @@
+//! The Slack adapter: Slack's conventions for each stage the chat core runs (see `chat`).
+//! Each organization uses its own internal Slack app, made from the manifest below.
+pub mod api;
+pub mod verify;
+
+use super::{AppAddress, Connected, Created, Credentials, Inbound, Message};
+use crate::error::{AppError, AppResult};
+use axum::http::HeaderMap;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
+
+/// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
+/// offered the update (`chat::update`).
+pub(crate) const MANIFEST_VERSION: i64 = 7;
+/// The first manifest version with interactivity: an app made from an older one gets prompts
+/// as text, without buttons, until an admin takes the update.
+pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
+
+const BOT_SCOPES: [&str; 13] = [
+    "app_mentions:read",
+    "chat:write",
+    "im:history",
+    "im:read",
+    "im:write",
+    "channels:history",
+    "groups:history",
+    "users:read",
+    "reactions:write",
+    "commands",
+    // Since version 6: who is in a channel or group DM, for inline media
+    // (`private_members`). An older app is refused these calls and keeps media as links.
+    "channels:read",
+    "groups:read",
+    "mpim:read",
+];
+
+/// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
+pub(crate) fn setup(app: &AppAddress) -> Value {
+    json!({ "manifest": manifest(app) })
+}
+
+fn manifest(app: &AppAddress) -> Value {
+    let (request_url, redirect_url) = (app.request_url.as_str(), app.redirect_url.as_str());
+    let (command_url, actions_url) = (app.command_url.as_str(), app.actions_url.as_str());
+    // Slack accepts only HTTPS redirect URLs; a local stack without a public origin has none.
+    let redirects: Vec<&str> = redirect_url
+        .starts_with("https://")
+        .then_some(redirect_url)
+        .into_iter()
+        .collect();
+    json!({
+        "display_information": {
+            "name": app.name,
+            "description": concat!("Ask your team's ", studio_core::product_name!(), " agent from Slack; updates come back in the same thread.")
+        },
+        "features": {
+            "bot_user": {"display_name": app.name, "always_online": true},
+            "app_home": {"messages_tab_enabled": true, "messages_tab_read_only_enabled": false},
+            "slash_commands": [{
+                "command": "/hamster",
+                "url": command_url,
+                "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
+                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
+                "should_escape": false
+            }]
+        },
+        "oauth_config": {"redirect_urls": redirects, "scopes": {"bot": BOT_SCOPES}},
+        "settings": {
+            "event_subscriptions": {
+                "request_url": request_url,
+                "bot_events": ["app_mention", "message.im", "message.channels", "message.groups"]
+            },
+            "interactivity": {"is_enabled": true, "request_url": actions_url},
+            "org_deploy_enabled": false,
+            "socket_mode_enabled": false,
+            "token_rotation_enabled": false
+        }
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Pasted {
+    bot_token: String,
+    signing_secret: String,
+}
+
+/// Connect: the bot token and signing secret an admin pasted, checked for shape without
+/// echoing either value.
+pub(crate) fn credentials(input: &Value) -> AppResult<Credentials> {
+    let pasted: Pasted = serde_json::from_value(input.clone()).map_err(|_| {
+        AppError::Invalid("Paste the Bot User OAuth Token and the Signing Secret.".into())
+    })?;
+    let token = pasted.bot_token.trim();
+    if !token.starts_with("xoxb-") || token.len() > 256 || token.contains(char::is_whitespace) {
+        return Err(AppError::Invalid(
+            "The bot token must be the Bot User OAuth Token, which starts with xoxb-. Find it under OAuth & Permissions in your Slack app.".into(),
+        ));
+    }
+    let secret = pasted.signing_secret.trim();
+    if secret.len() < 16 || secret.len() > 128 || !secret.bytes().all(|b| b.is_ascii_alphanumeric())
+    {
+        return Err(AppError::Invalid(
+            "The signing secret is not valid. Copy it from Basic Information → App Credentials in your Slack app.".into(),
+        ));
+    }
+    Ok(Credentials {
+        token: token.to_owned(),
+        verification: Some(secret.to_owned()),
+    })
+}
+
+/// Connect: the app configuration token an admin pasted. It is used once and never stored.
+fn configuration_token(token: &str) -> AppResult<&str> {
+    let token = token.trim();
+    if token.starts_with("xoxe-") {
+        return Err(AppError::Invalid(
+            "That is the refresh token. Paste the Access Token, which starts with xoxe.xoxp-."
+                .into(),
+        ));
+    }
+    if !token.starts_with("xoxe.xoxp-") || token.len() > 512 || token.contains(char::is_whitespace)
+    {
+        return Err(AppError::Invalid(
+            "Paste the Access Token from Your App Configuration Tokens in Slack. It starts with xoxe.xoxp-.".into(),
+        ));
+    }
+    Ok(token)
+}
+
+/// The app's picture: the Supabuild mark, black on white, 1024 px (Slack takes 512–2000 px).
+const ICON: &[u8] = include_bytes!("slack/icon.png");
+
+/// Slack manifests have no icon field, so the picture is set with `apps.icon.set` (a
+/// multipart upload with the configuration token). Best effort: the app works without it,
+/// so a refusal is logged and setup goes on.
+async fn set_icon(config_token: &str, app_id: &str) {
+    let boundary = "supabuild-icon-boundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"app_id\"\r\n\r\n{app_id}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"icon.png\"\r\nContent-Type: image/png\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(ICON);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let sent = reqwest::Client::new()
+        .post(format!("{}/apps.icon.set", api::base()))
+        .bearer_auth(config_token)
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await;
+    let answer: Value = match sent {
+        Ok(response) => response.json().await.unwrap_or(Value::Null),
+        Err(error) => {
+            tracing::warn!(%error, app_id, "could not reach slack to set the app icon");
+            return;
+        }
+    };
+    if answer["ok"] != json!(true) {
+        tracing::warn!(slack_error = %answer["error"], app_id, "slack apps.icon.set refused");
+    }
+}
+
+/// Connect: makes the organization's app in Slack with the configuration token.
+pub(crate) async fn create_app(config_token: &str, app: &AppAddress) -> AppResult<Created> {
+    let token = configuration_token(config_token)?;
+    let manifest = manifest(app).to_string();
+    let response = api::request(
+        token,
+        "apps.manifest.create",
+        json!({ "manifest": manifest }),
+    )
+    .await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, details = %response["errors"], "slack apps.manifest.create refused");
+        return Err(AppError::Invalid(match code {
+            "token_expired" | "invalid_auth" | "not_authed" => "Slack did not accept the token. Tokens last 12 hours: generate a new one and paste it.".into(),
+            _ => format!("Slack did not create the app ({code}). Try again, or set the app up by hand."),
+        }));
+    }
+    let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+    let credentials = &response["credentials"];
+    match (text(&response["app_id"]), text(&credentials["client_id"]), text(&credentials["client_secret"]), text(&credentials["signing_secret"])) {
+        (Some(app_id), Some(client_id), Some(client_secret), Some(signing)) => {
+            set_icon(token, &app_id).await;
+            Ok(Created {
+            app_id, client_id, client_secret, verification: Some(signing),
+            })
+        }
+        _ => Err(AppError::Unavailable("Slack created the app but did not send its credentials. Delete it in Slack and try again.".into())),
+    }
+}
+
+/// Update: saves the current manifest to the app. Returns whether it added permissions, which
+/// the workspace must allow again.
+pub(crate) async fn update_app(
+    config_token: &str,
+    app_id: &str,
+    app: &AppAddress,
+) -> AppResult<bool> {
+    let token = configuration_token(config_token)?;
+    let manifest = manifest(app).to_string();
+    let response = api::request(
+        token,
+        "apps.manifest.update",
+        json!({ "app_id": app_id, "manifest": manifest }),
+    )
+    .await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, details = %response["errors"], app_id, "slack apps.manifest.update refused");
+        return Err(AppError::Invalid(match code {
+            "token_expired" | "invalid_auth" | "not_authed" => "Slack did not accept the token. Tokens last 12 hours: generate a new one and paste it.".into(),
+            "app_not_found" | "invalid_app_id" => "Slack cannot find the app, or the token belongs to someone who cannot change it. Use a token from a collaborator on the app.".into(),
+            _ => format!("Slack did not update the app ({code}). Try again."),
+        }));
+    }
+    set_icon(token, app_id).await;
+    Ok(response["permissions_updated"] == json!(true))
+}
+
+/// Show working: Slack's loading status ("<App> is thinking…" with a shimmer). It clears on
+/// the app's reply and after two minutes without one, so a long ask refreshes it.
+pub(crate) async fn show_working(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    status: &str,
+) -> AppResult<()> {
+    api::call(
+        token,
+        "assistant.threads.setStatus",
+        json!({"channel_id": channel, "thread_ts": thread_ts, "status": status}),
+    )
+    .await
+    .map(drop)
+}
+
+/// Slack opens the app's DM with a user when posted to the user's id.
+pub(crate) async fn post_direct(token: &str, user: &str, text: &str) -> AppResult<()> {
+    api::post(token, user, None, text).await
+}
+
+/// A direct message between the app and one person: Slack's DM conversation ids start with
+/// `D`. Group DMs (`G…`, `C…`) and channels hold other people.
+pub(crate) fn private_conversation(conversation: &str) -> bool {
+    conversation.starts_with('D')
+}
+
+/// The members of a private channel or group DM, app included, or `None` when anyone in the
+/// workspace can read it (a public channel), it is shared with another organization, or it
+/// has more than `max` members. Needs `channels:read`, `groups:read` and `mpim:read`.
+pub(crate) async fn private_members(
+    token: &str,
+    conversation: &str,
+    max: usize,
+) -> AppResult<Option<Vec<String>>> {
+    let info = api::call(
+        token,
+        "conversations.info",
+        json!({ "channel": conversation }),
+    )
+    .await?;
+    if !closed_audience(&info["channel"]) {
+        return Ok(None);
+    }
+    let mut members = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let mut body = json!({ "channel": conversation, "limit": 200 });
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
+        let page = api::call(token, "conversations.members", body).await?;
+        members.extend(
+            page["members"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|member| member.as_str().map(str::to_owned)),
+        );
+        if members.len() > max {
+            return Ok(None);
+        }
+        cursor = page["response_metadata"]["next_cursor"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if cursor.is_empty() {
+            return Ok(Some(members));
+        }
+    }
+}
+
+/// Whether only the conversation's members can read it: a private channel or a group DM,
+/// not shared with another organization.
+fn closed_audience(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    (flag("is_private") || flag("is_mpim"))
+        && !flag("is_shared")
+        && !flag("is_ext_shared")
+        && !flag("is_org_shared")
+        && !flag("is_pending_ext_shared")
+}
+
+/// The blocks for a post of `text` with `images` below it: the text as one `markdown` block
+/// (Slack's `markdown_text` cannot sit beside blocks), then one `image` block per image, with
+/// its caption as alt text and title. `None` when there are no images or the text is longer
+/// than a `markdown` block holds; the post then goes as text alone.
+pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option<Vec<Value>> {
+    if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
+        return None;
+    }
+    let caption = |text: &str| text.chars().take(2000).collect::<String>();
+    let mut blocks = vec![json!({"type": "markdown", "text": text})];
+    blocks.extend(images.iter().map(|image| {
+        json!({
+            "type": "image",
+            "image_url": image.url,
+            "alt_text": caption(&image.caption),
+            "title": {"type": "plain_text", "text": caption(&image.caption)},
+        })
+    }));
+    Some(blocks)
+}
+
+/// Whether Slack refused a post for its blocks: an image it could not fetch or read
+/// (`invalid_blocks`, "downloading image failed") or blocks it does not take. Nothing was
+/// posted, so the same text can go without them.
+pub(crate) fn refused_blocks(error: &AppError) -> bool {
+    let error = error.to_string();
+    error.contains("invalid_blocks")
+}
+
+/// Whether `user` is an app or bot user (`users:read`). Slackbot counts as a bot.
+pub(crate) async fn is_bot(token: &str, user: &str) -> AppResult<bool> {
+    if user == "USLACKBOT" {
+        return Ok(true);
+    }
+    let response = api::call(token, "users.info", json!({ "user": user })).await?;
+    Ok(response["user"]["is_bot"] == json!(true))
+}
+
+/// Link: the person's display name (`users:read`), or `None` when Slack does not say.
+pub(crate) async fn user_name(token: &str, user: &str) -> AppResult<Option<String>> {
+    let response = api::request(token, "users.info", json!({ "user": user })).await?;
+    let profile = &response["user"]["profile"];
+    Ok(["display_name", "real_name"]
+        .iter()
+        .filter_map(|k| profile[*k].as_str())
+        .find(|v| !v.trim().is_empty())
+        .map(|v| v.chars().take(128).collect()))
+}
+
+/// Update: the consent page for the app's current permissions.
+pub(crate) fn authorize_url(client_id: &str) -> String {
+    let mut url = reqwest::Url::parse("https://slack.com/oauth/v2/authorize").expect("static URL");
+    url.query_pairs_mut()
+        .append_pair("client_id", client_id)
+        .append_pair("scope", &BOT_SCOPES.join(","));
+    url.into()
+}
+
+/// Connect: removes an app Studio made when the rest of the setup failed.
+pub(crate) async fn delete_app(config_token: &str, app_id: &str) {
+    if let Err(error) = api::call(
+        config_token.trim(),
+        "apps.manifest.delete",
+        json!({ "app_id": app_id }),
+    )
+    .await
+    {
+        tracing::warn!(%error, app_id, "could not delete the slack app of a failed setup");
+    }
+}
+
+/// Connect: trades the code from Slack's consent page for the bot token.
+pub(crate) async fn exchange(
+    client_id: &str,
+    client_secret: &str,
+    code: &str,
+    redirect_url: &str,
+) -> AppResult<(Credentials, Connected)> {
+    let response = api::oauth_access(client_id, client_secret, code, redirect_url).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, "slack oauth.v2.access refused");
+        return Err(AppError::Invalid(format!(
+            "Slack did not finish the install ({code}). Choose Continue in Slack to try again."
+        )));
+    }
+    let token = response["access_token"].as_str().unwrap_or_default();
+    if !token.starts_with("xoxb-") {
+        return Err(AppError::Invalid(
+            "Slack did not give the app a bot token. Choose Continue in Slack to try again.".into(),
+        ));
+    }
+    Ok((
+        Credentials {
+            token: token.to_owned(),
+            verification: None,
+        },
+        Connected {
+            workspace_id: response["team"]["id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+            workspace_name: response["team"]["name"]
+                .as_str()
+                .unwrap_or_default()
+                .chars()
+                .take(256)
+                .collect(),
+            app_user_id: response["bot_user_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        },
+    ))
+}
+
+/// Connect: the App Manifest page of an app Studio made. Slack shows its Request URL as not
+/// verified, but still sends it events once the app is allowed (confirmed live 2026-11-25), so
+/// the first event marks the install verified and the admin does nothing here.
+pub(crate) fn verify_url(workspace_id: &str, app_id: &str) -> String {
+    format!("https://app.slack.com/app-settings/{workspace_id}/{app_id}/app-manifest")
+}
+
+/// Connect: Slack's `auth.test` proves the token works and names its workspace and bot user.
+pub(crate) async fn check(credentials: &Credentials) -> AppResult<Connected> {
+    let response = api::request(&credentials.token, "auth.test", json!({})).await?;
+    if response["ok"] != json!(true) {
+        let code = response["error"].as_str().unwrap_or("unknown");
+        tracing::warn!(slack_error = code, "slack auth.test refused the bot token");
+        return Err(AppError::Invalid(format!(
+            "Slack did not accept the bot token ({code}). Install the app to your workspace, then copy its Bot User OAuth Token again."
+        )));
+    }
+    Ok(Connected {
+        workspace_id: response["team_id"].as_str().unwrap_or_default().to_owned(),
+        workspace_name: response["team"]
+            .as_str()
+            .unwrap_or_default()
+            .chars()
+            .take(256)
+            .collect(),
+        app_user_id: response["user_id"].as_str().unwrap_or_default().to_owned(),
+    })
+}
+
+/// Ingress: Slack signs each request with the app's signing secret (`v0=` HMAC, 5-minute window).
+pub(crate) fn verify(secret: Option<&str>, headers: &HeaderMap, body: &[u8]) -> bool {
+    let header = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    let Some(secret) = secret else {
+        return false;
+    };
+    verify::check(
+        secret.as_bytes(),
+        header("x-slack-request-timestamp"),
+        header("x-slack-signature"),
+        body,
+        chrono::Utc::now().timestamp(),
+    )
+    .inspect_err(|refused| tracing::warn!(?refused, "slack request refused"))
+    .is_ok()
+}
+
+/// Ingress: what a verified Slack request carries. `None` for a request Studio cannot read.
+///
+/// Adam classifies the body (`parse_slack_webhook_body`). A mention or a direct message
+/// comes back without the envelope, so the provider event id — which lives only on the
+/// envelope — is still read here. A thread reply in a channel is `Unsupported` there and
+/// stays an event; [`message`] decides whether it is an ask.
+pub(crate) fn inbound(body: &[u8]) -> Option<Inbound> {
+    use adam_channel_slack::chat_adapter_slack::webhook::{
+        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
+    };
+    let text = std::str::from_utf8(body).ok()?;
+    let parsed = parse_slack_webhook_body(text, &SlackWebhookParseOptions::default()).ok()?;
+    if let SlackWebhookPayload::UrlVerification { challenge } = parsed {
+        return (!challenge.is_empty())
+            .then(|| Inbound::Handshake(json!({ "challenge": challenge })));
+    }
+    let envelope: Value = serde_json::from_str(text).ok()?;
+    match envelope["type"].as_str()? {
+        "event_callback" => {
+            let event_id = envelope["event_id"].as_str()?.to_owned();
+            if event_id.is_empty() || event_id.len() > 128 {
+                return None;
+            }
+            Some(Inbound::Event { event_id, envelope })
+        }
+        // For example `app_rate_limited`: acknowledged, not queued.
+        _ => Some(Inbound::Other),
+    }
+}
+
+/// Prompt: a button click on a prompt (a verified `block_actions` form body), as the envelope
+/// the worker reads (`prompts::Click`), with its own id: Slack sends a click no event id, so the
+/// message, the click time and the user name it. `None` for anything else.
+pub(crate) fn action(body: &[u8]) -> Option<(String, Value)> {
+    use adam_channel_slack::chat_adapter_slack::webhook::{
+        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
+    };
+    let options = SlackWebhookParseOptions {
+        content_type: Some("application/x-www-form-urlencoded".into()),
+    };
+    let SlackWebhookPayload::BlockActions(click) =
+        parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()?
+    else {
+        return None;
+    };
+    let action = click.actions.first()?;
+    // A button carries its value; a select menu carries the chosen option's.
+    let value = action
+        .value
+        .as_deref()
+        .or(action.selected_option_value.as_deref())?;
+    let conversation = click.channel_id.as_deref()?;
+    let message_ts = click.message_ts.as_deref()?;
+    let clicked_at = click
+        .raw
+        .get("actions")?
+        .get(0)?
+        .get("action_ts")?
+        .as_str()?;
+    if click.user_id.is_empty() || value.len() > 256 {
+        return None;
+    }
+    let id = format!("action:{message_ts}:{clicked_at}:{}", click.user_id);
+    (id.len() <= 128).then(|| {
+        (
+            id,
+            json!({
+                "kind": super::prompts::Click::KIND,
+                "user": click.user_id,
+                "conversation": conversation,
+                "messageTs": message_ts,
+                "value": value,
+                "team": click.team_id,
+            }),
+        )
+    })
+}
+
+/// A card as Block Kit. An app made before interactivity was on (or by hand) shows link buttons
+/// as plain links: Slack marks a button click it cannot deliver as failed.
+pub(crate) fn card_blocks(
+    card: &adam_channel_slack::card::CardElement,
+    app_version: i64,
+) -> Vec<Value> {
+    use adam_channel_slack::card::{ActionsChild, CardChild};
+    use adam_channel_slack::chat_adapter_slack::blocks::card_to_slack_blocks;
+    if app_version >= MANIFEST_VERSION_ACTIONS {
+        return card_to_slack_blocks(card);
+    }
+    let mut plain = card.clone();
+    plain.children = card
+        .children
+        .iter()
+        .flat_map(|child| match child {
+            CardChild::Actions { children } => children
+                .iter()
+                .filter_map(|action| match action {
+                    ActionsChild::LinkButton(link) => Some(CardChild::Link {
+                        url: link.url.clone(),
+                        label: link.label.clone(),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+            other => vec![other.clone()],
+        })
+        .collect();
+    card_to_slack_blocks(&plain)
+}
+
+/// Slack shows at most this many characters of a button's text and of a select option's text.
+const LABEL_MAX: usize = 75;
+/// A select menu holds at most this many options; more go as the numbered list only.
+const SELECT_MAX: usize = 100;
+/// Slack refuses a longer button or option value.
+const VALUE_MAX: usize = 150;
+
+fn cut(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    text.chars().take(max - 1).collect::<String>() + "…"
+}
+
+/// Prompt: the text, then one button per option, or one select menu when there are more than
+/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
+/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
+/// against the prompt's own message and member.
+pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
+    let Some(elements) = option_elements(prompt, options).filter(|e| !e.is_empty()) else {
+        return Vec::new();
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": elements}),
+    ]
+}
+
+/// The buttons (or one select menu) for a prompt's options. `None` when Slack cannot show them:
+/// too many options, or a value too long.
+fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> {
+    let values: Vec<String> = options
+        .iter()
+        .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
+        .collect();
+    if options.len() > SELECT_MAX || values.iter().any(|v| v.len() > VALUE_MAX) {
+        return None;
+    }
+    if options.is_empty() {
+        return Some(Vec::new());
+    }
+    // The text above names no numbers when buttons show, so neither do the buttons.
+    let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
+    if options.len() > super::prompts::MAX_BUTTONS {
+        let choices: Vec<Value> = options
+            .iter()
+            .zip(&values)
+            .map(|(option, value)| {
+                json!({"text": {"type": "plain_text", "text": labelled(option)}, "value": value})
+            })
+            .collect();
+        return Some(vec![json!({
+            "type": "static_select",
+            "action_id": "prompt_select",
+            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
+            "options": choices,
+        })]);
+    }
+    Some(
+        options
+            .iter()
+            .zip(&values)
+            .enumerate()
+            .map(|(n, (option, value))| {
+                let mut button = json!({
+                    "type": "button",
+                    "action_id": format!("prompt_option_{n}"),
+                    "text": {"type": "plain_text", "text": labelled(option)},
+                    "value": value,
+                });
+                if let Some(style) = option["style"]
+                    .as_str()
+                    .filter(|s| matches!(*s, "primary" | "danger"))
+                {
+                    button["style"] = json!(style);
+                }
+                button
+            })
+            .collect(),
+    )
+}
+
+/// Slack's own relative time ("5 minutes ago") for `at`, in seconds since 1970.
+fn ago(at: i64) -> String {
+    let fallback = chrono::DateTime::from_timestamp(at, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default();
+    format!("<!date^{at}^{{ago}}|{fallback}>")
+}
+
+fn context(text: String) -> Value {
+    json!({"type": "context", "elements": [{"type": "mrkdwn", "text": text}]})
+}
+
+/// A card's grey first line: what it is, who and where, then when.
+fn card_context(card: &Value) -> Option<Value> {
+    let mut line = escaped(card["context"].as_str().unwrap_or_default());
+    if let Some(at) = card["at"].as_i64() {
+        line = [line, ago(at)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
+    (!line.is_empty()).then(|| context(line))
+}
+
+/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the words, a
+/// quoted reason, a grey source line, then the bold title on the option buttons and a button
+/// that opens `link`, and a grey hint on how to reply. Every word a person or an agent wrote
+/// is escaped.
+/// Empty when Slack cannot show the options, so the caller posts the text instead.
+pub(crate) fn prompt_card_blocks(
+    card: &Value,
+    prompt: uuid::Uuid,
+    options: &[Value],
+    link: &str,
+) -> Vec<Value> {
+    let Some(mut elements) = option_elements(prompt, options) else {
+        return Vec::new();
+    };
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
+    // apart from the one above it. The title is the line on the buttons, so they read as this
+    // card's.
+    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+        .chain(card_context(card))
+        .collect();
+    let mut lines = Vec::new();
+    if let Some(body) = words("body") {
+        lines.push(escaped(body));
+    }
+    if let Some(quote) = words("quote") {
+        lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
+    }
+    if let Some(why) = words("why") {
+        lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
+    }
+    if !lines.is_empty() {
+        let text = cut(&lines.join("\n"), 3000);
+        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
+    }
+    if let Some(source) = words("source") {
+        blocks.push(context(escaped(source)));
+    }
+    if let Some(title) = words("title") {
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
+        }));
+    }
+    if !link.is_empty() {
+        let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
+        elements.push(json!({
+            "type": "button", "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label}, "url": link,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+    }
+    if let Some(hint) = words("hint") {
+        blocks.push(context(escaped(hint)));
+    }
+    blocks
+}
+
+/// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+/// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
+/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
+    let outcome = &detail["outcome"];
+    let answer = outcome["answer"]
+        .as_str()
+        .map(|a| format!("*{}*", escaped(&cut(a.trim(), 300))));
+    let when = outcome["at"].as_i64().map(|at| {
+        let fallback = chrono::DateTime::from_timestamp(at, 0)
+            .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+            .unwrap_or_default();
+        format!(" · <!date^{at}^{{date_short_pretty}} at {{time}}|{fallback}>")
+    });
+    let link = detail["link"].as_str().unwrap_or_default();
+    let supabuild = if link.is_empty() {
+        studio_core::PRODUCT_NAME.to_owned()
+    } else {
+        format!("<{link}|{PRODUCT_NAME}>")
+    };
+    let when = when.unwrap_or_default();
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
+    // `by` is the chat user who answered here; `name` is who decided in Supabuild.
+    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(user), _) => format!(" by <@{user}>"),
+        (None, Some(name)) => format!(" by {}", escaped(name)),
+        (None, None) => String::new(),
+    };
+    let said = outcome["answer"].as_str().map(str::trim);
+    let line = if detail["decide"] == true {
+        // "Reject: two queues are clearer" reads as "Rejected by … — two queues are clearer".
+        let (action, reason) = said
+            .unwrap_or_default()
+            .split_once(": ")
+            .unwrap_or((said.unwrap_or_default(), ""));
+        let (mark, done) = match action {
+            "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
+            "Reject" | "Rejected" => ("", "Rejected"),
+            _ => ("", "Withdrawn"),
+        };
+        let reason = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", escaped(&cut(reason, 300)))
+        };
+        format!("{mark}*{done}*{who}{when}{reason}{open}")
+    } else if detail["card"]["kind"] == "approval" {
+        let done = said.unwrap_or("Settled");
+        let mark = if done.starts_with("Approved") {
+            ":white_check_mark: "
+        } else {
+            ""
+        };
+        format!("{mark}*{}*{when}{open}", escaped(done))
+    } else if detail["from"].is_string() && outcome["by"].is_null() {
+        // A teammate's message (or several on one card) settled away from this card: what the
+        // member did, and where, when no reply was recorded here.
+        match answer {
+            Some(answer) => format!(":white_check_mark: {answer}{when}"),
+            None => format!(":white_check_mark: Answered in {supabuild}{when}"),
+        }
+    } else {
+        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+            (Some(answer), Some(user), _) => {
+                format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+            }
+            (Some(answer), None, Some(name)) => format!(
+                ":white_check_mark: {answer} by {} in {supabuild}{when}",
+                escaped(name)
+            ),
+            (Some(answer), None, None) => {
+                format!(":white_check_mark: {answer} in {supabuild}{when}")
+            }
+            (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
+            (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
+        }
+    };
+    let text = format!("{question}\n{}", api::plain(&line));
+    // A card collapses to its title; an older prompt keeps its question.
+    let title = detail["card"]["title"]
+        .as_str()
+        .map(|title| format!("*{}*", escaped(title)))
+        .unwrap_or_else(|| api::bounded_section(question));
+    let blocks = vec![
+        json!({"type": "divider"}),
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
+        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
+    ];
+    (text, blocks)
+}
+
+/// A note with an optional link button below it: the summary of what waits. `show` is the
+/// value of a "Show them here" button that posts what waits as cards (`prompts::show_here`).
+pub(crate) fn note_blocks(
+    text: &str,
+    button: Option<(&str, &str)>,
+    show: Option<&str>,
+) -> Vec<Value> {
+    let mut blocks = vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+    ];
+    let mut elements = Vec::new();
+    if let Some((label, url)) = button {
+        elements.push(json!({
+            "type": "button", "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }));
+    }
+    if let Some(value) = show {
+        elements.push(json!({
+            "type": "button", "action_id": "prompt_show",
+            "text": {"type": "plain_text", "text": "Show them here"}, "value": value,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+    }
+    blocks
+}
+
+/// A note with one button below it. A link button opens its URL; an action button sends its
+/// value back as a click (`action`).
+pub(crate) fn button_blocks(text: &str, button: &super::Button<'_>) -> Vec<Value> {
+    let element = match button {
+        super::Button::Link { label, url } => json!({
+            "type": "button", "action_id": "open_link", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }),
+        super::Button::Action { label, value } => json!({
+            "type": "button", "action_id": "ask_action", "style": "primary",
+            "text": {"type": "plain_text", "text": label}, "value": value,
+        }),
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": [element]}),
+    ]
+}
+
+/// Command: a verified slash-command request (a form body). `None` for anything else.
+pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
+    use adam_channel_slack::chat_adapter_slack::webhook::{
+        SlackWebhookParseOptions, SlackWebhookPayload, parse_slack_webhook_body,
+    };
+    let options = SlackWebhookParseOptions {
+        content_type: Some("application/x-www-form-urlencoded".into()),
+    };
+    match parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()? {
+        SlackWebhookPayload::SlashCommand(call)
+            if !call.user_id.is_empty() && !call.channel_id.is_empty() =>
+        {
+            Some(super::CommandCall {
+                user: call.user_id,
+                conversation: call.channel_id,
+                text: call.text.trim().to_owned(),
+                workspace: call.team_id,
+                // Only Slack's own address is ever called back.
+                later: call
+                    .response_url
+                    .filter(|url| url.starts_with("https://hooks.slack.com/")),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
+/// bots' messages, edits and other subtypes, and channel messages that are not a mention or a
+/// thread reply (a thread reply that mentions the app also comes as `app_mention`, the one
+/// acted on).
+pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
+    let e = &envelope["event"];
+    let kind = e["type"].as_str()?;
+    if e.get("bot_id").is_some_and(|v| !v.is_null())
+        || e.get("subtype").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let user = e["user"]
+        .as_str()
+        .filter(|u| !u.is_empty() && *u != bot_user)?;
+    let mention_tag = format!("<@{bot_user}>");
+    let raw = strip_footer(e["text"].as_str().unwrap_or_default());
+    let direct = kind == "message" && e["channel_type"] == "im";
+    let mention = kind == "app_mention";
+    let thread_ts = e["thread_ts"].as_str();
+    let threaded_reply =
+        kind == "message" && !direct && thread_ts.is_some() && !raw.contains(&mention_tag);
+    if !(direct || mention || threaded_reply) {
+        return None;
+    }
+    let ts = e["ts"].as_str()?;
+    let mentions_other = raw.replace(&mention_tag, "").contains("<@");
+    Some(Message {
+        mentions_other,
+        user: user.to_owned(),
+        conversation: e["channel"].as_str()?.to_owned(),
+        thread: thread_ts.unwrap_or(ts).to_owned(),
+        in_thread: thread_ts.is_some(),
+        text: unescape(&raw.replace(&mention_tag, "")).trim().to_owned(),
+        direct,
+        mention,
+    })
+}
+
+/// Ambient: a person's channel message that does not address the app, with its own `ts`, or
+/// `None`. DMs, mentions (Slack also sends a `message` copy of each mention), bots, the app
+/// itself and edits are left out, so a message is either acted on or buffered, never both.
+pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Message, String)> {
+    let e = &envelope["event"];
+    if e["type"] != "message"
+        || !matches!(e["channel_type"].as_str(), Some("channel" | "group"))
+        || e.get("bot_id").is_some_and(|v| !v.is_null())
+        || e.get("subtype").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let user = e["user"]
+        .as_str()
+        .filter(|u| !u.is_empty() && *u != bot_user)?;
+    let raw = strip_footer(e["text"].as_str().unwrap_or_default());
+    if raw.contains(&format!("<@{bot_user}>")) {
+        return None;
+    }
+    let ts = e["ts"].as_str()?;
+    let thread_ts = e["thread_ts"].as_str();
+    Some((
+        Message {
+            user: user.to_owned(),
+            conversation: e["channel"].as_str()?.to_owned(),
+            thread: thread_ts.unwrap_or(ts).to_owned(),
+            in_thread: thread_ts.is_some(),
+            text: unescape(raw).trim().to_owned(),
+            direct: false,
+            mention: false,
+            mentions_other: raw.contains("<@"),
+        },
+        ts.to_owned(),
+    ))
+}
+
+/// Drops the footer an app adds when it posts for a person ("*Sent using* <@app>", maybe
+/// with the person's name after it). Its mention names the app, not someone being handed off to.
+pub(crate) fn strip_footer(raw: &str) -> &str {
+    match raw.rfind("*Sent using* <@") {
+        Some(at) if !raw[at..].contains('\n') => raw[..at].trim_end(),
+        _ => raw,
+    }
+}
+
+/// Slack escapes `&`, `<` and `>` in message text; the ask gets what the person typed.
+fn unescape(text: &str) -> String {
+    adam_channel_slack::chat_adapter_slack::format::unescape_slack_text(text)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_apps_sent_using_footer_is_not_a_hand_off() {
+        assert_eq!(
+            super::strip_footer("is it merged? *Sent using* <@U0A7S53TLJV>"),
+            "is it merged?"
+        );
+        assert_eq!(
+            super::strip_footer("hi *Sent using* <@U0A|Claude> [Edwin <mailto:e@x|e@x>]"),
+            "hi"
+        );
+        assert_eq!(super::strip_footer("ask <@U9> please"), "ask <@U9> please");
+    }
+
+    use super::*;
+
+    fn read(event: Value) -> Option<Message> {
+        message(&json!({ "event": event }), "UBOT")
+    }
+
+    #[test]
+    fn acts_on_dms_mentions_and_thread_replies_only() {
+        let dm = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"1.1","text":"hi"})).unwrap();
+        assert!(dm.direct && dm.thread == "1.1" && !dm.in_thread && dm.text == "hi");
+        let mention = read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"2.2","text":"<@UBOT> what is X?"})).unwrap();
+        assert!(mention.mention && mention.text == "what is X?");
+        let quoted = read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"9.9","text":"&gt; a &amp; b &lt;3"})).unwrap();
+        assert_eq!(quoted.text, "> a & b <3");
+        let reply = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.3","thread_ts":"2.2","text":"more"})).unwrap();
+        assert!(reply.in_thread && reply.thread == "2.2" && !reply.mentions_other);
+        let handoff = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"3.4","thread_ts":"2.2","text":"<@U2> over to you"})).unwrap();
+        assert!(handoff.mentions_other);
+        // Channel chatter, the reply copy of a mention, bots, the app itself and edits are ignored.
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"chatter"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"5.5","thread_ts":"2.2","text":"<@UBOT> again"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","user":"U1","bot_id":"B1","channel":"D1","ts":"6.6","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","user":"UBOT","channel":"D1","ts":"7.7","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","subtype":"message_changed","user":"U1","channel":"D1","ts":"8.8"})).is_none());
+    }
+
+    #[test]
+    fn ambient_reads_only_unaddressed_channel_messages() {
+        let read = |event: Value| ambient_message(&json!({ "event": event }), "UBOT");
+        let (top, ts) = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"a &amp; b"})).unwrap();
+        assert!(top.thread == "4.4" && !top.in_thread && top.text == "a & b" && ts == "4.4");
+        let (reply, ts) = read(json!({"type":"message","channel_type":"group","user":"U1","channel":"G1","ts":"5.5","thread_ts":"4.4","text":"more"})).unwrap();
+        assert!(reply.in_thread && reply.thread == "4.4" && ts == "5.5");
+        // Mentions (and their message copy), DMs, bots, the app and edits are not ambient.
+        assert!(read(json!({"type":"app_mention","user":"U1","channel":"C1","ts":"6.6","text":"<@UBOT> hi"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"6.6","text":"<@UBOT> hi"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"im","user":"U1","channel":"D1","ts":"7.7","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"U1","bot_id":"B1","channel":"C1","ts":"8.8","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","user":"UBOT","channel":"C1","ts":"9.9","text":"x"})).is_none());
+        assert!(read(json!({"type":"message","channel_type":"channel","subtype":"message_changed","user":"U1","channel":"C1","ts":"1.0"})).is_none());
+    }
+
+    #[test]
+    fn only_a_private_channel_or_group_dm_has_a_closed_audience() {
+        assert!(closed_audience(&json!({"is_private": true})));
+        assert!(closed_audience(
+            &json!({"is_mpim": true, "is_private": true})
+        ));
+        assert!(
+            !closed_audience(&json!({"is_channel": true, "is_private": false})),
+            "public"
+        );
+        assert!(!closed_audience(&json!({})), "unknown");
+        assert!(
+            !closed_audience(&json!({"is_private": true, "is_ext_shared": true})),
+            "Slack Connect"
+        );
+        assert!(!closed_audience(
+            &json!({"is_private": true, "is_shared": true})
+        ));
+    }
+
+    #[test]
+    fn only_a_direct_message_is_private() {
+        assert!(private_conversation("D0123ABC"));
+        for shared in ["C0123ABC", "G0123ABC", ""] {
+            assert!(!private_conversation(shared));
+        }
+    }
+
+    #[test]
+    fn reads_slack_requests() {
+        assert_eq!(
+            inbound(br#"{"type":"url_verification","challenge":"abc","token":"x"}"#),
+            Some(Inbound::Handshake(json!({"challenge":"abc"})))
+        );
+        match inbound(
+            br#"{"type":"event_callback","event_id":"Ev123","event":{"type":"app_mention"}}"#,
+        ) {
+            Some(Inbound::Event { event_id, envelope }) => {
+                assert_eq!(event_id, "Ev123");
+                assert_eq!(envelope["event"]["type"], "app_mention");
+            }
+            other => panic!("expected an event, got {other:?}"),
+        }
+        assert_eq!(
+            inbound(br#"{"type":"app_rate_limited"}"#),
+            Some(Inbound::Other)
+        );
+        assert_eq!(inbound(br#"{"type":"event_callback"}"#), None);
+        assert_eq!(inbound(br#"{"type":"event_callback","event_id":""}"#), None);
+        assert_eq!(inbound(b"not json"), None);
+    }
+
+    #[test]
+    fn reads_a_slash_command_request() {
+        let body = b"token=x&team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=mute+for+1d&response_url=https%3A%2F%2Fhooks";
+        assert_eq!(
+            command(body),
+            Some(super::super::CommandCall {
+                user: "U1".into(),
+                conversation: "C1".into(),
+                text: "mute for 1d".into(),
+                workspace: Some("T1".into()),
+                later: None,
+            })
+        );
+        // A late answer goes only to Slack's own address.
+        let slack = b"team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1%2F1%2Fx";
+        assert_eq!(
+            command(slack).unwrap().later.as_deref(),
+            Some("https://hooks.slack.com/commands/T1/1/x")
+        );
+        // Another host, a look-alike host, plain HTTP or a userinfo trick is never called back.
+        for other in [
+            "https%3A%2F%2Fhooks.slack.com.evil.example%2Fcommands",
+            "https%3A%2F%2Fevil.example%2Fhooks.slack.com%2F",
+            "http%3A%2F%2Fhooks.slack.com%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%40evil.example%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%3A8443%2Fcommands",
+        ] {
+            let body = format!(
+                "team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url={other}"
+            );
+            assert_eq!(command(body.as_bytes()).unwrap().later, None, "{other}");
+        }
+        assert_eq!(command(br#"{"type":"event_callback"}"#), None);
+        assert_eq!(command(b"command=%2Fhamster&text=x"), None);
+    }
+
+    #[test]
+    fn refuses_pasted_values_of_the_wrong_kind() {
+        let ok =
+            json!({"botToken":"xoxb-1-2-abc","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"});
+        assert!(credentials(&ok).is_ok());
+        assert!(
+            credentials(
+                &json!({"botToken":"xoxp-1-2","signingSecret":"8f742231b10e8888abcd99yyyzzz85a5"})
+            )
+            .is_err()
+        );
+        assert!(credentials(&json!({"botToken":"xoxb-1","signingSecret":"abc"})).is_err());
+        assert!(credentials(&json!({"botToken":"xoxb-1"})).is_err());
+    }
+
+    #[test]
+    fn the_app_icon_is_a_square_png_slack_accepts() {
+        let size = image::load_from_memory(super::ICON).unwrap();
+        assert_eq!((size.width(), size.height()), (1024, 1024));
+    }
+
+    #[test]
+    fn manifest_points_slack_at_this_instance() {
+        let address = |request: &str, redirect: &str| AppAddress {
+            name: super::super::app_name("https://edwin-org.tryhamster.dev"),
+            request_url: request.into(),
+            command_url: request.replace("/events/", "/commands/"),
+            actions_url: request.replace("/events/", "/actions/"),
+            redirect_url: redirect.into(),
+        };
+        let m = setup(&address(
+            "https://team.example.dev/api/v1/chat/slack/events/x",
+            "https://team.example.dev/api/v1/chat/slack/authorized",
+        ))["manifest"]
+            .clone();
+        // Named after its instance, so several instances' apps in one workspace are told apart.
+        assert_eq!(
+            m["display_information"]["name"],
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
+        assert_eq!(
+            m["features"]["bot_user"]["display_name"],
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
+        assert_eq!(
+            m["settings"]["event_subscriptions"]["request_url"],
+            "https://team.example.dev/api/v1/chat/slack/events/x"
+        );
+        assert_eq!(m["settings"]["socket_mode_enabled"], false);
+        // Buttons on prompts post their clicks to their own signed route; no new scope.
+        assert_eq!(m["settings"]["interactivity"]["is_enabled"], true);
+        assert_eq!(
+            m["settings"]["interactivity"]["request_url"],
+            "https://team.example.dev/api/v1/chat/slack/actions/x"
+        );
+        // Version 6 reads who is in a channel, for inline media, and posts nothing new.
+        assert_eq!(BOT_SCOPES.len(), 13);
+        // The `/hamster` command goes to its own route and needs the `commands` scope.
+        assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
+        assert_eq!(
+            m["features"]["slash_commands"][0]["url"],
+            "https://team.example.dev/api/v1/chat/slack/commands/x"
+        );
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("commands"))
+        );
+        assert_eq!(
+            m["oauth_config"]["redirect_urls"],
+            json!(["https://team.example.dev/api/v1/chat/slack/authorized"])
+        );
+        // Slack refuses a plain-HTTP redirect URL, so a local stack leaves it out.
+        let local = setup(&address("http://localhost/e", "http://localhost/a"))["manifest"].clone();
+        assert_eq!(local["oauth_config"]["redirect_urls"], json!([]));
+    }
+
+    #[test]
+    fn configuration_token_is_told_apart_from_its_refresh_token() {
+        assert!(configuration_token("xoxe.xoxp-1-abc").is_ok());
+        assert!(
+            matches!(configuration_token("xoxe-1-abc"), Err(AppError::Invalid(m)) if m.contains("refresh"))
+        );
+        assert!(configuration_token("xoxb-1").is_err());
+    }
+}

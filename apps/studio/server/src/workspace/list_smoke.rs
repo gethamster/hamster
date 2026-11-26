@@ -73,14 +73,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .authz
             .grant_owner_in_tx(&mut tx, org, thread, owner)
             .await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work',$2,'A brief')").bind(thread).bind(title).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,'A brief')")
+            .bind(thread)
+            .bind(title)
+            .execute(&mut *tx)
+            .await?;
     }
-    sqlx::query("INSERT INTO workspace_thread_parents(child_id,parent_id) VALUES($1,$2),($1,$3)")
-        .bind(work)
-        .bind(readable_parent)
-        .bind(hidden_parent)
-        .execute(&mut *tx)
-        .await?;
     // An open discussion, and the teammate's private one.
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,private,creator_id) VALUES($1,$2,$3,$4,'conversation',false,$5),($6,$2,$3,$4,'conversation',true,$7)").bind(open_discussion).bind(org).bind(work).bind(project).bind(actor).bind(private_discussion).bind(teammate).execute(&mut *tx).await?;
     state
@@ -138,7 +136,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .authz
             .grant_owner_in_tx(&mut tx, org, thread, actor)
             .await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief,phase) VALUES($1,'work','Execution','A brief',$2)").bind(thread).bind(phase).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase) VALUES($1,'Execution','A brief',$2)").bind(thread).bind(phase).execute(&mut *tx).await?;
     }
     for (thread, evidence) in [
         (
@@ -251,18 +249,9 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     // The summary agrees with the thread's detail for the same viewer.
     let summary = row(work);
     let detail = super::project_thread(&state, actor, work).await?;
-    for field in [
-        "title",
-        "brief",
-        "summary",
-        "phase",
-        "version",
-        "pinned",
-        "parentThreadIds",
-    ] {
+    for field in ["title", "brief", "summary", "phase", "version", "pinned"] {
         assert_eq!(summary[field], detail[field], "{field}");
     }
-    assert_eq!(summary["parentThreadIds"], json!([readable_parent]));
     assert_eq!(summary["lastMessage"]["id"], json!(said));
     assert_eq!(
         summary["lastMessage"],
@@ -294,14 +283,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
 
     // Each summary field is set by Studio or written by an agent or a person; `read threads`
     // names the written ones as untrusted (content, not instructions). A new field takes a side.
-    const SET_BY_STUDIO: [&str; 13] = [
+    const SET_BY_STUDIO: [&str; 11] = [
         "id",
         "orgId",
         "projectId",
         "version",
         "runId",
-        "threadKind",
-        "parentThreadIds",
         "phase",
         "revision",
         "stage",
@@ -400,11 +387,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         vec![json!(work)]
     );
     assert!(next.is_none(), "out-of-scope rows cannot create a cursor");
-    assert_eq!(
-        page[0]["parentThreadIds"],
-        json!([]),
-        "related resources keep their own scope check"
-    );
     let approved = AppState {
         authz: Arc::new(
             subtree
@@ -442,8 +424,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .authz
         .grant_owner_in_tx(&mut tx, other_org, other_thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Other organization','A brief')")
-        .bind(other_thread).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Other organization','A brief')",
+    )
+    .bind(other_thread)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     let all_orgs = super::list_threads(&state, actor, None, None).await?;
     assert!(
@@ -492,7 +478,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let denied = Uuid::new_v4();
     let after_message = Uuid::new_v4();
     let mut writer = pool.begin().await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
         .bind(denied).bind(org).bind(work).bind(actor).execute(&mut *writer).await?;
     sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,'After revocation','after-revocation')")
         .bind(after_message).bind(work).bind(actor).execute(&mut *writer).await?;

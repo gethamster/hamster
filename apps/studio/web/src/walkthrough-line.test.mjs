@@ -13,7 +13,7 @@ test('a generation\'s items form one walkthrough in index order, placed at its n
     item('m', 2, 'On a phone', { at: at('30') }),
     item('r', 0, 'The new settings page'),
   ]);
-  assert.deepEqual(placed, [{ index: 2, walkthrough: { key: '1', rows: [
+  assert.deepEqual(placed, [{ index: 2, at: at('30'), walkthrough: { key: '1', rows: [
     [{ index: 0, name: 'The new settings page', src: url('r') }],
     [{ index: 2, name: 'On a phone', src: url('m') }],
   ] } }]);

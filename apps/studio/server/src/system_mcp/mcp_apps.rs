@@ -41,9 +41,11 @@ pub static ASSET_PATH: LazyLock<String> = LazyLock::new(|| format!("/chatgpt/{VI
 pub const VIEW_MIME: &str = "text/html;profile=mcp-app";
 /// The widget-only result `_meta` key naming a card's kind and title.
 pub const CARD_META: &str = "supabuild/card";
-/// The widget-only result `_meta` key of a delivered thread card's walkthrough: each image as
-/// `{caption, side, src}`, `src` a JPEG `data:` URL. Never model-visible.
-pub const WALKTHROUGH_META: &str = "supabuild/walkthrough";
+/// The widget-only result `_meta` key of a thread card's media (`media_reads::with_images`):
+/// each item as `{id, kind, caption, side, pair, by, source, changes, src?, video?}`, `src` a
+/// JPEG `data:` URL of its preview or poster and `video` a video's member-scoped link, which
+/// the card plays from Studio's origin (`view_meta`'s resource domains). Never model-visible.
+pub const MEDIA_META: &str = "supabuild/media";
 /// Host kinds that get the card tools and the view, by name, provider or redirect pin. Listing
 /// them grants no authority: each card tool is one path call under the connection's own grant.
 pub const CARD_KINDS: [&str; 5] = ["openai", "claude", "codex", "cursor", "grok"];
@@ -102,7 +104,11 @@ pub fn project_refused(reference: &str, error: crate::error::AppError) -> Value 
     let (message, recovery) = if unknown {
         (
             format!("This connection covers no project {reference}."),
-            "Call read with path projects for the projects this connection covers, and use one's slug. The person adds a project to this connection in Supabuild, at Settings > Agents.",
+            concat!(
+                "Call read with path projects for the projects this connection covers, and use one's slug. The person adds a project to this connection in ",
+                studio_core::product_name!(),
+                ", at Settings > Agents."
+            ),
         )
     } else {
         (message, "Nothing changed. Call again shortly.")
@@ -135,11 +141,15 @@ pub const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// Shown before the rest of the instructions. ChatGPT shows the model only their first 219
 /// characters before it discovers the tools (`tests::PREVIEW_CHARS`), so the first sentence
 /// routes every card tool; the last says why a short reply is enough.
-const ROUTING: &str = "Supabuild cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The six path tools below cover everything else.";
+const ROUTING: &str = concat!(
+    studio_core::product_name!(),
+    " cards: a thread or PR, show_thread; messages, show_message; past decisions, find_decisions; one decision, show_decision; before building, get_guidance; proposals, open_decisions; save a decision, capture. Capture needs the person's own edit permission. Each card shows the person its details, so a one- or two-sentence reply with the next step is enough. The five path tools below cover everything else."
+);
 
-/// The server instructions a pinned card host receives; other hosts get the plain ones.
-pub fn instructions() -> String {
-    format!("{ROUTING}\n\n{}", super::server::INSTRUCTIONS)
+/// The server instructions a pinned card host receives (`managed` as in
+/// `server::instructions`); other hosts get the plain ones.
+pub fn instructions(managed: bool) -> String {
+    format!("{ROUTING}\n\n{}", super::server::instructions(managed))
 }
 
 /// Which host this grant's connection is.
@@ -193,8 +203,10 @@ pub fn decides(host: &agent_access::Host) -> bool {
 
 /// What a card call or the view's read returns when classifying the connection failed: the
 /// card exists, so a retry can succeed.
-pub const UNCLASSIFIED: &str =
-    "Supabuild couldn't check this connection just now. Try again shortly.";
+pub const UNCLASSIFIED: &str = concat!(
+    studio_core::product_name!(),
+    " couldn't check this connection just now. Try again shortly."
+);
 
 pub fn unclassified() -> Value {
     tools::result(
@@ -308,7 +320,10 @@ pub(super) fn checked<T: DeserializeOwned>(
             tools::error(
                 "internal",
                 500,
-                "Supabuild could not complete this request.",
+                concat!(
+                    studio_core::product_name!(),
+                    " could not complete this request."
+                ),
                 "Nothing changed. Retry shortly.",
             ),
             true,
@@ -379,13 +394,25 @@ pub fn decided(outcome: crate::error::AppResult<Value>, studio_url: &str) -> Val
         }
         Err(error) => error,
     };
+    // A conflict that names the document's current state ("Edwin Chow already accepted…")
+    // tells the person more than the general wording.
+    let named = match &error {
+        crate::error::AppError::ConflictWithRecovery { message, .. } => Some(message.clone()),
+        _ => None,
+    };
     let (status, message) = tools::failure(error);
     let code = tools::code(status);
     let recovery = match code {
+        "conflict" if named.is_some() => named.as_deref().unwrap_or_default(),
         "forbidden" => "You need approve permission to decide.",
         "not_found" | "conflict" => "Already decided or changed.",
         "unavailable" | "internal" => "Nothing was decided. Try again.",
-        _ => "Supabuild couldn't record that. Decide in Supabuild.",
+        _ => concat!(
+            studio_core::product_name!(),
+            " couldn't record that. Decide in ",
+            studio_core::product_name!(),
+            "."
+        ),
     };
     refusal(tools::result(
         tools::error(code, status, &message, recovery),
@@ -485,13 +512,17 @@ impl ChangeAction {
     fn description(self) -> &'static str {
         match self {
             ChangeAction::Submit => {
-                "Submit a delivery thread's change for approval at its exact commit, as the person's own review."
+                "Submit a thread's change for approval at its exact commit, as the person's own review."
             }
             ChangeAction::Approve => {
                 "Approve a submitted change at its exact commit for merging, as the person's own approval."
             }
             ChangeAction::AskForChanges => {
-                "Send the person's own message to a delivery thread, as Supabuild's composer does."
+                concat!(
+                    "Send the person's own message to a thread's delivery sandbox, as ",
+                    studio_core::product_name!(),
+                    "'s composer does."
+                )
             }
         }
     }
@@ -523,7 +554,7 @@ impl ChangeAction {
             ),
             ChangeAction::AskForChanges => (
                 json!({
-                    "thread_id": uuid("The delivery thread's id"),
+                    "thread_id": uuid("The thread's id"),
                     "message": {"type":"string","minLength":1,"maxLength":4000,"description":"The person's message, in their words"},
                     "operation_id": operation, "approval": approval,
                 }),
@@ -618,7 +649,7 @@ impl ChangeAction {
 
     /// The action's receipt, or its refusal with the path tools' codes, statuses and masking.
     /// Its `recovery` is the card's wording for the person; approving a `pull_request` takes
-    /// an organization admin rather than merge access.
+    /// an admin of this instance rather than merge access.
     pub fn outcome(self, pull_request: bool, outcome: crate::error::AppResult<Value>) -> Value {
         let error = match outcome {
             Ok(receipt) => return tools::result(receipt, false),
@@ -640,7 +671,11 @@ impl ChangeAction {
                 "You need write access to Git on this project to submit it."
             }
             (ChangeAction::Approve, "forbidden") if pull_request => {
-                "Approving a pull request here needs organization admin access in Supabuild."
+                concat!(
+                    "Approving a pull request here needs an admin of this instance in ",
+                    studio_core::product_name!(),
+                    "."
+                )
             }
             (ChangeAction::Approve, "forbidden") => {
                 "You need merge access to Git on this project to approve it."
@@ -662,9 +697,17 @@ impl ChangeAction {
             (_, "conflict") => "This change moved since you looked. Review it again.",
             (_, "not_found") => "This change is gone or already handled.",
             (_, "unavailable" | "internal") => {
-                "Supabuild couldn't confirm this. Check the change before trying again."
+                concat!(
+                    studio_core::product_name!(),
+                    " couldn't confirm this. Check the change before trying again."
+                )
             }
-            _ => "Supabuild couldn't do that. Review it in Supabuild.",
+            _ => concat!(
+                studio_core::product_name!(),
+                " couldn't do that. Review it in ",
+                studio_core::product_name!(),
+                "."
+            ),
         };
         refusal(tools::result(
             tools::error(code, status, &message, recovery),
@@ -789,6 +832,7 @@ impl Kind {
                     "inputRequests": {"type":"object","description":"Open questions, keyed by requestId"},
                     "progress": {},
                     "pollAfterMs": {"type":"integer"},
+                    "follow": {"type":"object","description":"For an ask still working: the read that follows it, which waits for the answer"},
                     "studioUrl": page(),
                     "untrusted": strings(),
                 }),
@@ -804,7 +848,7 @@ impl Kind {
                     "deliveries": array(),
                     "recovery": {},
                     "sourceChanges": {"type":"array","items":{"type":"object"},"description":"Source changes across the Thread’s repositories."},
-                    "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the person can read Git here, or the GitHub pull request its delivery opened when they administer the organization. Its state, exact revision, changed files and what the person may do"},
+                    "sourceChange": {"type":["object","null"],"description":"The thread's source change: its Our Git branch or submission when the person can read Git here, or the GitHub pull request its delivery opened when they are an admin of this instance. Its state, exact revision, changed files and what the person may do"},
                     "studioUrl": string(),
                     "untrusted": strings(),
                 }),
@@ -994,7 +1038,7 @@ impl Card {
             Card::FindDecisions => "Find decisions",
             Card::ShowDecision => "Decision",
             Card::Capture => "Capture",
-            Card::ShowThread => "Delivery thread",
+            Card::ShowThread => "Thread",
             Card::GetGuidance => "Guidance",
             Card::ShowMessage => "Message",
         }
@@ -1010,7 +1054,7 @@ impl Card {
             (Card::OpenDecisions, None) => self.title().to_owned(),
             (Card::FindDecisions, _) => "Find decisions".to_owned(),
             (Card::ShowDecision, _) => "Open decision".to_owned(),
-            (Card::Capture, _) => "Capture to Supabuild".to_owned(),
+            (Card::Capture, _) => concat!("Capture to ", studio_core::product_name!()).to_owned(),
             (Card::ShowThread, _) => "Show threads".to_owned(),
             (Card::GetGuidance, _) => "Get guidance".to_owned(),
             (Card::ShowMessage, _) => "Open message".to_owned(),
@@ -1025,16 +1069,26 @@ impl Card {
                 "Returns your team's decisions: proposals and captures waiting for a person first, then accepted decisions, each with its standing. Use this when the person opens the app or asks to see or review the team's decisions. Card hosts show them as a card."
             }
             Card::FindDecisions => {
-                "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a Supabuild link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
+                concat!(
+                    "Returns the decision records that match the person's words, each with its standing (accepted, proposed or historical) and a ",
+                    studio_core::product_name!(),
+                    " link. Use this when the person asks what the team decided about a topic. Card hosts show the matches as a card."
+                )
             }
             Card::ShowDecision => {
-                "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a Supabuild link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and Supabuild link without claiming a card was displayed."
+                concat!(
+                    "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a ",
+                    studio_core::product_name!(),
+                    " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and ",
+                    studio_core::product_name!(),
+                    " link without claiming a card was displayed."
+                )
             }
             Card::Capture => {
-                "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, Studio shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project an Editor or a Content steward can. Card hosts show its progress as a card."
+                "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, Studio shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
             }
             Card::ShowThread => {
-                "Returns a delivery thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
+                "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
             }
             Card::GetGuidance => {
                 "Returns the guidance a feature or change must follow: the accepted decisions and method that apply, each with why, plus open proposals and questions. Use this when the person is about to plan or build something. Card hosts show it as a card."
@@ -1067,7 +1121,10 @@ impl Card {
             Card::OpenDecisions => ("Opening decisions", "Decisions ready"),
             Card::FindDecisions => ("Searching decisions", "Decisions found"),
             Card::ShowDecision => ("Opening the decision", "Decision ready"),
-            Card::Capture => ("Capturing in Supabuild", "Sent to Supabuild"),
+            Card::Capture => (
+                concat!("Capturing in ", studio_core::product_name!()),
+                concat!("Sent to ", studio_core::product_name!()),
+            ),
             Card::ShowThread => ("Checking the thread", "Thread status ready"),
             Card::GetGuidance => ("Gathering guidance", "Guidance ready"),
             Card::ShowMessage => ("Opening the message", "Message ready"),
@@ -1105,7 +1162,7 @@ impl Card {
                 &["kind", "title", "statement"],
             ),
             Card::ShowThread => object(
-                json!({"thread_id": uuid("The delivery thread's id; omit it to list threads")}),
+                json!({"thread_id": uuid("The thread's id; omit it to list threads")}),
                 &[],
             ),
             Card::GetGuidance => object(
@@ -1477,7 +1534,7 @@ fn shell(origin: &str) -> String {
 /// The view as `resources/list` lists it. `origin` is Studio's, without a trailing slash.
 pub fn resource(origin: &str, chatgpt: bool) -> Resource {
     Resource::new(VIEW_URI.as_str(), "supabuild-view")
-        .with_title("Supabuild cards")
+        .with_title(concat!(studio_core::product_name!(), " cards"))
         .with_description("The view that renders the decision, capture, thread and guidance cards.")
         .with_mime_type(VIEW_MIME)
         .with_meta(view_meta(origin, chatgpt))
@@ -1512,7 +1569,7 @@ async fn cross_origin(mut response: Response) -> Response {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[cfg(test)]
 mod change_tests;

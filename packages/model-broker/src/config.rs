@@ -147,10 +147,15 @@ impl EntryKeys {
             .tenant_id
             .as_deref()
             .and_then(|id| crate::completions::directory(id, billing, root));
+        let decisions = self
+            .tenant_id
+            .as_deref()
+            .and_then(|id| crate::decisions::directory(id, billing, root));
         billing
             .map(|dir| (normal_form(dir), Settled::Archive))
             .into_iter()
             .chain(completions.map(|dir| (normal_form(&dir), Settled::Remove)))
+            .chain(decisions.map(|dir| (normal_form(&dir), Settled::Remove)))
             .collect()
     }
 }
@@ -226,6 +231,8 @@ pub(crate) struct Binding {
     pub connections: Vec<ConnectionBinding>,
     pub billing: Option<crate::billing::Binding>,
     pub completions: Option<PathBuf>,
+    /// Where decision-call billing receipts wait (`decisions::directory`).
+    pub decisions: Option<PathBuf>,
 }
 #[derive(PartialEq)]
 pub(crate) struct ConnectionBinding {
@@ -458,8 +465,14 @@ impl Config {
             billing.as_ref().map(|billing| &*billing.outbox_dir),
             root,
         );
+        let decisions = crate::decisions::directory(
+            &tenant.tenant_id,
+            billing.as_ref().map(|billing| &*billing.outbox_dir),
+            root,
+        );
         ensure!(
-            completions.as_deref().is_none_or(is_normal_directory),
+            completions.as_deref().is_none_or(is_normal_directory)
+                && decisions.as_deref().is_none_or(is_normal_directory),
             "outbox directory must be an absolute path in normal form"
         );
         Ok(Binding {
@@ -469,6 +482,7 @@ impl Config {
             connections,
             billing,
             completions,
+            decisions,
         })
     }
 }
@@ -602,6 +616,8 @@ pub(crate) struct Tenant {
     pub billing: Option<Arc<crate::billing::Billing>>,
     /// Where completion receipts wait for Studio; `None` when the tenant has no directory.
     pub completions: Option<Arc<Outbox>>,
+    /// Where decision-call billing receipts wait; `None` when the tenant has no directory.
+    pub decisions: Option<Arc<Outbox>>,
     pub limits: Arc<Limits>,
 }
 impl Tenant {
@@ -620,6 +636,11 @@ impl Tenant {
                 .completions
                 .as_deref()
                 .map(|dir| runtime.outboxes.get(dir, &binding.id, Settled::Remove))
+                .transpose()?,
+            decisions: binding
+                .decisions
+                .as_deref()
+                .map(|dir| crate::decisions::open(dir, &binding.id, &runtime.outboxes))
                 .transpose()?,
             authority: crate::authority::Authority::new(&binding.studio)?,
             sources: binding
@@ -674,6 +695,7 @@ impl Tenant {
                 connections: Vec::new(),
                 billing: None,
                 completions: None,
+                decisions: None,
             },
             authority: crate::authority::Authority {
                 client: reqwest::Client::new(),
@@ -683,6 +705,7 @@ impl Tenant {
             sources: Vec::new(),
             billing: None,
             completions: None,
+            decisions: None,
             limits: Default::default(),
         }
     }

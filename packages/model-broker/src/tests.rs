@@ -298,21 +298,40 @@ async fn missing_or_cross_tenant_service_auth_never_reaches_studio() {
 /// a denial. Studio's own refusal stays 403, and so do Studio's own 500 and a claim with no
 /// reply in time: Studio may have committed that lease (a 500 can come from a failed
 /// commit), so a retry would strand its reservation. No branch reaches the provider.
+/// The caller reads only the status, and Studio's request log is silent for a refusal, so
+/// the broker writes one line that names the reason: `studio_unreachable` for a 503,
+/// `claim_refused` for a 403.
 #[tokio::test]
 async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_denied() {
     enum Studio {
         Answers(u16),
         AnswersLate,
+        AnswersWithoutALease,
         RefusesConnection,
     }
-    for (studio, expected) in [
-        (Studio::Answers(503), StatusCode::SERVICE_UNAVAILABLE),
-        (Studio::Answers(502), StatusCode::SERVICE_UNAVAILABLE),
-        (Studio::RefusesConnection, StatusCode::SERVICE_UNAVAILABLE),
-        (Studio::Answers(403), StatusCode::FORBIDDEN),
-        (Studio::Answers(409), StatusCode::FORBIDDEN),
-        (Studio::Answers(500), StatusCode::FORBIDDEN),
-        (Studio::AnswersLate, StatusCode::FORBIDDEN),
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let refused = StatusCode::FORBIDDEN;
+    for (studio, expected, reason) in [
+        (
+            Studio::Answers(503),
+            unavailable,
+            "Studio or its proxy answered 503",
+        ),
+        (
+            Studio::Answers(502),
+            unavailable,
+            "Studio or its proxy answered 502",
+        ),
+        (Studio::RefusesConnection, unavailable, "connection refused"),
+        (Studio::Answers(403), refused, "Studio answered 403"),
+        (Studio::Answers(409), refused, "Studio answered 409"),
+        (Studio::Answers(500), refused, "Studio answered 500"),
+        (Studio::AnswersLate, refused, "no reply within 5 seconds"),
+        (
+            Studio::AnswersWithoutALease,
+            refused,
+            "the reply was not a lease",
+        ),
     ] {
         let mut f = Fixture::new().await;
         let case = match studio {
@@ -337,6 +356,15 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
                     .await;
                 "Studio answers late".to_owned()
             }
+            // A success whose body is not a lease, as from a server that is not Studio.
+            Studio::AnswersWithoutALease => {
+                Mock::given(path("/internal/models/claim"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok":true})))
+                    .expect(1)
+                    .mount(&f.studio)
+                    .await;
+                "Studio answers without a lease".to_owned()
+            }
             // A port nothing listens on refuses the connection, as Studio's proxy did
             // mid-restart.
             Studio::RefusesConnection => {
@@ -344,6 +372,7 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
                 "Studio refuses the connection".to_owned()
             }
         };
+        let logs = Logs::capture();
         let response = f
             .broker
             .clone()
@@ -353,6 +382,22 @@ async fn studio_down_during_claim_is_unavailable_and_a_refusal_or_late_reply_is_
             .unwrap();
         assert_eq!(response.status(), expected, "{case}");
         assert!(f.upstream.received_requests().await.unwrap().is_empty());
+        let (line, field, other) = if expected == refused {
+            ("claim_refused", "reason", "studio_unreachable")
+        } else {
+            ("studio_unreachable", "failure", "claim_refused")
+        };
+        let lines = logs.lines(line);
+        assert_eq!(lines.len(), 1, "{case}: {lines:#?}");
+        assert!(
+            lines[0].contains(" WARN ")
+                && lines[0].contains("tenant=one")
+                && lines[0].contains(&format!("{field}="))
+                && lines[0].contains(reason),
+            "{case}: {lines:#?}"
+        );
+        assert!(logs.lines(other).is_empty(), "{case}");
+        logs.assert_no_secret();
     }
 }
 

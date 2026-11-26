@@ -13,7 +13,7 @@ use tracing_subscriber::{EnvFilter, prelude::*};
 /// so log filters and error telemetry operations do not change.
 const LOG_TARGET: &str = "studio";
 
-const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
+const USAGE: &str = "usage: studio [migrate | db reset --confirm <database> | transcripts backfill | memory reindex | threads create <org> <project> <actor> <operation-id> <idea> | foundry cutover <org> <actor> [--keep-extra <project>] [--apply <confirmation>]]";
 
 /// Runs the `studio` command: the server, or one of its maintenance subcommands.
 ///
@@ -59,6 +59,9 @@ pub async fn main() -> anyhow::Result<()> {
         }
         ["transcripts", "backfill"] => backfill().await,
         ["memory", "reindex"] => reindex_memory().await,
+        ["threads", "create", org, project, actor, operation, idea] => {
+            create_thread(org, project, actor, operation, idea).await
+        }
         ["foundry", "cutover", org, actor] => foundry_cutover(org, actor, None, None).await,
         ["foundry", "cutover", org, actor, "--keep-extra", project] => {
             foundry_cutover(org, actor, Some(project), None).await
@@ -100,6 +103,45 @@ async fn foundry_cutover(
     )
     .await?;
     println!("{}", serde_json::to_string_pretty(&result)?);
+    Ok(())
+}
+
+/// Creates a thread record as a member, with that member's own create permission, and prints
+/// it. An operator command for seeding fixtures (the permission eval): threads otherwise start
+/// only from Chief, and Studio has no HTTP route that creates one. The same operation ID
+/// returns the same thread.
+async fn create_thread(
+    org: &str,
+    project: &str,
+    actor: &str,
+    operation: &str,
+    idea: &str,
+) -> anyhow::Result<()> {
+    let config = Arc::new(Config::from_env()?);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect(&config.database_url)
+        .await?;
+    studio_db::prepare(&pool, MigrateMode::Verify).await?;
+    let state = AppState {
+        pool: pool.clone(),
+        config,
+        authz: Arc::new(Authorization::new(pool).await?),
+    };
+    let thread = crate::workspace::create_thread_as(
+        &state,
+        actor.parse()?,
+        crate::workspace::CreateThread {
+            org_id: org.parse()?,
+            project_id: Some(project.parse()?),
+            idea: idea.into(),
+            operation_id: operation.into(),
+            attachment_ids: vec![],
+        },
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("Studio did not create the thread: {error}"))?;
+    println!("{}", serde_json::to_string_pretty(&thread)?);
     Ok(())
 }
 
@@ -150,31 +192,11 @@ async fn backfill() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Keeps a pooled connection only when it is outside a server transaction.
-///
-/// sqlx 0.8 leaves `BEGIN` open on the server when a `begin()` future is
-/// dropped before it completes, and its rollback guard does nothing at that
-/// depth. Reusing the connection would run later queries inside that stray
-/// transaction, and the next `SET TRANSACTION ISOLATION LEVEL` would fail.
-/// A bare string runs over the simple protocol, where `now()` equals
-/// `statement_timestamp()` unless an earlier statement opened the transaction.
-async fn outside_transaction(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    use sqlx::{Executor, Row};
-    let idle: bool = conn
-        .fetch_one("SELECT now() = statement_timestamp()")
-        .await?
-        .try_get(0)?;
-    if !idle {
-        tracing::warn!(target: LOG_TARGET, "Discarded a pooled connection left inside a transaction");
-    }
-    Ok(idle)
-}
-
 async fn serve() -> anyhow::Result<()> {
     let config = Arc::new(Config::from_env()?);
     // The proxy also carries Studio's own token checks to the identity service, so it
     // starts before anything that makes them.
-    let proxy_child = crate::proxy_child::start(config.bind)?;
+    let (proxy_child, own_proxy) = crate::proxy_child::start(config.bind)?.unzip();
     studio_identity::sandbox_access::require()?;
     crate::github::start(config.origin())?;
     crate::team_work::capacity::require()?;
@@ -182,19 +204,42 @@ async fn serve() -> anyhow::Result<()> {
         Ok(value) => value.parse()?,
         Err(_) => MigrateMode::default(),
     };
+    let connect = crate::db_watch::connect_options(&config.database_url)?;
     let pool = PgPoolOptions::new()
-        .max_connections(12)
+        .max_connections(crate::db_watch::MAX_CONNECTIONS)
+        .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
         // The check below replaces the idle ping, so an acquire stays one round trip.
         .test_before_acquire(false)
-        .before_acquire(|conn, _| Box::pin(outside_transaction(conn)))
-        .connect(&config.database_url)
+        .before_acquire(|conn, _| Box::pin(crate::db_watch::outside_transaction(conn)))
+        .connect_with(connect.clone())
         .await?;
+    studio_core::db_pool::register(&pool);
+    // Model admission keeps its own few connections, so a full shared pool never fails an
+    // agent's model call. Opened on first use.
+    crate::model_access::admission_pool::register(
+        PgPoolOptions::new()
+            .max_connections(crate::model_access::admission_pool::CONNECTIONS)
+            .acquire_timeout(crate::db_watch::ACQUIRE_TIMEOUT)
+            .test_before_acquire(false)
+            .before_acquire(|conn, _| Box::pin(crate::db_watch::outside_transaction(conn)))
+            .connect_lazy_with(connect.clone()),
+    );
+    crate::db_watch::start(connect, pool.clone());
     studio_db::prepare(&pool, mode).await?;
     if let Ok(Some(identity)) = studio_identity::auth::identity::IdentityConfig::from_env() {
-        let retired =
-            studio_identity::auth::identity::retire_former_owners(&pool, &identity).await?;
-        if retired > 0 {
-            tracing::info!(target: LOG_TARGET, retired, "Removed installation authority from former owners");
+        let role_sync = studio_identity::auth::role_sync();
+        let studio_identity::auth::identity::RetiredOwners {
+            installation_authority,
+            bootstrap_grants,
+        } = studio_identity::auth::identity::retire_former_owners(&pool, &identity, role_sync)
+            .await?;
+        if installation_authority > 0 || bootstrap_grants > 0 {
+            tracing::info!(
+                target: LOG_TARGET,
+                installation_authority,
+                bootstrap_grants,
+                "Removed installation authority and first-owner Admin grants from former owners"
+            );
         }
     }
     let state = AppState {
@@ -203,6 +248,7 @@ async fn serve() -> anyhow::Result<()> {
         authz: Arc::new(Authorization::new(pool.clone()).await?),
     };
     let tenant_activity = crate::tenant_activity::start(state.clone())?;
+    let hosted_feedback = crate::tenant_activity::hosted_feedback::start(state.clone())?;
     let platform_telemetry = crate::platform_telemetry::start(pool.clone());
     crate::telemetry::retire_installation_projects(&state).await?;
     let team_state = state.clone();
@@ -217,6 +263,7 @@ async fn serve() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    let chat_worker = crate::chat::worker::start(state.clone());
     let chief_state = state.clone();
     let chief_dispatch = tokio::spawn(async move {
         loop {
@@ -274,8 +321,12 @@ async fn serve() -> anyhow::Result<()> {
             }
         }
     });
+    // Media nobody attached, and the stored files of deleted media.
+    let media_sweep = tokio::spawn(crate::media::run(state.clone()));
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
+    // Merged changes Releases has published or deployed: told on their threads.
+    let release_watch = tokio::spawn(crate::telemetry::watch_releases(state.clone()));
     // Every legacy coding sign-in becomes a provider connection before readers rely on it.
     if let Err(error) = crate::providers::import_all_legacy(&state.pool).await {
         tracing::warn!(target: LOG_TARGET, %error, "Importing legacy coding subscriptions pending");
@@ -294,9 +345,35 @@ async fn serve() -> anyhow::Result<()> {
     // Our Git repositories created before migration 0121 get the base-branch rules
     // creation now sets; the task stops once none is left to check.
     let our_git_policies = tokio::spawn(crate::source::converge_policies(state.clone()));
+    // Organizations created before migration 0156 get the Read only, Contributor and Admin roles
+    // new organizations are seeded with; each run adds only what is missing.
+    let tier_roles = tokio::spawn(crate::authz::converge_tier_roles(state.pool.clone()));
     // Members who accepted an email invitation before recovery verified addresses can
     // still hold an unverified one, which Our Git refuses; verify them once.
     let member_emails = tokio::spawn(crate::auth::email_verification::heal_at_startup(
+        state.clone(),
+    ));
+    // Changes and thread documents recorded before Studio kept what the thread page shows of
+    // them (counts and subject, first publication) get it once, so no thread read reads Git or
+    // published history for them.
+    let change_counts = tokio::spawn(crate::source::keep_change_counts(state.clone()));
+    // Which completed threads hold commits nobody sent for review, and which threads went idle.
+    let status_facts = tokio::spawn(crate::team_work::keep_status_facts(state.clone()));
+    let first_publications = tokio::spawn(crate::knowledge_files::thread::keep_first_publications(
+        state.clone(),
+    ));
+    // Lessons and other reference documents brought to a thread as proposals become its artifacts.
+    let reference_proposals = tokio::spawn(
+        crate::knowledge_files::thread::place_reference_proposals(state.clone()),
+    );
+    // Thread titles cut mid-word at 85 characters, from before titles ended at a word, are
+    // rewritten once; the task stops after one pass.
+    let cut_titles = tokio::spawn(crate::workspace::end_cut_titles_at_a_word(
+        state.pool.clone(),
+    ));
+    // Proposal revision lines recorded for publications that did not change the proposal are
+    // removed once, and the real ones get the two versions a reader compares.
+    let revision_lines = tokio::spawn(crate::knowledge_files::revision_lines::repair(
         state.clone(),
     ));
     let update_poller = crate::system_updates::start_poller();
@@ -305,7 +382,14 @@ async fn serve() -> anyhow::Result<()> {
     // A replacement Studio binds the same port before this one stops, so requests stay
     // answered during an update.
     let listener = listener::bind_shared(config.bind)?;
+    crate::source::listening_on(config.bind);
     tracing::info!(target: LOG_TARGET, address = %config.bind, installation = %config.installation, "Studio listening");
+    let mut app = crate::router(state);
+    // Studio's own proxy replaces `X-Real-IP` and sends its secret, so the request limits
+    // may count the header on requests that carry the secret.
+    if let Some(own_proxy) = own_proxy {
+        app = app.layer(axum::Extension(own_proxy));
+    }
     // Open requests finish after a stop request, but a stream that never ends (an event
     // stream, a transcript) must not hold the process until the platform kills it: the
     // telemetry flush below would be lost and the port would stay shared for that long.
@@ -314,7 +398,7 @@ async fn serve() -> anyhow::Result<()> {
             shutdown::grace(),
             axum::serve(
                 listener,
-                crate::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
             .with_graceful_shutdown(shutdown.requested()),
         )
@@ -334,8 +418,12 @@ async fn serve() -> anyhow::Result<()> {
     if let Some(reporter) = tenant_activity {
         reporter.abort();
     }
+    if let Some(sender) = hosted_feedback {
+        sender.abort();
+    }
     team_dispatch.abort();
     chief_dispatch.abort();
+    chat_worker.abort();
     transcript_sync.abort();
     dreaming.abort();
     alerts.abort();
@@ -345,13 +433,18 @@ async fn serve() -> anyhow::Result<()> {
     workspace_sweep.abort();
     owner_move.abort();
     event_sweep.abort();
+    release_watch.abort();
+    media_sweep.abort();
     github_rotation.abort();
     github_devices.abort();
     source_merges.abort();
     dependency_preparations.abort();
     vocabulary_watch.abort();
     continuation_links.abort();
+    cut_titles.abort();
+    revision_lines.abort();
     our_git_policies.abort();
+    tier_roles.abort();
     if let Some(child) = our_git_child {
         child.abort();
     }
@@ -359,6 +452,10 @@ async fn serve() -> anyhow::Result<()> {
         child.abort();
     }
     member_emails.abort();
+    change_counts.abort();
+    status_facts.abort();
+    first_publications.abort();
+    reference_proposals.abort();
     if let Some(poller) = update_poller {
         poller.abort();
     }

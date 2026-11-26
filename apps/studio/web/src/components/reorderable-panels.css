@@ -68,24 +68,24 @@
 .reorderable-panel:has(> .panel-drag-handle:focus-visible) {
   border-color: var(--stroke-strong);
 }
-/* A workspace's main pane (Panel surface="page") reads as the page until it is moved. */
-.workspace-panes > .reorderable-panel[data-surface="page"] {
+/* A primary pane (Panel surface="page") reads as the page until it is moved. */
+.reorderable-panels > .reorderable-panel[data-surface="page"] {
   background: var(--surface-page);
   border-color: var(--surface-page);
   transition:
     background-color 160ms ease,
     border-color 160ms ease;
 }
-.workspace-panes > .reorderable-panel[data-surface="page"].is-dragging {
+.reorderable-panels > .reorderable-panel[data-surface="page"].is-dragging {
   background: var(--surface-panel);
   border-color: var(--stroke-default);
 }
-.workspace-panes > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
+.reorderable-panels > .reorderable-panel[data-surface="page"]:has(> .panel-drag-handle:focus-visible) {
   background: var(--surface-panel);
   border-color: var(--stroke-strong);
 }
 @media (hover: hover) {
-  .workspace-panes
+  .reorderable-panels
     > [data-surface="page"]:not(:hover):not(.is-dragging)
     > .panel-drag-handle:not(:focus-visible)
     span {
@@ -93,12 +93,13 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .workspace-panes > .reorderable-panel[data-surface="page"] {
+  .reorderable-panels > .reorderable-panel[data-surface="page"] {
     transition: none;
   }
 }
 .pane-content {
-  --pane-content-inset: var(--space-6);
+  --page-content-height: 0px;
+  --pane-content-inset: var(--space-3);
   padding: var(--pane-content-inset);
   flex: 1;
   min-height: 0;
@@ -106,6 +107,24 @@
   overflow: auto;
   overscroll-behavior: contain;
 }
+.document-pane-toolbar .page-tabs {
+  margin: 0;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+}
+.document-pane-toolbar .page-tabs button {
+  padding-inline: var(--space-2);
+}
+.document-pane-toolbar .panel-content-heading > .page-tabs {
+  flex-shrink: 1;
+}
+.document-pane-toolbar > .panel-content-header {
+  margin-bottom: var(--space-4);
+}
+/* Fill panes keep the list content in its own scroll area. */
+.reorderable-panel[data-fill] > .pane-content,
+.pane-content:has(> .list-panel) { --pane-content-inset: var(--space-3); display: flex; flex-direction: column; overflow: hidden; }
 .panel-drag-handle {
   position: absolute;
   top: 0;
@@ -170,23 +189,23 @@
 @media (prefers-reduced-motion: reduce) {
   .reorderable-panel.is-dragging { transition: none; }
 }
-.page-shell:has(.reorderable-panels:not([hidden])) {
-  max-width: none;
-  height: var(--page-shell-height);
-  min-height: 0;
-}
-.page-shell:has(.reorderable-panels.is-split:not([hidden])) {
-  padding: var(--space-3) var(--space-4) var(--space-4);
-}
 .page-shell:has(.workspace-panes:not([hidden])) > .detail-pane,
 .thread-detail:has(> .workspace-panes),
 .workspace-panes {
   height: 100%;
   min-height: 0;
 }
-.workspace-panes [data-panel-id="chat"] > .pane-content {
+.reorderable-panels > .reorderable-panel[data-surface="page"] > .pane-content {
+  padding: var(--primary-pane-top, 0px) 0 0;
   display: flex;
   flex-direction: column;
+}
+/* Keep the page content clear of the neighboring pane in either docked order. */
+.reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="0"] > .pane-content {
+  padding-inline-end: var(--space-4);
+}
+.reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="1"] > .pane-content {
+  padding-inline-start: var(--space-4);
 }
 .workspace-panes .conversation {
   display: flex;
@@ -194,10 +213,27 @@
   flex: 1;
   min-height: 0;
 }
+/* The conversation's scroller reaches the pane's visible edges, so its scrollbar runs along
+   the edge (the page card, or the gap beside a docked side panel) and not against the
+   bubbles. Its padding gives the same space back, so the content keeps the composer's column. */
+.reorderable-panels > [data-surface="page"] > .pane-content:has(> .conversation) {
+  --conversation-bleed-start: var(--page-gutter);
+  --conversation-bleed-end: var(--page-gutter);
+  overflow: visible;
+}
+.reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="0"] > .pane-content {
+  --conversation-bleed-end: var(--space-4);
+}
+.reorderable-panels.is-split[data-orientation="horizontal"] > [data-surface="page"][data-position="1"] > .pane-content {
+  --conversation-bleed-start: var(--space-4);
+}
 .workspace-panes .messages {
   position: relative;
   flex: 1;
   min-height: 0;
+  margin-inline: calc(-1 * var(--conversation-bleed-start, 0px)) calc(-1 * var(--conversation-bleed-end, 0px));
+  /* A scrollbar that takes space (useScrollbarSize) takes it from the end margin, not the content. */
+  padding-inline: var(--conversation-bleed-start, 0px) max(0px, var(--conversation-bleed-end, 0px) - var(--scrollbar-size, 0px));
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -211,31 +247,23 @@
   justify-content: space-between;
   align-items: center;
   gap: var(--space-1);
-  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--pane-content-inset);
-}
-.workspace-panes .page-header {
-  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--space-4);
+  margin: calc(-1 * var(--space-3)) calc(-1 * var(--space-3)) var(--space-3);
+  /* A side pane's heading stays at the pane's top while its content scrolls. */
+  position: sticky;
+  top: calc(-1 * var(--pane-content-inset));
+  z-index: 3;
+  background: var(--surface-panel);
 }
 /* Stacked panes: keep in step with STACKED_PANES_QUERY in ReorderablePanels.tsx. */
 @media (max-width: 700px) {
   .docked-page-heading {
-    margin: calc(-1 * var(--space-1_5)) calc(-1 * var(--space-1_5)) var(--pane-content-inset);
-  }
-  .workspace-panes .page-header {
-    margin: calc(-1 * var(--space-1_5)) calc(-1 * var(--space-1_5)) var(--space-4);
-  }
-  .pane-content {
-    --pane-content-inset: var(--space-4);
+    margin: calc(-1 * var(--space-1_5)) calc(-1 * var(--space-1_5)) var(--space-3);
   }
   /* Stacked panes scroll with the page, so a swipe at a pane's end must reach it. */
   .pane-content,
   .workspace-panes .messages,
   .workspace-panes .artifact-document-scroll {
     overscroll-behavior: auto;
-  }
-  .page-shell:has(.reorderable-panels.is-split:not([hidden])),
-  .page-shell:has(.workspace-panes:not([hidden])) {
-    padding: var(--space-2);
   }
 }
 @media (hover: none) {
@@ -244,32 +272,9 @@
   }
 }
 
-.workspace-panes [data-panel-id="chat"] > .pane-content {
-  --chat-content-inset: var(--space-3);
-  padding-inline: var(--chat-content-inset);
-  padding-bottom: 0;
-}
-/* The composer column reaches the pane edges once the pane is narrower than
-   the conversation measure; wider panes centre it like the messages. */
-.workspace-panes [data-panel-id="chat"] .conversation > .conversation-composer {
-  width: calc(100% + 2 * var(--chat-content-inset));
-  margin-inline: 0;
-  align-self: center;
-}
-.workspace-panes [data-panel-id="chat"] .page-header {
-  margin-inline: 0;
-}
-
-/* A single thread uses the page shell's normal title and content gutters. */
-.workspace-panes:not(.is-split) > [data-panel-id="chat"] {
+/* The page shell owns the main pane's gutter in both single and split views. */
+.reorderable-panels > .reorderable-panel[data-surface="page"] {
   border: 0;
-}
-.workspace-panes:not(.is-split) [data-panel-id="chat"] > .pane-content {
-  --chat-content-inset: 0px;
-  padding: 0;
-}
-.workspace-panes:not(.is-split) [data-panel-id="chat"] .page-header {
-  margin: 0 0 var(--space-4);
 }
 
 .panel-toolbar-actions {
@@ -279,26 +284,47 @@
   flex-shrink: 0;
 }
 
-/* Keep pane actions quiet at rest, with full contrast during interaction. */
-.reorderable-panel .docked-page-heading,
-.reorderable-panel .page-actions,
-.reorderable-panel .panel-muted-actions {
+/* Mute individual secondary controls; creation actions never inherit container opacity. */
+.reorderable-panel .docked-page-heading :is(button, a):not([data-new-action]),
+.reorderable-panel .page-actions:not([data-muted="false"]) :is(button, a):not([data-new-action]),
+.reorderable-panel .panel-muted-actions :is(button, a):not([data-new-action]) {
   opacity: 0.4;
   transition: opacity var(--duration-fast) var(--ease-standard);
 }
-.reorderable-panel:hover .docked-page-heading,
-.reorderable-panel:hover .page-actions,
-.reorderable-panel:focus-within .docked-page-heading,
-.reorderable-panel:focus-within .page-actions,
-.reorderable-panel:hover .panel-muted-actions,
-.reorderable-panel:focus-within .panel-muted-actions {
+.reorderable-panel:is(:hover, :focus-within) :is(.docked-page-heading, .page-actions, .panel-muted-actions) :is(button, a) {
   opacity: 1;
 }
 @media (hover: none), (prefers-reduced-motion: reduce) {
-  .reorderable-panel .docked-page-heading,
-  .reorderable-panel .page-actions,
-.reorderable-panel .panel-muted-actions {
+  .reorderable-panel :is(.docked-page-heading, .page-actions, .panel-muted-actions) :is(button, a) {
     opacity: 1;
     transition: none;
   }
 }
+.reorderable-panel [data-new-action] {
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+/* Mobile work shares one full-width sheet, using only its content toolbar. */
+/* Portaled work drawers share the mobile page frame below the navigation icon. */
+.work-drawer[data-side="right"] {
+  inset: max(var(--navigation-top, 0px), var(--shell-inset), env(safe-area-inset-top)) var(--shell-inset) var(--shell-inset);
+  width: auto;
+  max-width: none;
+  height: auto;
+  border: 1px solid var(--stroke-default);
+  border-radius: var(--radius-panel);
+  box-shadow: none;
+}
+.work-drawer-backdrop {
+  top: max(var(--navigation-top, 0px), env(safe-area-inset-top));
+  background: var(--surface-canvas);
+  backdrop-filter: none;
+}
+.work-drawer-content {
+  container: work-pane / inline-size;
+  height: 100%;
+  overflow: hidden;
+  padding: max(var(--space-3), env(safe-area-inset-top)) max(var(--space-3), env(safe-area-inset-right)) max(var(--space-3), env(safe-area-inset-bottom)) max(var(--space-3), env(safe-area-inset-left));
+}
+.work-drawer-content .docked-page-heading { margin: 0; }

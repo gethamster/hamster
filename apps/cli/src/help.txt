@@ -59,8 +59,8 @@ Verified runtime candidates:
   system runtime build-native --repository <checkout> --sdk-repository <adam-checkout>
          --execution-profile <studio|local> [--platform linux/arm64|linux/amd64]
          [--sandbox-backend docker|process|ax] --output <new-directory>
-  system runtime build-images --repository <checkout> --inputs <images.json>
-         --native-package <directory> --output <new-file.json>
+  system runtime build-images --repository <checkout> --sdk-repository <adam-checkout>
+         --inputs <images.json> --native-package <directory> --output <new-file.json>
   system runtime exec <raw:path|shell:path|set:KEY=VALUE> ... -- <command> [arguments]
   system runtime verify-native --package <directory> --manifest-sha256 <sha256>
          --source-commit <commit>

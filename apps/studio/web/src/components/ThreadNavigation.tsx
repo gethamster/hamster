@@ -1,6 +1,6 @@
 import { Popover } from "@base-ui/react/popover";
 import { useId, useState } from "react";
-import { Network, Send } from "lucide-react";
+import { Send } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { handleListboxKey } from "./listbox-keys";
 import { SearchInput } from "./SearchInput";
@@ -86,7 +86,7 @@ export function ThreadMessageAction({
         <Popover.Portal>
           <Popover.Positioner side="bottom" align="start" {...overlayPositioning} className="action-menu-positioner">
             <Popover.Popup className="overlay-surface action-menu thread-send-menu" aria-label="Send to thread">
-              <SearchInput label="Search threads" placeholder="Search threads…" value={query}
+              <SearchInput label="Search threads" value={query}
                 onChange={(value) => { setQuery(value); setActive(0); }}
                 inputProps={{
                   role: "combobox",
@@ -120,7 +120,6 @@ export function ThreadMessageAction({
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => void send(node)}
                     >
-                      <Network size={16} aria-hidden="true" />
                       <span className="thread-send-title" dir="auto">{node.title}</span>
                       {detail && <span className="thread-send-detail">{detail}</span>}
                     </button>

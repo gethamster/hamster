@@ -21,8 +21,12 @@ impl CurrentRole {
         matches!(self, Self::Member | Self::Admin)
     }
 }
+/// Whether the account site sets this instance's roles through its tenant identity grants.
+pub fn role_sync() -> bool {
+    std::env::var("STUDIO_IDENTITY_ROLE_SYNC").ok().as_deref() == Some("true")
+}
 pub(super) async fn current(z: &ZitadelClient, subject: &str) -> AppResult<CurrentRole> {
-    if std::env::var("STUDIO_IDENTITY_ROLE_SYNC").ok().as_deref() != Some("true") {
+    if !role_sync() {
         return Ok(CurrentRole::Unmanaged);
     }
     current_in(z, subject).await
@@ -121,7 +125,7 @@ pub(crate) async fn recheck_agent(
     use std::{collections::HashMap, sync::Mutex, time::Instant};
     // ponytail: per-process map, one entry per person who used an agent; fine for one tenant's users.
     static CHECKED: std::sync::OnceLock<Mutex<HashMap<Uuid, Instant>>> = std::sync::OnceLock::new();
-    if std::env::var("STUDIO_IDENTITY_ROLE_SYNC").ok().as_deref() != Some("true") {
+    if !role_sync() {
         return Ok(None);
     }
     let checked = CHECKED.get_or_init(Default::default);

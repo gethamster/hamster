@@ -7,13 +7,12 @@ use adam::model::{
     providers::{AnthropicModel, OpenAiChatModel, OpenAiResponsesModel},
 };
 use adam::{
-    AgentDefinition, AgentModel, DynamicDefinition, DynamicEvent, DynamicModelResult,
-    DynamicResolveContext, ModelApi, ModelInstance, ModelOptions, ModelSelection, StaticModel,
-    dynamic::DynamicResolver,
+    AgentDefinition, AgentModel, DynamicDefinition, DynamicModelResult, DynamicResolveContext,
+    ModelApi, ModelInstance, ModelOptions, ModelSelection, StaticModel, dynamic::DynamicResolver,
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -22,6 +21,10 @@ struct Selection {
     model_id: String,
     /// What the selected model advertises; absent when nothing advertises one.
     context_window_tokens: Option<u64>,
+    /// The reasoning level Settings asks of this model; absent keeps the model's own default.
+    reasoning_effort: Option<String>,
+    /// The output one call asks for, sized by Studio for the reasoning level in effect.
+    max_output_tokens: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -35,11 +38,10 @@ struct Response {
 pub(crate) fn definition(
     config: ExecutionConfig,
     description: &str,
-    specialist: bool,
     model_options: Option<ModelOptions>,
 ) -> AgentDefinition {
     let packaged = json!({"provider": config.provider.name(), "modelId": config.model_id});
-    let mut definition = config.definition(description, specialist);
+    let mut definition = config.definition(description);
     definition.model_options = model_options;
     let AgentModel::Static(model) = definition.model.clone() else {
         unreachable!()
@@ -50,19 +52,15 @@ pub(crate) fn definition(
         reasoning: definition.reasoning,
         model_options: definition.model_options.clone(),
     };
-    let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |_, ctx| {
+    // Adam evaluates a dynamic model before each model call, as it did at each step start.
+    let resolver: DynamicResolver<DynamicModelResult> = Arc::new(move |ctx| {
         let fallback = fallback.clone();
         let packaged = packaged.clone();
-        Box::pin(async move {
-            resolve(ctx, fallback, packaged, specialist)
-                .await
-                .map_err(Into::into)
-        })
+        Box::pin(async move { resolve(ctx, fallback, packaged).await.map_err(Into::into) })
     });
-    definition.model =
-        DynamicDefinition::new(BTreeMap::from([(DynamicEvent::StepStarted, resolver)]))
-            .with_key_prefix("system-model-selection")
-            .into();
+    definition.model = DynamicDefinition::new(resolver)
+        .with_key_prefix("system-model-selection")
+        .into();
     // Dynamic models carry these values in each selection, not static metadata.
     definition.model_context_window_tokens = None;
     definition.model_options = None;
@@ -73,7 +71,6 @@ async fn resolve(
     ctx: DynamicResolveContext,
     fallback: ModelSelection,
     packaged: serde_json::Value,
-    specialist: bool,
 ) -> anyhow::Result<ModelSelection> {
     let Some(auth) = ctx.session.auth.current.as_ref() else {
         return Ok(fallback);
@@ -82,15 +79,9 @@ async fn resolve(
         Some(client) => client,
         // A resumed step need not replay turn admission. Revalidate the authored
         // root through Studio instead of depending on a process-local cache.
-        None if !specialist => {
-            crate::capabilities::admit_root_client(auth, &ctx.session.id).await?
-        }
-        None => anyhow::bail!("Model selection requires admitted runtime scope"),
+        None => crate::capabilities::admit_root_client(auth, &ctx.session.id).await?,
     };
-    // Only the admitted callback's canonical specialist identity can select a role;
-    // Studio derives it again from its verified native claims.
-    let scope = client.broker_scope();
-    let role = role(scope["specialist"].as_str(), crate::minion::thread_minion());
+    let role = role(crate::minion::thread_minion());
     let response: Response = serde_json::from_value(
         client
             .execute("model.selection", json!({"role":role,"model":packaged}))
@@ -118,7 +109,7 @@ async fn resolve(
         );
         config.context_window_tokens = tokens;
     }
-    let AgentModel::Static(mut model) = config.definition("Selected model", false).model else {
+    let AgentModel::Static(mut model) = config.definition("Selected model").model else {
         unreachable!()
     };
     if let StaticModel::Instance(instance) = &mut model {
@@ -133,23 +124,38 @@ async fn resolve(
             _ => instance.api_key_env.clone(),
         };
     }
-    Ok(selected(model, config.context_window_tokens, &fallback))
+    let mut chosen = selected(model, config.context_window_tokens, &fallback);
+    chosen.reasoning = selection_reasoning(selection.reasoning_effort.as_deref());
+    if let Some(tokens) = selection_output_tokens(selection.max_output_tokens) {
+        crate::model_broker::ask_for_output(&mut chosen, tokens);
+    }
+    Ok(chosen)
+}
+
+/// A level Studio names is one this model advertises. `provider-default` is not a level.
+fn selection_reasoning(effort: Option<&str>) -> Option<adam::Reasoning> {
+    effort
+        .and_then(adam::Reasoning::parse)
+        .filter(|level| *level != adam::Reasoning::ProviderDefault)
+}
+
+fn selection_output_tokens(tokens: Option<u64>) -> Option<u64> {
+    tokens.filter(|tokens| (1..=crate::model_broker::MAX_REQUESTED_OUTPUT_TOKENS).contains(tokens))
 }
 
 /// The Settings role this agent's work names. Studio decides the role again and ignores
-/// this value: a thread's work is Delivery and Chief's work is Discovery.
-fn role(specialist: Option<&str>, thread_minion: bool) -> &'static str {
-    match specialist {
-        Some("researcher" | "product-author" | "architect" | "planner" | "knowledge-curator") => {
-            "discovery"
-        }
-        Some("delivery-steward") => "delivery",
-        _ if thread_minion => "delivery",
-        _ => "discovery",
+/// this value: a thread's work is Delivery and Chief's work is Discovery. System has these
+/// two agents and no others.
+fn role(thread_minion: bool) -> &'static str {
+    if thread_minion {
+        "delivery"
+    } else {
+        "discovery"
     }
 }
 
 /// A Settings choice changes the model, never the agent's own options such as its cache TTL.
+/// Its reasoning level and output allowance come from Studio with the selection.
 fn selected(model: StaticModel, window: u64, fallback: &ModelSelection) -> ModelSelection {
     ModelSelection {
         model,
@@ -267,9 +273,33 @@ mod advertised_window_tests {
     }
 
     #[test]
+    fn a_selection_carries_the_level_and_output_studio_sized_for_it() {
+        let studio: Response = serde_json::from_value(json!({"selection":{
+            "provider":"openrouter","modelId":"particle-ai/particle-1","contextWindowTokens":1_048_576,
+            "reasoningEffort":"low","maxOutputTokens":12_288,"connectionId":"c","connectionRevision":1}}))
+        .unwrap();
+        let selection = studio.selection.unwrap();
+        assert_eq!(
+            selection_reasoning(selection.reasoning_effort.as_deref()),
+            Some(adam::Reasoning::Low)
+        );
+        assert_eq!(
+            selection_output_tokens(selection.max_output_tokens),
+            Some(12_288)
+        );
+        // An older Studio sends neither: the model keeps its default and the agent its own ask.
+        assert_eq!(selection_reasoning(None), None);
+        assert_eq!(selection_reasoning(Some("provider-default")), None);
+        assert_eq!(selection_reasoning(Some("turbo")), None);
+        assert_eq!(selection_output_tokens(None), None);
+        assert_eq!(selection_output_tokens(Some(0)), None);
+        assert_eq!(selection_output_tokens(Some(1_000_000)), None);
+    }
+
+    #[test]
     fn chief_names_discovery_and_a_thread_names_delivery() {
-        assert_eq!(role(None, false), "discovery");
-        assert_eq!(role(None, true), "delivery");
+        assert_eq!(role(false), "discovery");
+        assert_eq!(role(true), "delivery");
     }
 
     #[test]

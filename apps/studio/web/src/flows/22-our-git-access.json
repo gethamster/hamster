@@ -1,0 +1,718 @@
+{
+  "id": "our-git-access",
+  "title": "Push to Our Git with your own Git credential",
+  "story": "Priya signs Git in through the browser, pushes a branch with her own credential, and only a change moves main.",
+  "done": {
+    "given": "Priya, Lena and Sam are members of the Tessera storefront project with different roles",
+    "when": "each uses Git against the project's Our Git repository with a personal Git credential",
+    "then": "each can do exactly what their current role allows, every push is attributable to a member and a credential, and main moves only through a change or an Admin",
+    "falsifier": "someone needs the installation's token, pushes past their role, or a revoked or expired credential still works"
+  },
+  "steps": [
+    {
+      "id": "see-the-clone-address",
+      "label": "Clone address",
+      "title": "Every Our Git repository shows where to clone it",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The Source page lists each selected Our Git repository's clone address with a copy button and points to Settings → Agents for a Git credential."
+        }
+      ],
+      "given": "Priya can read Git on a project whose source is Our Git",
+      "when": "her agent reads source, or she opens the project's Source page",
+      "then": "each Our Git repository has its cloneUrl, <origin>/git/<owner>/<name>.git, in read source and read source/repositories, with a copy button on the Source page and kept by the agent kit",
+      "falsifier": "A member who can read the repository sees no address, the address carries a credential, or a GitHub repository gets an Our Git address"
+    },
+    {
+      "id": "sign-git-in-in-the-browser",
+      "label": "Sign Git in",
+      "title": "Git signs in once through the browser",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "agent-consent",
+          "data": {
+            "client": {
+              "name": "Hamster agent kit",
+              "verified": true,
+              "redirectHost": "127.0.0.1"
+            },
+            "userName": "Priya Sharma",
+            "projects": [
+              {
+                "id": "tessera",
+                "name": "Tessera storefront"
+              }
+            ],
+            "request": {},
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "priya-mbp",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            }
+          }
+        }
+      ],
+      "given": "Priya is a Contributor on the Tessera storefront project and her machine has no Git credential for the instance",
+      "when": "her first git clone asks the kit's Git helper for a credential, and she approves Git access in Studio",
+      "then": "the helper receives a personal hog_ Git credential for 30 days, as her, for every project where she has Git access; Studio stores only its hash and lists it in Settings",
+      "falsifier": "Git gets a credential without her approval, the credential lasts longer than 30 days, works as an MCP token, or does not show in her list"
+    },
+    {
+      "id": "sign-git-in-on-a-headless-machine",
+      "label": "Headless sign-in",
+      "title": "A machine with no browser signs Git in with a code",
+      "who": "Priya",
+      "screens": [
+        {
+          "web": "git-device",
+          "data": {
+            "userCode": "BCDF-GHJK",
+            "userName": "Priya Sharma",
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "build-box",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            },
+            "requestedFrom": "203.0.113.24",
+            "requestedSecondsAgo": 40,
+            "expiresInSeconds": 560
+          }
+        },
+        {
+          "web": "git-device-done",
+          "data": {
+            "status": "approved",
+            "label": "Git on build-box"
+          }
+        }
+      ],
+      "given": "Priya works on an SSH box with no browser and no Git credential for the instance",
+      "when": "her first git clone there asks the Git helper for a credential, which prints a short code and <origin>/device, and she approves it in the browser on her laptop",
+      "then": "the page shows the same code, the machine, the address it asked from and the access; after she allows it the machine's next poll receives a personal hog_ Git credential for 30 days and the clone continues",
+      "falsifier": "the machine gets a credential without her approval, the page hides which machine asked, a code works twice or after 10 minutes, or codes can be guessed by trying"
+    },
+    {
+      "id": "create-a-git-connection-by-hand",
+      "label": "Create by hand",
+      "title": "She creates a Git connection by hand and sees its token once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Settings → Agents lists the member's Git connections and creates one by hand, showing its token once with the Git lines to use it."
+        }
+      ],
+      "given": "Priya uses Git without the agent kit (a script, CI or another machine)",
+      "when": "she creates a Git connection in Settings > Agents",
+      "then": "Studio shows a hog_ token once with the Git lines to use it, and lists the connection with its access, creation, expiry and last use",
+      "falsifier": "The token can be shown again, is longer-lived than 30 days, or reaches any MCP route"
+    },
+    {
+      "id": "clone-and-push-a-branch",
+      "label": "Push a branch",
+      "title": "She clones and pushes a branch with her own credential",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Git clones and pushes a feature branch with the member's own Git credential, and Our Git records the push as the member principal."
+        }
+      ],
+      "given": "Priya holds a Git credential with write access",
+      "when": "she clones the repository and pushes a feature branch",
+      "then": "the branch reaches Our Git, pushed as the member principal, and the push is audited with her and the credential's id",
+      "falsifier": "the push needs an installation token, reaches Our Git with her token, or is not attributable to her credential"
+    },
+    {
+      "id": "main-threads-and-tags-are-refused",
+      "label": "Main refused",
+      "title": "Main, threads/ and tags are refused with the reason",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Git shows remote rejected with Studio's reason for main, a threads/ branch and a tag, and none of them reaches Our Git."
+        }
+      ],
+      "given": "Priya is a Contributor, with Merge Git, but not an Admin",
+      "when": "she pushes main, a threads/ branch or a tag",
+      "then": "Git shows Studio's reason for each and nothing is forwarded: main moves only by approving a change, threads/ is kept for delivery sandboxes, tags belong to releases",
+      "falsifier": "any of those refs reaches Our Git, or Git shows only a bare HTTP error"
+    },
+    {
+      "id": "an-admin-pushes-main",
+      "label": "Admin pushes main",
+      "title": "An Admin may still push main directly",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "An Admin's fast-forward push to main succeeds, forwarded with the merger credential and recorded with the Admin as actor."
+        }
+      ],
+      "given": "Lena is an Admin of the project and holds a Git credential made in Settings",
+      "when": "she pushes a fast-forward to main",
+      "then": "Studio checks Merge Git and Manage access, forwards the push with the merger credential, and records her as the actor",
+      "falsifier": "an Admin is refused, or a non-Admin's push to main is forwarded"
+    },
+    {
+      "id": "read-only-clones-but-cannot-push",
+      "label": "Read only",
+      "title": "A Read only member clones but cannot push",
+      "who": "Sam",
+      "screens": [
+        {
+          "missing": "A Read only member's clone succeeds and the push is refused with 403."
+        }
+      ],
+      "given": "Sam has the Read only role on the project and a Git credential",
+      "when": "he clones the repository, then pushes a branch",
+      "then": "the clone succeeds and the push is refused with 403, because each request uses his current rights",
+      "falsifier": "the push is forwarded, or the clone is refused"
+    },
+    {
+      "id": "revoke-or-expiry-ends-access",
+      "label": "Revoke",
+      "title": "Revoking or expiry ends the credential at once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "After a revoke or the expiry, Git answers Authentication failed and asks the helper to sign in again."
+        }
+      ],
+      "given": "Priya's credential has been used",
+      "when": "she revokes it in Settings, or it reaches its expiry",
+      "then": "the next Git request answers 401, so Git asks the helper to sign in again; the list shows it revoked or expired",
+      "falsifier": "a revoked or expired credential still fetches or pushes"
+    },
+    {
+      "id": "an-admin-revokes-a-members-git",
+      "label": "Admin revokes",
+      "title": "An admin ends every Git connection of a member",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "Settings → People offers Revoke Git on another member, confirmed inline, and says how many connections it ended."
+        }
+      ],
+      "given": "Marcus manages access and Jordan has Git connections",
+      "when": "Marcus chooses Revoke Git on Jordan in Settings > People",
+      "then": "every Git connection of Jordan is revoked and his list is empty",
+      "falsifier": "A connection of Jordan survives, or a member without manage access can do it"
+    },
+    {
+      "id": "older-repositories-gain-the-threads-rule",
+      "label": "Threads rule",
+      "title": "Repositories Studio made earlier gain the threads/ host rule",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "After Studio starts, the repository's policy lists system-source-threads with only source and delivery let through."
+        }
+      ],
+      "given": "a repository Studio created before system-source-threads existed",
+      "when": "Studio starts",
+      "then": "its policy gains system-source-threads, so Our Git itself refuses a member's push to threads/ even if a Studio check were wrong",
+      "falsifier": "the rule is missing after a start, or an operator's changed policy is overwritten"
+    },
+    {
+      "id": "an-edge-routed-install-moves-to-member-connections",
+      "label": "Edge-routed install",
+      "title": "An install whose Git service has its own sign-in moves to member Git connections",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Studio serves /git/ on that install too: a member's hog_ credential and the Git service's older personal tokens both clone and push through Studio's checks, and the edge's own check refuses a hog_ credential with 403 instead of asking Git to sign in again."
+        }
+      ],
+      "given": "Lena runs an install whose edge routes /git/ to a Git service that signs people in itself, and members hold that service's personal tokens",
+      "when": "she gives the Git service the member principal and routes /git/ to Studio",
+      "then": "members' existing tokens keep working, Git connections from the kit or Settings clone and push, and the base branch and threads/ stay refused; she retires the old sign-in once nobody uses it",
+      "falsifier": "anyone loses Git access during the move, a member's credential only works on some installs, or a hog_ credential reaches the Git service"
+    },
+    {
+      "id": "an-admin-adds-a-repository-another-project-holds",
+      "label": "Add held repository",
+      "title": "An Admin adds a repository another project holds to this project's Source",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The Source page adds a repository another project holds when an Admin saves it, and tells a member who lacks Merge Git there which projects hold it and that an admin can grant it in Settings > Access."
+        }
+      ],
+      "given": "Lena is an Admin of the instance. tessera/ops-tools is held by the Platform project, and its access project is an older project, archived by an earlier project move",
+      "when": "she ticks tessera/ops-tools in the Tessera storefront project's Source settings and presses Save",
+      "then": "the repository is added next to the ones already selected. A member who lacks Merge Git in a project that holds it is refused with a sentence that names each such project, says when one is archived, and says an admin of this instance can grant it in Settings > Access",
+      "falsifier": "an Admin is refused, the refusal is the generic “You do not have access to this action.”, or a member without Merge Git in the holding project can add it"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "see-the-clone-address",
+        "title": "read source and the Source page give the clone address; the kit keeps it",
+        "who": "Priya",
+        "given": "A fresh Our Git repository app created with create source/our-git/repositories in the founder's project",
+        "when": "the founder (Admin) and the teammate (Contributor on the project) read source; the founder opens Settings > Source; the kit saves the read source result",
+        "then": "both reads gave cloneUrl http://localhost:36765/git/system-9395668f82764156aa1d4d5616c18817/app-08fc3eea172385c4853c656152648ae1.git with repositoryId (the Contributor's read had no repositoryId before), read source/repositories too; the Source page showed it with a copy button in light, dark and at phone width without overflow; read agent-kit's Save the repository list step names cloneUrl, hooks.py repos kept cloneUrl and repositoryId in instances.json, and doctor listed it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Source",
+              "by": "Studio",
+              "title": "Clone address",
+              "elements": [
+                "Repositories: app: main",
+                "app  http://localhost:36765/git/system-9395668f82764156aa1d4d5616c18817/app-08fc3eea172385c4853c656152648ae1.git  [copy]",
+                "Use your Hamster agent kit, or create a Git credential in Settings → Agents."
+              ],
+              "actions": [
+                "Copy clone address"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A local cargo dev stack (slot 8, Our Git on) on oss-system maxtuzz/ourgit-2-settings with step 1's maxtuzz/ourgit-1-connections merged, driven through the live-eval MCP harness, a real browser (light, dark and 390 px phone) and the git command line in a throwaway HOME; the stack's founder (Admin) and teammate (Contributor on the project) played Priya and Jordan",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
+      },
+      {
+        "step": "sign-git-in-in-the-browser",
+        "title": "The first clone opened Allow Git access once; the token is the member's, for 30 days",
+        "who": "Priya",
+        "given": "The teammate, Contributor on the project, with the kit installed and no Git credential",
+        "when": "git clone <cloneUrl> asked the kit's helper, which opened the consent page; Allow Git access",
+        "then": "the clone of main finished; Studio listed one connection, Git on Maxs-MacBook-Pro, write, issued by browser, client hamster-git, and audited git.credential.issued; the next push used it with no second approval",
+        "screens": [
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Hamster agent kit",
+                "verified": true,
+                "redirectHost": "127.0.0.1"
+              },
+              "userName": "Demo teammate",
+              "projects": [
+                {
+                  "id": "knowledge",
+                  "name": "knowledge"
+                }
+              ],
+              "request": {},
+              "csrfToken": "example",
+              "git": {
+                "ceiling": "write",
+                "label": "Maxs-MacBook-Pro",
+                "instance": "http://localhost:37765",
+                "days": 30
+              }
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "create-a-git-connection-by-hand",
+        "title": "Create one by hand: the token shown once, then clone, push and revoke with it",
+        "who": "Priya",
+        "given": "The founder signed in to Studio with no Git connections",
+        "when": "she chose Create one by hand, named it Max laptop, kept Read and push and 30 days, and chose Create token; then, in a throwaway HOME with the page's username line (scoped to <origin>/git) and the token in Git's credential store, she cloned the clone address and pushed max/clone-check, and finally revoked Max laptop in Settings",
+        "then": "a hog_ token (48 characters) showed masked with a copy button, the two Git lines for this instance and its expiry date (Dec 23, 2026); Copy put the token on the clipboard; the list showed Max laptop, Read and push, created and expiry dates, Not used yet. The clone succeeded, the push printed \"walgit: … — push by member\", and Settings showed \"Last used 11/23/2026, 9:06:32 PM\"; as an Admin the founder could also push main (\"push by source\"), as Max decided. After the revoke the list showed No Git connections; git fetch failed with \"Authentication failed\" and Git erased the stored token, the next push asked for a password, and a direct request with the token got 401",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Agents",
+              "by": "Studio",
+              "title": "New Git token",
+              "elements": [
+                "Token ••••••••••••  [copy]",
+                "Copy the token now. Studio shows the token only one time.",
+                "git config --global credential.http://localhost:36765/git.username hamster-oss",
+                "git clone http://localhost:36765/git/<owner>/<repository>.git",
+                "Max laptop · Read and push · Created Nov 23, 2026 · Expires Dec 23, 2026 · Not used yet"
+              ],
+              "actions": [
+                "Done",
+                "Revoke"
+              ]
+            }
+          },
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "Clone, push and revoke",
+              "elements": [
+                "git clone http://localhost:36765/git/system-9395668f82764156aa1d4d5616c18817/app-08fc3eea172385c4853c656152648ae1.git app",
+                "git push origin max/clone-check",
+                "remote: * walgit: … — push by member",
+                "Revoke Max laptop? Git stops accepting its token at the next clone, fetch or push. You cannot undo this.",
+                "No Git connections",
+                "git fetch → fatal: Authentication failed"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "A local cargo dev stack (slot 8, Our Git on) on oss-system maxtuzz/ourgit-2-settings with step 1's maxtuzz/ourgit-1-connections merged, driven through the live-eval MCP harness, a real browser (light, dark and 390 px phone) and the git command line in a throwaway HOME; the stack's founder (Admin) and teammate (Contributor on the project) played Priya and Jordan",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
+      },
+      {
+        "step": "clone-and-push-a-branch",
+        "title": "A branch push went through as member with her own credential",
+        "who": "Priya",
+        "given": "The teammate signed in to Git once",
+        "when": "git push -u origin teammate/delivery-dates",
+        "then": "Our Git logged \"push by member\" and Studio audited git.push.authorized with the branch update; no browser opened",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push -u origin teammate/delivery-dates",
+              "elements": [
+                "remote: * walgit: system-e3fb…/app-a8f8… — push by member",
+                " * [new branch]      teammate/delivery-dates -> teammate/delivery-dates"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "main-threads-and-tags-are-refused",
+        "title": "main, threads/x and a tag refused in Git's report with Studio's reason; only the branch reached the repository",
+        "who": "Priya",
+        "given": "The teammate, a Contributor with Merge Git but not Manage access, and a clone with one new commit",
+        "when": "the script pushes HEAD to main, to threads/x and the tag v0.0.1",
+        "then": "each push failed with remote rejected and Studio's reason (base branch only through a change; threads/ kept for delivery sandboxes; branches only), and git ls-remote showed none of those refs",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:refs/heads/main",
+              "elements": [
+                "remote: The base branch changes only through a change. Push another branch, then raise it as a change on its thread.",
+                "To http://192.168.1.4:37691/git/system-7d0a…/access-24d636-….git",
+                " ! [remote rejected] HEAD -> main (The base branch changes only through a change. Push another branch, then raise it as a change on its thread.)"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (standing in for Priya and Sam, by changing its project role) and founder (standing in for Lena, an Admin), through a scratch script using Git 2.x and Studio's HTTP routes",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "an-admin-pushes-main",
+        "title": "The founder, an Admin, pushed main directly with a browser-approved credential",
+        "who": "The Admin",
+        "given": "The founder (Admin across the instance) on a fresh HOME with the kit",
+        "when": "git push origin HEAD:main; the helper asked once in the browser",
+        "then": "main moved 80a0b21..f013a77; Our Git logged \"push by source\" (forwarded with the merge credential after Studio's Admin checks), while the same push by the Contributor was refused",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin HEAD:main (Admin)",
+              "elements": [
+                "remote: * walgit: system-e3fb…/app-a8f8… — push by source",
+                "   80a0b21..f013a77  HEAD -> main"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": "Both test HOMEs share this Mac's login keychain, so the founder's first try used the teammate's stored token and was refused as the teammate; the founder then kept the token in the 0600 file (HAMSTER_OSS_GIT_STORE=file).",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "read-only-clones-but-cannot-push",
+        "title": "With Read only on the project the same credential cloned and was refused the push",
+        "who": "Priya",
+        "given": "The teammate's live credential; the founder granted Read only on the project with create grants",
+        "when": "git clone <cloneUrl>, then git push origin teammate/readonly-try",
+        "then": "the clone finished at f013a77 with no new approval; the push got 403; Contributor was granted back afterwards",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push (Read only)",
+              "elements": [
+                "fatal: unable to access '…/app-a8f8….git/': The requested URL returned error: 403"
+              ],
+              "actions": [
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "revoke-or-expiry-ends-access",
+        "title": "A Settings revoke and an 8-second test life each ended access at the next request",
+        "who": "Priya",
+        "given": "The teammate signed in to Git",
+        "when": "she revoked Git on Maxs-MacBook-Pro in Settings > Agents and fetched; later the connection's expiry was set 8 seconds ahead and Git ran 10 seconds later",
+        "then": "after the revoke the list said No Git connections and the next fetch asked once and continued; after the expiry a fetch that may not sign in failed (could not read Username), and a plain fetch asked once and continued",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Agents",
+              "by": "Studio",
+              "title": "Git connections",
+              "elements": [
+                "Git on Maxs-MacBook-Pro  [Revoke]",
+                "Revoke Git on Maxs-MacBook-Pro? Git stops accepting its token at the next clone, fetch or push. You cannot undo this.",
+                "No Git connections"
+              ],
+              "actions": [
+                "Revoke"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        },
+        "setup": "The short life was set in the slot database; the API offers only 7 or 30 days."
+      },
+      {
+        "step": "an-admin-revokes-a-members-git",
+        "title": "Revoke Git in Settings > People ended the teammate's connections only",
+        "who": "The Admin",
+        "given": "The teammate with one live connection; the founder with their own",
+        "when": "the founder pressed Revoke Git for Demo teammate in Settings > People and confirmed",
+        "then": "it said Revoked 1 Git connection of Demo teammate; the founder's connection stayed live; the teammate's next push asked once and continued",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > People",
+              "by": "Studio",
+              "title": "Revoke Git connections of Demo teammate",
+              "elements": [
+                "Revoke every Git connection of Demo teammate? Git stops accepting their tokens at once. They can create new ones while they have access.",
+                "Revoked 1 Git connection of Demo teammate."
+              ],
+              "actions": [
+                "Revoke Git connections"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "older-repositories-gain-the-threads-rule",
+        "title": "A restart added system-source-threads to a repository on the earlier three rules; Our Git then refused member at threads/",
+        "who": "Lena",
+        "given": "A repository Studio created, its policy put back to the three earlier rules and marked unchecked",
+        "when": "the stack restarts",
+        "then": "the first pass ran before the Git service was up and stayed pending; the retry a minute later wrote system-source-threads (create, update, delete; bypass source, delivery), and a direct push as member to threads/probe2 was rejected by rule 'system-source-threads'",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Our Git",
+              "by": "Studio",
+              "title": "Repository policy",
+              "elements": [
+                "system-source-main · create, update · source",
+                "system-source-no-delete · delete",
+                "system-source-no-force · force-push",
+                "system-source-threads · create, update, delete · source, delivery"
+              ],
+              "actions": [
+                "Studio starts"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The operator, restarting the cargo dev slot and reading the policy with the slot's Source token",
+        "departs": "cargo dev's Studio (examples/local_team) did not run this reconcile until this change added it.",
+        "setup": "The repository was created by Studio's creation path; enrollment's credential step needs sandbox access, which the quick stack skips, so its connection was marked active by hand.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system e82d9002"
+        }
+      },
+      {
+        "step": "sign-git-in-on-a-headless-machine",
+        "title": "In an SSH session the kit printed a code; Allow on /device let the waiting clone finish",
+        "who": "Priya",
+        "given": "A fresh HOME in an SSH session (SSH_CONNECTION and SSH_TTY set), the kit installed",
+        "when": "git clone <cloneUrl>; the teammate opened the printed address in her signed-in browser and pressed Allow Git access",
+        "then": "the helper opened no browser and printed the code and http://localhost:37765/device; the page showed the same code and machine; after Allow the clone finished by itself; Studio listed Git on Maxs-MacBook-Pro issued by device, write, 30 days; a branch push from there went through as member",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal on a machine with no browser",
+              "by": "git",
+              "title": "git clone (SSH session)",
+              "elements": [
+                "Cloning into 'app'...",
+                "Hamster: Approve Git access for http://localhost:37765 from any browser: open http://localhost:37765/device and enter the code GPKR-QGGZ. Or open:",
+                "http://localhost:37765/device?user_code=GPKR-QGGZ"
+              ],
+              "actions": [
+                "git clone"
+              ]
+            }
+          },
+          {
+            "web": "git-device",
+            "data": {
+              "userCode": "GPKR-QGGZ",
+              "userName": "Demo teammate",
+              "csrfToken": "example",
+              "git": {
+                "ceiling": "write",
+                "label": "Maxs-MacBook-Pro",
+                "instance": "http://localhost:37765",
+                "days": 30
+              },
+              "requestedSecondsAgo": 5,
+              "expiresInSeconds": 590
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": "The SSH session was simulated on this Mac by setting SSH_CONNECTION and SSH_TTY.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "an-edge-routed-install-moves-to-member-connections",
+        "title": "With the edge's own Git files a member credential got 403; with Studio's /git/ route both the old personal token and the member credential cloned and pushed",
+        "who": "Lena",
+        "given": "The same stack restarted the way an install that runs its own Git service is set up: no Git child of Studio, a Git service started by hand with Foundry-style principals (source-sync, source-contributor, source-admin, source-merge, source-read), a token for principal teammate@example.com standing in for that service's personal access token, and member, with STUDIO_OUR_GIT_MEMBER_TOKEN given to Studio; an nginx edge carrying a copy of that install's /git/ and receive-pack locations",
+        "when": "the teammate cloned and pushed a branch with the personal token and with the hog_ credential from the device sign-in, first through the edge as it is, then with the Standalone release's /git/ location added",
+        "then": "as it is: the personal token cloned and pushed (push by teammate@example.com) and the hog_ credential got 403 without a new sign-in; with the release's location: both cloned and pushed, the member's push landing as principal member, and main was refused for both with the base-branch reason",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git push origin after-member (through the edge with Studio's /git/ route)",
+              "elements": [
+                "== before / member token: clone",
+                "fatal: unable to access 'http://192.168.1.4:37692/git/system-2dce…/app-03cd58ae….git/': The requested URL returned error: 403",
+                "== after / member token: clone",
+                "clone ok",
+                "remote: * walgit: system-2dce…/app-03cd58ae… — push by member",
+                " ! [remote rejected] HEAD -> main (The base branch changes only through a change. Push another branch, then raise it as a change on its thread.)"
+              ],
+              "actions": [
+                "git clone",
+                "git push"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The same local stack, restarted with its Our Git settings in the shell (cargo dev's pass-through for an external Git service), a hand-started Git service and an nginx container in front of it",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance"
+        },
+        "departs": null
+      },
+      {
+        "step": "an-admin-adds-a-repository-another-project-holds",
+        "title": "The Admin added a repository held through an archived project and one held by an active project; a member without Merge Git there got a sentence naming both projects",
+        "who": "Lena",
+        "given": "The founder (Admin) created a Platform project and two Our Git repositories in it, ops-tools and web-site, over MCP (create source/project, create source/our-git/repositories). ops-tools was then given an archived access project, Old ops, as Foundry's project move left oss-sre",
+        "when": "the founder ticked ops-tools and web-site in the control project's Source settings and pressed Save; then the teammate, Contributor on the knowledge project only, ticked ops-tools in that project's Source settings and pressed Save",
+        "then": "the founder's Save added both next to control-app, and read source over MCP listed all three. Before the fix the same Save answered “You do not have access to this action.” for ops-tools. The teammate's Save was refused with: “… ops-tools-… is also in the project control and the archived project Old ops. To add it here, you need Merge Git there too. An admin of this instance can give it in Settings > Access.”",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Settings > Projects > knowledge > Source",
+              "by": "Studio",
+              "title": "Our Git repositories (the teammate)",
+              "elements": [
+                "system-ffdebf90…/ops-tools-3dd00590… is also in the project control and the archived project Old ops. To add it here, you need Merge Git there too. An admin of this instance can give it in Settings > Access.",
+                "[ ] control-app",
+                "[x] ops-tools  main",
+                "[ ] web-site"
+              ],
+              "actions": [
+                "Save",
+                "Cancel"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One cargo dev stack (slot 6) on oss-system maxtuzz/tautog; the seeded founder (Admin) and teammate (Contributor on knowledge) in a headless browser; the archived access project was set in the stack's database the way the Foundry move sets it",
+        "recorded": {
+          "at": "2026-11-25",
+          "on": "test instance"
+        },
+        "departs": null
+      }
+    ]
+  }
+}

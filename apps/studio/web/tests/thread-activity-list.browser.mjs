@@ -118,14 +118,14 @@ try {
   ]) {
     const oldList = await mount();
     await row().click();
-    await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+    await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
     fixture.holdList();
     const ended = { ...snapshot({ kind: 'terminal', ...terminal, progress: '' }), title: `${title} command ${version}` };
     fixture.command(ended);
     fixture.hold();
     const beforeCommand = fixture.commands.length;
-    await page.getByRole('combobox', { name: 'Message the thread' }).fill('Record the execution outcome.');
-    await page.getByRole('button', { name: 'Send message' }).click();
+    await page.getByRole('combobox', { name: 'Comment on the thread' }).fill('Record the execution outcome.');
+    await page.getByRole('button', { name: 'Post comment' }).click();
     await until(() => fixture.commands.length > beforeCommand, 'The real App command records a terminal execution');
     await page.locator('.detail-pane').getByText(ended.messages.at(-1).text, { exact: true }).waitFor();
     await page.evaluate(() => { window.location.hash = ''; });
@@ -141,17 +141,17 @@ try {
   // Retry belongs to a failed execution, not a stopped one.
   const failed = await mount({ kind: 'terminal', reason: 'failed', state: 'failed', stage: 'Execution failed', progress: '', label: 'Execution failed' });
   await row().click();
-  await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
   fixture.holdList();
   generation++;
   const retry = { ...snapshot(), title: `${title} retry ${version}` };
   fixture.command(retry);
   fixture.hold();
   const beforeRetry = fixture.commands.length;
-  await page.getByRole('combobox', { name: 'Message the thread' }).fill('Retry this work in a new execution.');
-  await page.getByRole('button', { name: 'Send message' }).click();
-  await until(() => fixture.commands.length > beforeRetry, 'An explicit retry uses the actual command path');
-  assert.equal(fixture.commands.at(-1).action, 'message');
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).fill('Retry this work in a new execution.');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await until(() => fixture.commands.length > beforeRetry, 'A comment uses the actual command path');
+  assert.equal(fixture.commands.at(-1).action, 'comment');
   await page.locator('.detail-pane').getByText(retry.messages.at(-1).text, { exact: true }).waitFor();
   await page.evaluate(() => { window.location.hash = ''; });
   await expectActivity(false, 'Execution failed', retry.title);
@@ -320,7 +320,7 @@ try {
   children.discussions = [{ id: 'discussion-1', ownerId: threadId, parentId: null, title: 'Discussion child', handoff: '', pinned: false, lastMessage: null }];
   await refresh(children);
   await expectActivity(true, activeLabel);
-  for (const [name, label] of [['Artifact child', 'No action needed'], ['Prototype', 'In progress'], ['Discussion child', 'In progress']]) {
+  for (const [name, label] of [['Artifact child', 'Done'], ['Prototype', 'In progress'], ['Discussion child', 'In progress']]) {
     await row(name).waitFor();
     assert.equal(await row(name).locator('.list-row-trailing').innerText(), label, `${name}: unchanged native child output`);
     assert.equal(await row(name).locator('[data-thread-activity-mark]').count(), 0, `${name}: inherited owner activity cannot pulse`);
@@ -332,7 +332,7 @@ try {
   const detail = snapshot({ stage: 'Detail execution', progress: 'Detail-only headline' });
   fixture.set(detail);
   await row().click();
-  await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+  await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
   await detailActivity('Detail execution · Detail-only headline');
   const starting = snapshot({ kind: 'starting', reason: 'execution_starting', stage: 'Starting', progress: '' });
   fixture.setList([starting]);
@@ -348,7 +348,7 @@ try {
       await consumed(unknown);
     } else {
       await row().click();
-      await page.getByRole('combobox', { name: 'Message the thread' }).waitFor();
+      await page.getByRole('combobox', { name: 'Comment on the thread' }).waitFor();
       const beforeFailure = fixture.reads.list;
       const response = page.waitForResponse(response => new URL(response.url()).pathname === '/api/v1/threads' && response.status() === 500);
       fixture.failList(500);

@@ -63,10 +63,12 @@ pub(crate) async fn perform(
     result
 }
 
-/// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the
-/// turn completes, fails or asks for input, up to `wait` (`chief::ASK_WAIT`, or
-/// `chief::ASK_WAIT_WITH_PROGRESS` when the client receives progress), so clients usually get
-/// the answer without polling.
+/// Run one MCP tool operation. A Discovery ask (`chief.start`), and a read of a working ask the
+/// caller started (`chief.get`), then hold the call until the turn completes, fails or asks for
+/// input, up to `wait` (`chief::ASK_WAIT` over MCP, whether or not the client receives
+/// progress). Every common MCP client gives up on a call within minutes however much progress
+/// arrives, so a longer hold can lose the ask: an ask still working returns with `follow`, and
+/// each read of it waits again.
 ///
 /// The wait reads the ask's session as it runs (`transcripts::Live`): events are stored as they
 /// arrive and the ask is re-read only when one can change its status. Each re-read is its own
@@ -90,7 +92,27 @@ where
     let started = tokio::time::Instant::now();
     let deadline = started + wait;
     let new_ask = operation == "chief.start" && chief::new_ask(arguments);
-    let mut first = perform(state, guard, grant, operation, arguments).await;
+    // The first send and read have their own bounded retries, but nothing else bounds them:
+    // hold them to the call's deadline too. A retry with the same key applies once.
+    let mut first = if operation == "chief.start" {
+        tokio::time::timeout_at(
+            deadline,
+            Box::pin(perform(state, guard, grant, operation, arguments)),
+        )
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(
+                concat!(
+                    studio_core::product_name!(),
+                    " could not confirm in time that Chief has the ask. \
+                     Send it again with the same key: it applies once."
+                )
+                .into(),
+            ))
+        })
+    } else {
+        perform(state, guard, grant, operation, arguments).await
+    };
     // Readiness rejections certify that no input was delivered. Each retry uses the
     // same operation and releases its revocation guard before waiting again.
     while operation == "chief.start"
@@ -131,7 +153,11 @@ where
         guard.commit().await?;
     }
     let first = first?;
-    if operation != "chief.start" || first["status"] != "working" {
+    if wait.is_zero()
+        || !holds(operation, arguments)
+        || first["status"] != "working"
+        || first["teammateAsk"] == true
+    {
         return Ok(first);
     }
     let Some(id) = first["invocationId"]
@@ -141,19 +167,16 @@ where
         return Ok(first);
     };
     let scoped = scoped_state(state, grant);
-    let live = match super::conversations::load(&scoped, grant.actor_id, id, "read").await {
-        Ok(conversation) => {
-            super::conversations::transcripts::Live::open(&scoped, &conversation, grant.actor_id)
-                .await
-        }
-        Err(error) => Err(error),
+    let open = async {
+        let conversation = super::conversations::load(&scoped, grant.actor_id, id, "read").await?;
+        super::conversations::transcripts::Live::open(&scoped, &conversation, grant.actor_id).await
     };
-    let live = match live {
-        Ok(Some(live)) => tokio::sync::Mutex::new(live),
-        Ok(None) => return Ok(first),
-        Err(error) => {
+    let live = match tokio::time::timeout_at(deadline, open).await {
+        Ok(Ok(Some(live))) => tokio::sync::Mutex::new(live),
+        Ok(Ok(None)) | Err(_) => return Ok(follow(state, grant, first).await),
+        Ok(Err(error)) => {
             tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
-            return Ok(first);
+            return Ok(follow(state, grant, first).await);
         }
     };
     let invocation = json!({ "invocationId": first["invocationId"] });
@@ -170,10 +193,45 @@ where
             Read::Lost => chief::Signal::Lost,
         })
     };
-    Ok(chief::settle(first, deadline, next, reread, |activity| {
+    let settled = chief::settle(first, deadline, next, &reread, |activity| {
         report(started.elapsed(), activity)
     })
-    .await)
+    .await;
+    // The last re-read can be up to `ASK_REVALIDATE` old: progress for the person is read now.
+    let settled = if settled["status"] == "working" {
+        match tokio::time::timeout(FRESH_READ, reread()).await {
+            Ok(Ok(now)) => now,
+            _ => settled,
+        }
+    } else {
+        settled
+    };
+    Ok(follow(state, grant, settled).await)
+}
+
+/// Longest the last progress read before a held call returns may take.
+const FRESH_READ: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `chief::with_follow` for this connection: its receivers are read only for an ask still
+/// working.
+async fn follow(state: &AppState, grant: &Grant, value: Value) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    let receiving = chief::receives_updates(state, grant).await;
+    chief::with_follow(value, receiving)
+}
+
+/// Whether `operation` holds for the ask to settle: a new ask or follow-up, or a plain read of
+/// an ask (not of one question, nor of question outcomes).
+fn holds(operation: &str, arguments: &Value) -> bool {
+    match operation {
+        "chief.start" => true,
+        "chief.get" => {
+            arguments.get("requestId").is_none() && arguments["questionOutcomes"] != true
+        }
+        _ => false,
+    }
 }
 
 /// The application state an operation runs under: authorization scoped to the grant's project.
@@ -220,6 +278,75 @@ fn text<'a>(args: &'a Value, key: &str) -> AppResult<&'a str> {
         .as_str()
         .ok_or_else(|| AppError::Invalid(format!("Provide {key}.")))
 }
+/// `read threads?state=&limit=&offset=`: the listing narrowed to one attention state, then
+/// paged. The route's schema has already checked the values; no query keeps the whole list.
+/// ponytail: filters after loading every thread; page in SQL if a project's list gets large.
+/// The longest `q` a thread listing takes.
+const THREAD_QUERY_MAX: usize = 200;
+
+/// Whether every word of `q` is in the thread's title or brief, ignoring case.
+fn matches_words(item: &Value, words: &[String]) -> bool {
+    let text = format!(
+        "{} {}",
+        item["title"].as_str().unwrap_or_default(),
+        item["brief"].as_str().unwrap_or_default()
+    )
+    .to_lowercase();
+    words.iter().all(|word| text.contains(word.as_str()))
+}
+
+fn select_threads(threads: Value, args: &Value) -> Value {
+    let Value::Array(items) = threads else {
+        return threads;
+    };
+    let words: Vec<String> = args["q"]
+        .as_str()
+        .map(|q| q.split_whitespace().map(str::to_lowercase).collect())
+        .unwrap_or_default();
+    let wanted = args["state"].as_str().map(|state| match state {
+        "needsYou" => "Needs you",
+        "working" => "Working",
+        "open" => crate::workspace::OPEN,
+        "closed" => "Closed",
+        _ => "Done",
+    });
+    // Closed (a stopped delivery included) is its own state, not Done.
+    let closed = |item: &Value| item["teamWork"]["attention"]["status"]["key"] == "closed";
+    let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+    let limit = args["limit"]
+        .as_u64()
+        .map_or(usize::MAX, |limit| limit as usize);
+    Value::Array(
+        items
+            .into_iter()
+            .filter(|item| {
+                wanted.is_none_or(|state| match state {
+                    "Closed" => closed(item),
+                    "Done" => item["state"] == state && !closed(item),
+                    _ => item["state"] == state,
+                })
+            })
+            .filter(|item| matches_words(item, &words))
+            .skip(offset)
+            .take(limit)
+            .map(with_new_work)
+            .collect(),
+    )
+}
+
+/// What new related work does with a listed thread (decision 3b0dca1d): it joins an open thread,
+/// joins and reopens a Done one, and starts a new thread that follows from a Closed one.
+fn with_new_work(mut item: Value) -> Value {
+    item["newWork"] = json!(
+        match item["teamWork"]["attention"]["status"]["key"].as_str() {
+            Some("closed") => "new_thread_follows_from",
+            Some("done") => "join_reopens",
+            _ => "join",
+        }
+    );
+    item
+}
+
 fn operation_id(args: &Value) -> AppResult<&str> {
     let operation = text(args, "operationId")?;
     super::operations::validate_operation(operation)?;
@@ -238,14 +365,19 @@ async fn scoped(state: &AppState, grant: &Grant, resource: Uuid) -> AppResult<()
         .await
 }
 
-async fn target(state: &AppState, grant: &Grant, args: &Value, key: &str) -> AppResult<Uuid> {
+pub(crate) async fn target(
+    state: &AppState,
+    grant: &Grant,
+    args: &Value,
+    key: &str,
+) -> AppResult<Uuid> {
     let resource = id(args, key)?;
     scoped(state, grant, resource).await?;
     Ok(resource)
 }
 
 /// Check every resource reference the workspace command accepts, including secondary
-/// contexts and parents. Human IDs and backend version IDs are checked by their owners.
+/// contexts. Human IDs and backend version IDs are checked by their owners.
 async fn command_scope(state: &AppState, grant: &Grant, payload: &Value) -> AppResult<()> {
     if !payload.is_object() {
         return Err(AppError::Invalid(
@@ -258,18 +390,10 @@ async fn command_scope(state: &AppState, grant: &Grant, payload: &Value) -> AppR
         "sourceId",
         "destinationId",
         "parentId",
-        "childId",
         "projectId",
     ] {
         if payload.get(key).is_some_and(|v| !v.is_null()) {
             target(state, grant, payload, key).await?;
-        }
-    }
-    if let Some(parents) = payload.get("parentThreadIds") {
-        for parent in serde_json::from_value::<Vec<Uuid>>(parents.clone())
-            .map_err(|_| AppError::Invalid("Provide parent thread IDs.".into()))?
-        {
-            scoped(state, grant, parent).await?;
         }
     }
     Ok(())
@@ -308,6 +432,9 @@ async fn execute_observed(
         }
         "knowledge.publish"
         | "knowledge.create"
+        | "knowledge.attach"
+        | "knowledge.revise"
+        | "knowledge.amend"
         | "knowledge.read"
         | "knowledge.accepted"
         | "knowledge.search"
@@ -320,9 +447,15 @@ async fn execute_observed(
         | "vocabulary.term" => crate::knowledge_files::execute(state, grant, operation, args).await,
         "teammates.list" | "messages.send" | "messages.list" | "messages.get"
         | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
+        operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {
+            Box::pin(crate::thread_conversation::operations::execute(state, grant, operation, args)).await
+        }
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
+        }
+        "updates.get" | "updates.choose" | "updates.decline" | "updates.test" => {
+            Box::pin(crate::system_mcp::events::updates::execute(state, grant, operation, args)).await
         }
         "memory.recall" | "memory.search" | "memory.remember" | "memory.forget" => {
             crate::intelligence::memory::execute_client(state, grant, operation, args).await
@@ -354,7 +487,8 @@ async fn execute_observed(
             )
             .await
         }
-        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel" => {
+        "chief.start" | "chief.get" | "chief.waiting" | "chief.update" | "chief.cancel"
+        | "chief.list" | "chief.dismiss" => {
             chief::execute(state, grant, operation, args).await
         }
         "projects.list" => {
@@ -367,43 +501,153 @@ async fn execute_observed(
             ))
         }
         "threads.list" => {
-            workspace::list_threads(
+            if args["q"]
+                .as_str()
+                .is_some_and(|q| q.len() > THREAD_QUERY_MAX)
+            {
+                return Err(AppError::Invalid(format!(
+                    "Give q as words of up to {THREAD_QUERY_MAX} characters."
+                )));
+            }
+            // A search or a state filter reads every thread, not only the newest page: Done and
+            // Closed threads are usually older, and finding them is how new work joins or
+            // follows from them (decision 3b0dca1d).
+            // ponytail: pages through the whole project; a title index in SQL if projects outgrow it.
+            let every = args["q"].is_string() || args["state"].is_string();
+            let (mut threads, mut next) = workspace::list_thread_page(
                 state,
                 grant.actor_id,
                 Some(grant.org_id),
                 Some(grant.project_id),
+                None,
+                workspace::MAX_PAGE,
             )
-            .await
+            .await?;
+            while let (true, Some(cursor)) = (every, next.take()) {
+                let (page, after) = workspace::list_thread_page(
+                    state,
+                    grant.actor_id,
+                    Some(grant.org_id),
+                    Some(grant.project_id),
+                    Some(&cursor),
+                    workspace::MAX_PAGE,
+                )
+                .await?;
+                threads.extend(page);
+                next = after;
+            }
+            Ok(select_threads(Value::Array(threads), args))
         }
         "threads.get" => {
             let thread = target(state, grant, args, "threadId").await?;
             workspace::project_thread(state, grant.actor_id, thread).await
         }
-        "threads.create" => {
-            let parents = args
-                .get("parentThreadIds")
-                .cloned()
-                .unwrap_or_else(|| json!([]));
-            let parents: Vec<Uuid> = serde_json::from_value(parents)
-                .map_err(|_| AppError::Invalid("Provide parent thread IDs.".into()))?;
-            for parent in &parents {
-                scoped(state, grant, *parent).await?;
-            }
-            workspace::create_thread_as(
+        // What the thread really follows (`knowledge_files::guidance`): a delivery's binding,
+        // or a selection seeded from the thread, with lessons' text.
+        "threads.guidance" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let guidance = crate::knowledge_files::guidance::for_thread(
                 state,
                 grant.actor_id,
-                workspace::CreateThread {
-                    org_id: grant.org_id,
-                    project_id: Some(grant.project_id),
-                    idea: text(args, "idea")?.into(),
-                    thread_kind: args["threadKind"].as_str().unwrap_or("work").into(),
-                    parent_thread_ids: parents,
+                grant.org_id,
+                grant.project_id,
+                thread,
+            )
+            .await?;
+            Ok(json!({
+                "threadId": thread,
+                "guidance": guidance.unwrap_or_else(|| json!({"basis":"selection","revision":null,"decisions":[],"method":[],"lessons":[],"vocabulary":[],"detail":"This project has no published knowledge yet."})),
+                "use": "decisions and method bind the work. lessons are what earlier work learned that matches this thread: they apply without an accept; know each one and apply it where it fits. vocabulary names the words to use.",
+            }))
+        }
+        // A member joins a thread they can read from a local session (`workspace/join.rs`).
+        "threads.join" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let mut session = serde_json::Map::new();
+            for key in ["repository", "branch", "note"] {
+                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                    session.insert(key.into(), value.clone());
+                }
+            }
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
                     operation_id: operation_id(args)?.into(),
-                    attachment_ids: vec![],
+                    expected_version: None,
+                    action: "join".into(),
+                    payload: Value::Object(session),
                 },
             )
-            .await
+            .await?;
+            workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await
         }
+        // The session that built a record thread says its work is finished.
+        "threads.finish" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: operation_id(args)?.into(),
+                    expected_version: None,
+                    action: "finish".into(),
+                    // "More coming, because X": the thread stays out of Done and shows X.
+                    payload: json!({"reason": args.get("reason").filter(|v| !v.is_null())}),
+                },
+            )
+            .await?;
+            Ok(json!({"threadId": thread, "finished": args.get("reason").is_none_or(Value::is_null)}))
+        }
+        // Close and Reopen (`workspace::lifecycle`): the thread's owner or a project admin, with a reason.
+        "threads.close" | "threads.reopen" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let close = operation == "threads.close";
+            let payload = if close {
+                json!({"reason": args.get("reason"), "replacedBy": args.get("replacedBy"), "note": args.get("note")})
+            } else {
+                json!({"reason": args.get("reason")})
+            };
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: operation_id(args)?.into(),
+                    expected_version: None,
+                    action: if close { "close" } else { "reopen" }.into(),
+                    payload,
+                },
+            )
+            .await?;
+            let detail = workspace::project_thread(state, grant.actor_id, thread).await?;
+            Ok(json!({"threadId": thread, "status": detail["teamWork"]["attention"]["status"], "studioUrl": crate::team_work::actions::thread_link(state, thread)}))
+        }
+        // The thread this one follows from (`workspace::lifecycle::follow_in_tx`).
+        "threads.follow" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let from = id(args, "followsFrom")?;
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: format!("follow:{thread}:{from}"),
+                    expected_version: None,
+                    action: "follow".into(),
+                    payload: json!({"threadId": from}),
+                },
+            )
+            .await?;
+            Ok(json!({"threadId": thread, "followsFrom": workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?}))
+        }
+        // Threads start only from Chief (decision ee25dd77, rule 4): an old client is told
+        // where the idea goes instead of opening a bare thread record.
+        "threads.create" => Err(AppError::Invalid(
+            "Threads start from Chief. Send the idea with chief.start, and Chief decides whether to start a thread.".into(),
+        )),
         "threads.command" => {
             let thread = target(state, grant, args, "threadId").await?;
             let payload = args.get("payload").cloned().unwrap_or_else(|| json!({}));
@@ -471,10 +715,128 @@ mod chief;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
-    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
-    invocation as discovery_invocation,
+    ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
+    creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
+    studio_ask,
 };
 #[cfg(test)]
 mod held_ask_smoke;
 #[cfg(test)]
 mod smoke;
+
+#[cfg(test)]
+mod select_threads_tests {
+    use super::select_threads;
+    use serde_json::json;
+
+    #[test]
+    fn a_state_filters_and_limit_with_offset_pages() {
+        let threads = json!([
+            {"id":"a","state":"Done"},
+            {"id":"b","state":"Needs you"},
+            {"id":"c","state":"Working"},
+            {"id":"d","state":"Needs you"},
+        ]);
+        let ids = |got: serde_json::Value| -> Vec<String> {
+            got.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({}))),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"state":"needsYou"})
+            )),
+            ["b", "d"]
+        );
+        // Closed is its own state; Done leaves it out. Each row says what new work does with it.
+        let status = |key: &str| json!({"attention":{"status":{"key":key}}});
+        let ended = json!([
+            {"id":"done","state":"Done","teamWork":status("done")},
+            {"id":"closed","state":"Done","teamWork":status("closed")},
+            {"id":"busy","state":"Working","teamWork":status("in_progress")},
+        ]);
+        assert_eq!(
+            ids(select_threads(ended.clone(), &json!({"state":"done"}))),
+            ["done"]
+        );
+        assert_eq!(
+            ids(select_threads(ended.clone(), &json!({"state":"closed"}))),
+            ["closed"]
+        );
+        let all = select_threads(ended, &json!({}));
+        let work: Vec<&str> = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["newWork"].as_str().unwrap())
+            .collect();
+        assert_eq!(work, ["join_reopens", "new_thread_follows_from", "join"]);
+        // A record thread with nothing under way and nothing waiting is open, not "Needs you".
+        let with_open = json!([{"id":"a","state":"Needs you"},{"id":"e","state":"Open"}]);
+        assert_eq!(
+            ids(select_threads(with_open, &json!({"state":"open"}))),
+            ["e"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"limit":2,"offset":1})
+            )),
+            ["b", "c"]
+        );
+        assert_eq!(
+            ids(select_threads(threads, &json!({"state":"done","offset":1}))),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn q_keeps_threads_whose_title_or_brief_has_every_word() {
+        let threads = json!([
+            {"id":"a","state":"Working","title":"Checkout retries","brief":"Retry a failed card payment."},
+            {"id":"b","state":"Needs you","title":"Cart badge","brief":"Show the CHECKOUT count."},
+            {"id":"c","state":"Working","title":"Search","brief":"Index products."},
+            {"id":"d","state":"Working","title":"Checkout copy","brief":"Plain words."},
+        ]);
+        let ids = |got: serde_json::Value| -> Vec<String> {
+            got.as_array()
+                .unwrap()
+                .iter()
+                .map(|t| t["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({"q":"checkout"}))),
+            ["a", "b", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"q":"Checkout  CARD"})
+            )),
+            ["a"]
+        );
+        assert_eq!(
+            ids(select_threads(
+                threads.clone(),
+                &json!({"q":"checkout","state":"working","limit":1,"offset":1})
+            )),
+            ["d"]
+        );
+        assert_eq!(
+            ids(select_threads(threads.clone(), &json!({"q":"   "}))),
+            ["a", "b", "c", "d"]
+        );
+        assert_eq!(
+            ids(select_threads(threads, &json!({"q":"refund"}))),
+            Vec::<String>::new()
+        );
+    }
+}

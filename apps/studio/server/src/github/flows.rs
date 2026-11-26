@@ -172,7 +172,7 @@ pub(super) async fn account(
     Ok(no_store(json!({
         "configured": app.is_ok() && unusable.is_none(),
         "unusable": unusable,
-        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id, false).await?,
         "account": row.map(|row| json!({
             "login": row.get::<String, _>("login"),
             "linkedAt": row.get::<chrono::DateTime<chrono::Utc>, _>("linked_at").to_rfc3339(),
@@ -184,10 +184,14 @@ pub(super) async fn account(
 
 pub(super) async fn link(State(state): State<AppState>, user: CurrentUser) -> AppResult<Response> {
     let app = GitHubApp::current().await?;
-    let flow = start(&state, &app, user.user_id, None, None).await?;
-    Ok(no_store(
-        json!({"redirectUrl": app.authorize_url(&flow, app.redirect_uri()?)}),
-    ))
+    let redirect = personal_redirect(&state, &app, user.user_id).await?;
+    Ok(no_store(json!({"redirectUrl": redirect})))
+}
+
+/// A one-use browser link that links `member`'s own GitHub account when they return.
+async fn personal_redirect(state: &AppState, app: &GitHubApp, member: Uuid) -> AppResult<String> {
+    let flow = start(state, app, member, None, None).await?;
+    Ok(app.authorize_url(&flow, app.redirect_uri()?))
 }
 
 pub(super) async fn unlink(
@@ -331,11 +335,42 @@ pub(crate) async fn begin_install(
         "expiresInMinutes": FLOW_MINUTES,
     });
     if device && let Some(code) = super::device::start(state, &app, member, org).await {
-        started.as_object_mut().into_iter().for_each(|fields| {
-            fields.extend(code.as_object().cloned().unwrap_or_default());
-        });
+        add_code(&mut started, code);
     }
     Ok(started)
+}
+
+/// Starts linking this member's own GitHub account from their agent: the browser link,
+/// which finishes only in a browser signed in to Studio as them. An admin of this instance
+/// also gets a device code when the App's holder can start one. It records the account only
+/// and never connects an installation, whoever starts it. While the member's install code
+/// waits it starts nothing: that install links the account too.
+pub(crate) async fn begin_link(state: &AppState, member: Uuid, org: Uuid) -> AppResult<Value> {
+    if let Some(expires_at) = super::device::waiting_install(&state.pool, org, member).await? {
+        return Err(AppError::Conflict(
+            crate::source::readiness::waiting_device_approval(Some(&expires_at.to_rfc3339())),
+        ));
+    }
+    let app = GitHubApp::current().await?;
+    let admin = match state.authz.check(member, org, org, "manage_org").await {
+        Ok(()) => true,
+        Err(AppError::Forbidden | AppError::NotFound) => false,
+        Err(error) => return Err(error),
+    };
+    let mut started = json!({
+        "redirectUrl": personal_redirect(state, &app, member).await?,
+        "expiresInMinutes": FLOW_MINUTES,
+    });
+    if admin && let Some(code) = super::device::start_link(state, &app, member, org).await {
+        add_code(&mut started, code);
+    }
+    Ok(started)
+}
+
+fn add_code(started: &mut Value, code: Value) {
+    if let (Some(fields), Value::Object(code)) = (started.as_object_mut(), code) {
+        fields.extend(code);
+    }
 }
 
 #[derive(Deserialize)]
@@ -400,12 +435,17 @@ pub(super) async fn callback(
                 && matches!(just_connected(&state.pool, user.user_id).await, Ok(true)) =>
         {
             scope = "&githubScope=organization";
-            Ok(Next::Done)
+            Ok(Next::Done(None))
         }
         result => result,
     };
+    // The account the link recorded, named to a member who linked their own.
+    let mut recorded = None;
     let location = match result {
-        Ok(Next::Done) => format!("/?githubConnected=1{scope}"),
+        Ok(Next::Done(linked)) => {
+            recorded = linked;
+            format!("/?githubConnected=1{scope}")
+        }
         Ok(Next::Authorize(url)) => url,
         Err(error) => {
             if failure_code(&error) == "failed" {
@@ -418,8 +458,8 @@ pub(super) async fn callback(
         .split_once("githubConnectionError=")
         .map(|(_, rest)| rest.split('&').next().unwrap_or("failed"))
     {
-        let cause = if matches!(purpose, FlowPurpose::Personal) && detail == "forbidden" {
-            "GitHub did not authorize this member's identity."
+        let cause = if matches!(purpose, FlowPurpose::Personal) {
+            personal_failure_cause(detail)
         } else {
             failure_cause(detail)
         };
@@ -448,6 +488,15 @@ pub(super) async fn callback(
             )
             .await;
         });
+    } else if matches!(purpose, FlowPurpose::Personal)
+        && let Some(account) = recorded
+    {
+        // A member's own link names the account, so their agent can say whose it is.
+        let state = state.clone();
+        let member = user.user_id;
+        tokio::spawn(async move {
+            crate::system_mcp::setup::notify_github_link(&state, member, &account).await;
+        });
     }
     Redirect::to(&location).into_response()
 }
@@ -463,6 +512,16 @@ pub(super) fn failure_code(error: &AppError) -> &'static str {
     }
 }
 
+/// A personal link's failure cause: a personal link involves no installation and connects
+/// nothing, so it speaks only of the account.
+pub(super) fn personal_failure_cause(code: &str) -> &'static str {
+    match code {
+        "forbidden" => "GitHub did not authorize this member's identity.",
+        "expired" => "The GitHub code or link expired or was already used.",
+        _ => "GitHub did not finish linking the account.",
+    }
+}
+
 /// A safe failure cause, without authorization instructions or internal errors.
 pub(super) fn failure_cause(code: &str) -> &'static str {
     match code {
@@ -471,7 +530,7 @@ pub(super) fn failure_cause(code: &str) -> &'static str {
         }
         "expired" => "The GitHub code or connect link expired or was already used.",
         "forbidden" => {
-            "This GitHub user needs write access to a repository in the installation, and the member must be an organization admin."
+            "This GitHub user needs write access to a repository in the installation, and the member must be an admin of this instance."
         }
         "conflict" => "The account or installation conflicts with an existing connection.",
         _ => "GitHub did not finish connecting.",
@@ -493,7 +552,8 @@ async fn just_connected(pool: &sqlx::PgPool, member: Uuid) -> AppResult<bool> {
 }
 
 enum Next {
-    Done,
+    /// Connected; for a member's own link, the account it recorded.
+    Done(Option<LinkedAccount>),
     Authorize(String),
 }
 
@@ -533,21 +593,94 @@ async fn complete(state: &AppState, user: &CurrentUser, input: Callback) -> AppR
             organization,
         )
         .await?;
-    finish_link(state, user.user_id, org, &linked).await?;
-    Ok(Next::Done)
+    let account = finish_link(state, user.user_id, org, &linked).await?;
+    Ok(Next::Done(Some(account)))
 }
 
-/// Record the member's fresh link, then, for an organization's flow, connect the
-/// installations they can push in.
+/// The GitHub account a link recorded for a member, and the other account it
+/// replaced, if the member was linked to one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LinkedAccount {
+    pub github_user_id: i64,
+    pub login: String,
+    pub replaced: Option<String>,
+}
+
+impl LinkedAccount {
+    /// Names the account, so the person can tell whether the approval was theirs.
+    pub(crate) fn sentence(&self) -> String {
+        match &self.replaced {
+            Some(previous) => format!(
+                "GitHub account {} is linked, in place of {previous}.",
+                self.login
+            ),
+            None => format!("GitHub account {} is linked.", self.login),
+        }
+    }
+
+    /// What another member who linked this account first is told.
+    pub(crate) fn also_linked(&self, by: &str) -> String {
+        format!(
+            "GitHub account {}, which this member linked, is now also linked by {by}.",
+            self.login
+        )
+    }
+}
+
+/// The other active members who linked `linked`'s account, with each organization they
+/// share with `member`, and `member`'s name.
+pub(crate) async fn also_linked_by(
+    pool: &sqlx::PgPool,
+    member: Uuid,
+    linked: &LinkedAccount,
+) -> AppResult<(String, Vec<(Uuid, Uuid)>)> {
+    let others = sqlx::query_as(
+        "SELECT g.user_id, mine.org_id FROM member_github_accounts g
+         JOIN memberships theirs ON theirs.user_id=g.user_id AND theirs.active
+         JOIN memberships mine ON mine.org_id=theirs.org_id AND mine.user_id=$2 AND mine.active
+         WHERE g.github_user_id=$1 AND g.user_id<>$2
+         ORDER BY g.user_id, mine.org_id",
+    )
+    .bind(linked.github_user_id)
+    .bind(member)
+    .fetch_all(pool)
+    .await?;
+    let name = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
+        .bind(member)
+        .fetch_one(pool)
+        .await?;
+    Ok((name, others))
+}
+
+/// Record the member's fresh link and tell the account's other holders, then, for an
+/// organization's flow, connect the installations they can push in.
 pub(super) async fn finish_link(
     state: &AppState,
     member: Uuid,
     org: Option<Uuid>,
     linked: &wire::Linked,
-) -> AppResult<()> {
-    record_link(&state.pool, member, linked).await?;
+) -> AppResult<LinkedAccount> {
+    let previous = record_link(&state.pool, member, linked).await?;
+    let github_user_id = linked.account.github_user_id as i64;
+    let changed = previous
+        .as_ref()
+        .is_none_or(|(id, _)| *id != github_user_id);
+    let account = LinkedAccount {
+        github_user_id,
+        login: linked.account.login.clone(),
+        replaced: previous.filter(|_| changed).map(|(_, login)| login),
+    };
     tokens::recheck_waiting();
     tracing::info!(%member, "linked GitHub account");
+    // A link that makes the account this member's, personal or install, may record an account
+    // another member linked. Told apart from this flow, so no link waits on another member's
+    // webhook. Linking the same account again tells nobody again.
+    if changed {
+        let (notice, told) = (state.clone(), account.clone());
+        tokio::spawn(async move {
+            crate::system_mcp::setup::notify_github_owners(&notice, member, &told).await;
+        });
+    }
     if let Some(org) = org {
         if linked.forbidden {
             return Err(AppError::Forbidden);
@@ -560,20 +693,44 @@ pub(super) async fn finish_link(
             record_installation(state, member, org, id, &found.account).await?;
         }
     }
-    Ok(())
+    Ok(account)
 }
 
 /// The member's account and what GitHub listed them reaching; a relink
-/// replaces both.
-async fn record_link(pool: &sqlx::PgPool, member: Uuid, linked: &wire::Linked) -> AppResult<()> {
-    sqlx::query("INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,$4) ON CONFLICT(user_id) DO UPDATE SET github_user_id=EXCLUDED.github_user_id,login=EXCLUDED.login,reach=EXCLUDED.reach,linked_at=now()")
-        .bind(member)
-        .bind(linked.account.github_user_id as i64)
-        .bind(&linked.account.login)
-        .bind(sqlx::types::Json(&linked.reach))
-        .execute(pool)
-        .await?;
-    Ok(())
+/// replaces both. Answers the account linked before, if any: its id and login.
+async fn record_link(
+    pool: &sqlx::PgPool,
+    member: Uuid,
+    linked: &wire::Linked,
+) -> AppResult<Option<(i64, String)>> {
+    // The subqueries read the row as it was before this statement replaced it.
+    let (id, login): (Option<i64>, Option<String>) = sqlx::query_as(
+        "INSERT INTO member_github_accounts(user_id,github_user_id,login,reach) VALUES($1,$2,$3,$4)
+         ON CONFLICT(user_id) DO UPDATE SET github_user_id=EXCLUDED.github_user_id,
+           login=EXCLUDED.login,reach=EXCLUDED.reach,linked_at=now()
+         RETURNING (SELECT github_user_id FROM member_github_accounts WHERE user_id=$1),
+                   (SELECT login FROM member_github_accounts WHERE user_id=$1)",
+    )
+    .bind(member)
+    .bind(linked.account.github_user_id as i64)
+    .bind(&linked.account.login)
+    .bind(sqlx::types::Json(&linked.reach))
+    .fetch_one(pool)
+    .await?;
+    Ok(id.zip(login))
+}
+
+/// The GitHub account this member linked, if any: its GitHub user id and login.
+pub(crate) async fn linked_account(
+    db: impl sqlx::PgExecutor<'_>,
+    member: Uuid,
+) -> AppResult<Option<(i64, String)>> {
+    Ok(
+        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
+            .bind(member)
+            .fetch_optional(db)
+            .await?,
+    )
 }
 
 async fn record_installation(

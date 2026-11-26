@@ -9,7 +9,10 @@ const KEYS: &[&str] = &[
     "STUDIO_SIGNALS_DIAGNOSIS_BINDINGS_JSON",
     "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
     "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID",
+    "STUDIO_HOSTED_FEEDBACK_SENDERS_JSON",
 ];
+
+const RETIRED_KEYS: [&str; 1] = ["STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE"];
 
 fn read(path: &Path) -> Result<BTreeMap<String, String>> {
     let metadata = match fs::symlink_metadata(path) {
@@ -25,7 +28,8 @@ fn read(path: &Path) -> Result<BTreeMap<String, String>> {
         metadata.len() <= 1_048_576,
         "Studio integrations file is too large"
     );
-    let values: BTreeMap<String, String> = serde_json::from_slice(&fs::read(path)?)?;
+    let mut values: BTreeMap<String, String> = serde_json::from_slice(&fs::read(path)?)?;
+    values.retain(|key, _| !RETIRED_KEYS.contains(&key.as_str()));
     ensure!(
         values.keys().all(|key| KEYS.contains(&key.as_str())),
         "Unknown Studio integration setting"
@@ -66,5 +70,21 @@ mod tests {
         assert!(read(&path).is_err());
         private_file(&path, br#"{"SYSTEM_AGENT_MODEL_PROVIDER":"other"}"#).unwrap();
         assert!(read(&path).is_err());
+    }
+
+    #[test]
+    fn a_saved_relay_token_setting_is_dropped_so_the_stack_still_starts() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("studio-integrations.json");
+        private_file(
+            &path,
+            br#"{"STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID":"9cd65f40-3d65-4c62-8b6f-6dd731c0adeb","STUDIO_HOSTED_FEEDBACK_RELAY_TOKEN_FILE":"/tmp/relay-token"}"#,
+        )
+        .unwrap();
+        let values = read(&path).unwrap();
+        assert_eq!(
+            values.keys().collect::<Vec<_>>(),
+            ["STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID"]
+        );
     }
 }

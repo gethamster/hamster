@@ -51,18 +51,6 @@
   line-height: var(--text-body--line-height);
   padding: var(--space-5) 0;
 }
-.wp-documents, .wp-document-reader { min-width: 0; }
-.wp-document-body {
-  padding: 0 0 var(--space-4);
-  min-height: 220px;
-}
-.wp-document-body p {
-  font-size: var(--text-prose);
-  line-height: var(--text-prose--line-height);
-  margin: var(--space-4) 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .wp-inline {
   display: flex;
   align-items: center;
@@ -201,31 +189,6 @@
   }
 }
 
-/* Document content scrolls independently of its decision controls. */
-.pane-content:has(> .artifact-workspace) {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
-.pane-content:has(> .artifact-workspace) > .docked-page-heading {
-  flex-shrink: 0;
-}
-.artifact-workspace {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-.artifact-workspace > .artifact-document {
-  box-sizing: border-box;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: calc(var(--page-top-inset, 0px) + var(--page-side-inset, 0px) + 160px);
-  overflow: hidden;
-}
 .artifact-document-scroll {
   flex: 1;
   min-height: 0;
@@ -234,25 +197,7 @@
   padding: 0;
 }
 
-/* Navigation stays anchored while document decisions use their own row. */
-.workspace-panes .docked-page-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
-  grid-template-rows: minmax(var(--height-control), auto);
-  align-items: center;
-}
-.docked-page-heading > [role="group"] {
-  min-width: 0;
-  overflow-x: auto;
-}
-.docked-page-heading > [role="group"] > button { flex-shrink: 0; }
-.docked-page-heading > .panel-toolbar-actions {
-  grid-column: 3;
-  grid-row: 1;
-}
 .artifact-toolbar-slot {
-  grid-column: 2;
-  grid-row: 1;
   min-width: 0;
   display: flex;
   justify-content: flex-end;
@@ -261,16 +206,7 @@
 .workspace-panes [data-panel-id="page"] > .pane-content {
   container: work-pane / inline-size;
 }
-@container work-pane (max-width: 620px) {
-  .workspace-panes .docked-page-heading {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-rows: repeat(2, minmax(var(--height-control), auto));
-  }
-  .docked-page-heading > .panel-toolbar-actions { grid-column: 2; }
-  .artifact-toolbar-slot { grid-column: 1 / -1; grid-row: 2; }
-}
-.artifact-approval-toolbar,
-.artifact-approval-action {
+.artifact-approval-toolbar {
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -280,8 +216,6 @@
 .artifact-approver-positioner {
   z-index: 100;
 }
-/* Option rows are overlay-item buttons (components/overlay.css); select-like rounding, as on pill picker options. */
-.artifact-approver-option { border-radius: var(--radius-control); }
 
 .artifact-approval-toolbar { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .artifact-reviewer-badge {
@@ -310,3 +244,16 @@
 .artifact-review-actions { display: flex; gap: var(--space-1_5); flex-wrap: wrap; }
 
 .artifact-reviewer-static { height: var(--height-control); font-size: var(--text-meta); font-weight: var(--weight-medium); line-height: var(--text-meta--line-height); }
+
+/* Tabs and the document reader share the available work-pane height. */
+.pane-content:has(> .thread-work-tabs) {
+  display: flex;
+  flex-direction: column;
+}
+
+/* A thread document uses Knowledge's entire presentation, with the same pane inset. */
+.pane-content:has(> .knowledge-document) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}

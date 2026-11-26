@@ -2,16 +2,23 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { noToast, toastGone, toastWith } from './toasts.mjs';
+import { toastWith } from './toasts.mjs';
 
 const server = await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
 const browser = await chromium.launch({executablePath:process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});
 const page = await browser.newPage({viewport:{width:1280,height:920}});
-await page.context().grantPermissions(['clipboard-read','clipboard-write']);
 page.setDefaultTimeout(10000);
+// iOS Safari zooms into a focused field under 16px; touch emulation makes the pointer coarse, as on a phone.
+const touch=await page.context().newCDPSession(page);
+const touchFieldSizes=async selector=>{
+  await touch.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  try{return await page.locator(selector).evaluateAll(fields=>fields.map(field=>getComputedStyle(field).fontSize))}
+  finally{await touch.send('Emulation.setTouchEmulationEnabled',{enabled:false})}
+};
 const project='11111111-1111-4111-8111-111111111111';
 const revision='22222222-2222-4222-8222-222222222222';
+const previousRevision='22222222-2222-4222-8222-222222222221';
 const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
 const rows=[
   ['Keep internal services private','Decision','accepted','Only the authenticated, user-facing host is exposed publicly.'],
@@ -21,22 +28,36 @@ const rows=[
   ['Local development notes','Reference','reference','Start a local environment and verify the affected user journey.'],
   ['Project','term','reference','The shared meaning of a project and its identity.'],
 ].map(([title,type,standing,snippet],i)=>({id:id(i+1),title,type,standing,snippet,revision,path:`documents/${i+1}.md`}));
-const calls=[]; const errors=[]; let deny=false; let listStatus=200; let listFailures=0; let moreStatus=200; let docStatus=200; let feedStatus=200; let actionStatus=200; let decideStatus=200; let createStatus=200; let projectsStatus=200;
+const calls=[]; const errors=[]; const creates=[]; const edits=[]; const decisions=[]; let deny=false; let listStatus=200; let listFailures=0; let moreStatus=200; let docStatus=200; let decideStatus=200; let createStatus=200; let projectsStatus=200;
 page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,json,status=200)=>route.fulfill({status,contentType:'application/json',body:JSON.stringify(json)});
 await page.route('**/auth/session',route=>reply(route,{user:{id:'user-1',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'System'}],projects:[{id:project,orgId:'org-1',name:'System'}]}));
 await page.route('**/api/v1/projects?**',route=>projectsStatus===200?reply(route,[{id:project,name:'System'}]):reply(route,{},projectsStatus));
 await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   const url=new URL(route.request().url());calls.push(url);
-  if(deny)return reply(route,{error:'You don’t have access to this. Ask an organization admin for access.'},403);
+  if(deny)return reply(route,{error:'You don’t have access to this. Ask an admin of this instance for access.'},403);
   if(url.pathname.endsWith('/decisions')){
     if(decideStatus!==200)return reply(route,{error:'This proposal changed since you opened it. Refresh the page.'},decideStatus);
-    const input=route.request().postDataJSON();rows.find(row=>row.id===input.fileId).standing=input.action==='accept'?'accepted':'historical';return reply(route,{fileId:input.fileId,action:input.action,reviewedRevision:input.revision,revision});
+    const input=route.request().postDataJSON();decisions.push(input);const row=rows.find(row=>row.id===input.fileId);
+    // The server accepts Reject on an accepted version and records its canonical retirement.
+    const action=input.action==='reject'&&row?.standing==='accepted'?'retire':input.action;
+    if(row){row.standing=action==='accept'?'accepted':'historical';row.status={accept:'accepted',reject:'rejected',retire:'retired'}[action];}
+    return reply(route,{fileId:input.fileId,action,reviewedRevision:input.revision,revision});
   }
-  if(route.request().method()==='POST'&&url.pathname.endsWith('/knowledge/documents'))return reply(route,{error:'This project no longer accepts new knowledge.'},createStatus);
+  if(route.request().method()==='POST'&&url.pathname.endsWith('/knowledge/documents')){
+    const input=route.request().postDataJSON();creates.push(input);
+    if(createStatus===422)return reply(route,{error:'This project no longer accepts new knowledge.'},422);
+    if(!rows.some(row=>row.id===input.id))rows.push({id:input.id,title:input.title,type:'note',standing:'reference',snippet:input.content,content:input.content,revision,path:`notes/${input.id}.md`});
+    if(createStatus===503)return reply(route,{error:'The save may have completed. Retry to check before changing the document.'},503);
+    return reply(route,{id:input.id});
+  }
   const row=rows.find(row=>url.pathname.endsWith('/'+row.id));
+  if(row&&route.request().method()==='PATCH'){
+    const input=route.request().postDataJSON();edits.push(input);row.title=input.title;row.content=input.content;row.snippet=input.content;
+    return reply(route,{revision});
+  }
   if(row&&docStatus!==200)return reply(route,{error:'Documents are being reindexed. Try again in a minute.'},docStatus);
-  if(row)return reply(route,{revision,head:revision,canEdit:row.standing==='reference',canDecide:true,document:{...row,content:`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',at:'2026-11-11T00:00:00Z'}],receipts:[]});
+  if(row)return reply(route,{revision,head:revision,historyComplete:true,canEdit:row.standing==='reference'||row.standing==='proposed',canDecide:row.id!==id(1),document:{...row,content:row.id===id(1)&&url.searchParams.get('revision')===previousRevision?'Previous guidance.':row.content??`${row.snippet}\n\n## What this means\n\nKeep authoritative data with its owning component. Preserve project and principal identities.\n\n- Use existing authorization for each read and change.\n- Verify the affected user journey before delivery.`},pending:row.id===id(4)?{id:id(40),revision,content:'Proposed updated ownership.'}:undefined,links:{outgoing:[],backlinks:[],unresolved:[]},history:[{revision,path:row.path,actor:'Project owner',actorId:'user-1',at:'2026-11-11T00:00:00Z'},...([id(1),id(4)].includes(row.id)?[{revision:previousRevision,path:row.path,actor:'Contributor',actorId:'user-2',at:'2026-11-10T00:00:00Z'}]:[])],receipts:[]});
   if(moreStatus!==200&&Number(url.searchParams.get('offset')||0))return reply(route,{},moreStatus);
   if(listStatus!==200){listFailures++;return reply(route,{},listStatus);}
   let found=rows.filter(row=>url.searchParams.get('includeSystem')==='true'||row.type!=='term');
@@ -48,41 +69,61 @@ await page.route('**/api/v1/projects/*/knowledge/**',async route=>{
   const slice=found.slice(offset,offset+4);
   return reply(route,{revision,types:['decision','proposal','reference','term'],total:found.length,nextOffset:offset+4<found.length?offset+4:null,[query?'results':'documents']:slice});
 });
-const change={id:id(90),termId:id(6),operation:'create',origin:'agent',summary:{preferred:'Project',definition:'The shared meaning of a project.'},evidenceCount:0,at:'2026-11-11T00:00:00Z',by:'System vocabulary'};
-// `feedGate`: while set, a read of the vocabulary feed waits for it, so a test can hold it.
-let feedGate=null;
-const gate=()=>{let open;const promise=new Promise(resolve=>{open=resolve;});return {promise,open};};
-await page.route(url=>url.pathname.startsWith('/api/v1/projects/')&&url.pathname.includes('/vocabulary'),async route=>{
-  const url=new URL(route.request().url());
-  if(route.request().method()==='POST'&&actionStatus===503)return reply(route,{error:'The change may have been saved. Refresh the page before trying again.'},503);
-  if(route.request().method()==='POST')return actionStatus===200?reply(route,{}):reply(route,{error:'This term changed since you opened it. Refresh the page.'},actionStatus);
-  if(url.pathname.endsWith('/changes')&&feedGate)await feedGate.promise;
-  if(feedStatus!==200)return reply(route,feedStatus===403?{error:'You don’t have access to this. Ask an organization admin for access.'}:{},feedStatus);
-  if(url.pathname.endsWith('/changes'))return reply(route,{changes:[change],canEdit:true});
-  return reply(route,{paused:false,capture:true,lastRunAt:null,held:[],runs:[]});
-});
 const liveToastWith=text=>page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:text});
 const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+async function documentStatus(state, label, buttons) {
+  const footer=page.locator('.knowledge-document footer');
+  await footer.getByText(label,{exact:true}).waitFor();
+  assert.equal(await page.locator('.knowledge-document-body [data-standing]').count(),0,'standing appears only in the fixed footer');
+  assert.equal(await page.locator('[data-testid=document-byline] [data-slot=badge]').filter({hasText:new RegExp(`^${label}$`)}).count(),0,'the byline does not repeat the footer label');
+  assert.deepEqual(await footer.getByRole('button').allTextContents(),buttons,'the status footer preserves authorized decisions only');
+  for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);await painted();
+    for(const dark of [false,true]) {
+      await page.locator('html').evaluate((element,dark)=>element.classList.toggle('dark',dark),dark);await painted();
+      const before=await footer.boundingBox();
+      assert.ok(before.y>=0&&before.y+before.height<=viewport.height,'the status stays in the viewport');
+      const body=page.locator('.knowledge-document-body');
+      await body.evaluate(element=>{element.querySelector('.inline-document-body').style.minHeight='2000px';element.scrollTop=element.scrollHeight;});
+      assert.equal((await footer.boundingBox()).y,before.y,'status and decisions remain fixed during document scrolling');
+      await body.evaluate(element=>{element.querySelector('.inline-document-body').style.minHeight='';element.scrollTop=0;});
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'status and actions fit a phone');
+      if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-status-${state}-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});
+    }
+  }
+  await page.locator('html').evaluate(element=>element.classList.remove('dark'));
+  await page.setViewportSize({width:1280,height:920});await painted();
+}
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/knowledge.html#knowledge&project=${project}`);
-  await page.getByRole('table',{name:'Knowledge items'}).waitFor();
-  await page.getByText('5 documents',{exact:true}).waitFor();
-  assert.equal(await page.getByRole('button',{name:/The shared meaning/}).count(),0);
+  await page.getByRole('list',{name:'Knowledge items'}).waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
+  assert.equal(await page.getByRole('textbox',{name:'Search knowledge'}).getAttribute('placeholder'),'Search');
+  assert.equal(await page.getByRole('checkbox').count(),0);
+  assert.equal(await page.getByRole('button',{name:'Vocabulary changed'}).count(),0);
+  assert.equal(await page.locator('.knowledge-result-count').count(),0);
+  assert.equal(await page.getByRole('columnheader',{name:'Type',exact:true}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).locator('xpath=ancestor::li').locator('.knowledge-standing').count(),0,'ordinary reference knowledge has no review-status badge');
+  const dotAfterLabel=await page.locator('.knowledge-standing .status-pill').first().evaluate(pill=>{const dot=pill.querySelector('[aria-hidden=true]');const range=document.createRange();range.selectNode(pill.firstChild);return dot.getBoundingClientRect().left>=range.getBoundingClientRect().right;});
+  assert.ok(dotAfterLabel,'the review dot follows its status label');
+  const plusOpacity=await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>{let opacity=1;for(let node=el;node;node=node.parentElement)opacity*=Number(getComputedStyle(node).opacity);return opacity;});
+  assert.equal(plusOpacity,1,'the plus stays bright at rest');
+  assert.equal(await page.getByRole('button',{name:/^Project$/}).count(),0);
   // A failed Load more keeps the loaded page and reports in a toast.
   moreStatus=503;
   await page.getByRole('button',{name:'Load more',exact:true}).click();
   await toastWith(page, 'Studio is temporarily unavailable (503). Try again in a few minutes.').waitFor();
-  assert.ok(await page.getByRole('button',{name:/Keep internal services private Only/}).isVisible(),'a failed Load more keeps the loaded page');
-  assert.equal(await page.getByRole('button',{name:/Local development notes Start/}).count(),0);
+  assert.ok(await page.getByRole('button',{name:/Keep internal services private/}).isVisible(),'a failed Load more keeps the loaded page');
+  assert.equal(await page.getByRole('button',{name:/Local development notes/}).count(),0);
   assert.equal(await page.getByRole('alert').count(),0,'a failed Load more replaces nothing');
   moreStatus=200;
   await page.getByRole('button',{name:'Load more',exact:true}).click();
-  await page.getByRole('button',{name:/Local development notes Start/}).waitFor();
-  // A short viewport must scroll the table, leaving the library controls in place.
-  for (const viewport of [{width:1280,height:480}, {width:390,height:600}]) {
+  await page.getByRole('button',{name:/Local development notes/}).waitFor();
+  // A short viewport scrolls the list's scroll region, leaving the library controls and the table's header row in place.
+  for (const viewport of [{width:1280,height:300}, {width:390,height:300}]) {
     await page.setViewportSize(viewport);
     const scrolling = await page.locator('.knowledge-table').evaluate(table => {
-      const scroller = table.parentElement;
+      const scroller = table.closest('[data-scroll-region]');
       const library = table.closest('[data-panel-id="library"]');
       const controls = library.querySelector('.list-panel-toolbar');
       const top = controls.getBoundingClientRect().top;
@@ -90,16 +131,14 @@ try{
       return {
         tableScrolled: scroller.scrollTop > 0,
         controlsStayed: controls.getBoundingClientRect().top === top,
-        headerStayed: Math.abs(table.tHead.getBoundingClientRect().top - scroller.getBoundingClientRect().top) < 1,
         paneOverflow: library.querySelector('.pane-content').scrollHeight - library.querySelector('.pane-content').clientHeight,
         pageOverflow: document.documentElement.scrollHeight - window.innerHeight,
       };
     });
-    assert.ok(scrolling.tableScrolled, 'the table has its own scroll area');
+    assert.ok(scrolling.tableScrolled, 'the list content has its own scroll area');
     assert.ok(scrolling.controlsStayed, 'filters remain visible while the table scrolls');
-    assert.ok(scrolling.headerStayed, 'column headers remain at the top of the table while scrolling');
     assert.ok(scrolling.paneOverflow <= 1 && scrolling.pageOverflow <= 1, 'the library and page do not overflow');
-    await page.locator('.knowledge-table').evaluate(table => { table.parentElement.scrollTop = 0; });
+    await page.locator('.knowledge-table').evaluate(table => { table.closest('[data-scroll-region]').scrollTop = 0; });
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});
   }
   await page.setViewportSize({width:1280,height:920});
@@ -110,51 +149,153 @@ try{
   }));
   assert.ok(alignment.every(offset=>offset<1), 'icons align to the first title line');
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-table.png`});
-  const open=page.getByRole('button',{name:/Keep internal services private Only/});
+  const open=page.getByRole('button',{name:/Keep internal services private/});
   await open.focus();await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
-  assert.equal(calls.filter(url=>url.pathname.endsWith(id(1))).length,1,'focus prefetch and opening share one request');
+  await documentStatus('readonly','Accepted',[]);
+  const documentAlignment=await page.locator('.knowledge-document').evaluate(root=>{
+    const tab=root.querySelector('.page-tabs button');const title=root.querySelector('.inline-document-title');const badge=root.querySelector('[data-testid=document-byline] [data-slot=badge]');
+    const inset=element=>element.getBoundingClientRect().left+parseFloat(getComputedStyle(element).paddingLeft);
+    return [Math.abs(title.getBoundingClientRect().left-inset(tab)),Math.abs(title.getBoundingClientRect().left-inset(badge))];
+  });
+  assert.ok(documentAlignment.every(offset=>offset<1),'document title aligns with tab and byline text');
+  assert.equal(await page.locator('.knowledge-table tr[data-state=selected]').count(),0,'opening knowledge does not leave a selected row background');
+  assert.equal(calls.filter(url=>url.pathname.endsWith(id(1))&&!url.searchParams.has('revision')).length,1,'focus prefetch and opening share one request');
+  await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
+  // Populated tabs share row insets across desktop/phone and both themes.
+  for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);
+    for(const dark of [false,true]) {
+      await page.locator('html').evaluate((el,dark)=>el.classList.toggle('dark',dark),dark);
+      const toolbarActions = await page.locator('.knowledge-document-toolbar').evaluate(root => {
+        const share = root.querySelector('button[aria-label="Share"]');
+        const close = root.querySelector('button[aria-label="Close knowledge"]');
+        const size = el => { const r=el.getBoundingClientRect();return {width:r.width,height:r.height}; };
+        return {share:size(share),close:size(close),shareText:share.innerText,shareIcon:!!share.querySelector('svg.lucide-share2, svg.lucide-share-2'),shareBorder:getComputedStyle(share).borderColor,closeBorder:getComputedStyle(close).borderColor};
+      });
+      assert.deepEqual(toolbarActions.share,toolbarActions.close,'Share and Close use the same square icon-button size');
+      assert.equal(toolbarActions.share.width,toolbarActions.share.height,'Share keeps a circular icon-button shape');
+      assert.equal(toolbarActions.shareText,'','Share has no hidden text-button padding or visible label');
+      assert.ok(toolbarActions.shareIcon,'The compact Share trigger retains the Share icon');
+      assert.equal(toolbarActions.shareBorder,toolbarActions.closeBorder,'Toolbar icon buttons use the same quiet border treatment');
+      for(const tab of ['People','Activity']) {
+        await page.getByRole('button',{name:tab,exact:true}).click();
+        assert.equal(await page.locator('.knowledge-document footer').count(),0,'document status and decisions stay out of other views');
+        const rows=page.locator('.knowledge-document-body [role=listitem]');await rows.first().waitFor();
+        if(tab==='People') {
+          const spacing=await rows.evaluateAll(rows=>rows.map(row=>{
+            const style=getComputedStyle(row);const body=row.closest('.knowledge-document-body').getBoundingClientRect();
+            const media=row.querySelector('[data-slot=item-media]').getBoundingClientRect();
+            return {padding:[style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft],inset:media.x-body.x};
+          }));
+          assert.ok(spacing.every(row=>row.padding.every(value=>value==='8px')&&Math.abs(row.inset-8)<=1),'People uses the shared document row inset');
+        } else {
+          const rail=page.getByRole('list',{name:'Document activity'});
+          const geometry=await rail.evaluate(run=>{
+            const body=run.closest('.knowledge-document-body').getBoundingClientRect();
+            return {inset:run.querySelector('time').getBoundingClientRect().x-body.x, rails:[...run.querySelectorAll('.timeline-event-icon')].map(icon=>icon.getBoundingClientRect().x)};
+          });
+          assert.ok(Math.abs(geometry.inset-8)<1&&geometry.rails.every(x=>Math.abs(x-geometry.rails[0])<1),'Activity uses one shared dated rail at the document inset');
+          assert.match(await rail.locator('time').first().innerText(), /^Nov (10th|11th), \d{1,2}:\d{2}(AM|PM)$/);
+        }
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'tabs fit the viewport');
+        if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-${tab.toLowerCase()}-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});
+      }
+    }
+  }
+  await page.locator('html').evaluate(el=>el.classList.remove('dark'));
+  await page.setViewportSize({width:1280,height:920});
   await page.getByRole('button',{name:'Links',exact:true}).click();
   await page.getByText('No linked documents.').waitFor();
+  const emptyLinks=await page.getByText('No linked documents.').evaluate(el=>{const text=el.getBoundingClientRect();const body=el.closest('.knowledge-document-body').getBoundingClientRect();return {font:parseFloat(getComputedStyle(el).fontSize),x:Math.abs(text.x+text.width/2-body.x-body.width/2),y:Math.abs(text.y+text.height/2-body.y-body.height/2)};});
+  assert.ok(emptyLinks.font>=16&&emptyLinks.x<2&&emptyLinks.y<2,'empty Links is readable and centered in the available document panel');
+  if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-links-empty.png`,animations:'disabled'});
+  await page.getByRole('button',{name:'Versions',exact:true}).click();
+  await page.getByRole('list',{name:'Versions',exact:true}).waitFor();
+  assert.equal(await page.locator('.knowledge-document footer').count(),0,'versions keep their own selected-version status');
+  await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v1/}).click();
+  await page.getByRole('region',{name:'Selected version'}).getByText('Previous guidance.',{exact:true}).waitFor();
+  await page.getByRole('list',{name:'Versions',exact:true}).getByRole('button',{name:/v2/}).click();
+  await page.getByRole('region',{name:'Selected version'}).getByText('Only the authenticated, user-facing host is exposed publicly.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Full text',exact:true}).count(),0,'versions open directly to the document without a second set of tabs');
+  await page.getByRole('button',{name:'Compare with previous',exact:true}).click();
+  await page.getByLabel('Changes from the previous version').waitFor();
+  await page.getByRole('button',{name:'Show document',exact:true}).click();
+  assert.equal(await page.getByRole('dialog').count(),0,'versions stay inside the document pane');
+  if(process.env.KNOWLEDGE_SCREENSHOTS){await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-versions.png`});}
   await page.getByRole('button',{name:'Document',exact:true}).click();
   await page.mouse.move(0,0);
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-reader.png`});
-  await page.locator('.knowledge-document-details summary').click();
-  await page.getByRole('button',{name:'Copy document ID',exact:true}).click();
-  await toastWith(page, 'Document ID copied.').waitFor();
-  assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),id(1));
-  await page.getByRole('button',{name:'Knowledge',exact:true}).click();
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
-  assert.equal(calls.filter(url=>url.pathname.endsWith(id(1))).length,1,'reopening uses the fresh document cache');
-  await page.getByRole('button',{name:'Knowledge',exact:true}).click();
-  await page.getByRole('checkbox',{name:'Include system knowledge'}).check();
-  await page.getByText('6 documents',{exact:true}).waitFor();
+  assert.equal(calls.filter(url=>url.pathname.endsWith(id(1))&&!url.searchParams.has('revision')).length,1,'reopening uses the fresh document cache');
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
+  await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).click();
+  await documentStatus('reference','Reference',[]);
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('combobox',{name:'Filter knowledge type'}).click();
   await page.getByRole('option',{name:'Vocabulary',exact:true}).click();
   await page.keyboard.press('Escape');
-  await page.getByText('1 document',{exact:true}).waitFor();
+  await page.getByRole('button',{name:/^Project$/}).waitFor();
   assert.ok(page.url().includes('type=term'));
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
-  await page.getByRole('checkbox',{name:'Include system knowledge'}).uncheck();
+  await page.locator('.knowledge-table-title').first().waitFor();
   const before=calls.filter(url=>url.pathname.endsWith('/search')).length;
+  const searched=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/search')&&new URL(response.url()).searchParams.get('q')==='handoffs');
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('handoffs');
-  await page.getByText('1 document',{exact:true}).waitFor();
+  await searched;
+  await page.getByRole('button',{name:/Make project handoffs easier/}).waitFor();
   assert.equal(calls.filter(url=>url.pathname.endsWith('/search')).length,before+1);
   await page.getByRole('button',{name:/Make project handoffs easier/}).click();
-  await page.getByRole('button',{name:'Review proposal',exact:true}).click();
+  // Review actions stay visible independently of a long proposal's scroll position.
+  await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
+  await documentStatus('proposal','Proposed',['Add reason','Reject','Accept']);
+  assert.equal(await page.getByRole('button',{name:'Review proposal',exact:true}).count(),0,'no separate tab re-renders the document to decide on');
+  assert.equal(await page.locator('.knowledge-document').getByText('A consistent handoff with the outcome, evidence, and remaining work.').count(),1,'the body shows once');
+  for(const viewport of [{width:1280,height:720},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);
+    if(viewport.width<700)await page.locator('.knowledge-fullscreen').waitFor();
+    else await page.locator('.knowledge-panels').evaluate(el=>new Promise(resolve=>{const check=()=>el.classList.contains('is-split')?resolve():requestAnimationFrame(check);check();}));
+    await painted();
+    const body=page.locator('.knowledge-document-body');
+    await body.evaluate(el=>{el.querySelector('.inline-document-body').style.minHeight='2000px';});
+    const before=await page.getByRole('region',{name:'Document review'}).boundingBox();
+    assert.ok(before.y>=0&&before.y+before.height<=viewport.height,'review actions start inside the viewport');
+    await body.evaluate(el=>{el.scrollTop=el.scrollHeight;});
+    const after=await page.getByRole('region',{name:'Document review'}).boundingBox();
+    assert.equal(after.y,before.y,'review actions stay fixed while reading');
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight+1),'the document pane does not make the page scroll');
+    await body.evaluate(el=>{el.querySelector('.inline-document-body').style.minHeight='';el.scrollTop=0;});
+    if(process.env.KNOWLEDGE_SCREENSHOTS){await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));await painted();await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-proposal-${viewport.width}.png`,animations:'disabled'});}
+  }
+  await page.setViewportSize({width:1280,height:920});
+  // An edit not yet saved is not what a decision would record, so the decision waits for it.
+  await page.getByRole('button',{name:'Document content'}).click();
+  await page.getByRole('textbox',{name:'Document content'}).press('End');
+  await page.keyboard.type(' Edited.');
+  assert.ok(await page.getByRole('button',{name:'Accept',exact:true}).isDisabled(),'an unsaved edit disables the decision');
+  await page.getByRole('button',{name:'Accept',exact:true}).waitFor();
+  await page.waitForFunction(()=>![...document.querySelectorAll('button')].find(button=>button.textContent==='Accept')?.disabled);
+  assert.equal(await page.getByRole('textbox',{name:'Reason (optional)'}).count(),0,'the optional reason stays out of the reading surface');
+  await page.getByRole('button',{name:'Add reason',exact:true}).click();
+  const review=page.getByRole('region',{name:'Document review'});
+  assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),1,'the action appears once, with no confirmation popover');
+  if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-review-action.png`,animations:'disabled'});
   // A reason over the limit is reported at the Reason field.
   const reason=page.getByRole('textbox',{name:'Reason (optional)'});
+  assert.deepEqual(await touchFieldSizes('.document-review-note textarea'),['16px'],'the decision note is 16px on a touch screen');
   await reason.fill('é'.repeat(2001));
-  await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
+  await review.getByRole('button',{name:'Accept',exact:true}).click();
   const reasonAlert=page.getByRole('alert').filter({hasText:'Keep the reason to 4,000 bytes or fewer.'});
   await reasonAlert.waitFor();
   assert.equal(await reason.getAttribute('aria-describedby'),await reasonAlert.getAttribute('id'));
   await reason.fill('');
+  await review.getByRole('button',{name:'Hide reason',exact:true}).click();
   // A decision the server refuses is reported at the decision form, not in a toast.
   decideStatus=409;
   const refusedDecision=page.waitForResponse(response=>response.url().endsWith('/knowledge/decisions')&&response.status()===409);
-  await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
+  await review.getByRole('button',{name:'Accept',exact:true}).click();
   await refusedDecision;
   const decisionAlert=page.getByRole('alert').filter({hasText:'This proposal changed since you opened it. Refresh the page.'});
   await decisionAlert.waitFor();
@@ -166,8 +307,13 @@ try{
   // A decision whose reload fails still shows its result, and a toast says the screen may be out of date.
   await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
   listStatus=503;
-  await page.getByRole('button',{name:'Use as guidance',exact:true}).click();
-  await page.getByRole('button',{name:'Guidance',exact:true}).waitFor();
+  await review.getByRole('button',{name:'Accept',exact:true}).click();
+  await review.getByRole('button',{name:'Accept',exact:true}).waitFor({state:'detached'});
+  // An accepted document keeps the same footer with Archive alone and its reason closed.
+  await review.getByRole('button',{name:'Archive',exact:true}).waitFor();
+  assert.equal(await reason.isVisible(),false,'an accepted document keeps its optional reason closed');
+  assert.equal(await page.getByRole('button',{name:'Guidance settings',exact:true}).count(),0);
+  assert.equal(await page.getByText('Stopping keeps its history.',{exact:true}).count(),0);
   const knowledgeReload=toastWith(page, 'Changes saved, but the latest knowledge could not be loaded. Refresh to see it.');
   await knowledgeReload.waitFor();
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
@@ -175,38 +321,89 @@ try{
   listStatus=200;
   // A decision whose list and document reloads both fail shows the one warning, and no document failure beside it.
   await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
+  await documentStatus('accepted','Accepted',['Add reason','Archive']);
+  for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);await painted();
+    const footer=await review.boundingBox();
+    assert.ok(footer.y>=0&&footer.y+footer.height<=viewport.height,'accepted Archive stays visible');
+    if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-accepted-${viewport.width}.png`,animations:'disabled'});
+  }
+  await page.setViewportSize({width:1280,height:920});
+  await review.getByRole('button',{name:'Add reason',exact:true}).click();
+  await reason.fill('This version no longer applies.');
   listStatus=503;docStatus=500;
-  await page.getByRole('button',{name:'Guidance',exact:true}).click();
   const failedDocumentReload=page.waitForResponse(response=>response.url().endsWith(id(3))&&response.status()===500);
   const failedListReload=page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
-  await page.getByRole('button',{name:'Stop using as guidance',exact:true}).click();
+  // Archive asks once, in the reason area, before it sends the decision.
+  await review.getByRole('button',{name:'Archive',exact:true}).click();
+  await review.getByText('It leaves the list and search. Its history is kept.',{exact:true}).waitFor();
+  assert.deepEqual(await review.getByRole('button').allTextContents(),['Cancel','Archive'],'the confirm offers Cancel and Archive only');
+  assert.equal(await reason.inputValue(),'This version no longer applies.','the reason stays while confirming');
+  await review.getByRole('button',{name:'Cancel',exact:true}).click();
+  assert.deepEqual(await review.getByRole('button').allTextContents(),['Add reason','Archive'],'Cancel returns to the plain footer');
+  assert.equal(decisions.at(-1).action,'accept','Cancel sends nothing');
+  await review.getByRole('button',{name:'Archive',exact:true}).click();
+  await review.getByRole('button',{name:'Archive',exact:true}).click();
   await failedDocumentReload;await failedListReload;
   await knowledgeReload.waitFor();
   await painted();
   assert.equal(await page.locator('[data-sonner-toast][data-removed="false"]').count(),1,'a decision whose reloads fail shows one toast');
   assert.equal(await liveToastWith('Changes saved, but the latest knowledge could not be loaded. Refresh to see it.').count(),1,'the one toast is the reload warning');
   assert.equal(await knowledgeReload.locator('[data-description]').innerText(),'Documents are being reindexed. Try again in a minute.');
+  assert.deepEqual({...decisions.at(-1),operationId:undefined},{operationId:undefined,fileId:id(3),revision,action:'reject',rationale:'This version no longer applies.'},'Archive decides the current accepted document with its reviewed revision and reason');
+  assert.equal(rows.find(row=>row.id===id(3)).standing,'historical');
   listStatus=200;docStatus=200;
-  await page.getByRole('button',{name:'Knowledge',exact:true}).click();
+  await page.mouse.move(0,0);
+  await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));
+  await documentStatus('historical','Archived',[]);
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   assert.equal(await page.getByRole('textbox',{name:'Search knowledge'}).inputValue(),'handoffs');
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
   await page.getByRole('button',{name:'Display',exact:true}).click();
-  await page.getByRole('button',{name:'Cards',exact:true}).click();
+  assert.equal(await page.getByRole('button',{name:'Cards',exact:true}).count(),0,'the display menu has no card view');
+  for(const name of ['Group by','Sort by','Excerpts'])assert.ok(await page.getByText(name,{exact:true}).first().isVisible(),`display menu offers ${name}`);
+  assert.equal(await page.getByRole('button',{name:'None',exact:true}).getAttribute('aria-pressed'),'true','grouping starts at None');
+  await page.getByRole('button',{name:'Type',exact:true}).click();
+  await page.locator('.knowledge-group').first().waitFor();
+  await page.getByRole('button',{name:'None',exact:true}).click();
+  assert.equal(await page.locator('.knowledge-group').count(),0);
   await page.keyboard.press('Escape');
-  await page.getByText('5 documents',{exact:true}).waitFor();
-  await page.locator('.knowledge-card').nth(3).waitFor();
-  // Opening a cached document whose refetch fails keeps the document and reports in a toast.
+  await page.getByRole('group',{name:'Group knowledge'}).waitFor({state:'detached'});
+  await page.locator('.knowledge-table-title').nth(3).waitFor();
+  assert.equal(await page.locator('.knowledge-card').count(),0,'no card view');
+  const marks={'Keep internal services private':'lucide-scale','Project':'lucide-book-open','Local development notes':'lucide-file-text'};
+  for(const [title,mark] of Object.entries(marks))
+    assert.equal(await page.getByRole('button',{name:title,exact:true}).locator(`.knowledge-icon svg.${mark}`).count(),1,`${title} carries the shared mark for its type`);
+  for(const row of await page.locator('.knowledge-table-title').all()) {
+    assert.equal(await row.locator('.knowledge-icon').count(),1,'the type icon stays beside its title');
+    assert.equal(await row.locator('.knowledge-excerpt').count(),1,'each row shows an excerpt');
+  }
+  const firstTitle=page.locator('.knowledge-title').first();
+  assert.equal(await firstTitle.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'titles wrap, never truncate');
+  // j and k step through the rows and Esc closes the pane.
+  await page.keyboard.press('j');
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
+  const opened=await page.evaluate(()=>location.hash);
+  await page.keyboard.press('j');
+  await page.waitForFunction(h=>location.hash!==h,opened);
+  await page.keyboard.press('k');
+  await page.waitForFunction(h=>location.hash===h,opened);
+  await page.keyboard.press('Escape');
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor({state:'detached'});
+  assert.ok(!(await page.evaluate(()=>location.hash)).includes('doc='),'Esc leaves the document out of the address');
+  // A document read earlier stays on screen when reading it again fails.
+  await page.getByRole('button',{name:'Keep internal services private',exact:true}).click();
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   docStatus=500;
-  const failedOpen=page.waitForResponse(response=>response.url().endsWith(id(1))&&response.status()===500);
-  await page.locator('.knowledge-card').filter({hasText:'Keep internal services private'}).click();
-  await failedOpen;
-  await page.locator('[data-sonner-toast][data-type="error"]').filter({hasText:'Documents are being reindexed. Try again in a minute.'}).waitFor();
+  await page.getByRole('button',{name:'Keep internal services private',exact:true}).click();
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   assert.ok(await page.getByRole('group',{name:'Knowledge document views'}).isVisible(),'a failed refetch keeps the opened document');
   assert.equal(await page.getByRole('alert').count(),0,'a failed refetch of a shown document replaces nothing');
   docStatus=200;
-  await page.getByRole('button',{name:'Knowledge',exact:true}).click();
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.mouse.move(0,0);
-  if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-cards.png`});
+  if(process.env.KNOWLEDGE_SCREENSHOTS){await page.waitForFunction(()=>!document.querySelector('[data-sonner-toast]'));await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-list.png`});}
   // First-line icon alignment is measured, including a wrapping title.
   await page.setViewportSize({width:390,height:844});
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
@@ -215,157 +412,120 @@ try{
   }
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-mobile.png`});
   await page.locator('html').evaluate(el=>el.classList.add('dark'));
-  await page.waitForFunction(()=>{const c=getComputedStyle(document.querySelector('.knowledge-card')).backgroundColor;return c===getComputedStyle(document.documentElement).getPropertyValue('--card').trim()});
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-dark.png`,animations:'disabled'});
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('no matching document');
   await page.getByText('No matching knowledge. Change or clear the filters.').waitFor();
   await page.getByRole('button',{name:'Clear filters',exact:true}).click();
-  await page.getByText('5 documents',{exact:true}).waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
   await page.setViewportSize({width:1280,height:920});
   // A focus refetch that fails while the list is on screen keeps the list and shows nothing.
   listFailures=0;
   listStatus=503;
+  const failedRefetch=page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
   await page.evaluate(()=>window.dispatchEvent(new Event('visibilitychange')));
-  await page.waitForFunction(()=>document.querySelector('.knowledge-result-count')?.textContent.includes('Updating'));
-  await page.getByText('5 documents',{exact:true}).waitFor();
+  await failedRefetch;
+  await page.waitForResponse(response=>response.url().includes('/knowledge/')&&response.status()===503);
   assert.ok(listFailures>=2,'the refetch and its retry both failed');
-  assert.ok(await page.locator('.knowledge-card').count()>0,'a failed refetch keeps the list on screen');
+  assert.ok(await page.locator('.knowledge-table-title').count()>0,'a failed refetch keeps the list on screen');
   assert.equal(await page.getByRole('alert').count(),0,'a failed refetch with the list on screen shows nothing');
   listStatus=200;
-  const feed=page.locator('section.vocabulary-changes');
-  const feedItem=feed.getByRole('button',{name:'System vocabulary learned Project',exact:true});
-  const notATerm=feed.getByRole('button',{name:'Not a term',exact:true});
-  // A first load that fails shows the reason in place of the feed.
-  feedStatus=503;
-  await page.getByRole('button',{name:'Vocabulary changed',exact:true}).click();
-  await feed.getByRole('alert').filter({hasText:'Studio is temporarily unavailable (503). Try again in a few minutes.'}).waitFor();
-  assert.equal(await feedItem.count(),0);
-  feedStatus=200;
-  await page.getByRole('button',{name:'Close vocabulary changes',exact:true}).click();
-  await page.getByRole('button',{name:'Vocabulary changed',exact:true}).click();
-  await feedItem.waitFor();
-  // An action whose outcome is not known says so above the feed, never in a toast; the next action clears it.
-  // The earlier steps' toasts expire first, so any toast seen is this action's.
-  await toastGone(page,'',{timeout:6000});
-  actionStatus=503;
-  await notATerm.click();
-  await feed.locator('.uncertain-line[role="alert"]').filter({hasText:'The change may have been saved.'}).waitFor();
-  await noToast(page,'an action whose outcome is not known shows inline, not in a toast');
-  // A feed read sent before an unknown outcome and answered after it leaves the line; the next read sent after it clears it.
-  const vocabularyUncertain=feed.locator('.uncertain-line[role="alert"]').filter({hasText:'The change may have been saved.'});
-  actionStatus=200;feedGate=gate();
-  const heldRead=page.waitForRequest(request=>request.url().endsWith('/vocabulary/changes')&&request.method()==='GET');
-  await notATerm.click();
-  await heldRead;
-  actionStatus=503;
-  await notATerm.click();
-  await vocabularyUncertain.waitFor();
-  const heldAnswer=page.waitForResponse(response=>response.url().endsWith('/vocabulary/changes')&&response.status()===200);
-  feedGate.open();feedGate=null;
-  await heldAnswer;await painted();
-  assert.equal(await vocabularyUncertain.count(),1,'a feed read sent before the outcome leaves its line');
-  const toggleKnowledge=()=>page.evaluate(()=>document.querySelector('[data-fixture="toggle-active"]').click());
-  const laterRead=page.waitForResponse(response=>response.url().endsWith('/vocabulary/changes')&&response.status()===200);
-  await toggleKnowledge();await painted();await toggleKnowledge();
-  await laterRead;
-  await vocabularyUncertain.waitFor({state:'detached'});
-  // An action that fails toasts and leaves no inline alert.
-  actionStatus=409;
-  await notATerm.click();
-  await toastWith(page, 'This term changed since you opened it. Refresh the page.').waitFor();
-  assert.equal(await page.getByRole('alert').count(),0,'an action failure is a toast only');
-  // A correction the server refuses is reported at its form.
-  await feed.getByRole('button',{name:'Correct',exact:true}).click();
-  await feed.getByRole('button',{name:'Save correction',exact:true}).click();
-  const correctAlert=feed.getByRole('alert').filter({hasText:'This term changed since you opened it. Refresh the page.'});
-  await correctAlert.waitFor();
-  assert.equal(await feed.locator('form.vocabulary-correct').getAttribute('aria-describedby'),await correctAlert.getAttribute('id'));
-  // A correction whose outcome is not known is said at its form too, as on main: no toast and no line above the feed.
-  actionStatus=503;
-  await feed.getByRole('button',{name:'Save correction',exact:true}).click();
-  const correctUncertain=feed.locator('form.vocabulary-correct').getByRole('alert').filter({hasText:'The change may have been saved.'});
-  await correctUncertain.waitFor();
-  assert.equal(await feed.locator('form.vocabulary-correct').getAttribute('aria-describedby'),await correctUncertain.getAttribute('id'));
-  assert.equal(await feed.locator('.uncertain-line').count(),0,'a correction’s unknown outcome is not shown above the feed');
-  assert.equal(await toastWith(page,'The change may have been saved.').count(),0,'a correction’s unknown outcome does not toast');
-  actionStatus=409;
-  await feed.getByRole('button',{name:'Cancel',exact:true}).click();
-  // A successful action dismisses the earlier action failure.
-  await notATerm.click();
-  const actionFailure=liveToastWith('This term changed since you opened it. Refresh the page.');
-  await actionFailure.waitFor();
-  actionStatus=200;
-  const succeededAction=page.waitForResponse(response=>response.url().endsWith('/not-a-term')&&response.status()===200);
-  const reloadedFeed=page.waitForResponse(response=>response.url().endsWith('/vocabulary/changes')&&response.status()===200);
-  await notATerm.click();
-  await succeededAction;await reloadedFeed;
-  // Dismissal must land well before the toast's own 4-second timer would remove it.
-  await actionFailure.waitFor({state:'detached',timeout:2000});
-  // A reload that fails after a successful action keeps the feed exactly as it was,
-  // and a toast says the feed may be out of date.
-  await page.waitForFunction(()=>![...document.querySelectorAll('[data-sonner-toast]')].some(toast=>toast.textContent.includes('Studio is temporarily unavailable')));
-  feedStatus=503;
-  const entriesBefore=await feed.getByRole('listitem').count();
-  const failedReload=page.waitForResponse(response=>response.url().includes('/vocabulary/changes')&&response.status()===503);
-  await notATerm.click();
-  await failedReload;
-  const vocabularyReload=toastWith(page, 'Change saved, but the latest vocabulary changes could not be loaded. Refresh to see them.');
-  await vocabularyReload.waitFor();
-  assert.equal(await vocabularyReload.locator('[data-description]').innerText(),'Studio is temporarily unavailable (503). Try again in a few minutes.');
-  assert.equal(await feed.getByRole('listitem').count(),entriesBefore,'a failed reload adds no entry the server did not return');
-  assert.equal(await feed.getByRole('button',{name:'Owner marked as not a term Project',exact:true}).count(),0,'the client makes no feed entry of its own');
-  assert.ok(await feedItem.isVisible(),'a failed reload keeps the feed on screen');
-  assert.equal(await feed.getByRole('status').filter({hasText:'Learning is on.'}).count(),1);
-  assert.equal(await page.getByRole('alert').count(),0,'a failed reload with the feed on screen replaces nothing');
-  // A reload that is refused drops the feed and shows the refusal in its place.
-  feedStatus=403;
-  await notATerm.click();
-  await feed.getByRole('alert').filter({hasText:'You don’t have access to this. Ask an organization admin for access.'}).waitFor();
-  assert.equal(await feedItem.count(),0,'a refusal drops the feed');
-  assert.equal(await feed.getByRole('status').count(),0,'a refusal drops the learning status');
-  feedStatus=200;
-  await page.getByRole('button',{name:'Close vocabulary changes',exact:true}).click();
-  // Import problems and a refused create are reported at the Knowledge editor's form, not in a toast.
+  // A pending revision has one review footer; its accepted document has no second rejection action.
+  await page.getByRole('button',{name:'Studio owns durable workspace state',exact:true}).click();
+  const statusOnlyPrevious=page.waitForResponse(response=>response.url().includes(id(4))&&response.url().includes(previousRevision));
+  await page.getByRole('button',{name:'Versions',exact:true}).click();
+  await statusOnlyPrevious;
+  await page.getByRole('region',{name:'Selected version'}).getByText('Ownership of project state, authorization, and conversation history.',{exact:true}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'Compare with previous',exact:true}).count(),0,'status-only versions show the document without a comparison control');
+  assert.equal(await page.getByText('The text did not change. Only the status changed.',{exact:true}).count(),0);
+  if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-versions-status-only.png`,animations:'disabled'});
+  await page.getByRole('button',{name:'Document',exact:true}).click();
+  await page.getByRole('region',{name:'Changes proposed'}).waitFor();
+  await page.getByRole('button',{name:'View diff',exact:true}).click();
+  await page.getByRole('region',{name:'Changes proposed'}).getByText(/Proposed updated ownership[.]/).waitFor();
+  await documentStatus('pending','Proposed changes',['Add reason','Reject','Accept']);
+  await page.getByRole('region',{name:'Document review'}).getByRole('button',{name:'Add reason',exact:true}).click();
+  const reasonIds=await page.getByRole('textbox',{name:'Reason (optional)'}).evaluateAll(fields=>fields.map(field=>field.id));
+  assert.equal(reasonIds.length,1,'there is one optional reason for the pending revision');
+  assert.equal(await page.getByRole('button',{name:'Reject',exact:true}).count(),1);
+  assert.equal(await page.getByRole('button',{name:'Accept',exact:true}).count(),1);
+  const pendingDecision=page.waitForRequest(request=>request.url().endsWith('/knowledge/decisions')&&request.method()==='POST');
+  await page.getByRole('region',{name:'Document review'}).getByRole('button',{name:'Reject',exact:true}).click();
+  assert.equal((await pendingDecision).postDataJSON().fileId,id(40),'the footer decides the pending revision instead of its accepted document');
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
+  // New knowledge saves on leaving its fields, without an Add or Import action in the editor.
+  createStatus=422;
   await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
   const editor=page.locator('form.knowledge-editor');
-  const importInput=editor.locator('input[type=file]');
+  const editorInset=await editor.evaluate(el=>{const pane=el.closest('.pane-content');return parseFloat(getComputedStyle(pane).paddingLeft);});
+  assert.equal(editorInset,12,'new knowledge uses the shared compact panel inset');
+  // Nested editor scrolling must not clip its toolbar's icon controls.
+  for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
+    await page.setViewportSize(viewport);await painted();
+    for(const dark of [true,false]) {
+      await page.locator('html').evaluate((element,dark)=>element.classList.toggle('dark',dark),dark);await painted();
+      if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-new-toolbar-${viewport.width}-${dark?'dark':'light'}.png`,animations:'disabled'});
+      const controls=await editor.getByRole('button').evaluateAll(buttons=>buttons.filter(button=>button.querySelector('svg')).map(button=>{
+        const rect=button.getBoundingClientRect();
+        const clipped=[];
+        for(let parent=button.parentElement;parent;parent=parent.parentElement){
+          const style=getComputedStyle(parent);const box=parent.getBoundingClientRect();
+          if(/auto|scroll|hidden|clip/.test(style.overflowX)&&(rect.left<box.left-.5||rect.right>box.right+.5))clipped.push('horizontal');
+          if(/auto|scroll|hidden|clip/.test(style.overflowY)&&(rect.top<box.top-.5||rect.bottom>box.bottom+.5))clipped.push('vertical');
+        }
+        const points=[[rect.left+rect.width/2,rect.top+2],[rect.right-2,rect.top+rect.height/2],[rect.left+rect.width/2,rect.bottom-2],[rect.left+2,rect.top+rect.height/2]];
+        return {label:button.getAttribute('aria-label'),clipped,hitEdges:points.every(([x,y])=>button.contains(document.elementFromPoint(x,y)))};
+      }));
+      assert.equal(controls.length,2,'The new document keeps its Document and Close controls');
+      assert.ok(controls.every(control=>!control.clipped.length&&control.hitEdges),`${viewport.width}px toolbar icons are fully visible and clickable: ${JSON.stringify(controls)}`);
+      await editor.getByRole('button',{name:'Document',exact:true}).click();
+      assert.equal(await editor.getByRole('button',{name:'Document',exact:true}).getAttribute('aria-pressed'),'true');
+    }
+  }
+  await page.locator('html').evaluate(element=>element.classList.remove('dark'));
+  await page.setViewportSize({width:1280,height:920});await page.locator('.knowledge-panels.is-split').waitFor();await painted();
+  await editor.getByRole('button',{name:'Close knowledge',exact:true}).click();
+  await editor.waitFor({state:'hidden'});
+  await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
+  await editor.waitFor();
   const editorAlert=editor.getByRole('alert');
-  await importInput.setInputFiles({name:'notes.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF')});
-  await editorAlert.filter({hasText:'Choose a Markdown or text document.'}).waitFor();
-  await importInput.setInputFiles({name:'notes.md',mimeType:'text/markdown',buffer:Buffer.from([0xff,0xfe,0xfd])});
-  await editorAlert.filter({hasText:'Save the file as UTF-8 and try again.'}).waitFor();
-  await page.evaluate(()=>{const read=File.prototype.arrayBuffer;File.prototype.arrayBuffer=function(){File.prototype.arrayBuffer=read;return Promise.reject(new DOMException('The file could not be read.','NotReadableError'));};});
-  await importInput.setInputFiles({name:'notes.md',mimeType:'text/markdown',buffer:Buffer.from('# Notes')});
-  await editorAlert.filter({hasText:'Studio couldn’t finish that. Refresh the page.'}).waitFor();
-  assert.equal(await editor.getAttribute('aria-describedby'),await editorAlert.getAttribute('id'));
-  await painted();
-  assert.equal(await toastWith(page, 'Studio couldn’t finish that.').count(),0,'a file-read failure is not a toast');
-  await importInput.setInputFiles({name:'Handoff notes.md',mimeType:'text/markdown',buffer:Buffer.from('Every handoff names its outcome.')});
-  await editor.getByText('Every handoff names its outcome.').waitFor();
-  assert.equal(await editorAlert.count(),0,'a good import clears the earlier problem');
-  createStatus=422;
-  const refusedCreate=page.waitForResponse(response=>response.url().endsWith('/knowledge/documents')&&response.request().method()==='POST');
-  await editor.getByRole('button',{name:'Add',exact:true}).click();
-  await refusedCreate;
+  assert.equal(await editor.getByRole('button',{name:'Add',exact:true}).count(),0);
+  assert.equal(await editor.locator('input[type=file]').count(),0);
+  await editor.getByRole('textbox',{name:'Document title',exact:true}).fill('Automatic knowledge');
+  await editor.getByRole('button',{name:'Document content',exact:true}).click();
+  await editor.getByRole('textbox',{name:'Document content',exact:true}).fill('Saved without a submit button.');
+  await editor.getByRole('textbox',{name:'Document content',exact:true}).press('Tab');
   await editorAlert.filter({hasText:'This project no longer accepts new knowledge.'}).waitFor();
   assert.equal(await editor.getAttribute('aria-describedby'),await editorAlert.getAttribute('id'));
-  await painted();
-  assert.equal(await toastWith(page, 'This project no longer accepts new knowledge.').count(),0,'a refused create is not a toast');
+  // A committed response that was lost retries its original operation and creates no duplicate.
+  createStatus=503;
+  await editor.getByRole('button',{name:'Retry',exact:true}).click();
+  await editorAlert.filter({hasText:'The save may have completed.'}).waitFor();
+  const uncertainCreate=creates.at(-1);
   createStatus=200;
-  await editor.getByRole('button',{name:'Close knowledge',exact:true}).click();
+  await editor.getByRole('button',{name:'Retry',exact:true}).click();
+  await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
+  assert.equal(creates.at(-1).operationId,uncertainCreate.operationId);
+  assert.equal(rows.filter(row=>row.id===uncertainCreate.id).length,1);
+  await page.getByRole('button',{name:'Document content',exact:true}).click();
+  await page.getByRole('textbox',{name:'Document content',exact:true}).fill('Later edits also save automatically.');
+  const edited=page.waitForResponse(response=>response.request().method()==='PATCH'&&response.url().includes(uncertainCreate.id));
+  await page.getByRole('textbox',{name:'Document content',exact:true}).press('Tab');
+  await edited;
+  assert.equal(edits.at(-1).content,'Later edits also save automatically.');
+  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   // A project fetch that fails while the session's projects are on screen keeps the library and shows nothing.
   projectsStatus=503;
   const failedProjects=page.waitForResponse(response=>response.url().includes('/api/v1/projects?')&&response.status()===503);
   await page.reload();
   await failedProjects;
-  await page.getByText('5 documents',{exact:true}).waitFor();
+  await page.locator('.knowledge-table-title').first().waitFor();
   await painted();
   assert.equal(await page.getByRole('alert').count(),0,'a failed project fetch with projects on screen shows nothing');
   projectsStatus=200;
   deny=true;
   await page.getByRole('textbox',{name:'Search knowledge'}).fill('private');
   await page.getByRole('alert').waitFor();
-  assert.equal(await page.locator('.knowledge-card').count(),0,'access errors hide stale content');
+  assert.equal(await page.locator('.knowledge-table-title').count(),0,'access errors hide stale content');
   assert.deepEqual(errors,[]);
   console.log('Knowledge filtering, pagination, cache reuse, review invalidation, URL state, responsive icons, failure placement and access errors passed.');
 }finally{await browser.close();await server.close();}

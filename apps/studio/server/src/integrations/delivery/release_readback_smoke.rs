@@ -128,7 +128,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Fixture','fixture','readback','project')").bind(project).bind(org).execute(&pool).await?;
     let old = json!({"backend":{"acceptance":{"operationId":"old-acceptance","payload":{"commit_sha":"old-commit"}},"preview":{"preview_id":"old-preview","commit_sha":"old-commit"},"checkpoint":{"payload":{"commit_sha":"old-commit"}},"changes":{"head_sha":"old-commit"},"acceptanceEligible":true,"answer":{"id":"durable-human-answer"}}});
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id,data) VALUES($1,$2,$2,$1,'project',$3,'{}'),($4,$2,$1,$1,'thread',$3,$5),($6,$2,$4,$1,'document',$3,'{}')").bind(project).bind(org).bind(actor).bind(thread).bind(&old).bind(source).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief,phase,revision,run_id) VALUES($1,'work','Readback','Fixture','released',3,'original-run')").bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief,phase,revision,run_id) VALUES($1,'Readback','Fixture','released',3,'original-run')").bind(thread).execute(&pool).await?;
     let scope = Scope {
         org,
         id: thread,
@@ -325,7 +325,7 @@ async fn exercise(pool: sqlx::PgPool, url: String) -> anyhow::Result<()> {
         assert!(record.lock().unwrap().revoke_on_summary.is_none());
 
         record.lock().unwrap().revoke_on_summary =
-            Some((pool.clone(), org, thread, actor, "Viewer"));
+            Some((pool.clone(), org, thread, actor, "Read only"));
         assert!(matches!(
             crate::workspace::project_thread(&state, actor, thread).await,
             Err(AppError::Forbidden)

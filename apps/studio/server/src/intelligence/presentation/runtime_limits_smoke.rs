@@ -344,7 +344,7 @@ pub(crate) async fn exercise(state: &AppState, actor: Uuid, org: Uuid) -> anyhow
     );
     tx.rollback().await?;
     let mut tx = state.pool.begin().await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Viewer'")
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'deny' FROM authz_roles WHERE org_id=$2 AND name='Read only'")
         .bind(Uuid::new_v4()).bind(org).bind(source).bind(actor).execute(&mut *tx).await?;
     assert!(
         !runtime_limits::valid(state, &mut tx, &context, &conversation, &request, &snapshot)

@@ -1,8 +1,11 @@
-//! Verify Git credentials with their issuer before applying Studio project roles.
+//! Verify Git credentials with their issuer before applying Studio project roles. A member's
+//! Git connection token (`hog_`) is checked by Studio itself; every other credential is
+//! asked of the Git service.
+mod member;
 mod public;
 mod receive;
 use super::{identity::ZitadelClient, tenant_roles};
-use crate::{AppState, error::AppError};
+use crate::{AppState, agent_access::GitMember, error::AppError};
 use axum::{
     Router,
     extract::State,
@@ -10,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{any, get, post},
 };
+pub use receive::bump_refs;
 use serde::Deserialize;
 use sqlx::Row;
 use std::{collections::HashSet, time::Duration};
@@ -29,7 +33,33 @@ struct Config {
     services: HashSet<String>,
     merge_services: HashSet<String>,
     merge_authorization: Option<HeaderValue>,
+    /// The installation credentials Studio forwards a member's Git connection request with:
+    /// `read` for fetches, and `member` (else `delivery`) for pushes.
+    read_authorization: Option<HeaderValue>,
+    member_authorization: Option<HeaderValue>,
     organization: Option<Uuid>,
+}
+fn bearer(value: &str) -> Result<HeaderValue, StatusCode> {
+    let mut header = HeaderValue::from_str(&format!("Bearer {value}"))
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+/// The Git service credential of members' pushes: `STUDIO_OUR_GIT_MEMBER_TOKEN`, else one
+/// derived from the merge token, so Studio and the Git service it runs agree on it without a
+/// new secret in any deployment. It is a write principal in no service or merge list, so the
+/// Git service's own rules refuse it the base branch and `threads/*`.
+pub fn member_token() -> Option<String> {
+    use sha2::{Digest, Sha256};
+    setting("STUDIO_OUR_GIT_MEMBER_TOKEN").or_else(|| {
+        setting("STUDIO_OUR_GIT_MERGE_TOKEN").map(|merge| {
+            let digest = Sha256::digest(format!("studio-our-git-member\0{merge}").as_bytes());
+            format!("member_{}", hex::encode(digest))
+        })
+    })
 }
 impl Config {
     fn from_env() -> Result<Self, StatusCode> {
@@ -41,12 +71,21 @@ impl Config {
             .unwrap_or_else(|_| "[]".into());
         let merge_authorization = std::env::var("STUDIO_OUR_GIT_MERGE_TOKEN")
             .ok()
-            .map(|value| {
-                let mut header = HeaderValue::from_str(&format!("Bearer {value}"))
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                header.set_sensitive(true);
-                Ok::<_, StatusCode>(header)
-            })
+            .map(|value| bearer(&value))
+            .transpose()?;
+        // A Git service Studio does not run may not know the member principal yet; its
+        // operator adds STUDIO_OUR_GIT_MEMBER_TOKEN. Until then members push as delivery.
+        let member = if std::env::var_os("STUDIO_OUR_GIT_PROGRAM").is_some() {
+            member_token()
+        } else {
+            setting("STUDIO_OUR_GIT_MEMBER_TOKEN")
+        };
+        let member_authorization = member
+            .or_else(|| setting("STUDIO_OUR_GIT_DELIVERY_TOKEN"))
+            .map(|value| bearer(&value))
+            .transpose()?;
+        let read_authorization = setting("STUDIO_OUR_GIT_READ_TOKEN")
+            .map(|value| bearer(&value))
             .transpose()?;
         Ok(Self {
             auth_url: auth_url_checked(&auth_url)?,
@@ -55,6 +94,8 @@ impl Config {
             merge_services: serde_json::from_str(&merge_services)
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
             merge_authorization,
+            read_authorization,
+            member_authorization,
             organization: std::env::var("STUDIO_BOOTSTRAP_ORGANIZATION_ID")
                 .ok()
                 .and_then(|value| Uuid::parse_str(&value).ok())
@@ -377,7 +418,15 @@ async fn listed_repositories(
 
 async fn authorize(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let result = match Config::from_env() {
-        Ok(config) => authorize_request(&state, &headers, &config, None).await,
+        // The edge forwards the client's own credential, which a member's Git token is not
+        // for the Git service: only Studio's own `/git/` route serves those. 403, not 401:
+        // a 401 makes Git's helper throw the token away and sign in again, in a loop.
+        Ok(config) if member::presented(&headers).is_none() => {
+            authorize_request(&state, &headers, &config, None, None)
+                .await
+                .map(|_| ())
+        }
+        Ok(_) => Err(StatusCode::FORBIDDEN),
         Err(status) => Err(status),
     };
     let mut response = result
@@ -389,12 +438,54 @@ async fn authorize(State(state): State<AppState>, headers: HeaderMap) -> Respons
     response
 }
 
+/// Who a Git request comes from: a credential the Git service vouches for, or a member's
+/// Git connection that Studio checked itself.
+enum Caller {
+    Host(Principal),
+    Member(GitMember),
+}
+impl Caller {
+    fn write(&self) -> bool {
+        match self {
+            Self::Host(principal) => principal.write,
+            Self::Member(member) => member.ceiling == crate::agent_access::Ceiling::Write,
+        }
+    }
+    fn connection(&self) -> Option<Uuid> {
+        match self {
+            Self::Host(_) => None,
+            Self::Member(member) => Some(member.connection),
+        }
+    }
+}
+
+async fn caller(
+    state: &AppState,
+    client: &reqwest::Client,
+    config: &Config,
+    headers: &HeaderMap,
+    target: &Target,
+    address: Option<&str>,
+) -> Result<Caller, StatusCode> {
+    match member::presented(headers) {
+        Some(token) => member::authenticate(state, &token?, target, address)
+            .await
+            .map(Caller::Member),
+        None => authenticate(client, config, headers)
+            .await
+            .map(Caller::Host),
+    }
+}
+
+/// Authorizes a request that is not a push and returns the headers to forward it with: the
+/// client's own, or, for a member's Git connection, an installation credential instead.
 async fn authorize_request(
     state: &AppState,
     headers: &HeaderMap,
     config: &Config,
     identity: Option<&ZitadelClient>,
-) -> Result<(), StatusCode> {
+    address: Option<&str>,
+) -> Result<HeaderMap, StatusCode> {
     let target = target(headers)?;
     // Pushes go through the receive route, which checks the refs they update. Refusing
     // them here makes any URL form the edge does not route there fail closed.
@@ -402,26 +493,45 @@ async fn authorize_request(
         return Err(StatusCode::FORBIDDEN);
     }
     let client = transport()?;
-    let principal = authenticate(&client, config, headers).await?;
-    authorize_verified(state, headers, config, identity, &target, &principal, false)
-        .await
-        .map(|_| ())
+    let caller = caller(state, &client, config, headers, &target, address).await?;
+    authorize_verified(state, headers, config, identity, &target, &caller, false).await?;
+    member::forwarded(headers, config, &target, &caller)
 }
 
+/// Checks the caller's rights for the target and returns the member acting, or `None` for an
+/// installation service. `base`: the push updates the base branch, which only a merge service
+/// does with its own credential; a person's base push is checked by the receive route.
 async fn authorize_verified(
     state: &AppState,
     headers: &HeaderMap,
     config: &Config,
     identity: Option<&ZitadelClient>,
     target: &Target,
-    principal: &Principal,
-    require_merge: bool,
+    caller: &Caller,
+    base: bool,
 ) -> Result<Option<Uuid>, StatusCode> {
-    if target.access != Access::Read && !principal.write {
+    if target.access != Access::Read && !caller.write() {
         return Err(StatusCode::FORBIDDEN);
     }
+    let principal = match caller {
+        Caller::Host(principal) => principal,
+        Caller::Member(member) => {
+            if target.access == Access::Admin {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let repositories = if target.repository.is_none() {
+                let reader = member::reader(config)?;
+                listed_repositories(&transport()?, config, &reader).await?
+            } else {
+                Vec::new()
+            };
+            return member::authorize(state, config, member, target, &repositories)
+                .await
+                .map(Some);
+        }
+    };
     if config.services.contains(&principal.principal) {
-        if require_merge && !config.merge_services.contains(&principal.principal) {
+        if base && !config.merge_services.contains(&principal.principal) {
             return Err(StatusCode::FORBIDDEN);
         }
         return Ok(None);
@@ -449,7 +559,6 @@ async fn authorize_verified(
         &principal.principal,
         target,
         &repositories,
-        require_merge,
     )
     .await
     .map(Some)
@@ -466,7 +575,6 @@ async fn authorize_human(
     email: &str,
     target: &Target,
     listed: &[String],
-    require_merge: bool,
 ) -> Result<Uuid, StatusCode> {
     let users = sqlx::query("SELECT u.id,e.subject FROM users u JOIN external_identities e ON e.user_id=u.id WHERE u.active AND e.issuer=$1 AND lower(u.email)=lower($2)")
         .bind(&identity.config.issuer).bind(email).fetch_all(&state.pool).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
@@ -509,34 +617,76 @@ async fn authorize_human(
     tenant_roles::synchronize(state, &mut transaction, user, role)
         .await
         .map_err(unavailable)?;
+    check_rights(state, &mut transaction, config, user, target, listed).await?;
+    transaction
+        .commit()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(user)
+}
+
+/// The member's Git rights for the target: Read Git or Write Git on a project that connects
+/// it, and Read Git on every repository a listing names.
+async fn check_rights(
+    state: &AppState,
+    transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    config: &Config,
+    user: Uuid,
+    target: &Target,
+    listed: &[String],
+) -> Result<(), StatusCode> {
     let mut targets = vec![(
-        scope(&mut transaction, config, target).await?,
+        scope(transaction, config, target).await?,
         if target.access == Access::Read {
             "git_read"
         } else {
             "git_write"
         },
     )];
-    if require_merge {
-        targets.push((scope(&mut transaction, config, target).await?, "git_merge"));
-    }
     for repository in listed {
         let target = Target {
             repository: Some(repository.clone()),
             access: Access::Read,
         };
-        targets.push((scope(&mut transaction, config, &target).await?, "git_read"));
+        targets.push((scope(transaction, config, &target).await?, "git_read"));
     }
     for (scopes, action) in targets {
-        if !permitted(state, &mut transaction, user, &scopes, action).await? {
+        if !permitted(state, transaction, user, &scopes, action).await? {
             return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(())
+}
+
+/// Whether the member may push the base branch directly: an Admin (Merge Git and Manage
+/// access) of a project that connects the repository. Everyone else moves it by approving a
+/// change.
+async fn may_push_base(
+    state: &AppState,
+    config: &Config,
+    user: Uuid,
+    target: &Target,
+) -> Result<bool, StatusCode> {
+    let mut transaction = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let scopes = scope(&mut transaction, config, target).await?;
+    let mut admin = false;
+    for one in scopes.chunks(1) {
+        if permitted(state, &mut transaction, user, one, "git_merge").await?
+            && permitted(state, &mut transaction, user, one, "manage_access").await?
+        {
+            admin = true;
+            break;
         }
     }
     transaction
         .commit()
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(user)
+    Ok(admin)
 }
 
 /// Whether any project connecting the target grants the action. A repository

@@ -534,6 +534,15 @@
 }
 
 @theme inline {
+  @keyframes skeleton-shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+
   @keyframes tw-shimmer {
     from {
       background-position: 100% 0;

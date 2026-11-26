@@ -7,9 +7,9 @@
 /** One word for one thing across every card, drawn as the pill or buttons that say it. A group of buttons leads with
  * the filled primary unless `outline`; `busy` draws them mid-action. */
 export const VOCABULARY = [
-  { pills: ["Proposal"], meaning: "Awaiting a decision" },
-  { pills: ["Accepted guidance"], meaning: "Accepted and in force" },
-  { pills: ["Rejected", "Retired", "Superseded"], meaning: "No longer in force" },
+  { pills: ["Proposed"], meaning: "Awaiting a decision" },
+  { pills: ["Accepted"], meaning: "Accepted and in force" },
+  { pills: ["Rejected", "Archived", "Superseded"], meaning: "No longer in force" },
   { buttons: ["Accept", "Reject"], meaning: "Decide a proposal here" },
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },
   { buttons: ["Open in Studio"], meaning: "The card's Studio page" },
@@ -36,7 +36,7 @@ export const SURFACES = [
       { id: "review", label: "Review in Studio", result: "decision-proposal-review.shaped" },
       { id: "accepted", label: "Accepted", result: "decision-accepted.shaped" },
       { id: "rejected", label: "Rejected", result: "decision-rejected.shaped" },
-      { id: "retired", label: "Retired", result: "decision-retired.shaped" },
+      { id: "retired", label: "Archived", result: "decision-retired.shaped" },
       { id: "superseded", label: "Superseded", result: "decision-superseded.shaped" },
       { id: "not-found", label: "Not found", result: "refusal-not-found.shaped" },
     ],
@@ -82,7 +82,7 @@ export const SURFACES = [
     ],
   },
   {
-    id: "thread", name: "Delivery thread", tool: "show_thread",
+    id: "thread", name: "Thread", tool: "show_thread",
     states: [
       { id: "working", label: "Working", result: "thread-working.shaped" },
       { id: "question", label: "Needs input", result: "thread-question.shaped" },
@@ -101,7 +101,7 @@ export const SURFACES = [
     ],
   },
   {
-    id: "threads", name: "Delivery threads", tool: "show_thread",
+    id: "threads", name: "Threads", tool: "show_thread",
     states: [
       { id: "list", label: "Threads", result: "threads-list.shaped" },
       { id: "empty", label: "Empty", result: "threads-empty.shaped" },

@@ -1,16 +1,19 @@
 import { CircleAlert } from 'lucide-react'
-import { SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
+import { EXPIRED_DRAFT_KEPT, SESSION_ENDED_MESSAGE, SESSION_EXPIRED_MESSAGE } from '../session-expiry.mjs'
 import { createContext, useCallback, useContext, useEffect, useRef, useState, Fragment, type ReactNode } from 'react'
 import { ApiError, setApiSession, type Session } from '../api'
 import { Login } from './Login'
 import { AuthMessage } from './AuthField'
+import { failureMessage } from './identity-client'
 import { LoadingPulse } from '../components/LoadingPulse'
 import { Button } from '../components/ui/button'
 import { isTransientError, NetworkError, userMessage } from '../api-errors.mjs'
+import { useRefreshOnReturn } from '../hooks/useRefreshOnReturn'
 export type { Session } from '../api'
 
 const REFRESH_INTERVAL = 5 * 60_000
 const MAX_RETRY_DELAY = 30_000
+const LINK_STEP = /(?:^#|&)(?:invite|reset|join)=/
 
 type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -25,7 +28,15 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true)
   const [checked, setChecked] = useState(false)
   const [error, setError] = useState('')
-  const [expired, setExpired] = useState(false)
+  // What sign-in says about the session that ended. A 401 after this tab held a session means it
+  // ended under the tab; a sign-out this tab asked for does not. A composer that kept its unsent
+  // message says so instead.
+  const [expiredNotice, setExpiredNotice] = useState('')
+  const signedIn = useRef(false)
+  // Login removes an opened link and a provider sign-in failure from the address; the step they
+  // open holds until it is finished.
+  const [heldStep, setHeldStep] = useState(() => LINK_STEP.test(window.location.hash)
+    || new URLSearchParams(window.location.search).has('identityError'))
   const generation = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const retryDelay = useRef(1000)
@@ -52,17 +63,20 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         } catch (cause) { throw new NetworkError({ cause }) }
         if (requestGeneration !== generation.current) return
         if (response.status === 401) {
+          if (signedIn.current) setExpiredNotice(notice => notice || SESSION_ENDED_MESSAGE)
+          signedIn.current = false
           setSession(null); setApiSession(null); setError(''); setChecked(true); setLoading(false)
           return
         }
-        if (!response.ok) throw new ApiError('Could not load your account. Refresh the page.', response.status)
+        if (!response.ok) throw new ApiError(await failureMessage(response, 'Could not load your account. Refresh the page.'), response.status)
         const next = await response.json() as Session
         if (requestGeneration !== generation.current) return
         setApiSession(next)
+        signedIn.current = true
         setSession(next)
         setChecked(true)
         setLoading(false)
-        setExpired(false)
+        setExpiredNotice('')
         setError('')
         retryDelay.current = 1000
         schedule(REFRESH_INTERVAL)
@@ -93,16 +107,15 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
       pending.current = null
     }
   }, [refresh])
+  useRefreshOnReturn(() => void refresh())
   useEffect(() => {
-    const check = () => { if (document.visibilityState === 'visible') void refresh() }
-    const expired = () => { setExpired(true); void refresh() }
-    document.addEventListener('visibilitychange', check)
-    window.addEventListener('online', check)
+    const expired = () => void refresh()
+    const kept = () => setExpiredNotice(SESSION_EXPIRED_MESSAGE)
     window.addEventListener('studio-session-expired', expired)
+    window.addEventListener(EXPIRED_DRAFT_KEPT, kept)
     return () => {
-      document.removeEventListener('visibilitychange', check)
-      window.removeEventListener('online', check)
       window.removeEventListener('studio-session-expired', expired)
+      window.removeEventListener(EXPIRED_DRAFT_KEPT, kept)
     }
   }, [refresh])
   const logout = useCallback(async () => {
@@ -118,18 +131,20 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         headers: { 'X-Studio-CSRF': session.csrfToken },
       })
       if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.')
+      signedIn.current = false
       setApiSession(null)
       setSession(null)
       setChecked(true)
       setLoading(false)
       setError('')
-      setExpired(false)
+      setExpiredNotice('')
     } catch (failure) {
       timer.current = setTimeout(() => void refresh(), REFRESH_INTERVAL)
       throw failure
     } finally { signingOut.current = false }
   }, [session, refresh])
   const authenticated = () => {
+    setHeldStep(false)
     ++generation.current
     pending.current?.controller.abort()
     pending.current = null
@@ -137,7 +152,10 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   }
   if (loading) return <main className="flex min-h-screen items-center justify-center"><LoadingPulse label={error || 'Loading…'} /></main>
   if (!checked && !session) return <main className="flex min-h-screen flex-col items-center justify-center gap-4"><AuthMessage tone="error" icon={CircleAlert}>{error}</AuthMessage><Button variant="outline" onClick={() => void refresh()}>Try again</Button></main>
-  const loginRequested = ['authRequest', 'mfa', 'identityError'].some(key => new URLSearchParams(window.location.search).has(key)) || /(?:^#|&)(?:invite|reset)=/.test(window.location.hash)
-  if (!session || loginRequested) return <Login onAuthenticated={authenticated} sessionError={error || (expired ? SESSION_EXPIRED_MESSAGE : '')} />
+  const search = new URLSearchParams(window.location.search)
+  const loginRequested = heldStep || ['authRequest', 'mfa'].some(key => search.has(key))
+  if (!session || loginRequested) {
+    return <Login onAuthenticated={authenticated} sessionError={error} expiredNotice={expiredNotice} />
+  }
   return <AuthContext.Provider value={{ session, refresh, logout }}><Fragment key={session.user.id}>{children}</Fragment></AuthContext.Provider>
 }

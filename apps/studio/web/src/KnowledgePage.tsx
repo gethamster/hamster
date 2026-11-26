@@ -5,25 +5,39 @@ import { apiSession, request, post, operationId, isTransientError } from "./api"
 import { ListPanel } from "./components/ListPanel";
 import { SearchInput } from "./components/SearchInput";
 import { Button } from "./components/ui/button";
+import { EmptyList } from "./components/EmptyList";
 import { toast } from "./components/ui/sonner";
-import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, STANDING_GROUPS, type KnowledgeFilters } from "./knowledge.mjs";
-import { Grid2X2, History, Plus, Table2, X } from "lucide-react";
-import { VocabularyChanges } from "./VocabularyChanges";
+import { projectOrganization } from "./project-selection.mjs";
+import { knowledgeRoute, knowledgeHash, isKnowledgeHash, knowledgeFilters, knowledgeListPath, knowledgeTypeLabel, decidedFacts, listedDocuments, neighborDocument, normalizeDisplay, KNOWLEDGE_GROUPS, LIST_STANDINGS, type KnowledgeFilters, type KnowledgeDisplay } from "./knowledge.mjs";
+import { ArrowLeft, X } from "lucide-react";
+import { PageAddAction } from "./components/PageAddAction";
 import { ListDisplay } from "./components/ListDisplay";
 import { KnowledgeList } from "./KnowledgeList";
+import { displayTitle } from "./display-title.mjs";
 import { Panel, ReorderablePanels, useStackedPanes } from "./components/ReorderablePanels";
-import { useListLayout } from "./components/useListLayout";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { KnowledgeDocument } from "./KnowledgeDocument";
 import { KnowledgeEditor } from "./KnowledgeEditor";
 import type { Summary, DocumentView } from "./knowledge-types";
 import { withinTextLimit } from "./text-limit.mjs";
 import { failedReadOutcome, userMessage } from "./api-errors.mjs";
-import "./knowledge.css";
+import { awaitsDecision, DECISION_REFRESH_MS } from "./decision-freshness.mjs";
 
 type Props = { orgId?: string; active?: boolean };
 type KnowledgePageResult = { revision: string | null; documents?: Summary[]; results?: Summary[]; types: string[]; total: number; nextOffset: number | null };
 type PageCursor = { offset: number; revision?: string | null };
+const DISPLAY_KEY = "studio.knowledge-display";
+/** How the list reads (sort, grouping, excerpts) is a per-person preference, kept in this browser when it can be. */
+function useDisplay() {
+  const [display, set] = useState<KnowledgeDisplay>(() => {
+    try { return normalizeDisplay(JSON.parse(window.localStorage.getItem(DISPLAY_KEY) || "null")); } catch { return normalizeDisplay(null); }
+  });
+  const change = (next: KnowledgeDisplay) => {
+    set(next);
+    try { window.localStorage.setItem(DISPLAY_KEY, JSON.stringify(next)); } catch { /* the choice still applies until the page closes */ }
+  };
+  return [display, change] as const;
+}
 
 /** The cache lives with this signed-in workspace, never in persistent browser storage. */
 export function KnowledgePage(props: Props) {
@@ -56,19 +70,20 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const stacked = useStackedPanes();
   const lastRouteProject = useRef<string | null>(null);
   const [creating, setCreating] = useState(false);
-  const [feed, setFeed] = useState(false);
-  const [layout, setLayout] = useListLayout("studio.knowledge-layout", "table");
+  const returnDocumentId = useRef<string | null>(route.doc);
+  if (route.doc) returnDocumentId.current = route.doc;
+  const [display, setDisplay] = useDisplay();
   const [rationale, setRationale] = useState("");
   const [projectError, setProjectError] = useState("");
   const [decisionError, setDecisionError] = useState("");
   const [pending, setPending] = useState(false);
   const shownProjects = useRef(projects);
   shownProjects.current = projects;
-  const current = useRef({ active, route });
-  current.current = { active, route };
+  const current = useRef({ active, route, stacked });
+  current.current = { active, route, stacked };
   useEffect(() => () => { current.current = { ...current.current, active: false }; }, []);
   useEffect(() => { const timer = setTimeout(() => setSearch(filters.query.trim()), 250); return () => clearTimeout(timer); }, [filters.query]);
-  useEffect(() => { setRationale(""); setDecisionError(""); }, [route.project, route.doc, route.revision]);
+  useEffect(() => { setRationale(""); setDecisionError(""); }, [route.project, route.doc]);
   useEffect(() => {
     if (!active) return;
     const onHash = () => {
@@ -91,27 +106,32 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
       });
     return () => controller.abort();
   }, [orgId, active, client]);
+  // A link for another organization's project is the workspace's to open: it switches organization, which remounts this page.
+  const isInOtherOrganization = (project: string | null) => { const organization = projectOrganization(apiSession()?.projects ?? [], project); return !!organization && organization !== orgId; };
   useEffect(() => {
     if (!active || !isKnowledgeHash(window.location.hash) || knowledgeRoute(window.location.hash).project !== route.project || !projects.length) return;
     if (route.project && allowed) {
       if (lastRouteProject.current !== route.project) { lastRouteProject.current = route.project; selectProject(route.project); }
-    } else if (selectedProject) {
+    } else if (selectedProject && !isInOtherOrganization(route.project)) {
       lastRouteProject.current = null; window.location.hash = knowledgeHash({ project: selectedProject, filters });
     }
   }, [active, route.project, projects, selectedProject, selectProject, allowed, filters]);
 
   const scope = ["knowledge", apiSession()?.user.id, orgId, route.project] as const;
-  const listKey = [...scope, "list", { ...filters, query: search }];
+  const listKey = [...scope, "list", { ...filters, query: search }, display.sort];
   const list = useInfiniteQuery({ queryKey: listKey, enabled: active && allowed && !!route.project,
     initialPageParam: { offset: 0 } as PageCursor,
-    queryFn: ({ signal, pageParam }) => request<KnowledgePageResult>(knowledgeListPath(route.project!, { ...filters, query: search }, pageParam), { signal }),
+    queryFn: ({ signal, pageParam }) => request<KnowledgePageResult>(knowledgeListPath(route.project!, { ...filters, query: search }, pageParam, display.sort), { signal }),
     getNextPageParam: (page): PageCursor | undefined => page.nextOffset === null ? undefined : { offset: page.nextOffset, revision: page.revision },
   });
-  const documentOptions = (id: string, revision?: string | null) => ({
-    queryKey: [...scope, "document", id, revision || "current"],
-    queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}${revision ? `?revision=${revision}` : ""}`, { signal }),
+  // A document always opens on its current version; old versions are read in its version history.
+  const documentOptions = (id: string) => ({
+    queryKey: [...scope, "document", id, "current"],
+    queryFn: ({ signal }: { signal: AbortSignal }) => request<DocumentView>(`/api/v1/projects/${route.project}/knowledge/documents/${id}`, { signal }),
   });
-  const document = useQuery({ ...documentOptions(route.doc || "", route.revision), enabled: active && allowed && !!route.doc });
+  // While it waits for a decision, the open document is read again, so a decision or revision by someone else shows.
+  const document = useQuery({ ...documentOptions(route.doc || ""), enabled: active && allowed && !!route.doc,
+    refetchInterval: query => awaitsDecision(query.state.data) ? DECISION_REFRESH_MS : false });
   const documentOutcome = document.error ? failedReadOutcome(document.error, { shown: !!document.data, started: false }) : "silent";
   const listOutcome = list.error ? failedReadOutcome(list.error, { shown: !!list.data, started: false }) : "silent";
   const documentFailed = documentOutcome === "refused" || documentOutcome === "in-place";
@@ -119,6 +139,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
   const view = allowed && !documentFailed ? document.data : undefined;
   const results = allowed && !listFailed ? list.data?.pages.flatMap(page => page.documents ?? page.results ?? []) ?? [] : [];
   const types = list.data?.pages[0]?.types ?? [];
+  // A new version of the open document (a decision or edit, read again in the background) also changes its list row.
+  const shownVersion = useRef<{ id?: string; revision?: string }>({});
+  useEffect(() => {
+    const shown = view?.document;
+    if (!shown) return;
+    const before = shownVersion.current;
+    shownVersion.current = { id: shown.id, revision: shown.revision };
+    if (before.id === shown.id && before.revision !== shown.revision) void client.invalidateQueries({ queryKey: [...scope, "list"] });
+  }, [view?.document.id, view?.document.revision]);
   const listError = projectError || (listFailed ? userMessage(list.error, "Knowledge is unavailable. Refresh the page.") : "");
   const docError = documentFailed ? userMessage(document.error, "The document is unavailable. Refresh the page.") : "";
   useEffect(() => {
@@ -132,15 +161,15 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     // Read the route from the address: a document opened just before has not reached `route` until its hashchange.
     window.history.replaceState(null, "", `#${knowledgeHash({ ...knowledgeRoute(window.location.hash), filters: next })}`);
   }
-  const show = (doc: string, revision?: string) => {
+  const show = (doc: string) => {
     if (!current.current.active || current.current.route !== route || !isKnowledgeHash(window.location.hash)) return false;
-    setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, revision, filters });
+    setCreating(false); window.location.hash = knowledgeHash({ project: route.project, doc, filters });
     return true;
   };
-  const open = (doc: string, revision?: string) => {
-    if (!show(doc, revision)) return;
+  const open = (doc: string) => {
+    if (!show(doc)) return;
     // Opening is the person's read: a stale cached document shows at once while this refetch runs.
-    const options = documentOptions(doc, revision);
+    const options = documentOptions(doc);
     void client.fetchQuery(options).catch(failure => {
       const outcome = failedReadOutcome(failure, { shown: client.getQueryData(options.queryKey) !== undefined, started: true });
       if (outcome === "toast") toast.error(userMessage(failure, "The document is unavailable. Refresh the page."), { id: "knowledge:document" });
@@ -151,48 +180,88 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
     const outcome = failedReadOutcome(failure, { shown: true, started: true });
     if (outcome === "toast") toast.warning("Changes saved, but the latest knowledge could not be loaded. Refresh to see it.", { id: "knowledge:reload", description: userMessage(failure, "Knowledge is unavailable. Refresh the page.") });
   });
-  async function decide(action: "accept" | "reject" | "retire") {
+  /** `file` decides a pending version of the open document instead of the document itself. */
+  async function decide(action: "accept" | "reject" | "retire", file?: string) {
     if (!view || !route.project) return;
     if (!withinTextLimit(rationale)) { setDecisionError("Keep the reason to 4,000 bytes or fewer."); return; }
     setPending(true); setDecisionError("");
     try {
-      const decided = await post<{ revision: string | null }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: view.document.id, revision: view.revision, action, rationale });
+      const decided = await post<{ revision: string | null; action?: string }>(`/api/v1/projects/${route.project}/knowledge/decisions`, { operationId: operationId(), fileId: file ?? view.document.id, revision: view.revision, action, rationale });
       setRationale("");
-      // The server's standing for a decision (okf.rs `standing`): rejected and retired documents are historical.
       const revision = decided.revision ?? view.revision;
-      // The action is the decision the server just confirmed, so this standing is the one it accepted.
-      client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, standing: action === "accept" ? "accepted" as const : "historical" as const } });
+      // The action is the decision the server just confirmed, so this status is the one it recorded.
+      if (!file) client.setQueryData(documentOptions(view.document.id).queryKey, { ...view, revision, head: revision, document: { ...view.document, revision, ...decidedFacts(decided.action ?? action) } });
       // The refresh below rereads the document; a read of its own here would report the same failure beside the refresh warning.
       show(view.document.id);
       await refresh();
-    } catch (failure) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); }
+    } catch (failure) {
+      if ((failure as { status?: number })?.status !== 409) { setDecisionError(userMessage(failure, "The decision was not recorded. Refresh the page.")); return; }
+      // Someone else decided or changed it first: show the latest. The page says what changed, and the reason stays.
+      await client.refetchQueries({ queryKey: documentOptions(view.document.id).queryKey, exact: true }, { throwOnError: true })
+        .catch(() => setDecisionError("The decision was not recorded. Refresh the page."));
+    }
     finally { setPending(false); }
   }
   const close = () => { setCreating(false); window.location.hash = knowledgeHash({ project: route.project, filters }); };
-  return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels">
-    <Panel id="library" label="Knowledge" hidden={stacked && (creating || !!route.doc)} surface="plain" contentWidth="wide" minWidth={320}>
+  const shownIds = useMemo(() => listedDocuments(results, display.group === "Type").flatMap(group => group.items.map(item => item.id)), [results, display.group]);
+  // j and k step through the shown rows; Esc closes the open document. Typing in a field or an open menu keeps its keys.
+  useEffect(() => {
+    if (!active) return;
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (target?.closest("input, textarea, select, [contenteditable='true'], [role='dialog'], [role='menu'], [role='listbox']")) return;
+      // The address is the truth: a key pressed right after a move may come before the page has caught up.
+      const shown = knowledgeRoute(window.location.hash).doc;
+      if (event.key === "Escape" && shown && !creating) { event.preventDefault(); close(); return; }
+      const step = event.key === "j" ? 1 : event.key === "k" ? -1 : 0;
+      if (!step || creating) return;
+      const next = neighborDocument(shownIds, shown, step);
+      if (next && next !== shown) { event.preventDefault(); open(next); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+  // Coming back from a full-screen document puts focus on its row again.
+  useEffect(() => {
+    if (!stacked || !active || route.doc || creating || !returnDocumentId.current) return;
+    window.document.querySelector<HTMLButtonElement>(`.knowledge-page button[data-document-id="${CSS.escape(returnDocumentId.current)}"]`)?.focus();
+  }, [stacked, active, route.doc, creating]);
+  const documentPanel = <>
+      {creating && allowed && route.project ? <div className="min-h-0 flex-1 overflow-y-auto"><KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={(id, show) => { void refresh(); if (show) open(id); }} /></div>
+        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}`} version={route.version} pinned={route.pinned} projectId={route.project} view={view} onClose={close}
+          orgId={orgId ?? ""} currentUserId={apiSession()?.user.id ?? ""} onShared={() => void client.invalidateQueries({ queryKey: documentOptions(view.document.id).queryKey })}
+          onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
+          rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={open} decide={decide} />
+        : route.doc ? <><div className="mb-4 flex justify-end"><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
+          {docError || projectError ? <p role="alert">{docError || projectError}</p> : !allowed ? <p role="alert">This project is unavailable. Select another project.</p> : <LoadingPulse label="Loading…" />}</> : null}
+  </>;
+  if (stacked && (creating || route.doc)) return <div className="knowledge-fullscreen flex h-full min-h-0 flex-col" hidden={!active}>
+    <div className="px-2 pt-2"><Button variant="ghost" size="sm" onClick={close}><ArrowLeft size={16} aria-hidden="true" />Back to knowledge</Button></div>
+    <div className="flex min-h-0 flex-1 flex-col px-2">{documentPanel}</div>
+  </div>;
+  return <ReorderablePanels hidden={!active} scope={`knowledge:${orgId || "personal"}`} className="knowledge-panels h-full min-h-0">
+    <Panel id="library" label="Knowledge" surface="page" fill contentWidth="wide" minWidth={320}>
       <ListPanel className="knowledge-page" title="Knowledge"
-        actions={<>
-          <Button variant="ghost" size="icon" aria-label="Vocabulary changed" aria-pressed={feed} disabled={!allowed} onClick={() => setFeed(value => !value)}><History size={18} /></Button>
-          <Button variant="outline" size="sm" disabled={!allowed || archived} onClick={() => { setCreating(true); window.location.hash = knowledgeHash({ project: route.project, filters }); }}><Plus size={16} />Add knowledge</Button>
-        </>}
-        search={<SearchInput label="Search knowledge" placeholder="Search knowledge…" value={filters.query} onChange={query => changeFilters({ ...filters, query })} />}
+        actions={<PageAddAction label="Add knowledge" disabled={!allowed || archived} onClick={() => { returnDocumentId.current = null; setCreating(true); window.location.hash = knowledgeHash({ project: route.project, filters }); }} />}
+        search={<SearchInput label="Search knowledge" value={filters.query} onChange={query => changeFilters({ ...filters, query })} />}
         filters={[
-          { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: STANDING_GROUPS.map(([value, label]) => ({ value, label })) },
+          { ariaLabel: "Filter knowledge status", singularLabel: "Status", pluralLabel: "Statuses", values: filters.standings, onChange: standings => changeFilters({ ...filters, standings }), options: LIST_STANDINGS.map(([value, label]) => ({ value, label })) },
           { ariaLabel: "Filter knowledge type", singularLabel: "Type", pluralLabel: "Types", values: filters.types, onChange: types => changeFilters({ ...filters, types, includeSystem: filters.includeSystem || types.includes("term") }), options: [...new Set([...types, ...filters.types])].sort().map(value => ({ value, label: knowledgeTypeLabel(value) })) },
         ]}
-        toolbarActions={<ListDisplay view={layout === "grid" ? "grid" : "table"} onView={value => setLayout(value === "grid" ? "grid" : "table")}
-          viewLabel="Knowledge view" views={[{ value: "table", label: "Table", icon: Table2 }, { value: "grid", label: "Cards", icon: Grid2X2 }]} />}>
-        <div className="knowledge-library-options"><label><input type="checkbox" checked={filters.includeSystem} onChange={event => changeFilters({ ...filters, includeSystem: event.target.checked, types: event.target.checked ? filters.types : filters.types.filter(type => type !== "term") })} />Include system knowledge</label>
-          {(filters.query || filters.standings.length > 0 || filters.types.length > 0) && <Button variant="ghost" size="sm" onClick={() => changeFilters({ query: "", standings: [], types: [], includeSystem: filters.includeSystem })}>Clear filters</Button>}
-        </div>
+        toolbarActions={<ListDisplay label="Group by" ariaLabel="Group knowledge" group={display.group} onGroup={value => setDisplay({ ...display, group: value === "Type" ? "Type" : "None" })} groups={KNOWLEDGE_GROUPS.map(value => ({ value, label: value }))} sections={[
+          { label: "Sort by", ariaLabel: "Knowledge sort", value: display.sort, onChange: value => setDisplay({ ...display, sort: value === "title" ? "title" : "updated" }), options: [{ value: "updated", label: "Updated" }, { value: "title", label: "Title" }] },
+          { label: "Excerpts", ariaLabel: "Show excerpts", value: display.excerpts ? "on" : "off", onChange: value => setDisplay({ ...display, excerpts: value === "on" }), options: [{ value: "on", label: "On" }, { value: "off", label: "Off" }] },
+        ]} />}>
+        {(filters.query || filters.standings.length > 0 || filters.types.length > 0) && <div className="knowledge-library-options -mt-1 mb-3 flex min-h-(--height-control) flex-wrap items-center justify-between gap-2">
+          <Button variant="ghost" size="sm" onClick={() => changeFilters({ query: "", standings: [], types: [], includeSystem: false })}>Clear filters</Button>
+        </div>}
         {listError && <p role="alert">{listError}</p>}
         {!listError && allowed && <>
           {list.isPending ? <LoadingPulse label="Loading knowledge…" /> : <>
-            <p className="knowledge-result-count" role="status">{list.data?.pages[0]?.total ?? 0} {list.data?.pages[0]?.total === 1 ? "document" : "documents"}{list.isFetching && !list.isFetchingNextPage ? " · Updating…" : ""}</p>
-            {!results.length ? <p className="knowledge-empty">{filters.query || filters.standings.length || filters.types.length ? "No matching knowledge. Change or clear the filters." : "No knowledge here yet. Add a document to get started."}</p>
-              : <KnowledgeList items={results} layout={layout === "grid" ? "grid" : "table"} selectedId={route.doc} onOpen={open} onPrefetch={id => { if (active) void client.prefetchQuery(documentOptions(id)); }} />}
-            {list.hasNextPage && <Button className="knowledge-load-more" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
+            {!results.length ? <EmptyList className="knowledge-empty" message={filters.query || filters.standings.length || filters.types.length ? "No matching knowledge. Change or clear the filters." : "No knowledge here yet. Add a document to get started."} />
+              : <KnowledgeList items={results} groupByType={display.group === "Type"} showExcerpts={display.excerpts} selectedId={route.doc} onOpen={open} onPrefetch={id => { if (active) void client.prefetchQuery(documentOptions(id)); }} />}
+            {list.hasNextPage && <Button className="knowledge-load-more mx-auto my-5 flex" variant="outline" disabled={list.isFetchingNextPage} onClick={() => void list.fetchNextPage({ throwOnError: true }).catch(failure => {
               const outcome = failedReadOutcome(failure, { shown: true, started: true });
               if (outcome === "toast") toast.error(userMessage(failure, "Knowledge is unavailable. Refresh the page."), { id: "knowledge:load-more" });
             })}>{list.isFetchingNextPage ? "Loading…" : "Load more"}</Button>}
@@ -200,16 +269,8 @@ function KnowledgeLibrary({ orgId, active = true }: Props) {
         </>}
       </ListPanel>
     </Panel>
-    <Panel id="vocabulary" label="Vocabulary changed" hidden={!feed || !allowed} minWidth={320}>
-      {feed && allowed && route.project && <VocabularyChanges active={active} key={route.project} projectId={route.project} onClose={() => setFeed(false)} onOpenTerm={open} />}
-    </Panel>
-    <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={!creating && !route.doc} minWidth={480}>
-      {creating && allowed && route.project ? <KnowledgeEditor key={route.project} projectId={route.project} onClose={close} onCreated={id => { void refresh(); open(id); }} />
-        : view && view.document.id === route.doc && route.project ? <KnowledgeDocument active={active} key={`${route.project}:${route.doc}:${route.revision || "current"}`} projectId={route.project} view={view} onClose={close}
-          onSaved={updated => { client.setQueryData(documentOptions(updated.document.id).queryKey, updated); void refresh(); }}
-          rationale={rationale} setRationale={setRationale} decisionError={decisionError} pending={pending} open={open} decide={decide} />
-        : route.doc ? <><div className="docked-page-heading"><div /><Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={close}><X size={16} /></Button></div>
-          {docError || projectError ? <p role="alert">{docError || projectError}</p> : !allowed ? <p role="alert">This project is unavailable. Select another project.</p> : <LoadingPulse label="Loading…" />}</> : null}
+    <Panel id="document" label={creating ? "New knowledge" : "Knowledge document"} hidden={stacked || (!creating && !route.doc)} minWidth={480}>
+      {!stacked && documentPanel}
     </Panel>
   </ReorderablePanels>;
 }

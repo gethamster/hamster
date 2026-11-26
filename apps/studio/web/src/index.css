@@ -42,6 +42,18 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
+  /* Studio's semantic roles as Tailwind colours, so markup never writes bg-[var(--…)]. */
+  --color-success: var(--success);
+  --color-warning: var(--warning);
+  --color-info: var(--info);
+  --color-surface-page: var(--surface-page);
+  --color-surface-panel: var(--surface-panel);
+  --color-surface-control: var(--surface-control);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-stroke-hover: var(--stroke-hover);
+  --color-stroke-strong: var(--stroke-strong);
+  --color-action-hover: var(--action-hover);
+  --color-destructive-surface: var(--destructive-surface);
   /* Studio v1 radius scale: offsets from --radius, not multiples. */
   --radius-xs: calc(var(--radius) - 6px);
   --radius-sm: calc(var(--radius) - 4px);
@@ -412,14 +424,6 @@
   background: var(--surface-canvas);
   color: var(--text-primary);
 }
-.empty-list {
-  text-align: center;
-  color: var(--text-muted);
-  padding: var(--space-12) 0;
-}
-.empty-list p {
-  margin-bottom: var(--space-4);
-}
 .thread-detail {
   margin: auto;
 }
@@ -430,8 +434,6 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-1);
-  margin: var(--space-4) 0;
-  margin-inline-start: calc(var(--space-3) * -1);
 }
 .page-tabs button {
   height: var(--height-control);
@@ -456,6 +458,12 @@
   flex-wrap: wrap;
   gap: var(--space-1);
 }
+.page-view-tabs-scrollable {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.page-view-tabs-scrollable button { flex-shrink: 0; }
 .page-view-tabs button {
   height: var(--height-control);
   min-height: var(--height-control);
@@ -477,28 +485,37 @@
 }
 .page-view-tabs button[data-active]:is(:hover, :focus-visible) { background: var(--hover-secondary); }
 .page-view-tabs button:disabled { opacity: 0.5; }
-.search-input {
-  position: relative;
-  width: 280px;
-  max-width: 100%;
+/* In the base layer, so a toolbar can size the search with a utility. */
+@layer base {
+  .search-input {
+    position: relative;
+    width: 280px;
+    max-width: 100%;
+  }
+  @media (max-width: 600px) {
+    .page-actions:has(.search-input),
+    .search-input {
+      width: 100%;
+    }
+  }
 }
 @media (max-width: 600px) {
-  .page-actions:has(.search-input),
-  .search-input {
-    width: 100%;
-  }
   /* Phones: a tighter pill keeps the thread filters on one row at 390px; narrower screens scroll the row. */
   .page-tabs { margin-inline-start: calc(var(--space-2) * -1); }
   .list-panel-toolbar .page-tabs { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .page-tabs button { padding: 0 var(--space-2); }
 }
 
-input:not([type="checkbox"]):not([type="radio"]),
-textarea {
-  background-color: var(--surface-control);
-  color: var(--text-primary);
-}
-input::placeholder,
-textarea::placeholder {
-  color: var(--text-muted);
+/* Element defaults sit in the base layer, so a component's Tailwind utilities (shadcn's InputGroupTextarea's
+   transparent fill, for one) win over them. Unlayered element rules outrank every utility. */
+@layer base {
+  input:not([type="checkbox"]):not([type="radio"]),
+  textarea {
+    background-color: var(--surface-control);
+    color: var(--text-primary);
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-muted);
+  }
 }

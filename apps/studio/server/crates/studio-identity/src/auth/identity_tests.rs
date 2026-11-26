@@ -45,10 +45,10 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert_eq!(grants,repeated,"unchanged admin synchronization must preserve grants");
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("member")).await?;tx.commit().await?;
-        for action in ["read", "comment", "edit", "create", "execute"] {
+        for action in ["read", "comment", "edit", "create", "execute", "approve", "release", "git_merge"] {
             s.authz.check(user,org,org,action).await?;
         }
-        for action in ["approve", "release", "git_merge", "manage_access", "manage_org", "delegate"] {
+        for action in ["manage_access", "manage_org", "delegate"] {
             assert!(s.authz.check(user,org,org,action).await.is_err(),"member downgrade must revoke {action}");
         }
         let mut tx=pool.begin().await?;
@@ -60,6 +60,9 @@ async fn postgres_identity_role_projection_preserves_local_authority() -> anyhow
         assert!(!active,"provider role must not reactivate a locally suspended membership");
         assert!(s.authz.check(user,org,org,"manage_org").await.is_err());
         sqlx::query("UPDATE memberships SET active=true WHERE org_id=$1 AND user_id=$2").bind(org).bind(user).execute(&pool).await?;
+        let mut seed=pool.acquire().await?;
+        crate::authz::test_roles::seed_test_roles(&mut seed,org).await?;
+        drop(seed);
         sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','manual' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(user).execute(&pool).await?;
         let mut tx=pool.begin().await?;
         s.authz.synchronize_identity_role_in_tx(&mut tx,org,user,Some("admin")).await?;
@@ -83,6 +86,9 @@ async fn postgres_identity_member_converges_from_viewer_without_overriding_local
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Identity test')").bind(id).execute(&pool).await?;
         }
         let org=s.authz.bootstrap_org(owner).await?;
+        let mut seed=pool.acquire().await?;
+        crate::authz::test_roles::seed_test_roles(&mut seed,org).await?;
+        drop(seed);
         for id in [user,invited] {
             sqlx::query("INSERT INTO memberships(org_id,user_id,active) VALUES($1,$2,true)").bind(org).bind(id).execute(&pool).await?;
         }
@@ -313,10 +319,14 @@ async fn postgres_dedicated_authority_denies_legacy_sessions_without_data_change
         let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().method("POST").uri("/auth/smoke").header(header::CONTENT_TYPE,"application/json").body(axum::body::Body::from(r#"{"identity":"must-not-be-created"}"#))?).await?;
         assert_eq!(response.status(),StatusCode::CONFLICT);
         let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().uri("/auth/callback?code=unused&state=unused").body(axum::body::Body::empty())?).await?;
-        assert_eq!(response.status(),StatusCode::UNAUTHORIZED,"legacy callback cannot issue independent authority even if legacy env flag is set");
+        // A bad callback goes back to sign-in with an error (e2aefacf7); it must not set a session.
+        assert_eq!(response.status(),StatusCode::SEE_OTHER,"legacy callback cannot issue independent authority even if legacy env flag is set");
+        assert!(response.headers()[header::LOCATION].to_str()?.contains("identityError=expired"),"{:?}",response.headers());
+        assert!(response.headers().get_all(header::SET_COOKIE).iter().all(|c|!c.to_str().unwrap_or("").starts_with(&cookie_name(&s,"session"))),"{:?}",response.headers());
         let response=super::router().with_state(s.clone()).oneshot(axum::http::Request::builder().uri("/auth/config").body(axum::body::Body::empty())?).await?;
         let body=axum::body::to_bytes(response.into_body(),65536).await?;let config:Value=serde_json::from_slice(&body)?;
-        assert!(config["providers"].as_array().unwrap().iter().all(|provider|provider["kind"]!="federation"),"legacy env flag must not re-enable direct provider login");
+        // The fixture's identity provider is unreachable, so this reads its login policy and fails; either way it never offers federation.
+        assert!(config["providers"].as_array().is_none_or(|ps|ps.iter().all(|provider|provider["kind"]!="federation")),"legacy env flag must not re-enable direct provider login: {config}");
         let mut tx=pool.begin().await?;assert!(matches!(super::issue_session_in_tx(&s,&mut tx,user,"google",chrono::Utc::now().timestamp()+300,false).await,Err(AppError::Unauthorized)));tx.rollback().await?;
         let sessions:i64=sqlx::query_scalar("SELECT count(*) FROM browser_sessions").fetch_one(&pool).await?;assert_eq!(sessions,5,"old session records are retained without new bypass sessions");
         let after:Vec<Uuid>=sqlx::query_scalar("SELECT id FROM authz_grants ORDER BY id").fetch_all(&pool).await?;assert_eq!(after,grants,"credential cutover must preserve resource grants");

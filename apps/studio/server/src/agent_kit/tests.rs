@@ -1,0 +1,254 @@
+use super::*;
+use std::{io::Read, path::PathBuf};
+
+fn kit_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../agent-kit")
+}
+
+fn walk(dir: &std::path::Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("kit folder") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name != "__pycache__") {
+                walk(&path, out);
+            }
+        } else {
+            out.push(path);
+        }
+    }
+}
+
+/// The embedded list is `build_kit.py`'s `source_files`: a file added to the kit folder and
+/// not to `SOURCE` would ship from `build_kit.py` but not from Studio.
+#[test]
+fn embedded_files_are_the_kit_folder() {
+    let root = kit_dir();
+    let mut found = Vec::new();
+    for part in ["skills", "claude", "codex"] {
+        walk(&root.join(part), &mut found);
+    }
+    let mut names: Vec<String> = found
+        .iter()
+        .map(|path| {
+            path.strip_prefix(&root)
+                .expect("inside")
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    names.extend(
+        [
+            "scripts/design.py",
+            "scripts/git_credential.py",
+            "scripts/hooks.py",
+            "scripts/kit.py",
+        ]
+        .map(str::to_owned),
+    );
+    names.sort();
+    let embedded: Vec<String> = SOURCE.iter().map(|(name, _)| (*name).to_owned()).collect();
+    assert_eq!(embedded, names, "update SOURCE in agent_kit.rs");
+    for (name, data) in SOURCE {
+        assert_eq!(
+            std::fs::read(root.join(name)).expect("file"),
+            *data,
+            "{name}"
+        );
+    }
+}
+
+fn unpack(bundle: &[u8]) -> BTreeMap<String, Vec<u8>> {
+    let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(bundle));
+    let mut out = BTreeMap::new();
+    for entry in archive.entries().expect("entries") {
+        let mut entry = entry.expect("entry");
+        let name = entry.path().expect("path").to_string_lossy().into_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).expect("read");
+        out.insert(name, data);
+    }
+    out
+}
+
+#[test]
+fn the_bundle_is_the_built_kit_for_this_instance() {
+    let acme = Instance::from_mcp_url("https://acme.tryhamster.dev/mcp");
+    assert_eq!(acme.name, "acme");
+    assert_eq!(acme.origin, "https://acme.tryhamster.dev");
+    let kit = Kit::build("abc123", acme.clone());
+    let other = Kit::build(
+        "abc123",
+        Instance::from_mcp_url("http://127.0.0.1:17310/mcp"),
+    );
+    // The address never changes the version; the same input builds the same bytes.
+    assert_eq!(kit.version, other.version);
+    assert!(kit.version.starts_with("abc123+"), "{}", kit.version);
+    assert_eq!(kit.version.len(), "abc123+".len() + 8);
+    assert_eq!(Kit::build("abc123", acme).sha256, kit.sha256);
+    assert_eq!(other.instance.name, "127");
+
+    let files = unpack(&kit.bundle);
+    assert_eq!(files, kit.files);
+    let instance: Value = serde_json::from_slice(&files["instance.json"]).expect("instance");
+    assert_eq!(
+        instance,
+        json!({"name": "acme", "mcpUrl": "https://acme.tryhamster.dev/mcp", "origin": "https://acme.tryhamster.dev"})
+    );
+    let manifest: Value = serde_json::from_slice(&files["manifest.json"]).expect("manifest");
+    assert_eq!(manifest["version"], kit.version.as_str());
+    for (name, data) in &files {
+        if name != "manifest.json" {
+            assert_eq!(
+                manifest["files"][name],
+                hex::encode(Sha256::digest(data)),
+                "{name}"
+            );
+        }
+    }
+    let plugin: Value =
+        serde_json::from_slice(&files["claude/plugin/.claude-plugin/plugin.json"]).expect("plugin");
+    assert_eq!(plugin["version"], kit.version.as_str());
+    assert_eq!(
+        files["claude/plugin/scripts/hooks.py"],
+        files["scripts/hooks.py"]
+    );
+    assert!(files.contains_key("claude/plugin/skills/hamster-oss/SKILL.md"));
+    // The coordinator skill ships in the kit for Grok Bot, not in the Claude Code plugin.
+    assert!(files.contains_key("skills/hamster-oss-coordinator/SKILL.md"));
+    assert!(!files.contains_key("claude/plugin/skills/hamster-oss-coordinator/SKILL.md"));
+    // No secret: the only instance value is the public address.
+    let text: String = files
+        .values()
+        .map(|data| String::from_utf8_lossy(data).into_owned())
+        .collect();
+    assert!(!text.contains("Bearer "));
+
+    let served = kit.manifest();
+    assert_eq!(
+        served["bundle"],
+        json!({"url": format!("https://acme.tryhamster.dev/agent-kit/{}/agent-kit.tar.gz", kit.version), "sha256": kit.sha256, "bytes": kit.bundle.len()})
+    );
+    assert_eq!(served["clients"], json!(["claude-code", "codex"]));
+    assert_eq!(served["coordinators"], json!(["grok-bot"]));
+    assert!(served["minimumClient"]["claudeCode"].is_string());
+}
+
+#[test]
+fn read_agent_kit_gives_every_client_each_flow_in_plain_words() {
+    let kit = Kit::build(
+        "dev",
+        Instance::from_mcp_url("https://acme.tryhamster.dev/mcp"),
+    );
+    let both = steps::result(&kit, None);
+    assert_eq!(both["version"], kit.version.as_str());
+    for client in ["claude-code", "codex"] {
+        let one = steps::result(&kit, Some(client));
+        assert_eq!(one["steps"], both["steps"][client]);
+        for flow in ["install", "update", "uninstall", "doctor"] {
+            let flow = one["steps"][flow].as_array().expect(flow);
+            assert!(!flow.is_empty());
+        }
+        let install = one["steps"]["install"].to_string();
+        assert!(install.contains(&kit.sha256), "{install}");
+        // Cloudflare refuses Python's default User-Agent on hosted instances (error 1010).
+        assert!(
+            install.contains("'User-Agent':'hamster-oss-agent-kit'"),
+            "{install}"
+        );
+        assert!(install.contains(&kit.bundle_url()), "{install}");
+        assert!(install.contains("https://acme.tryhamster.dev/mcp"));
+        // The install points Git at the kit's helper for the instance's Git address only.
+        assert!(
+            install.contains("https://acme.tryhamster.dev/git only"),
+            "{install}"
+        );
+        assert!(one["steps"]["doctor"].to_string().contains("git ls-remote"));
+    }
+    let text = both.to_string();
+    // Words a person or agent reads say Hamster OSS. The MCP server's name keeps its
+    // identifier, which the account MCP's connect steps give.
+    assert!(
+        !text
+            .replace("supabuild-acme", "")
+            .to_lowercase()
+            .contains("supabuild"),
+        "{text}"
+    );
+    assert!(!text.to_lowercase().contains("minion"), "{text}");
+}
+
+/// Grok Bot desktop coordinates and never codes (decision
+/// `grok-bots-coordinate-local-coding-agents`): it gets the coordinator skill's text to save in
+/// its own library, and steps that set up a coding agent on the person's computer through its
+/// access to it, never its own computer.
+#[test]
+fn grok_bot_gets_the_coordinator_skill_and_sets_up_a_worker_on_the_persons_computer() {
+    let kit = Kit::build(
+        "dev",
+        Instance::from_mcp_url("https://acme.tryhamster.dev/mcp"),
+    );
+    let grok = coordinator::result(&kit);
+    assert_eq!(grok["client"], "grok-bot");
+    assert_eq!(grok["role"], "coordinator");
+    assert_eq!(grok["version"], kit.version.as_str());
+    let text = grok["skill"]["text"].as_str().expect("skill text");
+    assert_eq!(
+        text.as_bytes(),
+        std::fs::read(kit_dir().join(coordinator::SKILL_PATH)).expect("skill file")
+    );
+    assert_eq!(grok["skill"]["name"], coordinator::SKILL_NAME);
+    assert_eq!(
+        grok["skill"]["sha256"],
+        hex::encode(Sha256::digest(text.as_bytes()))
+    );
+    let description = grok["skill"]["description"].as_str().expect("description");
+    assert!(
+        description.starts_with("For Grok Bot desktop"),
+        "{description}"
+    );
+    assert!(!description.contains('\n'), "{description}");
+    // Grok Bot injects up to 8,000 characters of a skill's body.
+    assert!(text.len() < 8_000, "{}", text.len());
+    // The skill teaches the plan's loop and its fallbacks in the decision's order.
+    for words in [
+        "never code",
+        "Write the brief on the thread first",
+        "ExternalShell",
+        "Review before anything is raised",
+        "Never merge",
+        "not a worker yet",
+    ] {
+        assert!(text.contains(words), "{words}");
+    }
+    let order = [
+        "My computer",
+        "A delivery sandbox",
+        "Your own computer",
+        "A Cursor cloud agent",
+    ]
+    .map(|choice| text.find(choice).unwrap_or_else(|| panic!("{choice}")));
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+
+    let workers: Vec<&str> = grok["workers"]
+        .as_array()
+        .expect("workers")
+        .iter()
+        .map(|worker| worker["client"].as_str().expect("client"))
+        .collect();
+    assert_eq!(workers, ["claude-code", "codex"]);
+    assert_eq!(grok["order"]["default"].as_array().map(Vec::len), Some(4));
+    for flow in ["install", "update", "uninstall", "doctor"] {
+        assert!(!grok["steps"][flow].as_array().expect(flow).is_empty());
+    }
+    let install = grok["steps"]["install"].to_string();
+    assert!(install.contains("never your own"), "{install}");
+    // "Always allow" is optional, never required.
+    assert!(install.contains("optional and never required"), "{install}");
+    assert!(install.contains("read updates"), "{install}");
+    let all = grok.to_string().to_lowercase();
+    assert!(!all.contains("minion"));
+    assert!(
+        !all.replace("supabuild-acme", "").contains("supabuild"),
+        "{all}"
+    );
+}

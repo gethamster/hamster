@@ -1,0 +1,414 @@
+{
+  "id": "our-git-kit-sign-in",
+  "title": "Git signs in through the agent kit",
+  "story": "Priya installs the agent kit; her first Git command opens the browser once (or prints a code on a machine with no browser), her agent pushes and raises a change as her, and a revoke or 30 days later Git simply asks again.",
+  "done": {
+    "given": "Priya is a Contributor on the Tessera storefront project, whose code is in Our Git, and her machine has the agent kit",
+    "when": "she clones, pushes and raises a change through her agent, and later revokes or outlives the credential",
+    "then": "Git asks her only through one browser approval per machine and month, keeps the token in her keychain, and doctor always says where it stands",
+    "falsifier": "she has to paste a token, a token lands in a file, address or chat, or a dead token makes Git fail instead of asking"
+  },
+  "steps": [
+    {
+      "id": "install-sets-up-git-for-the-instance",
+      "label": "Install for Git",
+      "title": "Installing the kit points Git at it for her instance only",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Install writes one credential section in the person's global Git config, for the instance's Git address only, with an empty helper first and the kit's helper second."
+        }
+      ],
+      "given": "Priya said yes to the agent kit, on a machine whose Git has never talked to her instance",
+      "when": "her agent runs the install step read agent-kit gives",
+      "then": "her global Git config has a credential helper for her instance's Git address only, after an empty value that keeps wider helpers out, and doctor says Git is not signed in yet",
+      "falsifier": "Git is configured for other hosts, a token or address with a token is written anywhere, or install signs in before she runs Git"
+    },
+    {
+      "id": "first-fetch-approves-in-the-browser",
+      "label": "Approve once",
+      "title": "Her first Git command opens the browser once",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The kit's Git helper prints the approval address, opens the browser at the instance's OAuth page for client hamster-git and resource <origin>/git, and keeps the returned token in the system keychain."
+        },
+        {
+          "web": "agent-consent",
+          "data": {
+            "client": {
+              "name": "Hamster agent kit",
+              "verified": true,
+              "redirectHost": "127.0.0.1"
+            },
+            "userName": "Priya Sharma",
+            "projects": [
+              {
+                "id": "tessera",
+                "name": "Tessera storefront"
+              }
+            ],
+            "request": {},
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "priya-mbp",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            }
+          }
+        }
+      ],
+      "given": "The kit is installed and the repository list holds the clone address",
+      "when": "she clones the repository and approves on the consent page",
+      "then": "Git finishes the clone with no prompt; the 30-day token is in her system keychain, and later Git commands do not ask again",
+      "falsifier": "Git asks for a user name or password, the token lands in a file or the remote address, or every command opens the browser"
+    },
+    {
+      "id": "a-headless-machine-signs-in-with-a-code",
+      "label": "No browser",
+      "title": "On a machine with no browser, Git prints a code instead",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The kit's Git helper sees an SSH session, Linux with no display, no loopback port or no browser, and uses the device sign-in: it prints the code and <origin>/device on stderr and waits while she approves elsewhere."
+        },
+        {
+          "web": "git-device",
+          "data": {
+            "userCode": "BCDF-GHJK",
+            "userName": "Priya Sharma",
+            "csrfToken": "example",
+            "git": {
+              "ceiling": "write",
+              "label": "build-box",
+              "instance": "https://tessera.tryhamster.dev",
+              "days": 30
+            },
+            "requestedFrom": "203.0.113.24",
+            "requestedSecondsAgo": 40,
+            "expiresInSeconds": 560
+          }
+        }
+      ],
+      "given": "The kit is installed on an SSH box or container with no browser",
+      "when": "her first Git command there needs a credential",
+      "then": "Git prints a short code and the instance's device address, never tries a browser, and continues by itself once she allows the code in a browser on any device",
+      "falsifier": "the helper waits for a loopback callback that can never come, opens a browser on the remote machine, or asks her to paste a token"
+    },
+    {
+      "id": "push-and-raise-with-her-own-credential",
+      "label": "Push and raise",
+      "title": "The skill's close-out pushes as her and raises the change",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "The skill's close-out pushes the branch to its cloneUrl with plain git push, Our Git records the member principal, and the agent raises the branch at its head on the thread."
+        }
+      ],
+      "given": "Priya is a Contributor and her agent follows the hamster-oss skill's close-out",
+      "when": "her agent pushes the branch with plain git push, joins the idea's thread from the session and raises the branch at its head",
+      "then": "Our Git records the push as the member principal, the thread lists her local session on that branch, the change is pending on the thread with no blockers, and a push to main is refused with the reason",
+      "falsifier": "The push uses an installation credential, a token appears in the chat or a command, or main moves without a change"
+    },
+    {
+      "id": "revoke-and-the-next-push-asks-again",
+      "label": "Revoke",
+      "title": "After a revoke or 30 days, the next push asks once more",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Before it answers Git, the helper checks its token with one small request, and a 401 or a passed expiry makes the same Git command open the browser approval again."
+        }
+      ],
+      "given": "Priya's machine holds a Git token she then revokes in Settings, or that reaches its 30 days",
+      "when": "she pushes again",
+      "then": "the same push opens the browser approval, then goes through with the new token",
+      "falsifier": "The revoked or expired token still works, or the push fails with Authentication failed instead of asking"
+    },
+    {
+      "id": "doctor-reports-the-git-sign-in",
+      "label": "Doctor",
+      "title": "Doctor says where Git sign-in stands, without opening the browser",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Doctor's git entry names the helper setup, the token store and expiry, a dry git ls-remote of one clone address and whether Studio allows a push, with one next step, and never opens the browser."
+        }
+      ],
+      "given": "The kit is installed",
+      "when": "her agent runs doctor before sign-in, when signed in, after a revoke and after expiry",
+      "then": "each run names the state and the one next step, tests the clone address with git ls-remote, and never opens the browser or pushes",
+      "falsifier": "Doctor reports ok with a dead token, opens the browser, or prints the token"
+    },
+    {
+      "id": "uninstall-revokes-git-access",
+      "label": "Uninstall",
+      "title": "Uninstalling the kit ends this machine's Git access",
+      "who": "Priya",
+      "screens": [
+        {
+          "missing": "Uninstalling the last client revokes the token at the instance, deletes it from the keychain and removes the Git config section."
+        }
+      ],
+      "given": "The kit is installed for her last client and Git is signed in",
+      "when": "she uninstalls it",
+      "then": "Studio revokes the token, the keychain item is gone and her Git config has no helper for the instance",
+      "falsifier": "The token still works, or the helper stays in her Git config"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "install-sets-up-git-for-the-instance",
+        "title": "The served install step wrote one credential section for http://localhost:37765/git; doctor said not_signed_in",
+        "who": "Priya",
+        "given": "A fresh HOME; read agent-kit?client=claude-code as the teammate returned kit dev+2c006b93",
+        "when": "the download-and-check and install commands ran as given, then repos saved read source and signed-in recorded the connection",
+        "then": "install returned git.ok true, gitAddress http://localhost:37765/git and the Claude Code plugin; ~/.gitconfig held only that section (an empty helper, then the kit's); the repository list kept the cloneUrl; doctor: ok true, helper true, store macos-keychain, token false, state not_signed_in",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "hooks.py install --client claude",
+              "elements": [
+                "git: ok true, gitAddress http://localhost:37765/git",
+                "[credential \"http://localhost:37765/git\"]",
+                "  helper =",
+                "  helper = !python3 \"<home>/.hamster-oss/agent-kit/current/scripts/hooks.py\" git-credential --origin http://localhost:37765"
+              ],
+              "actions": [
+                "hooks.py install"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "first-fetch-approves-in-the-browser",
+        "title": "git clone opened the consent page once; Allow Git access returned to the loopback port and the clone finished",
+        "who": "Priya",
+        "given": "The kit installed and the repository's cloneUrl saved",
+        "when": "git clone <cloneUrl> with no Git config of its own",
+        "then": "the helper printed the approval address, the browser showed Allow Git access for Hamster agent kit on Maxs-MacBook-Pro, and the clone of main (Initialize Source repository) finished; the token was a macOS Keychain item, no credentials file",
+        "screens": [
+          {
+            "web": "agent-consent",
+            "data": {
+              "client": {
+                "name": "Hamster agent kit",
+                "verified": true,
+                "redirectHost": "127.0.0.1"
+              },
+              "userName": "Demo teammate",
+              "projects": [
+                {
+                  "id": "knowledge",
+                  "name": "knowledge"
+                }
+              ],
+              "request": {},
+              "csrfToken": "example",
+              "git": {
+                "ceiling": "write",
+                "label": "Maxs-MacBook-Pro",
+                "instance": "http://localhost:37765",
+                "days": 30
+              }
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "a-headless-machine-signs-in-with-a-code",
+        "title": "In an SSH session the kit's helper printed a code instead of opening a browser; the clone continued after Allow",
+        "who": "Priya",
+        "given": "A third fresh HOME in an SSH session (SSH_CONNECTION and SSH_TTY set), the kit installed, the token kept in the 0600 file",
+        "when": "git clone <cloneUrl>; the teammate opened http://localhost:37765/device?user_code=GPKR-QGGZ in her browser and pressed Allow Git access",
+        "then": "no browser was started; the code matched on the page; the waiting clone finished by itself at f013a77 and the file held a git:write token; Studio's connection was issued by device for 30 days; a branch push went through as member",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal on a machine with no browser",
+              "by": "git",
+              "title": "git clone (SSH session)",
+              "elements": [
+                "Cloning into 'app'...",
+                "Hamster: Approve Git access for http://localhost:37765 from any browser: open http://localhost:37765/device and enter the code GPKR-QGGZ. Or open:",
+                "http://localhost:37765/device?user_code=GPKR-QGGZ"
+              ],
+              "actions": [
+                "git clone"
+              ]
+            }
+          },
+          {
+            "web": "git-device",
+            "data": {
+              "userCode": "GPKR-QGGZ",
+              "userName": "Demo teammate",
+              "csrfToken": "example",
+              "git": {
+                "ceiling": "write",
+                "label": "Maxs-MacBook-Pro",
+                "instance": "http://localhost:37765",
+                "days": 30
+              },
+              "requestedSecondsAgo": 5,
+              "expiresInSeconds": 590
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": "The SSH session was simulated on this Mac by setting SSH_CONNECTION and SSH_TTY.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "push-and-raise-with-her-own-credential",
+        "title": "Pushed as member, a Claude Code session with the kit joined Chief's thread and raised the change; main refused",
+        "who": "Priya",
+        "given": "The teammate signed in to Git; Chief opened the thread Add DELIVERY.md explaining delivery dates from her Discovery ask",
+        "when": "git push -u origin teammate/delivery-dates, then claude -p with the hamster-oss plugin: join the thread for this repository and branch and raise the pushed branch; then git push origin HEAD:main",
+        "then": "Our Git logged \"push by member\" with no second approval; the thread listed \"Demo teammate is working on this from a local session on … teammate/delivery-dates\"; the change was pending at 8e2de442 with no blockers; the push to main was rejected with \"The base branch changes only through a change. Push another branch, then raise it as a change on its thread.\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread",
+              "by": "Studio",
+              "title": "Add DELIVERY.md explaining delivery dates",
+              "elements": [
+                "Demo teammate is working on this from a local session on teammate/delivery-dates.",
+                "Change: Add DELIVERY.md explaining delivery dates — pending, no blockers, 1 file (+3)"
+              ],
+              "actions": [
+                "Open the change"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": "The session was Claude Code run headless (claude -p) with the teammate's MCP token in its server configuration, in place of her own /mcp sign-in.",
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      },
+      {
+        "step": "revoke-and-the-next-push-asks-again",
+        "title": "Settings revoke, an Admin's revoke-all and a short expiry each made the next Git command approve again and succeed",
+        "who": "Priya",
+        "given": "A signed-in machine",
+        "when": "the teammate revoked Git in Settings > Agents and fetched; the founder revoked all her Git in Settings > People and she pushed; the connection's expiry was set 8 seconds ahead and she fetched",
+        "then": "each time one approval opened and the command finished; the helper's own check caught each dead token before Git used it",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "git fetch after a revoke",
+              "elements": [
+                "Hamster: Approve Git access for http://localhost:37765 in your browser. If it does not open, open: …",
+                "   80a0b21..f013a77  main       -> origin/main"
+              ],
+              "actions": [
+                "git fetch"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        },
+        "setup": "The short life was set in the slot database."
+      },
+      {
+        "step": "doctor-reports-the-git-sign-in",
+        "title": "Doctor reported not_signed_in, ok, revoked and expired in turn, never opening the browser",
+        "who": "Priya",
+        "given": "The kit installed on the fresh HOME",
+        "when": "doctor --client codex runs before sign-in, after the clone, after the Settings revoke and after the expiry",
+        "then": "states not_signed_in, ok (lsRemote ok, canPush true), revoked (ls-remote refused, token forgotten) and expired, each with its next step; overall ok stayed true because the helper is configured",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "hooks.py doctor --client codex",
+              "elements": [
+                "not_signed_in · helper true · store macos-keychain",
+                "ok · scope git:write · expiresAt 2026-12-23T08:23:52Z · lsRemote ok · canPush true",
+                "revoked · Studio no longer accepts this machine's Git token (revoked). The next git fetch, clone or push opens the browser to approve again.",
+                "expired · Git access expired. The next git fetch, clone or push opens the browser to approve again."
+              ],
+              "actions": [
+                "hooks.py doctor"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The cargo dev slot's seeded teammate (Contributor on the project, standing in for Priya) on a fresh HOME (no Git config, no kit; the login keychain linked), running the kit the instance served and plain Git 2.50; a headless browser signed in as the teammate stood in for her browser and pressed Allow Git access",
+        "departs": null,
+        "setup": "Quick stack (--no-sandboxes): the Our Git repository was created through create source/our-git/repositories, and its enrollment connection was marked active by hand because the quick stack cannot store its credential.",
+        "recorded": {
+          "at": "2026-11-23",
+          "on": "test instance",
+          "build": "oss-system a1f18a49"
+        }
+      },
+      {
+        "step": "uninstall-revokes-git-access",
+        "title": "Uninstall revoked the token at Studio, deleted the keychain item and removed the Git config section",
+        "who": "Priya",
+        "given": "The kit installed for Claude Code only, Git signed in",
+        "when": "hooks.py uninstall --client claude",
+        "then": "git: hadToken true, revoked true, removed true; the old token answered 401 at /git/api/v1/me; security found no item; ~/.gitconfig had no credential section",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Terminal",
+              "by": "git",
+              "title": "hooks.py uninstall --client claude",
+              "elements": [
+                "git: hadToken true, revoked true, store macos-keychain, removed true"
+              ],
+              "actions": [
+                "hooks.py uninstall"
+              ]
+            }
+          }
+        ],
+        "ranBy": "One fresh cargo dev stack (slot 9, Our Git on, Chief and sandboxes running) on oss-system maxtuzz/our-git-access; each person on a fresh HOME with no Git config and no installation token, running the agent kit the instance served (dev+2c006b93) and plain Git 2.50. The seeded teammate (Contributor on the knowledge project) played Priya and the founder (Admin) played the Admin; a headless browser signed in as each stood in for their browser",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-24",
+          "on": "test instance",
+          "build": "oss-system 08362aef"
+        }
+      }
+    ]
+  }
+}

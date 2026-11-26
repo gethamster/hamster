@@ -331,6 +331,11 @@ async fn continuation_blocked(state: AppState, pool: PgPool, ids: Ids) -> anyhow
         json!(continuation),
         "the person's retry names the new continuation: {read}"
     );
+    assert_eq!(
+        read["previewLink"],
+        json!(false),
+        "a project that did not opt in asks for no preview: {read}"
+    );
     serving(&state, thread, 3).await?;
     let sent = dispatch_only(&state, &pool, thread).await?;
     assert!(

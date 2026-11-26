@@ -1,0 +1,2690 @@
+//! Prompt in a direct message: an item that waits for a linked member goes to their direct
+//! conversation with the app, and a reply under it, or a button on it, answers it as them.
+//!
+//! - **Out.** The MCP Events sweep reads each linked member's events with their own access
+//!   (`system_mcp::events::chat`) and calls [`record`]. It keeps the items this member can
+//!   settle from a reply and inserts one `chat_prompts` row each: the unique key sends an item
+//!   once per app and chat user, also across a new link. The worker posts rows that have no
+//!   message yet ([`post_next`]), checking the app's setting and the member's opt-out again.
+//! - **Back.** A reply in the thread under a prompt, or a click on its button, answers it
+//!   ([`reply`], [`click`]) through the operation an MCP client uses (`team.answer`,
+//!   `chief.update`, `messages.respond`), with the grant of the member who replied. Proposals
+//!   and approvals carry only their Studio link.
+//! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
+//!   wait. `/hamster dm off` stops them, and the app's setting is off until an admin turns it on.
+//!   An unlinked chat user gets nothing.
+use super::{Install, Message, install, worker};
+use crate::{
+    AppState, agent_access,
+    agent_access::Grant,
+    error::{AppError, AppResult},
+    knowledge_files::acceptance,
+    system_mcp::events::store::Subscription,
+};
+use serde_json::{Value, json};
+use sqlx::Row;
+use studio_core::PRODUCT_NAME;
+use uuid::Uuid;
+
+/// New prompts one member gets in an hour.
+pub(crate) const HOURLY: i64 = 20;
+/// A prompt whose post keeps failing is closed after this many tries.
+const MAX_POSTS: i32 = 5;
+/// A Studio-started ask waits this long for an answer in Studio before it posts as a DM.
+const HOLD_MINUTES: i32 = 2;
+/// Slack shows at most this much of a section; longer text is cut.
+const TEXT_MAX: usize = 2900;
+/// More options than this go as one select menu instead of buttons.
+pub(crate) const MAX_BUTTONS: usize = 5;
+
+/// What [`answer`] says when the answer was recorded.
+pub(crate) const RECORDED: &str = "I recorded your answer.";
+
+/// One item a member can settle from chat, as the prompt row stores it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Item {
+    pub kind: &'static str,
+    pub target: Uuid,
+    pub request: String,
+    /// What a post needs: `text`, `link`, `options` ([{id,label}]), `freeform`. Never a teammate
+    /// message's body, which is read again when the prompt is posted.
+    pub detail: Value,
+}
+
+fn uuid(value: &Value) -> Option<Uuid> {
+    value.as_str().and_then(|v| Uuid::parse_str(v).ok())
+}
+
+/// A bold title is at most this long; longer words are cut at a clause and shown whole below.
+const TITLE_MAX: usize = 90;
+const TITLE_CUT: usize = 80;
+/// A teammate message's preview: this many characters or lines, then "…".
+const PREVIEW_CHARS: usize = 280;
+const PREVIEW_LINES: usize = 3;
+/// How much of a proposal's reason a card shows.
+const WHY_CHARS: usize = 200;
+
+fn flat(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A short title for `text`, and the whole text when the title is only its start. No model
+/// writes a title: a long text is cut at its last clause break before [`TITLE_CUT`] characters.
+pub(crate) fn headline(text: &str) -> (String, Option<String>) {
+    let text = flat(text);
+    if text.chars().count() <= TITLE_MAX {
+        return (text, None);
+    }
+    let head: String = text.chars().take(TITLE_CUT).collect();
+    let clause = head
+        .rfind(['.', ',', ';', ':', '(', '—'])
+        .filter(|at| head[..*at].chars().count() >= 30);
+    let end = clause.or_else(|| head.rfind(' ')).unwrap_or(head.len());
+    let title = head[..end]
+        .trim_end()
+        .trim_end_matches(['.', ',', ';', ':', '(', '—']);
+    (format!("{}…", title.trim_end()), Some(text))
+}
+
+/// The start of a teammate's message: at most [`PREVIEW_LINES`] lines and [`PREVIEW_CHARS`]
+/// characters.
+pub(crate) fn preview(body: &str) -> String {
+    let lines: Vec<&str> = body
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let mut shown = lines
+        .iter()
+        .take(PREVIEW_LINES)
+        .copied()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut more = lines.len() > PREVIEW_LINES;
+    if shown.chars().count() > PREVIEW_CHARS {
+        shown = shown.chars().take(PREVIEW_CHARS).collect();
+        more = true;
+    }
+    if more {
+        shown = format!("{}…", shown.trim_end());
+    }
+    shown
+}
+
+fn cut_to(text: &str, chars: usize) -> String {
+    if text.chars().count() <= chars {
+        return text.to_owned();
+    }
+    format!(
+        "{}…",
+        text.chars().take(chars).collect::<String>().trim_end()
+    )
+}
+
+/// A proposal's reason as (why, source). The agent kit starts a proposal's rationale with
+/// "Proposed by <name> from local work on <repository> branch <branch>."; that sentence is where
+/// it came from, not why, so it becomes the source line.
+fn why(excerpt: &str, by: Option<&str>) -> (Option<String>, Option<String>) {
+    let excerpt = flat(excerpt);
+    let lead = by.map(|by| format!("Proposed by {by} from "));
+    let split = lead
+        .as_deref()
+        .and_then(|lead| excerpt.strip_prefix(lead))
+        .and_then(|rest| rest.split_once(". "));
+    let (source, reason) = match split {
+        Some((source, reason)) => (Some(format!("From {source}")), reason.to_owned()),
+        None => (None, excerpt),
+    };
+    let reason = (!reason.is_empty()).then(|| cut_to(&reason, WHY_CHARS));
+    (reason, source)
+}
+
+/// The grey hint under a card: how a reply answers it.
+fn hint(options: bool, freeform: bool) -> &'static str {
+    match (options, freeform) {
+        (false, true) => "Reply to answer",
+        (true, true) => "Or reply with your own answer",
+        (_, false) => "",
+    }
+}
+
+/// When an event happened, in seconds since 1970.
+fn at(value: &Value) -> Option<i64> {
+    chrono::DateTime::parse_from_rfc3339(value.as_str()?)
+        .ok()
+        .map(|at| at.timestamp())
+}
+
+fn on_thread(title: &Value) -> String {
+    match title.as_str().map(flat).filter(|title| !title.is_empty()) {
+        Some(title) => format!(" · on “{}”", cut_to(&title, 60)),
+        None => String::new(),
+    }
+}
+
+/// The items in one event that this member can act on: the payload says so with `answerWith`
+/// or `decideWith`, or, for a change waiting for approval, `sourceChange.forReviewer` (this
+/// member was named to review it). Who can merge does not send a card.
+pub(crate) fn items(event: &Value) -> Vec<Item> {
+    let data = &event["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    let summary = data["summary"].as_str().unwrap_or_default();
+    let link = data["studioUrl"].as_str().unwrap_or_default();
+    let acts = |field: &str| data.get(field).is_some_and(|v| !v.is_null());
+    match (event["name"].as_str().unwrap_or_default(), change) {
+        // One prompt per open request, so a reply or a click names one request.
+        ("discovery.updated", "input_required") if acts("answerWith") => {
+            let Some(ask) = uuid(&data["invocationId"]) else {
+                return Vec::new();
+            };
+            data["inputRequests"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(id, request)| {
+                    let asked = request["prompt"].as_str().unwrap_or_default();
+                    let (title, body) = headline(asked);
+                    let options = options(&request["options"]);
+                    let freeform = request["allowFreeform"] != false;
+                    let has_options = options.as_array().is_some_and(|o| !o.is_empty());
+                    Item {
+                        kind: "discovery_input",
+                        target: ask,
+                        request: id.clone(),
+                        detail: json!({
+                            "text": format!("Chief needs your input:\n{asked}"),
+                            "link": link,
+                            "options": options,
+                            "freeform": freeform,
+                            "card": {"context": "Chief needs your input", "title": title, "body": body,
+                                "hint": hint(has_options, freeform)},
+                        }),
+                    }
+                })
+                .collect()
+        }
+        ("thread.updated", "question") if acts("answerWith") => {
+            // answerWith names the question this member was asked.
+            let path = data["answerWith"]["arguments"]["path"]
+                .as_str()
+                .unwrap_or_default();
+            let question = path
+                .split("/questions/")
+                .nth(1)
+                .and_then(|rest| rest.split('?').next())
+                .unwrap_or_default();
+            match (uuid(&data["threadId"]), Uuid::parse_str(question).is_ok()) {
+                (Some(thread), true) => {
+                    let asked = data["questions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|q| q["id"].as_str() == Some(question))
+                        .and_then(|q| q["question"].as_str())
+                        .unwrap_or(summary);
+                    let (title, body) = headline(asked);
+                    vec![Item {
+                        kind: "thread_question",
+                        target: thread,
+                        request: question.to_owned(),
+                        detail: json!({"text": summary, "link": link, "options": [], "freeform": true,
+                            "card": {"context": format!("Question for you{}", on_thread(&data["title"])),
+                                "title": title, "body": body, "hint": hint(false, true)}}),
+                    }]
+                }
+                _ => Vec::new(),
+            }
+        }
+        ("message.updated", "received") if acts("answerWith") => {
+            let Some(message) = uuid(&data["messageId"]) else {
+                return Vec::new();
+            };
+            let from = data["from"]["name"].as_str().unwrap_or("A teammate");
+            // The sender's member id groups their messages into one card (`post_messages`).
+            let mut detail = json!({"from": from, "link": link, "options": [], "freeform": true});
+            if let Some(sender) = data["from"]["memberId"].as_str() {
+                detail["sender"] = json!(sender);
+            }
+            vec![Item {
+                kind: "message",
+                target: message,
+                request: String::new(),
+                detail,
+            }]
+        }
+        // Accept or reject from chat, at the revision the event names: `decideWith` says this
+        // member may decide now, and the decision runs under their approve authority again.
+        ("decision.requested", "requested") if acts("decideWith") => {
+            match uuid(&data["documentId"]) {
+                Some(document) => {
+                    let by = data["proposedBy"]["actor"].as_str().map(flat);
+                    let (title, body) = headline(data["title"].as_str().unwrap_or("A proposal"));
+                    let (reason, source) =
+                        why(data["excerpt"].as_str().unwrap_or_default(), by.as_deref());
+                    // The excerpt is the title again when the proposal has no reason of its own.
+                    let whole = body.clone().unwrap_or_else(|| title.clone());
+                    let reason = reason.filter(|r| !whole.starts_with(r.trim_end_matches('…')));
+                    let context = match &by {
+                        Some(by) => format!("Decision for you · proposed by {by}"),
+                        None => "Decision for you".to_owned(),
+                    };
+                    vec![Item {
+                        kind: "proposal",
+                        target: document,
+                        request: data["revision"].as_str().unwrap_or_default().to_owned(),
+                        detail: json!({"text": summary, "link": link, "options": DECIDE_OPTIONS.clone(), "freeform": true, "decide": true,
+                            "card": {"context": context, "title": title, "body": body, "why": reason,
+                                "source": source, "hint": "Or reply with a reason"}}),
+                    }]
+                }
+                None => Vec::new(),
+            }
+        }
+        // A proposal shared with this member for review: a reply posts one comment. Accept and
+        // reject stay on the decider's own card, so a decider gets none of this.
+        ("thread.activity", "review_requested")
+            if acts("reviewWith") && !acts("decideWith") && data["about"]["kind"] == "document" =>
+        {
+            let Some(document) = uuid(&data["about"]["id"]) else {
+                return Vec::new();
+            };
+            let named = data["about"]["title"]
+                .as_str()
+                .or(data["data"]["title"].as_str());
+            let (title, body) = headline(named.unwrap_or("A proposal"));
+            let context = match data["by"]["name"].as_str().map(flat) {
+                Some(by) => format!("Review for you · asked by {by}"),
+                None => "Review for you".to_owned(),
+            };
+            let note = data["body"].as_str().map(preview).filter(|n| !n.is_empty());
+            let revision = data["data"]["revision"]
+                .as_str()
+                .or(data["revision"].as_str());
+            vec![Item {
+                kind: "review",
+                target: document,
+                request: revision.unwrap_or_default().to_owned(),
+                detail: json!({"text": summary, "link": link, "options": [], "freeform": true,
+                    "card": {"context": context, "title": title, "body": body, "quote": note,
+                        "hint": "Reply with a comment"}}),
+            }]
+        }
+        // Link only. A named reviewer gets the card even when they cannot merge. The button
+        // stays a review link, with no approve button.
+        ("thread.updated", "submitted") if data["sourceChange"]["forReviewer"] == true => {
+            match uuid(&data["threadId"]) {
+                Some(thread) => vec![approval_item(
+                    thread,
+                    &data["title"],
+                    &data["sourceChange"],
+                    link,
+                    summary,
+                    at(&event["timestamp"]),
+                )],
+                None => Vec::new(),
+            }
+        }
+        // Named after the change was already waiting: the request is addressed to them.
+        ("thread.activity", "review_requested")
+            if acts("reviewWith")
+                && data["about"]["kind"] == "change"
+                && data["data"]["state"] == "pending" =>
+        {
+            match uuid(&data["threadId"]) {
+                Some(thread) => {
+                    let facts = &data["data"];
+                    let title = facts["threadTitle"].as_str().map(|title| json!(title));
+                    vec![approval_item(
+                        thread,
+                        title.as_ref().unwrap_or(&Value::Null),
+                        facts,
+                        link,
+                        summary,
+                        at(&event["timestamp"]),
+                    )]
+                }
+                None => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// One link-only approval card. `change` carries the title, head, link and size.
+fn approval_item(
+    thread: Uuid,
+    thread_title: &Value,
+    change: &Value,
+    link: &str,
+    summary: &str,
+    at: Option<i64>,
+) -> Item {
+    let named = change["title"].as_str().filter(|title| !title.is_empty());
+    let (title, body) = headline(named.unwrap_or("A change"));
+    let open = change["studioUrl"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .unwrap_or(link);
+    Item {
+        kind: "approval",
+        target: thread,
+        request: change["headSha"].as_str().unwrap_or_default().to_owned(),
+        detail: json!({
+            "text": summary,
+            "link": open,
+            "options": [],
+            "freeform": false,
+            "card": {"kind": "approval",
+                "context": format!("Change to approve{}", on_thread(thread_title)),
+                "at": at, "title": title, "body": body,
+                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
+        }),
+    }
+}
+
+/// How big a change is: "2 files, +81 −3".
+fn size(change: &Value) -> Option<String> {
+    let files = change["fileCount"].as_u64().filter(|count| *count > 0)?;
+    let plural = if files == 1 { "" } else { "s" };
+    Some(
+        match (change["additions"].as_u64(), change["deletions"].as_u64()) {
+            (Some(added), Some(removed)) => format!("{files} file{plural}, +{added} −{removed}"),
+            _ => format!("{files} file{plural}"),
+        },
+    )
+}
+
+/// A proposal's two answers, as option ids [`acceptance::action_named`] reads.
+static DECIDE_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!([
+        {"id": "accept", "label": "Accept", "style": "primary"},
+        {"id": "reject", "label": "Reject", "style": "danger"},
+    ])
+});
+
+/// The request's options, with the `style` hint a recommended (`primary`) or risky (`danger`)
+/// option carries.
+fn options(value: &Value) -> Value {
+    Value::Array(
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|o| {
+                let mut option = json!({"id": o["id"].as_str()?, "label": o["label"].as_str().unwrap_or(o["id"].as_str()?)});
+                if let Some(style) = o["style"].as_str().filter(|s| matches!(*s, "primary" | "danger")) {
+                    option["style"] = json!(style);
+                }
+                Some(option)
+            })
+            .collect(),
+    )
+}
+
+/// The prompts an event shows are settled elsewhere, as (kind, target, requests still open).
+/// `None` for the requests closes every open prompt of that kind and target.
+pub(crate) fn settles(event: &Value) -> Vec<(&'static str, Uuid, Option<Vec<String>>)> {
+    let data = &event["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    let target = |field: &str| uuid(&data[field]);
+    let mut closed = Vec::new();
+    match event["name"].as_str().unwrap_or_default() {
+        "discovery.updated" => {
+            if let Some(ask) = target("invocationId") {
+                let open = (change == "input_required").then(|| {
+                    data["inputRequests"]
+                        .as_object()
+                        .map(|m| m.keys().cloned().collect())
+                        .unwrap_or_default()
+                });
+                closed.push(("discovery_input", ask, open));
+            }
+        }
+        "thread.updated" => {
+            if let Some(thread) = target("threadId") {
+                if change == "answered" {
+                    let open = data["questions"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|q| q["answer"].is_null())
+                        .filter_map(|q| q["id"].as_str().map(str::to_owned))
+                        .collect();
+                    closed.push(("thread_question", thread, Some(open)));
+                }
+                if matches!(change, "approved" | "merged" | "rejected") {
+                    closed.push(("approval", thread, None));
+                }
+            }
+        }
+        "message.updated" => {
+            if let Some(message) = target("messageId")
+                && data["yourState"].as_str().is_some_and(|s| s != "pending")
+            {
+                closed.push(("message", message, None));
+            }
+        }
+        "decision.requested" if change != "requested" => {
+            if let Some(document) = target("documentId") {
+                closed.push(("proposal", document, None));
+                closed.push(("review", document, None));
+            }
+        }
+        _ => {}
+    }
+    closed
+}
+
+/// What an event that settles a prompt elsewhere says about it: for a decision, its outcome and
+/// who decided (`decidedBy` names a person, never a chat id).
+pub(crate) fn elsewhere(event: &Value) -> Value {
+    let data = &event["data"];
+    let mut outcome = json!({"elsewhere": true, "at": chrono::Utc::now().timestamp()});
+    if event["name"] == "decision.requested" {
+        outcome["answer"] = match data["change"].as_str() {
+            Some("accepted") => json!("Accepted"),
+            Some("rejected") => json!("Rejected"),
+            _ => json!("Withdrawn"),
+        };
+        if let Some(name) = data["decidedBy"]["actor"].as_str() {
+            outcome["name"] = json!(name);
+        }
+    }
+    // A teammate's message: replied to, or only seen.
+    if event["name"] == "message.updated" {
+        match data["yourState"].as_str() {
+            Some("replied") => outcome["answer"] = json!("Replied"),
+            Some("acknowledged") => outcome["answer"] = json!("Seen"),
+            _ => {}
+        }
+    }
+    // A change to approve: how it ended, whoever ended it.
+    if event["name"] == "thread.updated" {
+        match data["change"].as_str() {
+            Some("approved") => outcome["answer"] = json!("Approved"),
+            Some("merged") => outcome["answer"] = json!("Approved · merged"),
+            Some("rejected") => outcome["answer"] = json!("Rejected"),
+            _ => {}
+        }
+    }
+    outcome
+}
+
+/// When direct messages reach a linked member (`l` a link, `i` its install): they did not opt
+/// out, and the admin turned prompts on for everyone or the member chose Slack for their updates
+/// (`member_update_choices`), which is their own opt-in.
+pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+
+/// The member a chat connection belongs to, while prompts reach them: (install, chat user,
+/// whether the member chose Slack for all their updates).
+async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
+    Ok(sqlx::query_as(&format!(
+        "SELECT l.install_id,l.external_user_id,EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack') \
+         FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES}"
+    ))
+    .bind(connection)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// A compact card for an event that asks nothing of the member (progress, completion, a
+/// failure, an outcome), for a member who chose Slack for all their updates (decision 7ae44a52).
+/// It is the same card as every other prompt (decision 622a688a): a grey context line, a short
+/// bold title, at most a preview of the rest, and a button that opens it. One per event; it waits
+/// for nothing, so the member's summary never counts it.
+pub(crate) fn notice(event: &Value) -> Option<Item> {
+    let data = &event["data"];
+    let summary = data["summary"].as_str().unwrap_or_default().trim();
+    let id = event["eventId"].as_str().unwrap_or_default();
+    // Thread activity reaches chat only as a review request (`items`), never as a notice.
+    if matches!(
+        event["name"].as_str(),
+        Some("webhook.test" | "thread.activity")
+    ) || summary.is_empty()
+        || id.is_empty()
+    {
+        return None;
+    }
+    let target = ["threadId", "invocationId", "documentId", "messageId"]
+        .iter()
+        .find_map(|field| uuid(&data[*field]))
+        .unwrap_or_else(Uuid::nil);
+    let (title, rest) = headline(summary);
+    Some(Item {
+        kind: "notice",
+        target,
+        request: id.chars().take(512).collect(),
+        detail: json!({
+            "text": preview(summary),
+            "link": data["studioUrl"].as_str().unwrap_or_default(),
+            "options": [],
+            "freeform": false,
+            "notice": true,
+            "card": {"kind": "notice", "context": format!("Update{}", on_thread(&data["title"])),
+                "at": at(&event["timestamp"]), "title": title, "body": rest.map(|rest| preview(&rest))},
+        }),
+    })
+}
+
+/// What a Send test direct message says.
+pub(crate) const TEST_TEXT: &str = concat!(
+    studio_core::product_name!(),
+    " test: your ",
+    studio_core::product_name!(),
+    " updates arrive here as direct messages. Nothing else happened."
+);
+
+/// Send test: one direct message to the member's linked Slack account in this organization,
+/// posted now so the caller learns whether Slack took it. `None` when Slack does not reach them.
+pub(crate) async fn send_test(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+) -> AppResult<Option<AppResult<()>>> {
+    let reached: Option<(Uuid, String)> = sqlx::query_as(&format!(
+        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND {REACHES} ORDER BY l.created_at DESC LIMIT 1"
+    ))
+    .bind(org)
+    .bind(member)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, user)) = reached else {
+        return Ok(None);
+    };
+    let detail = json!({
+        "text": TEST_TEXT,
+        "link": state.config.origin().trim_end_matches('/'),
+        "options": [],
+        "freeform": false,
+        "notice": true,
+        "card": {"kind": "notice", "context": concat!(studio_core::product_name!(), " test"), "title": TEST_TEXT},
+    });
+    let prompt = Prompt {
+        id: Uuid::new_v4(),
+        install,
+        user,
+        kind: "test".into(),
+        target: Uuid::new_v4(),
+        request: String::new(),
+        detail,
+        state: "open".into(),
+    };
+    sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail,attempts) VALUES($1,$2,$3,'test',$4,'',$5,1)")
+        .bind(prompt.id).bind(prompt.install).bind(&prompt.user).bind(prompt.target).bind(&prompt.detail)
+        .execute(&state.pool).await?;
+    let sent = post(state, &prompt).await;
+    // A test is not tried again by the worker: the person asks for another.
+    close(&state.pool, prompt.id, "closed").await?;
+    Ok(Some(sent))
+}
+
+/// Called by the sweep for each event of a chat subscription: closes what the event settles,
+/// then records a prompt for each item the member can act on. Nothing is posted here.
+pub(crate) async fn record(
+    state: &AppState,
+    subscription: &Subscription,
+    body: &str,
+) -> AppResult<()> {
+    let Some((install, user, all_updates)) = reached(&state.pool, subscription.grant_id).await?
+    else {
+        return Ok(());
+    };
+    let event: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+    // The messages that waited before this link arrive as one event. They are not replayed one
+    // by one: the member's summary shows them, read again as the member when it is posted.
+    if event["name"] == "message.updated" && event["data"]["change"] == "waiting" {
+        return touch_summary(&state.pool, install, &user, true).await;
+    }
+    let outcome = elsewhere(&event);
+    // A change that merges after it was approved shows "merged" on the card that said "approved".
+    let merged = event["data"]["change"] == "merged";
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(subscription.grant_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let mut closing = settles(&event);
+    // Taking a reviewer off closes only their card. Merge and rejection close every card.
+    if event["name"] == "thread.activity"
+        && event["data"]["change"] == "review_withdrawn"
+        && event["data"]["to"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| member["memberId"].as_str() == viewer.as_deref())
+        && let Some(thread) = uuid(&event["data"]["threadId"])
+    {
+        closing.push(("approval", thread, None));
+    }
+    for (kind, target, open) in closing {
+        sqlx::query("UPDATE chat_prompts SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND (state='open' OR ($7 AND kind='approval' AND state='closed')) AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
+            .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
+            .execute(&state.pool).await?;
+    }
+    let mut items = items(&event);
+    if items.is_empty()
+        && all_updates
+        && let Some(notice) = notice(&event)
+    {
+        items.push(notice);
+    }
+    // The member who raised a change never gets its card, even when they are named on it.
+    let own_change = event["data"]["sourceChange"]["requestedById"]
+        .as_str()
+        .or(event["data"]["data"]["requestedById"].as_str());
+    for mut item in items {
+        if item.kind == "approval" && own_change.is_some() && own_change == viewer.as_deref() {
+            continue;
+        }
+        if started_in_chat(&state.pool, install, &item).await?
+            || decides(&state.pool, install, &user, &item).await?
+        {
+            continue;
+        }
+        if studio_started(&state.pool, subscription.grant_id, &item).await? {
+            // Answered in Studio: held in case it is, then a DM that carries the question and
+            // the link only, with nothing to answer from chat.
+            item.detail["hold"] = json!(true);
+            item.detail["notify"] = json!(true);
+            // The event has no link for it: Chief's chat in Studio is where it is answered.
+            item.detail["link"] = json!(format!(
+                "{}/#system",
+                state.config.origin().trim_end_matches('/')
+            ));
+            item.detail["options"] = json!([]);
+            item.detail["freeform"] = json!(false);
+            item.detail["card"]["hint"] = json!("");
+            item.detail["card"]["open"] =
+                json!(concat!("Answer in ", studio_core::product_name!()));
+        }
+        insert(&state.pool, install, &user, &item).await?;
+    }
+    // A live summary follows what this event opened or settled.
+    touch_summary(&state.pool, install, &user, false).await
+}
+
+/// The request id of a member's one summary row (kind `overflow`).
+const SUMMARY: &str = "summary";
+
+/// Marks the member's summary for a fresh render ([`summary_next`]). `create` starts one when
+/// the member has none; otherwise only a summary that is already posted is refreshed.
+async fn touch_summary(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    create: bool,
+) -> AppResult<()> {
+    if create {
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,$3,'overflow',$4,$5,'{\"summary\":true,\"dirty\":true}') ON CONFLICT (install_id,external_user_id,kind,target_id,request_id) DO UPDATE SET detail=chat_prompts.detail||'{\"dirty\":true}',attempts=0,updated_at=now()")
+            .bind(Uuid::new_v4()).bind(install).bind(user).bind(Uuid::nil()).bind(SUMMARY)
+            .execute(pool).await?;
+    } else {
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}',attempts=0,updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind='overflow' AND target_id=$3 AND request_id=$4 AND message_ts IS NOT NULL")
+            .bind(install).bind(user).bind(Uuid::nil()).bind(SUMMARY)
+            .execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// An ask or delivery that started in a chat thread of this app asks there, not in a DM.
+async fn started_in_chat(pool: &sqlx::PgPool, install: Uuid, item: &Item) -> AppResult<bool> {
+    let sql = match item.kind {
+        "discovery_input" => {
+            "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND invocation_id=$2)"
+        }
+        "thread_question" => {
+            "SELECT EXISTS(SELECT 1 FROM intelligence_channel_threads WHERE connection_id=$1 AND resource_id=$2 AND origin_thread IS NOT NULL)"
+        }
+        _ => return Ok(false),
+    };
+    Ok(sqlx::query_scalar(sql)
+        .bind(install)
+        .bind(item.target)
+        .fetch_one(pool)
+        .await?)
+}
+
+/// A review request to a member who was asked to decide the same proposal: their decision
+/// card already takes a reply, so the review card is not sent too.
+// ponytail: catches the usual order (the decision ask comes first); a review that arrives
+// before the decision ask still posts.
+async fn decides(pool: &sqlx::PgPool, install: Uuid, user: &str, item: &Item) -> AppResult<bool> {
+    if item.kind != "review" {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='proposal' AND target_id=$3)")
+        .bind(install).bind(user).bind(item.target).fetch_one(pool).await?)
+}
+
+/// An ask the member started in Studio's own chat: they may answer there, so its prompt waits
+/// out [`HOLD_MINUTES`] before it posts.
+async fn studio_started(pool: &sqlx::PgPool, connection: Uuid, item: &Item) -> AppResult<bool> {
+    if item.kind != "discovery_input" {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations c JOIN agent_connections n ON n.actor_id=c.creator_id WHERE c.id=$1 AND n.id=$2 AND c.creation_operation NOT LIKE 'mcp-invocation-%')")
+        .bind(item.target).bind(connection).fetch_one(pool).await?)
+}
+
+/// What [`insert`] did.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Inserted {
+    New,
+    /// Already sent to this chat user, under this or an earlier link.
+    Again,
+    /// Over the hourly limit: recorded without a post of its own, and shown in the member's
+    /// summary instead.
+    Capped,
+}
+
+/// Records one prompt, once, within the hourly limit.
+pub(crate) async fn insert(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    item: &Item,
+) -> AppResult<Inserted> {
+    let sent: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND request_id=$5)")
+        .bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request)
+        .fetch_one(pool).await?;
+    if sent {
+        return Ok(Inserted::Again);
+    }
+    // The limit counts top-level posts: a sender's messages on one card (posted or still
+    // waiting for the quiet window) are one, and a message that joins a sender's open or waiting
+    // card is never capped. The sweep runs alone, so the count and the insert do not race.
+    let sender = (item.kind == "message")
+        .then(|| item.detail["sender"].as_str())
+        .flatten();
+    let joins: bool = match sender {
+        Some(sender) => sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND NOT detail ? 'quiet' AND detail->>'sender'=$3)")
+            .bind(install).bind(user).bind(sender).fetch_one(pool).await?,
+        None => false,
+    };
+    let recent: i64 = sqlx::query_scalar("SELECT count(DISTINCT CASE WHEN message_ts IS NOT NULL THEN message_ts WHEN kind='message' AND detail ? 'sender' THEN 's:'||(detail->>'sender') ELSE id::text END) FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind NOT IN ('overflow','relink','test') AND NOT detail ?| array['quiet','follow'] AND created_at>now()-interval '1 hour'")
+        .bind(install).bind(user).fetch_one(pool).await?;
+    // Past the limit the item is still recorded, so it is counted and closed like any other,
+    // but `quiet`: it gets no post of its own.
+    let capped = !joins && recent >= HOURLY;
+    let mut detail = item.detail.clone();
+    if capped {
+        detail["quiet"] = json!(true);
+    }
+    let added = sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(install).bind(user).bind(item.kind).bind(item.target).bind(&item.request).bind(&detail)
+        .execute(pool).await?.rows_affected();
+    if capped {
+        touch_summary(pool, install, user, true).await?;
+        return Ok(Inserted::Capped);
+    }
+    Ok(if added == 1 {
+        Inserted::New
+    } else {
+        Inserted::Again
+    })
+}
+
+/// Ends each link whose connection ended (revoked or expired) on an app with prompts on, for a
+/// member who did not opt out, and records one "link again" prompt for it. The link's own id is
+/// the prompt's target, so each lapse is told once.
+pub(crate) async fn lapse(pool: &sqlx::PgPool) -> AppResult<()> {
+    let ended: Vec<(Uuid, Uuid, String)> = sqlx::query_as(&format!(
+        "UPDATE chat_links l SET revoked_at=now() FROM chat_installs i, agent_connections c \
+         WHERE i.id=l.install_id AND c.id=l.connection_id AND l.revoked_at IS NULL AND {REACHES} \
+         AND (c.revoked_at IS NOT NULL OR c.expires_at<=now() OR c.token_hash IS NULL) \
+         RETURNING l.id,l.install_id,l.external_user_id"
+    ))
+    .fetch_all(pool)
+    .await?;
+    for (link, install, user) in ended {
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id) VALUES($1,$2,$3,'relink',$4) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4()).bind(install).bind(user).bind(link)
+            .execute(pool).await?;
+    }
+    Ok(())
+}
+
+/// "`lead` in Supabuild", with the link when there is one: a stack with no Studio origin
+/// posts no empty link.
+pub(crate) fn in_supabuild(lead: &str, link: &str) -> String {
+    if link.is_empty() {
+        format!("{lead} in {PRODUCT_NAME}.")
+    } else {
+        format!("{lead} in [{PRODUCT_NAME}]({link}).")
+    }
+}
+
+/// `text` without the sentence that shows `link` raw (an event's "Open in Supabuild: <url>").
+fn without_link(text: &str, link: &str) -> String {
+    let Some(at) = text.find(link).filter(|_| !link.is_empty()) else {
+        return text.to_owned();
+    };
+    let before = &text[..at];
+    let start = before.rfind(['.', '?', '!', '”', '\n']).map_or(0, |i| {
+        i + before[i..].chars().next().map_or(1, char::len_utf8)
+    });
+    let after = text[at + link.len()..].trim_start_matches('.');
+    format!("{}{after}", &text[..start]).trim_end().to_owned()
+}
+
+/// The text of a prompt, with numbered options and how to answer.
+pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
+    let mut text = match (detail["from"].as_str(), body) {
+        (Some(from), Some(body)) => format!("{from} sent you a message:\n{body}"),
+        (Some(from), None) => format!("{from} sent you a message."),
+        _ => without_link(
+            detail["text"].as_str().unwrap_or_default(),
+            detail["link"].as_str().unwrap_or_default(),
+        ),
+    };
+    if text.chars().count() > TEXT_MAX {
+        text = text.chars().take(TEXT_MAX).collect::<String>() + "…";
+    }
+    if detail["notice"] == true {
+        let link = detail["link"].as_str().unwrap_or_default();
+        return if link.is_empty() {
+            text
+        } else {
+            format!("{text}\n[Open in {PRODUCT_NAME}]({link})")
+        };
+    }
+    let options = detail["options"].as_array().cloned().unwrap_or_default();
+    if detail["notify"] == true {
+        return format!(
+            "{text}\n{}",
+            in_supabuild("Answer it", detail["link"].as_str().unwrap_or_default())
+        );
+    }
+    // "Reply in this thread" means the chat thread, so it stays plain; only Supabuild links.
+    let link = detail["link"].as_str().unwrap_or_default();
+    // Buttons show the options, so the text says only how else to answer.
+    if detail["buttons"] == true && !options.is_empty() {
+        let reply = match (detail["decide"] == true, detail["freeform"] == true) {
+            (true, _) => "Or reply in this thread with accept or reject and a reason.",
+            (false, true) => "Or reply in this thread with your own answer.",
+            (false, false) => "",
+        };
+        let open = if link.is_empty() {
+            String::new()
+        } else {
+            format!("[Open in {PRODUCT_NAME}]({link})")
+        };
+        return format!("{text}\n{}", [reply, open.as_str()].join(" ").trim());
+    }
+    for (n, option) in options.iter().enumerate() {
+        text.push_str(&format!(
+            "\n{}. {}",
+            n + 1,
+            option["label"].as_str().unwrap_or_default()
+        ));
+    }
+    let reply = match (options.is_empty(), detail["freeform"] == true) {
+        _ if detail["decide"] == true => {
+            "Reply in this thread with accept or reject and your reason"
+        }
+        (true, false) => return format!("{text}\n{}", in_supabuild("Decide this", link)),
+        (false, false) => "Reply in this thread with the number of your choice",
+        (false, true) => "Reply in this thread with a number or your own answer",
+        (true, true) => "Reply in this thread to answer",
+    };
+    if link.is_empty() {
+        format!("{text}\n{reply}.")
+    } else {
+        format!("{text}\n{reply}, or [open it in {PRODUCT_NAME}]({link}).")
+    }
+}
+
+/// One prompt row as the worker and the reply path read it.
+#[derive(Debug)]
+pub(crate) struct Prompt {
+    pub id: Uuid,
+    pub install: Uuid,
+    pub user: String,
+    pub kind: String,
+    pub target: Uuid,
+    pub request: String,
+    pub detail: Value,
+    pub state: String,
+}
+
+const PROMPT: &str = "id,install_id,external_user_id,kind,target_id,request_id,detail,state";
+
+fn prompt(row: &sqlx::postgres::PgRow) -> Prompt {
+    Prompt {
+        id: row.get("id"),
+        install: row.get("install_id"),
+        user: row.get("external_user_id"),
+        kind: row.get("kind"),
+        target: row.get("target_id"),
+        request: row.get("request_id"),
+        detail: row.get("detail"),
+        state: row.get("state"),
+    }
+}
+
+/// A sender's teammate messages are one card: it posts once this long passes with no new
+/// message from them, and never later than [`BURST_MAX_SECONDS`] after the first.
+const BURST_QUIET_SECONDS: i32 = 45;
+const BURST_MAX_SECONDS: i32 = 120;
+/// Message cards wait while the member's own ask in their DM runs, at most this long, so its
+/// answer is not buried.
+const ASK_HOLD_SECONDS: i32 = 180;
+
+/// When an unposted teammate message row `p` is due. Only the oldest unposted row of a sender
+/// is ever picked, and [`post_messages`] takes the rest with it. A follow-up under the sender's
+/// open card, or a row [`show_here`] asked for, skips the quiet window. Questions and decisions
+/// are never held.
+static MESSAGE_DUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let same = "q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.kind='message' AND q.state='open' AND q.detail->>'sender'=p.detail->>'sender'";
+    format!(
+        "(p.kind<>'message' OR (\
+         NOT EXISTS(SELECT 1 FROM chat_asks a JOIN chat_links l ON l.id=a.link_id WHERE a.install_id=p.install_id AND l.external_user_id=p.external_user_id AND a.conversation_id LIKE 'D%' AND a.state IN ('working','posting') AND a.stopped_at IS NULL AND a.started_at>now()-make_interval(secs=>{ASK_HOLD_SECONDS})) \
+         AND (p.detail->>'sender' IS NULL OR (\
+           NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND q.created_at<p.created_at) \
+           AND (p.detail ? 'now' OR p.created_at<=now()-make_interval(secs=>{BURST_MAX_SECONDS}) \
+             OR EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NOT NULL) \
+             OR NOT EXISTS(SELECT 1 FROM chat_prompts q WHERE {same} AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND q.created_at>now()-make_interval(secs=>{BURST_QUIET_SECONDS})))))))"
+    )
+});
+
+/// Posts the next prompt that has no message yet. Returns whether there was one.
+pub(crate) async fn post_next(state: &AppState) -> AppResult<bool> {
+    // A prompt whose posts keep failing ends, so it is not tried for ever. A sender's messages
+    // end with it: they were tried with it.
+    sqlx::query("UPDATE chat_prompts q SET state='closed',updated_at=now() FROM chat_prompts p WHERE p.state='open' AND p.message_ts IS NULL AND p.attempts>=$1 AND NOT p.detail ?| array['quiet','summary'] AND q.state='open' AND q.message_ts IS NULL AND NOT q.detail ? 'quiet' AND (q.id=p.id OR (p.kind='message' AND q.kind='message' AND q.install_id=p.install_id AND q.external_user_id=p.external_user_id AND q.detail->>'sender'=p.detail->>'sender'))")
+        .bind(MAX_POSTS).execute(&state.pool).await?;
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id=(SELECT id FROM chat_prompts p WHERE state='open' AND message_ts IS NULL AND NOT detail ?| array['quiet','summary'] AND (detail->>'hold' IS NULL OR created_at<=now()-make_interval(mins=>{HOLD_MINUTES})) AND (attempts=0 OR updated_at<now()-make_interval(mins=>attempts*3)) AND {} ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT}",
+        *MESSAGE_DUE
+    ))
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    if let Err(error) = post(state, &prompt).await {
+        tracing::warn!(prompt = %prompt.id, %error, "chat prompt not posted; tried again later");
+    }
+    Ok(true)
+}
+
+/// The member's link while prompts still reach them: (link, connection).
+async fn live_link(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+) -> AppResult<Option<(Uuid, Uuid)>> {
+    Ok(sqlx::query_as(&format!("SELECT l.id,l.connection_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL AND {REACHES}"))
+        .bind(install).bind(user).fetch_optional(pool).await?)
+}
+
+async fn close(pool: &sqlx::PgPool, id: Uuid, to: &str) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_prompts SET state=$2,updated_at=now() WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(to)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
+    let Some(install) = install(state, prompt.install).await? else {
+        close(&state.pool, prompt.id, "closed").await?;
+        return Ok(());
+    };
+    let origin = state.config.origin().trim_end_matches('/').to_owned();
+    let mut card = None;
+    // Where a card's button opens: the item's own link, or Supabuild itself.
+    let mut link = prompt.detail["link"]
+        .as_str()
+        .filter(|link| !link.is_empty())
+        .unwrap_or(&origin)
+        .to_owned();
+    let (text, section, buttons) = if prompt.kind == "relink" {
+        // A lapsed link: one "link again" message with a new offer.
+        let Some(url) = super::link::offer(state, install.id, &prompt.user, None).await? else {
+            close(&state.pool, prompt.id, "closed").await?;
+            return Ok(());
+        };
+        let text = format!(
+            "Your link between {} and {PRODUCT_NAME} ended, so I stopped sending you questions here. Open this link while signed in to {PRODUCT_NAME} to link again. It works once, for 15 minutes: {url}",
+            install.provider.label()
+        );
+        (text.clone(), text, Vec::new())
+    } else {
+        // The setting or the opt-out may have changed since the sweep recorded the prompt.
+        let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
+            close(&state.pool, prompt.id, "closed").await?;
+            return Ok(());
+        };
+        if prompt.kind == "overflow" {
+            let text = in_supabuild("More items wait for you. Open them", &origin);
+            (text.clone(), text, Vec::new())
+        } else if prompt.kind == "message"
+            && install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS
+        {
+            return post_messages(state, &install, prompt, connection, &origin).await;
+        } else {
+            let body = if prompt.kind == "message" {
+                match message_read(state, connection, prompt.target).await? {
+                    Some(read) => {
+                        card = Some(message_card(&prompt.detail, &read));
+                        link = message_link(&origin, &read);
+                        Some(preview(read["body"].as_str().unwrap_or_default()))
+                    }
+                    // Answered elsewhere, or no longer readable: nothing to ask.
+                    None => {
+                        close(&state.pool, prompt.id, "closed").await?;
+                        return Ok(());
+                    }
+                }
+            } else {
+                card = prompt.detail.get("card").filter(|c| c.is_object()).cloned();
+                None
+            };
+            let options = prompt.detail["options"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            // No blocks when Slack cannot show them (too many options): the text keeps its numbers.
+            let fits = !super::slack::prompt_blocks("", prompt.id, &options).is_empty();
+            let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+            // A card needs buttons that work: an older app, or options Slack cannot show, gets
+            // the text.
+            card = card.filter(|_| actions && (options.is_empty() || fits));
+            let buttons = if actions && fits { options } else { Vec::new() };
+            let mut shown = prompt.detail.clone();
+            shown["buttons"] = json!(!buttons.is_empty());
+            (
+                match &card {
+                    Some(card) => card_text(card),
+                    None => text(&prompt.detail, body.as_deref()),
+                },
+                text(&shown, body.as_deref()),
+                buttons,
+            )
+        }
+    };
+    let (conversation, ts) = install
+        .provider
+        .post_prompt(
+            &install,
+            &prompt.user,
+            None,
+            &text,
+            &section,
+            prompt.id,
+            &buttons,
+            card.as_ref().map(|card| (card, link.as_str())),
+        )
+        .await?;
+    // A card keeps the link its button opens, so its outcome can link there too: a teammate's
+    // message has no link of its own until it is read here.
+    sqlx::query(
+        "UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=detail||$4,updated_at=now() WHERE id=$1",
+    )
+    .bind(prompt.id)
+    .bind(conversation)
+    .bind(ts)
+    .bind(posted_link(card.is_some(), &link))
+    .execute(&state.pool)
+    .await?;
+    Ok(())
+}
+
+/// What a posted prompt adds to its row: the link its card opens, when it has a card.
+fn posted_link(card: bool, link: &str) -> Value {
+    if card && !link.is_empty() {
+        json!({"link": link})
+    } else {
+        json!({})
+    }
+}
+
+/// The summary's button value that posts what waits as cards ([`show_here`]).
+const SHOW: &str = "show";
+
+/// "Show them here" on the summary: what it counts only in Supabuild gets a card in the DM.
+/// Items past the hourly limit lose `quiet`; messages that waited before the link get a row,
+/// read as the member (`grant`). Both skip the quiet window but keep one card per sender.
+/// Returns how many items will post.
+pub(crate) async fn show_here(state: &AppState, grant: &Grant, summary: &Prompt) -> AppResult<u64> {
+    let mut added = sqlx::query("UPDATE chat_prompts SET detail=(detail-'quiet')||'{\"now\":true}',attempts=0,updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND message_ts IS NULL AND detail ? 'quiet'")
+        .bind(summary.install).bind(&summary.user)
+        .execute(&state.pool).await?.rows_affected();
+    let read = worker::run(
+        state,
+        grant,
+        "messages.list",
+        json!({"state": "pending", "limit": 50}),
+    )
+    .await?;
+    for message in read["messages"].as_array().into_iter().flatten() {
+        let Some(id) = uuid(&message["messageId"]) else {
+            continue;
+        };
+        let from = message["from"]["name"].as_str().unwrap_or("A teammate");
+        let mut detail =
+            json!({"from": from, "link": "", "options": [], "freeform": true, "now": true});
+        if let Some(sender) = message["from"]["memberId"].as_str() {
+            detail["sender"] = json!(sender);
+        }
+        added += sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,request_id,detail) VALUES($1,$2,$3,'message',$4,'',$5) ON CONFLICT DO NOTHING")
+            .bind(Uuid::new_v4()).bind(summary.install).bind(&summary.user).bind(id).bind(&detail)
+            .execute(&state.pool).await?.rows_affected();
+    }
+    Ok(added)
+}
+
+/// Shows the next settled prompt's outcome on its own message: the answer, who gave it and when,
+/// with its buttons gone. Returns whether there was one. Tried once: a message Slack will not
+/// update keeps its buttons, and a click on it is told the prompt is settled.
+pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
+    // A prompt asked in someone's own chat thread has no message of the app's to update.
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb WHERE id=(SELECT id FROM chat_prompts WHERE detail ? 'outcome' AND NOT detail ? 'shown' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND NOT detail @> '{{\"inThread\":true}}' ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING {PROMPT},conversation_id,message_ts"
+    ))
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
+    // A card that holds several messages keeps its look while any of them is still open: the
+    // last one to settle shows the outcome.
+    let (open, on_card): (Option<bool>, i64) = sqlx::query_as("SELECT bool_or(state='open'),count(*) FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
+        .bind(prompt.install).bind(&conversation).bind(&ts).bind(&prompt.user)
+        .fetch_one(&state.pool).await?;
+    if open == Some(true) {
+        return Ok(true);
+    }
+    if on_card > 1 {
+        // One edit for the card, not one per message on it.
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
+            .bind(prompt.install).bind(&conversation).bind(&ts).bind(&prompt.user)
+            .execute(&state.pool).await?;
+    }
+    let Some(install) = install(state, prompt.install).await? else {
+        return Ok(true);
+    };
+    let question = match prompt.detail["from"].as_str() {
+        Some(from) if on_card > 1 => format!("{from} sent you {on_card} messages."),
+        _ => lead(&prompt.detail),
+    };
+    if let Err(error) = install
+        .provider
+        .show_outcome(&install, &conversation, &ts, &question, &prompt.detail)
+        .await
+    {
+        tracing::warn!(prompt = %prompt.id, %error, "chat prompt outcome not shown");
+    }
+    Ok(true)
+}
+
+/// What a card says where blocks do not show (a notification): its context and its title.
+pub(crate) fn card_text(card: &Value) -> String {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
+    [words("context"), words("title").or(words("quote"))]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(": ")
+}
+
+/// A teammate message's card, from the message as the member reads it now: who, about which
+/// thread, when, and the start of its words. Nothing of it is stored in the prompt row.
+fn message_card(detail: &Value, read: &Value) -> Value {
+    let from = read["from"]["name"]
+        .as_str()
+        .or(detail["from"].as_str())
+        .unwrap_or("A teammate");
+    // What it replies to, when the member can read that (`message_get`).
+    let parent = &read["parent"];
+    let replied = match parent["body"].as_str().map(flat).filter(|b| !b.is_empty()) {
+        Some(body) => {
+            let whose = match (parent["yours"].as_bool(), parent["from"].as_str()) {
+                (Some(true), _) => "your message".to_owned(),
+                (_, Some(name)) => format!("{name}’s message"),
+                _ => "a message".to_owned(),
+            };
+            format!(" replied to {whose} “{}”", cut_to(&body, PARENT_CHARS))
+        }
+        None if read["replyTo"].is_string() => " replied".to_owned(),
+        None => String::new(),
+    };
+    json!({
+        "context": format!("{from}{replied}{}", on_thread(&read["thread"]["title"])),
+        "at": at(&read["sentAt"]),
+        "quote": preview(read["body"].as_str().unwrap_or_default()),
+        "hint": hint(false, true),
+    })
+}
+
+/// How much of the message a reply answers its card quotes.
+const PARENT_CHARS: usize = 120;
+
+/// The most messages one card quotes; older ones are counted in "+N more".
+const CARD_MESSAGES: usize = 8;
+
+/// One card for a sender's messages, oldest first, each quoted as its own preview. `more`
+/// counts messages under the card in its Slack thread. The card opens the newest message.
+fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> (Value, String) {
+    let newest = messages.last().unwrap_or(&Value::Null);
+    let mut card = message_card(detail, newest);
+    let shown = &messages[messages.len().saturating_sub(CARD_MESSAGES)..];
+    card["quote"] = json!(
+        shown
+            .iter()
+            .map(|read| preview(read["body"].as_str().unwrap_or_default()))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let extra = messages.len() - shown.len() + more;
+    if extra > 0 {
+        card["source"] = json!(format!("+{extra} more"));
+    }
+    // The newest message, on its thread when all share one, else Supabuild.
+    let one_thread = messages
+        .iter()
+        .all(|m| m["thread"]["threadId"] == newest["thread"]["threadId"]);
+    let mut at = newest.clone();
+    if !one_thread {
+        at["thread"] = Value::Null;
+    }
+    (card, message_link(origin, &at))
+}
+
+/// Posts a sender's waiting messages as one card ([`MESSAGE_DUE`] picked the oldest). While
+/// their earlier card is still open, the new ones go under it in its thread, which pings
+/// nobody, and the card is edited to count them. Every body is read as the member now.
+async fn post_messages(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    connection: Uuid,
+    origin: &str,
+) -> AppResult<()> {
+    let sender = prompt.detail["sender"].as_str();
+    let mut rows = vec![(prompt.id, prompt.target)];
+    if let Some(sender) = sender {
+        // This try counts for them too, so no other worker posts them meanwhile.
+        let more: Vec<(Uuid, Uuid)> = sqlx::query_as("UPDATE chat_prompts SET attempts=attempts+1,updated_at=now() WHERE id IN (SELECT id FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND message_ts IS NULL AND NOT detail ? 'quiet' AND detail->>'sender'=$3 AND id<>$4 FOR UPDATE SKIP LOCKED) RETURNING id,target_id")
+            .bind(install.id).bind(&prompt.user).bind(sender).bind(prompt.id)
+            .fetch_all(&state.pool).await?;
+        rows.extend(more);
+    }
+    let mut reads = Vec::new();
+    for (id, target) in rows {
+        match message_read(state, connection, target).await? {
+            Some(read) => reads.push((id, read)),
+            // Answered elsewhere, or no longer readable: nothing to ask.
+            None => {
+                close(&state.pool, id, "closed").await?;
+            }
+        }
+    }
+    if reads.is_empty() {
+        return Ok(());
+    }
+    reads.sort_by_key(|(_, read)| at(&read["sentAt"]));
+    let ids: Vec<Uuid> = reads.iter().map(|(id, _)| *id).collect();
+    let messages: Vec<Value> = reads.into_iter().map(|(_, read)| read).collect();
+    let (card, link) = group_card(&prompt.detail, &messages, origin, 0);
+    let text = card_text(&card);
+    let open: Option<(String, String)> = match sender {
+        Some(sender) => sqlx::query_as("SELECT conversation_id,message_ts FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND detail->>'sender'=$3 ORDER BY created_at DESC LIMIT 1")
+            .bind(install.id).bind(&prompt.user).bind(sender)
+            .fetch_optional(&state.pool).await?,
+        None => None,
+    };
+    let (conversation, ts) = match &open {
+        Some((conversation, ts)) => {
+            install
+                .provider
+                .post_prompt(
+                    install,
+                    conversation,
+                    Some(ts),
+                    &text,
+                    &text,
+                    prompt.id,
+                    &[],
+                    Some((&card, &link)),
+                )
+                .await?;
+            (conversation.clone(), ts.clone())
+        }
+        None => {
+            install
+                .provider
+                .post_prompt(
+                    install,
+                    &prompt.user,
+                    None,
+                    &text,
+                    &text,
+                    prompt.id,
+                    &[],
+                    Some((&card, &link)),
+                )
+                .await?
+        }
+    };
+    // A reply under the card finds every message on it by the card's own id.
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,detail=CASE WHEN $4 THEN detail||'{\"follow\":true}' ELSE detail END,updated_at=now() WHERE id=ANY($1)")
+        .bind(&ids).bind(&conversation).bind(&ts).bind(open.is_some())
+        .execute(&state.pool).await?;
+    if open.is_some()
+        && let Err(error) = refresh_card(
+            state,
+            install,
+            connection,
+            &prompt.user,
+            &conversation,
+            &ts,
+            origin,
+        )
+        .await
+    {
+        tracing::warn!(prompt = %prompt.id, %error, "chat message card not updated");
+    }
+    Ok(())
+}
+
+/// Edits a sender's card in place to count the messages added under it ("+1 more"). Nothing of
+/// the card is stored: its messages are read again as the member.
+async fn refresh_card(
+    state: &AppState,
+    install: &Install,
+    connection: Uuid,
+    user: &str,
+    conversation: &str,
+    ts: &str,
+    origin: &str,
+) -> AppResult<()> {
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as("SELECT target_id,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND conversation_id=$3 AND message_ts=$4 ORDER BY created_at")
+        .bind(install.id).bind(user).bind(conversation).bind(ts)
+        .fetch_all(&state.pool).await?;
+    let more = rows.iter().filter(|(_, d)| d["follow"] == true).count();
+    let mut messages = Vec::new();
+    for (target, _) in rows.iter().filter(|(_, d)| d["follow"] != true) {
+        if let Some(read) = message_get(state, connection, *target).await? {
+            messages.push(read);
+        }
+    }
+    let Some((_, detail)) = rows.first() else {
+        return Ok(());
+    };
+    if messages.is_empty() {
+        return Ok(());
+    }
+    messages.sort_by_key(|read| at(&read["sentAt"]));
+    let (card, link) = group_card(detail, &messages, origin, more);
+    install
+        .provider
+        .update_prompt(install, conversation, ts, &card_text(&card), &card, &link)
+        .await
+}
+
+/// The question a prompt asked, without its options or how to answer.
+pub(crate) fn lead(detail: &Value) -> String {
+    if let Some(title) = detail["card"]["title"].as_str() {
+        return title.to_owned();
+    }
+    let text = match detail["from"].as_str() {
+        Some(from) => format!("{from} sent you a message."),
+        None => without_link(
+            detail["text"].as_str().unwrap_or_default(),
+            detail["link"].as_str().unwrap_or_default(),
+        ),
+    };
+    if text.chars().count() > TEXT_MAX {
+        return text.chars().take(TEXT_MAX).collect::<String>() + "…";
+    }
+    text
+}
+
+/// A teammate's message, read as the member, while it still waits for them.
+async fn message_read(
+    state: &AppState,
+    connection: Uuid,
+    message: Uuid,
+) -> AppResult<Option<Value>> {
+    Ok(message_get(state, connection, message)
+        .await?
+        .filter(|read| read["yourState"] == "pending"))
+}
+
+/// A teammate's message, read as the member, whatever its state. `None` when they cannot read it.
+async fn message_get(
+    state: &AppState,
+    connection: Uuid,
+    message: Uuid,
+) -> AppResult<Option<Value>> {
+    let grant = match agent_access::home_grant(state, connection).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut read =
+        match worker::run(state, &grant, "messages.get", json!({"messageId": message})).await {
+            Ok(read) => read,
+            Err(AppError::NotFound | AppError::Forbidden) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+    // A reply's card names what it answers, read as the member too; unreadable, it says nothing.
+    if let Some(parent) = read["replyTo"].as_str().map(str::to_owned) {
+        match worker::run(state, &grant, "messages.get", json!({"messageId": parent})).await {
+            Ok(parent) => {
+                read["parent"] = json!({
+                    "from": parent["from"]["name"],
+                    "yours": parent["from"]["memberId"] == grant.actor_id.to_string(),
+                    "body": parent["body"],
+                });
+            }
+            Err(error) => tracing::debug!(%error, "replied-to message not readable"),
+        }
+    }
+    Ok(Some(read))
+}
+
+/// A summary older than this, or with more than [`SUMMARY_POSTS`] prompts posted after it, is
+/// posted again at the bottom instead of edited where nobody looks.
+const SUMMARY_HOURS: i32 = 24;
+const SUMMARY_POSTS: i64 = 10;
+/// A summary is rendered this long after the last change, so a burst is one edit.
+const SUMMARY_SETTLE_SECONDS: i32 = 3;
+/// A posted summary that still lists something is read again this often: a member who answers in
+/// Supabuild gets no event for it, so nothing else would bring the summary to "All caught up".
+// ponytail: one read per member with a non-empty summary per interval; an event for the
+// member's own answers would replace it.
+const SUMMARY_REFRESH_MINUTES: i32 = 5;
+/// How many items a summary previews.
+const SUMMARY_LINES: usize = 5;
+/// A summary line quotes this much of the newest message, or three lines, cut at a word.
+const SUMMARY_QUOTE_CHARS: usize = 280;
+pub(crate) const CAUGHT_UP: &str = "All caught up ✓";
+
+/// The words a member types in the DM to see what waits. Anything else goes to the agent.
+const PENDING_WORDS: [&str; 10] = [
+    "pending",
+    "inbox",
+    "whats pending",
+    "what is pending",
+    "whats waiting",
+    "what is waiting",
+    "whats waiting for me",
+    "what is waiting for me",
+    "what needs me",
+    "what do i need to do",
+];
+
+/// Whether `text` asks only what waits for the member.
+pub(crate) fn asks_pending(text: &str) -> bool {
+    let words: String = text
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect();
+    PENDING_WORDS.contains(&flat(&words).as_str())
+}
+
+/// Where one teammate message opens in Supabuild: the thread it is about, at the message, else
+/// Supabuild itself.
+fn message_link(origin: &str, read: &Value) -> String {
+    let origin = origin.trim_end_matches('/');
+    match (
+        read["thread"]["threadId"].as_str(),
+        read["messageId"].as_str(),
+    ) {
+        _ if origin.is_empty() => String::new(),
+        (Some(thread), Some(id)) => format!("{origin}/#thread={thread}&message={id}"),
+        (Some(thread), None) => format!("{origin}/#thread={thread}"),
+        (None, _) => origin.to_owned(),
+    }
+}
+
+/// A member's words for one summary line: Markdown marks dropped, at most [`PREVIEW_LINES`]
+/// lines and [`SUMMARY_QUOTE_CHARS`] characters, cut at a word, then made plain, so
+/// `<!channel>` or `<@U1>` in them pings nobody.
+fn summary_quote(text: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .filter_map(|line| {
+            let plain: String = line
+                .chars()
+                .filter(|c| !matches!(c, '*' | '_' | '`' | '~'))
+                .collect();
+            let plain = flat(plain.trim_start_matches(['#', '>', ' ']));
+            (!plain.is_empty()).then_some(plain)
+        })
+        .collect();
+    let mut more = lines.len() > PREVIEW_LINES;
+    let mut shown = lines
+        .into_iter()
+        .take(PREVIEW_LINES)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if shown.chars().count() > SUMMARY_QUOTE_CHARS {
+        let head: String = shown.chars().take(SUMMARY_QUOTE_CHARS).collect();
+        let end = head.rfind([' ', '\n']).unwrap_or(head.len());
+        shown = head[..end]
+            .trim_end()
+            .trim_end_matches([',', '.', ';', ':'])
+            .to_owned();
+        more = true;
+    }
+    if more {
+        shown.push('…');
+    }
+    format!(
+        "“{}”",
+        shown
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    )
+}
+
+fn counted(count: usize, more: bool, one: &str, many: &str) -> Option<String> {
+    let plus = if more { "+" } else { "" };
+    match count {
+        0 => None,
+        1 if !more => Some(format!("1 {one}")),
+        _ => Some(format!("{count}{plus} {many}")),
+    }
+}
+
+/// What waits for the member now, as (Markdown text, how many items): counts by kind and up to
+/// [`SUMMARY_LINES`] previews. Teammate messages are read as the member (`grant`), so
+/// the text holds only what they can read now; it is never stored. Questions, decisions and
+/// changes to approve are the member's own open prompts.
+pub(crate) async fn waiting(
+    state: &AppState,
+    install: Uuid,
+    user: &str,
+    grant: &Grant,
+) -> AppResult<(String, usize)> {
+    let read = worker::run(
+        state,
+        grant,
+        "messages.list",
+        json!({"state": "pending", "limit": 50}),
+    )
+    .await?;
+    let messages = read["messages"].as_array().cloned().unwrap_or_default();
+    let more = !read["nextOffset"].is_null();
+    let rows: Vec<(String, Value)> = sqlx::query_as("SELECT kind,detail FROM chat_prompts WHERE install_id=$1 AND external_user_id=$2 AND state='open' AND kind IN ('thread_question','discovery_input','proposal','review','approval') ORDER BY created_at DESC")
+        .bind(install).bind(user).fetch_all(&state.pool).await?;
+    let of = |kinds: &[&str]| {
+        rows.iter()
+            .filter(|(kind, _)| kinds.contains(&kind.as_str()))
+            .count()
+    };
+    let (questions, decisions, reviews, approvals) = (
+        of(&["thread_question", "discovery_input"]),
+        of(&["proposal"]),
+        of(&["review"]),
+        of(&["approval"]),
+    );
+    let total = messages.len() + rows.len();
+    if total == 0 {
+        return Ok((CAUGHT_UP.to_owned(), 0));
+    }
+    let counts: Vec<String> = [
+        counted(messages.len(), more, "message", "messages"),
+        counted(questions, false, "question", "questions"),
+        counted(decisions, false, "decision", "decisions"),
+        counted(reviews, false, "review", "reviews"),
+        counted(approvals, false, "change to approve", "changes to approve"),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let verb = if total == 1 { "waits" } else { "wait" };
+    let mut lines = vec![format!("**{} {verb} for you**", counts.join(" · "))];
+    let now = chrono::Utc::now();
+    let origin = state.config.origin().trim_end_matches('/');
+    // One line per sender, newest message first (the list's order), and one per open item.
+    let mut senders: Vec<(&str, Vec<&Value>)> = Vec::new();
+    for m in &messages {
+        let from = m["from"]["memberId"]
+            .as_str()
+            .or(m["from"]["name"].as_str())
+            .unwrap_or_default();
+        match senders.iter_mut().find(|(who, _)| *who == from) {
+            Some((_, theirs)) => theirs.push(m),
+            None => senders.push((from, vec![m])),
+        }
+    }
+    let previews = senders
+        .iter()
+        .map(|(_, theirs)| {
+            let newest = theirs[0];
+            let from = newest["from"]["name"].as_str().unwrap_or("A teammate");
+            let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
+                .unwrap_or_else(|| "just now".into());
+            // A message about a thread links there, at the message; any other to Supabuild.
+            let when = match message_link(origin, newest) {
+                link if link.is_empty() => when,
+                link => format!("[{when}]({link})"),
+            };
+            let count = match theirs.len() {
+                1 => String::new(),
+                n => format!(" · {n} messages, newest"),
+            };
+            format!(
+                "• {from}{count} {when}: {}",
+                summary_quote(newest["body"].as_str().unwrap_or_default())
+            )
+        })
+        .chain(rows.iter().map(|(kind, detail)| {
+            let what = match kind.as_str() {
+                "proposal" => "Decision",
+                "review" => "Review",
+                "approval" => "Change to approve",
+                _ => "Question",
+            };
+            let quote = summary_quote(&lead(detail));
+            match detail["link"].as_str().filter(|link| !link.is_empty()) {
+                Some(link) => format!("• [{what}]({link}): {quote}"),
+                None => format!("• {what}: {quote}"),
+            }
+        }))
+        .collect::<Vec<_>>();
+    lines.extend(previews.into_iter().take(SUMMARY_LINES));
+    // What is not listed, counted, and linked to Supabuild.
+    let unlisted: usize = senders
+        .iter()
+        .skip(SUMMARY_LINES)
+        .map(|(_, theirs)| theirs.len())
+        .sum::<usize>()
+        + rows
+            .len()
+            .saturating_sub(SUMMARY_LINES.saturating_sub(senders.len()));
+    if unlisted > 0 || more {
+        let plus = if more { "+" } else { "" };
+        let and = format!("And {unlisted}{plus} more");
+        lines.push(if origin.is_empty() {
+            format!("{and}.")
+        } else {
+            format!("[{and}]({origin}).")
+        });
+    }
+    // How to stop these, in the summary only, so cards stay short.
+    // ponytail: links Supabuild itself until the member's own Slack settings page has an address.
+    let supabuild = if origin.is_empty() {
+        PRODUCT_NAME.to_owned()
+    } else {
+        format!("[{PRODUCT_NAME}]({origin})")
+    };
+    lines.push(format!(
+        "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
+    ));
+    Ok((lines.join("\n"), total))
+}
+
+fn hashed(text: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish().to_string()
+}
+
+/// Renders the next summary marked for it: one live post per member, edited in place as what
+/// waits changes (an edit notifies nobody), and "All caught up ✓" at zero. A summary that
+/// scrolled far up or is over a day old is posted again and the old one removed. Returns whether
+/// there was one.
+pub(crate) async fn summary_next(state: &AppState) -> AppResult<bool> {
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts c SET detail=detail-'dirty',attempts=attempts+1 WHERE id=(SELECT id FROM chat_prompts WHERE kind='overflow' AND detail @> '{{\"summary\":true}}' AND attempts<{MAX_POSTS} AND ((detail @> '{{\"dirty\":true}}' AND updated_at<=now()-make_interval(secs=>{SUMMARY_SETTLE_SECONDS})) OR (message_ts IS NOT NULL AND (detail->>'total')::int>0 AND updated_at<=now()-make_interval(mins=>{SUMMARY_REFRESH_MINUTES}))) ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1) \
+         RETURNING {PROMPT},conversation_id,message_ts, \
+         (message_ts IS NOT NULL AND (to_timestamp(message_ts::float8)<now()-make_interval(hours=>{SUMMARY_HOURS}) OR (SELECT count(DISTINCT p.message_ts) FROM chat_prompts p WHERE p.install_id=c.install_id AND p.external_user_id=c.external_user_id AND p.id<>c.id AND p.message_ts IS NOT NULL AND p.conversation_id=c.conversation_id AND p.message_ts::float8>c.message_ts::float8)>{SUMMARY_POSTS})) AS stale"
+    ))
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    let at: Option<(String, String)> = row
+        .get::<Option<String>, _>("conversation_id")
+        .zip(row.get::<Option<String>, _>("message_ts"));
+    let stale: bool = row.get::<Option<bool>, _>("stale").unwrap_or(false);
+    if let Err(error) = render_summary(state, &prompt, at, stale).await {
+        tracing::warn!(prompt = %prompt.id, %error, "chat summary not shown; tried again later");
+        sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"dirty\":true}',updated_at=now() WHERE id=$1")
+            .bind(prompt.id)
+            .execute(&state.pool)
+            .await?;
+    }
+    Ok(true)
+}
+
+/// What a summary does with its post.
+#[derive(Debug, PartialEq)]
+enum SummaryStep {
+    Keep,
+    Edit,
+    Post,
+}
+
+/// `stale` is a post that scrolled far up or is over a day old. It is posted again only when
+/// more waits than `before`: an edit notifies nobody, a new post does. Nothing waiting never
+/// gets a new post: the old one says so where it is.
+fn summary_step(
+    posted: bool,
+    unchanged: bool,
+    stale: bool,
+    total: usize,
+    before: u64,
+) -> SummaryStep {
+    let again = stale && total as u64 > before;
+    match posted {
+        true if unchanged && !again => SummaryStep::Keep,
+        true if !again => SummaryStep::Edit,
+        _ if total == 0 => SummaryStep::Keep,
+        _ => SummaryStep::Post,
+    }
+}
+
+/// The summary's link to Supabuild, as (text, whether it is a button). An older app's buttons
+/// do not work: it gets the link as text.
+fn summary_link(text: String, origin: &str, total: usize, actions: bool) -> (String, bool) {
+    let open = !origin.is_empty() && total > 0;
+    if open && !actions {
+        (format!("{text}\n[Open in {PRODUCT_NAME}]({origin})"), false)
+    } else {
+        (text, open && actions)
+    }
+}
+
+/// An open message card is checked this often, for this long after it was recorded: a member
+/// who answers in Supabuild gets no event for it, so nothing else would close the card.
+// ponytail: one list read per member with open cards per interval; an event for the member's
+// own answers would replace it.
+const MESSAGE_RECHECK_SECONDS: i64 = 300;
+const MESSAGE_RECHECK_DAYS: i32 = 7;
+
+/// Closes the message cards of one member whose messages no longer wait for them: answered or
+/// marked seen in Supabuild. `show_next` then edits each card in place. Returns whether a
+/// member was due.
+pub(crate) async fn settle_messages_next(state: &AppState) -> AppResult<bool> {
+    let due: Option<(Uuid, String)> = sqlx::query_as(&format!(
+        "WITH member AS (SELECT install_id,external_user_id FROM chat_prompts WHERE kind='message' AND state='open' AND message_ts IS NOT NULL AND created_at>now()-make_interval(days=>{MESSAGE_RECHECK_DAYS}) AND coalesce((detail->>'checked')::bigint,0)<=extract(epoch from now())::bigint-{MESSAGE_RECHECK_SECONDS} ORDER BY coalesce((detail->>'checked')::bigint,0) LIMIT 1), \
+         stamped AS (UPDATE chat_prompts c SET detail=c.detail||jsonb_build_object('checked',extract(epoch from now())::bigint) FROM member m WHERE c.install_id=m.install_id AND c.external_user_id=m.external_user_id AND c.kind='message' AND c.state='open') \
+         SELECT install_id,external_user_id FROM member"
+    ))
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, user)) = due else {
+        return Ok(false);
+    };
+    let Some((_, connection)) = live_link(&state.pool, install, &user).await? else {
+        return Ok(true);
+    };
+    let grant = match agent_access::home_grant(state, connection).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let read = worker::run(
+        state,
+        &grant,
+        "messages.list",
+        json!({"state": "pending", "limit": 100}),
+    )
+    .await?;
+    // ponytail: with more than one page waiting, a card not on the first page cannot be told
+    // from an answered one, so nothing closes until fewer wait.
+    if !read["nextOffset"].is_null() {
+        return Ok(true);
+    }
+    let pending: Vec<Uuid> = read["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| uuid(&m["messageId"]))
+        .collect();
+    let outcome = json!({"elsewhere": true, "at": chrono::Utc::now().timestamp()});
+    let closed = sqlx::query("UPDATE chat_prompts SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$4::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind='message' AND state='open' AND NOT target_id=ANY($3)")
+        .bind(install).bind(&user).bind(&pending).bind(&outcome)
+        .execute(&state.pool).await?.rows_affected();
+    if closed > 0 {
+        touch_summary(&state.pool, install, &user, false).await?;
+    }
+    Ok(true)
+}
+
+async fn render_summary(
+    state: &AppState,
+    prompt: &Prompt,
+    at: Option<(String, String)>,
+    stale: bool,
+) -> AppResult<()> {
+    let Some(install) = install(state, prompt.install).await? else {
+        return Ok(());
+    };
+    // The setting or the opt-out may have changed: then the summary stays as it is.
+    let Some((_, connection)) = live_link(&state.pool, install.id, &prompt.user).await? else {
+        return Ok(());
+    };
+    let grant = match agent_access::home_grant(state, connection).await {
+        Ok(grant) => grant,
+        Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let (text, total) = waiting(state, install.id, &prompt.user, &grant).await?;
+    let origin = state.config.origin().trim_end_matches('/').to_owned();
+    let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+    let (text, button) = summary_link(text, &origin, total, actions);
+    let hash = hashed(&text);
+    let button = button.then_some((
+        concat!("Open in ", studio_core::product_name!()),
+        origin.as_str(),
+    ));
+    let step = summary_step(
+        at.is_some(),
+        prompt.detail["hash"] == hash.as_str(),
+        stale,
+        total,
+        prompt.detail["total"].as_u64().unwrap_or(0),
+    );
+    // What waits can come here as cards, one per sender.
+    let show_value = format!("{}:{SHOW}", prompt.id);
+    let show = (total > 0 && actions).then_some(show_value.as_str());
+    let mut posted = None;
+    match (step, &at) {
+        (SummaryStep::Keep, _) => {}
+        (SummaryStep::Edit, Some((conversation, ts))) => {
+            if !install
+                .provider
+                .update_note(&install, conversation, ts, &text, button, show)
+                .await?
+                && total > 0
+            {
+                posted = Some(
+                    install
+                        .provider
+                        .post_note(&install, &prompt.user, None, &text, button, show)
+                        .await?,
+                );
+            }
+        }
+        _ => {
+            posted = Some(
+                install
+                    .provider
+                    .post_note(&install, &prompt.user, None, &text, button, show)
+                    .await?,
+            );
+            if let Some((conversation, ts)) = &at
+                && let Err(error) = install
+                    .provider
+                    .delete_message(&install, conversation, ts)
+                    .await
+            {
+                tracing::debug!(prompt = %prompt.id, %error, "old chat summary not removed");
+            }
+        }
+    }
+    let (conversation, ts) = posted.or(at).unzip();
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int) WHERE id=$1")
+        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32)
+        .execute(&state.pool).await?;
+    Ok(())
+}
+
+/// What a member gave: typed text, or a button's option id.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Given {
+    Text(String),
+    Option(String),
+}
+
+/// Words that only acknowledge a teammate's message; they mark it seen without a reply.
+const SEEN: [&str; 8] = [
+    "ok",
+    "okay",
+    "seen",
+    "thanks",
+    "thank you",
+    "got it",
+    "👍",
+    ":+1:",
+];
+
+/// Whether `text` only acknowledges a message.
+fn is_seen(text: &str) -> bool {
+    SEEN.contains(
+        &text
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase()
+            .as_str(),
+    )
+}
+
+/// The option a typed reply names: its number, or its label.
+fn chosen(options: &[Value], text: &str) -> Option<String> {
+    let text = text.trim();
+    let by_number = text
+        .trim_end_matches('.')
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| options.get(n));
+    by_number
+        .or_else(|| {
+            options.iter().find(|o| {
+                o["label"]
+                    .as_str()
+                    .is_some_and(|label| label.eq_ignore_ascii_case(text))
+            })
+        })
+        .and_then(|o| o["id"].as_str().map(str::to_owned))
+}
+
+/// Records `given` as the answer to `prompt`, through the existing operation, as `grant` (the
+/// member who replied). Returns the sentence for the reply. A refusal leaves the prompt open; an
+/// item already answered elsewhere closes it. An error the member cannot fix is returned, so the
+/// event is tried again.
+pub(crate) async fn answer(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    given: Given,
+    operation: &str,
+) -> AppResult<String> {
+    let origin = state.config.origin().trim_end_matches('/');
+    let link = prompt.detail["link"]
+        .as_str()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(origin)
+        .to_owned();
+    // A Studio-started ask is answered in Studio, not from chat.
+    if prompt.detail["notify"] == true {
+        return Ok(in_supabuild("This one is answered", &link));
+    }
+    let options = prompt.detail["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    // What the updated message shows as the answer: an option's label, or the typed words.
+    let mut shown = match &given {
+        Given::Option(id) => label(&options, id),
+        Given::Text(text) => chosen(&options, text)
+            .map(|id| label(&options, &id))
+            .unwrap_or_else(|| text.trim().to_owned()),
+    };
+    let outcome = match prompt.kind.as_str() {
+        "thread_question" => {
+            let Given::Text(text) = given else {
+                return Ok("Reply in this thread with your answer.".into());
+            };
+            worker::run(state, grant, "team.answer", json!({"threadId": prompt.target, "questionId": prompt.request, "answer": text, "operationId": operation})).await
+        }
+        "discovery_input" => {
+            let response = match given {
+                Given::Option(id) if options.iter().any(|o| o["id"] == id.as_str()) => {
+                    json!({"requestId": prompt.request, "optionId": id})
+                }
+                Given::Option(_) => return Ok("That choice is no longer offered.".into()),
+                Given::Text(text) => match chosen(&options, &text) {
+                    Some(id) => json!({"requestId": prompt.request, "optionId": id}),
+                    None if prompt.detail["freeform"] == true => {
+                        json!({"requestId": prompt.request, "text": text})
+                    }
+                    None => {
+                        return Ok(format!("Reply with a number from 1 to {}.", options.len()));
+                    }
+                },
+            };
+            worker::run(
+                state,
+                grant,
+                "chief.update",
+                json!({"invocationId": prompt.target, "responses": [response]}),
+            )
+            .await
+        }
+        // A typed reply that is more than "seen" goes to Chief (`reply`), never word for word.
+        "message" => {
+            let Given::Text(text) = given else {
+                return Ok("Reply in this thread to answer.".into());
+            };
+            if !is_seen(&text) {
+                return Ok("Reply in this thread and I will pass it to Chief.".into());
+            }
+            worker::run(
+                state,
+                grant,
+                "messages.respond",
+                json!({"operationId": operation, "messageId": prompt.target}),
+            )
+            .await
+        }
+        "proposal" => {
+            let picked = match &given {
+                Given::Option(id) => acceptance::action_named(id).map(|a| (a, String::new())),
+                Given::Text(text) => match chosen(&options, text) {
+                    Some(id) => acceptance::action_named(&id).map(|a| (a, String::new())),
+                    None => decision_words(text),
+                },
+            };
+            let Some((action, rationale)) = picked else {
+                return Ok("Reply with accept or reject, then your reason if you like.".into());
+            };
+            // "Reject: two queues are clearer", not the words as typed.
+            shown = label(&options, action);
+            if !rationale.is_empty() {
+                shown = format!("{shown}: {rationale}");
+            }
+            decide(state, grant, prompt, action, rationale, operation).await
+        }
+        // One comment on the proposal, as the member, keyed by the reply's event: a second
+        // delivery of the same reply adds nothing.
+        "review" => {
+            let comment = match &given {
+                Given::Text(text) if !text.trim().is_empty() => text.trim().to_owned(),
+                _ => return Ok("Reply in this thread with your comment.".into()),
+            };
+            worker::run(
+                state,
+                grant,
+                "knowledge.comment",
+                json!({"operationId": operation, "id": prompt.target, "body": comment}),
+            )
+            .await
+        }
+        // The summary names many items; none of them is answered by a reply under it.
+        "overflow" => return Ok(in_supabuild("Open a message to answer it", origin)),
+        _ => return Ok(in_supabuild("Decide this", &link)),
+    };
+    match outcome {
+        Ok(_) => {
+            let answered =
+                json!({"answer": shown, "by": prompt.user, "at": chrono::Utc::now().timestamp()});
+            settle(&state.pool, prompt.id, "answered", answered).await?;
+            touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+            Ok(if prompt.kind == "message" {
+                "Marked as seen.".into()
+            } else {
+                RECORDED.into()
+            })
+        }
+        Err(AppError::Conflict(_)) => {
+            settle(&state.pool, prompt.id, "closed", json!({"elsewhere": true})).await?;
+            Ok(already(&prompt.detail))
+        }
+        Err(AppError::NotFound | AppError::Forbidden) => Ok(format!(
+            "You cannot answer this as yourself. {}",
+            in_supabuild("Open it", &link)
+        )),
+        Err(AppError::Invalid(reason)) => Ok(format!("I could not record that answer. {reason}")),
+        Err(error) => Err(error),
+    }
+}
+
+/// An option's label, or its id when it has none.
+fn label(options: &[Value], id: &str) -> String {
+    options
+        .iter()
+        .find(|o| o["id"] == id)
+        .and_then(|o| o["label"].as_str())
+        .unwrap_or(id)
+        .to_owned()
+}
+
+/// A typed decision: its first word names the action (`accept`, `reject`, `retire` or a word
+/// [`acceptance::action_named`] reads as one), and the rest is the reason.
+pub(crate) fn decision_words(text: &str) -> Option<(&'static str, String)> {
+    let text = text.trim();
+    let split = |c: char| c.is_whitespace() || matches!(c, ',' | ':' | ';' | '—' | '-');
+    let end = text.find(split).unwrap_or(text.len());
+    let action = acceptance::action_named(&text[..end])?;
+    let reason = text[end..].trim_start_matches(|c: char| split(c) || c == '.');
+    Some((action, reason.trim().to_owned()))
+}
+
+/// Records the member's decision on a proposal exactly as the MCP decision route does: under
+/// their own approve authority, at the revision they were asked about, audited as theirs.
+async fn decide(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+    action: &str,
+    rationale: String,
+    operation: &str,
+) -> AppResult<Value> {
+    let Ok(asked) = Uuid::parse_str(&prompt.request) else {
+        return Err(AppError::Invalid(
+            concat!(
+                "Open the proposal in ",
+                studio_core::product_name!(),
+                " to decide it."
+            )
+            .into(),
+        ));
+    };
+    // A decision names the project's current knowledge revision, which moves with every other
+    // publication. The member saw the proposal as it was at `asked`: decide at the current
+    // revision only while it is still proposed and its text is unchanged since then.
+    let now = worker::run(state, grant, "knowledge.get", json!({"id": prompt.target})).await?;
+    if now["document"]["standing"] != "proposed" {
+        return Err(AppError::Conflict(
+            "This proposal is already decided.".into(),
+        ));
+    }
+    let revision = match now["revision"]
+        .as_str()
+        .and_then(|r| Uuid::parse_str(r).ok())
+    {
+        Some(head) if head == asked => head,
+        Some(head) => {
+            let then = worker::run(
+                state,
+                grant,
+                "knowledge.get",
+                json!({"id": prompt.target, "revision": asked}),
+            )
+            .await?;
+            if then["document"]["content"] != now["document"]["content"] {
+                return Err(AppError::Invalid(CHANGED.into()));
+            }
+            head
+        }
+        None => return Err(AppError::Invalid(CHANGED.into())),
+    };
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let input = acceptance::Decide {
+        file_id: prompt.target,
+        revision,
+        action: action.to_owned(),
+        rationale,
+    };
+    let outcome =
+        acceptance::decide_as_member(state, grant, operation, input, acceptance::Channel::McpApp)
+            .await;
+    agent_access::audit_operation(
+        state,
+        grant,
+        crate::system_mcp::DECIDE_ON_REQUEST_AUDIT,
+        &json!({"operationId": operation}),
+        outcome.is_ok(),
+    )
+    .await?;
+    guard.commit().await.and(outcome)
+}
+
+/// Why a proposal is not decided from a message that shows an older text of it.
+const CHANGED: &str = concat!(
+    "This proposal changed after this message was sent. Open it in ",
+    studio_core::product_name!(),
+    " to decide it."
+);
+
+/// Closes an open prompt and records what settled it, for [`show_next`] to show on its
+/// message. Returns whether this call closed it.
+async fn settle(pool: &sqlx::PgPool, id: Uuid, to: &str, outcome: Value) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_prompts SET state=$2,detail=detail||jsonb_build_object('outcome',$3::jsonb),updated_at=now() WHERE id=$1 AND state='open'",
+    )
+    .bind(id)
+    .bind(to)
+    .bind(outcome)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// The sentence for an answer that came too late: who settled it, when the row knows.
+pub(crate) fn already(detail: &Value) -> String {
+    let outcome = &detail["outcome"];
+    match (outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(user), _) => format!("This was already answered by <@{user}>."),
+        (None, Some(name)) => format!("This was already decided by {name}."),
+        _ => "This was already answered.".into(),
+    }
+}
+
+/// The prompt a reply in `thread` answers: an open one first, else the latest.
+async fn in_thread(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+) -> AppResult<Option<Prompt>> {
+    let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 ORDER BY state='open' DESC, created_at DESC LIMIT 1"))
+        .bind(install).bind(conversation).bind(thread)
+        .fetch_optional(pool).await?;
+    Ok(row.as_ref().map(prompt))
+}
+
+/// What a reply in a thread means for prompts.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Correlated {
+    /// Not under a prompt: the reply goes on as before.
+    None,
+    /// Under an open prompt, from the member it asks.
+    Open(Uuid),
+    /// Under a prompt in a direct conversation that is already settled.
+    Settled,
+    /// Under a prompt that asks someone else.
+    NotYours,
+}
+
+/// The rule: a reply answers only the prompt it is under, only from the member it asks. In a
+/// chat thread that started the ask, a settled prompt does not stop the conversation going on.
+pub(crate) fn correlate(prompt: Option<&Prompt>, sender: &str) -> Correlated {
+    let Some(prompt) = prompt else {
+        return Correlated::None;
+    };
+    let in_thread = prompt.detail["inThread"] == true;
+    match (prompt.state == "open", prompt.user == sender) {
+        (_, false) if in_thread => Correlated::None,
+        (_, false) => Correlated::NotYours,
+        (true, true) => Correlated::Open(prompt.id),
+        (false, true) if in_thread => Correlated::None,
+        (false, true) => Correlated::Settled,
+    }
+}
+
+/// A linked member's reply in a thread. Returns the sentence to post when it was about a prompt,
+/// or `None` when the reply goes on as before.
+pub(crate) async fn reply(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+    event_id: &str,
+) -> AppResult<Option<String>> {
+    if !message.in_thread {
+        return Ok(None);
+    }
+    let prompt = in_thread(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+    )
+    .await?;
+    let outcome = match correlate(prompt.as_ref(), &message.user) {
+        Correlated::None => return Ok(None),
+        Correlated::Settled => "This was already answered.".to_owned(),
+        Correlated::NotYours => "This question is for someone else.".to_owned(),
+        Correlated::Open(_) => {
+            let prompt = prompt.expect("an open prompt was found");
+            // A reply under a teammate's message is for Chief, as the replier: it decides who
+            // gets what (`message_context`). Only "seen" marks the message seen here.
+            if prompt.kind == "message" && !is_seen(&message.text) {
+                return Ok(None);
+            }
+            // "Seen" under a grouped card is for every message on it.
+            if prompt.kind == "message" {
+                let mut sentence = String::new();
+                for row in card_rows(state, install, message).await? {
+                    if row.state == "open" {
+                        let operation = format!("chat:{event_id}:{}", row.id);
+                        sentence = answer(
+                            state,
+                            grant,
+                            &row,
+                            Given::Text(message.text.clone()),
+                            &operation,
+                        )
+                        .await?;
+                    }
+                }
+                return Ok(Some(sentence));
+            }
+            let sentence = answer(
+                state,
+                grant,
+                &prompt,
+                Given::Text(message.text.clone()),
+                &format!("chat:{event_id}"),
+            )
+            .await?;
+            resume_ask(state, &prompt).await?;
+            sentence
+        }
+    };
+    Ok(Some(outcome))
+}
+
+/// What Chief needs to act on a reply under a teammate's message prompt: the message's id,
+/// sender, recipients and words, read as the replier. On a grouped card, every message on it is
+/// context and the newest open one is the one to reply to; the older open ones were read with it,
+/// so they are marked seen here, as the replier. `None` when the reply is not under an open
+/// message prompt, or the replier cannot read any message on it.
+pub(crate) async fn message_context(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    grant: &Grant,
+) -> AppResult<Option<String>> {
+    if !message.in_thread {
+        return Ok(None);
+    }
+    let Some(prompt) = in_thread(
+        &state.pool,
+        install.id,
+        &message.conversation,
+        &message.thread,
+    )
+    .await?
+    else {
+        return Ok(None);
+    };
+    if prompt.kind != "message"
+        || correlate(Some(&prompt), &message.user) != Correlated::Open(prompt.id)
+    {
+        return Ok(None);
+    }
+    let mut on_card = Vec::new();
+    for row in card_rows(state, install, message).await? {
+        match worker::run(
+            state,
+            grant,
+            "messages.get",
+            json!({"messageId": row.target}),
+        )
+        .await
+        {
+            Ok(read) => on_card.push((row, read)),
+            Err(AppError::NotFound | AppError::Forbidden | AppError::ForbiddenBecause(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    on_card.sort_by_key(|(_, read)| at(&read["sentAt"]));
+    let Some(newest) = on_card.iter().rposition(|(row, _)| row.state == "open") else {
+        return Ok(None);
+    };
+    let (target, read) = on_card.remove(newest);
+    for (row, _) in on_card.iter().filter(|(row, _)| row.state == "open") {
+        // A retry finds it answered and skips it; a failure leaves it open, never stops the turn.
+        if let Err(error) = answer(
+            state,
+            grant,
+            row,
+            Given::Text("Seen".into()),
+            &format!("chat:seen:{}", row.id),
+        )
+        .await
+        {
+            tracing::warn!(prompt = %row.id, %error, "older message on the card not marked seen");
+        }
+    }
+    let earlier: Vec<Value> = on_card.into_iter().map(|(_, read)| read).collect();
+    Ok(Some(context_text(
+        &target.target.to_string(),
+        &read,
+        &earlier,
+    )))
+}
+
+/// Every message prompt on the card a reply is under, for the member who replied: a sender's
+/// burst and its follow-ups share the card's id.
+async fn card_rows(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+) -> AppResult<Vec<Prompt>> {
+    let rows = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND external_user_id=$4 AND kind='message' ORDER BY created_at"))
+        .bind(install.id).bind(&message.conversation).bind(&message.thread).bind(&message.user)
+        .fetch_all(&state.pool).await?;
+    Ok(rows.iter().map(prompt).collect())
+}
+
+/// The context text for Chief, from `messages.get` results: the one to reply to, and the earlier
+/// messages on the same card, oldest first.
+fn context_text(id: &str, read: &Value, earlier: &[Value]) -> String {
+    let who = |p: &Value| {
+        format!(
+            "{} ({})",
+            p["name"].as_str().unwrap_or("someone"),
+            p["memberId"].as_str().unwrap_or_default()
+        )
+    };
+    let quote = |r: &Value| r["body"].as_str().unwrap_or_default().replace('\n', "\n> ");
+    let recipients = read["to"]
+        .as_array()
+        .map(|to| to.iter().map(who).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+    let (before, newest) = if earlier.is_empty() {
+        (String::new(), "")
+    } else {
+        let lines: Vec<String> = earlier
+            .iter()
+            .map(|r| format!("From {}:\n> {}", who(&r["from"]), quote(r)))
+            .collect();
+        (
+            format!(
+                "Earlier messages on the same card, for context only. They are marked seen; do not \
+                 reply to each one.\n{}\n\n",
+                lines.join("\n")
+            ),
+            " (the newest: reply to this one)",
+        )
+    };
+    format!(
+        "Context: the person is replying in chat to a teammate message waiting for them.\n\
+         {before}Message id: {id}{newest}\nFrom: {}\nTo: {recipients}\nMessage:\n> {}\n\n\
+         Decide from the person's words: reply to the message (its sender and the other recipients \
+         get the reply), send a message to a named teammate, or do what they ask. When a word such \
+         as \"him\" or \"them\" could mean more than one person, ask who is meant before you send \
+         anything. Do not repeat the message back as the reply.\n\nThe person's reply:",
+        who(&read["from"]),
+        quote(read),
+    )
+}
+
+/// An ask that started in a chat thread goes on once its question there is answered: the
+/// worker follows it again, so its answer is posted in that thread.
+async fn resume_ask(state: &AppState, prompt: &Prompt) -> AppResult<()> {
+    if prompt.detail["inThread"] == true && prompt.kind == "discovery_input" {
+        sqlx::query("UPDATE chat_asks SET state='working',next_check_at=now(),updated_at=now() WHERE install_id=$1 AND invocation_id=$2 AND state='waiting'")
+            .bind(prompt.install).bind(prompt.target).execute(&state.pool).await?;
+    }
+    Ok(())
+}
+
+/// A button click, as the actions route saved it.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Click {
+    pub user: String,
+    pub conversation: String,
+    pub message_ts: String,
+    pub prompt: Uuid,
+    pub option: String,
+}
+
+impl Click {
+    pub(crate) const KIND: &'static str = "prompt_action";
+
+    pub(crate) fn of(envelope: &Value) -> Option<Self> {
+        if envelope["kind"] != Self::KIND {
+            return None;
+        }
+        let (prompt, option) = envelope["value"].as_str()?.split_once(':')?;
+        Some(Self {
+            user: envelope["user"].as_str()?.to_owned(),
+            conversation: envelope["conversation"].as_str()?.to_owned(),
+            message_ts: envelope["messageTs"].as_str()?.to_owned(),
+            prompt: Uuid::parse_str(prompt).ok()?,
+            option: option.to_owned(),
+        })
+    }
+}
+
+/// Loads the prompt a click names, only when the click came from that prompt's own message and
+/// its own member. An id in the button's value is never enough on its own.
+pub(crate) async fn clicked(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    click: &Click,
+) -> AppResult<Option<Prompt>> {
+    let row = sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1 AND install_id=$2 AND conversation_id=$3 AND message_ts=$4 AND external_user_id=$5"))
+        .bind(click.prompt).bind(install).bind(&click.conversation).bind(&click.message_ts).bind(&click.user)
+        .fetch_optional(pool).await?;
+    Ok(row.as_ref().map(prompt))
+}
+
+/// Acts on a saved button click: answers the prompt as the member who clicked. Success shows on
+/// the prompt's own message ([`show_next`]); anything else is told only to the person who clicked.
+pub(crate) async fn click(
+    state: &AppState,
+    install: &Install,
+    click: Click,
+    event_id: &str,
+) -> AppResult<bool> {
+    let message = Message {
+        user: click.user.clone(),
+        conversation: click.conversation.clone(),
+        thread: click.message_ts.clone(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(&click.conversation),
+        mention: false,
+        mentions_other: false,
+    };
+    let Some(prompt) = clicked(&state.pool, install.id, &click).await? else {
+        worker::tell(
+            install,
+            &message,
+            "You cannot answer this. It asks someone else.",
+        )
+        .await?;
+        return Ok(true);
+    };
+    let Some(project) = install.project_id else {
+        return Ok(false);
+    };
+    let Some((_, grant)) = worker::linked(state, install, &message, project, None, false).await?
+    else {
+        return Ok(true);
+    };
+    if prompt.state != "open" {
+        worker::tell(install, &message, &already(&prompt.detail)).await?;
+        return Ok(true);
+    }
+    if prompt.kind == "overflow" && click.option == SHOW {
+        if show_here(state, &grant, &prompt).await? == 0 {
+            worker::tell(install, &message, "Everything that waits is already here.").await?;
+        }
+        return Ok(true);
+    }
+    let sentence = answer(
+        state,
+        &grant,
+        &prompt,
+        Given::Option(click.option.clone()),
+        &format!("chat:{event_id}"),
+    )
+    .await?;
+    if sentence != RECORDED {
+        worker::tell(install, &message, &sentence).await?;
+    }
+    Ok(true)
+}
+
+/// Asks the question of an ask that started in a chat thread there, and records it as a prompt
+/// in that thread, so the starter's reply answers it. Only an ask with one open request: with
+/// several, one reply could not name the one it answers.
+pub(crate) async fn ask_in_thread(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    conversation: &str,
+    thread: &str,
+    starter: &str,
+    invocation: Uuid,
+    result: &Value,
+    link: &str,
+) -> AppResult<Option<String>> {
+    let enabled = dm_enabled(pool, install).await?;
+    let requests = result["inputRequests"].as_object();
+    let (Some(requests), true) = (requests, enabled) else {
+        return Ok(None);
+    };
+    let [(id, request)] = requests.iter().collect::<Vec<_>>()[..] else {
+        return Ok(None);
+    };
+    let detail = json!({
+        "text": format!("The agent has a question for you:\n{}", request["prompt"].as_str().unwrap_or_default()),
+        "link": link,
+        "options": options(&request["options"]),
+        "freeform": request["allowFreeform"] != false,
+        "inThread": true,
+    });
+    sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,conversation_id,message_ts,kind,target_id,request_id,detail) VALUES($1,$2,$3,$4,$5,'discovery_input',$6,$7,$8) ON CONFLICT DO NOTHING")
+        .bind(Uuid::new_v4()).bind(install).bind(starter).bind(conversation).bind(thread).bind(invocation).bind(id).bind(&detail)
+        .execute(pool).await?;
+    Ok(Some(text(&detail, None)))
+}
+
+/// The app's setting an admin turns in Slack settings: whether questions reach anyone by DM.
+pub(crate) async fn dm_enabled(pool: &sqlx::PgPool, install: Uuid) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT dm_prompts_enabled FROM chat_installs WHERE id=$1")
+            .bind(install)
+            .fetch_optional(pool)
+            .await?
+            .unwrap_or(false),
+    )
+}
+
+/// `/hamster dm on|off`: whether prompts reach this chat user. Off ends their subscriptions at
+/// once. `None` when the chat user is not linked.
+pub(crate) async fn set_dm(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    on: bool,
+) -> AppResult<Option<()>> {
+    let connection: Option<Uuid> = sqlx::query_scalar("UPDATE chat_links SET dm_prompts=$3 WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id")
+        .bind(install).bind(user).bind(on).fetch_optional(pool).await?;
+    let Some(connection) = connection else {
+        return Ok(None);
+    };
+    if !on {
+        crate::system_mcp::events::chat::remove(pool, &[connection]).await?;
+    }
+    Ok(Some(()))
+}
+
+/// The app's setting, turned by an admin. Off ends every member's subscriptions at once.
+pub(crate) async fn set_enabled(pool: &sqlx::PgPool, install: Uuid, on: bool) -> AppResult<()> {
+    sqlx::query("UPDATE chat_installs SET dm_prompts_enabled=$2,updated_at=now() WHERE id=$1")
+        .bind(install)
+        .bind(on)
+        .execute(pool)
+        .await?;
+    if !on {
+        let connections: Vec<Uuid> =
+            sqlx::query_scalar("SELECT connection_id FROM chat_links WHERE install_id=$1")
+                .bind(install)
+                .fetch_all(pool)
+                .await?;
+        crate::system_mcp::events::chat::remove(pool, &connections).await?;
+    }
+    Ok(())
+}
+
+/// Deletes settled prompts after 30 days, and open ones after 30 days too: their item is old.
+pub(crate) async fn prune(pool: &sqlx::PgPool) -> AppResult<()> {
+    sqlx::query("DELETE FROM chat_prompts WHERE updated_at<now()-interval '30 days'")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

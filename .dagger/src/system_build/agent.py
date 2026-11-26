@@ -7,7 +7,7 @@ from .services import BUILD
 RUNTIME = 'debian:bookworm-slim@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251'
 
 
-def output(source, source_inputs, source_identity, platform, variables):
+def output(source, source_inputs, source_identity, platform, variables, artifact_inputs=None):
     if platform not in {'linux/amd64', 'linux/arm64'}:
         raise ValueError('Use the enrolled native worker for macOS')
     values = json.loads(variables)
@@ -23,18 +23,24 @@ def output(source, source_inputs, source_identity, platform, variables):
                  .with_mounted_cache('/target', dag.cache_volume('system-agent-' + platform.replace('/', '-')))
                  .with_directory('/recipe', source, exclude=['.git', 'target', 'dist-native'])
                  .with_directory('/inputs', source_inputs).with_workdir('/recipe'))
+    command = ['python3', 'scripts/managed-agent.py', '--inputs', '/inputs',
+               '--identity', source_identity, '--cache', '/target', '--output', '/output']
+    if artifact_inputs is not None:
+        # An `oss-verdict` input is delivered in the sandbox agent; without one the
+        # package is built as before.
+        container = container.with_directory('/artifacts', artifact_inputs)
+        command += ['--artifact-inputs', '/artifacts']
     if platform == 'linux/arm64':
         # GCC crashes under the managed worker's ARM emulator. The packaging
         # subprocesses preserve PATH while intentionally clearing compiler env.
         container = container.with_exec(['ln', '-s', '/usr/bin/clang', '/usr/local/bin/cc'])
     for name, value in values.items():
         container = container.with_env_variable(name, value)
-    return container.with_exec(['python3', 'scripts/managed-agent.py', '--inputs', '/inputs',
-                                '--identity', source_identity, '--cache', '/target', '--output', '/output'])
+    return container.with_exec(command)
 
 
-def release(source, source_inputs, source_identity, platform, variables):
-    built = output(source, source_inputs, source_identity, platform, variables)
+def release(source, source_inputs, source_identity, platform, variables, artifact_inputs=None):
+    built = output(source, source_inputs, source_identity, platform, variables, artifact_inputs)
     payload = (built.with_exec(['sh', '-ec', 'mkdir /payload && tar -xzf /output/*.tar.gz -C /payload --strip-components=1'])
                .directory('/payload'))
     image = (dag.container(platform=dagger.Platform(platform)).from_(RUNTIME)

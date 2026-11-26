@@ -40,8 +40,9 @@ test("overview label definitions retain stable identities, canonical actors, pro
     }
   }
   assert.equal(boxes.find(box => box.id === "B10").actor, "you");
+  // Deployment is reported back on the thread since the release watch (`the-change-goes-live`).
   const deployment = boxes.find(box => box.id === "D7");
-  assert.equal(deployment.built, false);
+  assert.equal(deployment.built, true);
   assert.equal(deployment.outsidePath, true);
   for (const id of ["B8", "B10", "B11", "D5", "D8", "E7", "E8", "E9"]) {
     assert.equal(boxes.find(box => box.id === id).proof, "unproven", `${id}: proof is not inferred from wiring`);

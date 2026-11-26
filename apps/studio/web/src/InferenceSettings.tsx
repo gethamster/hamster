@@ -1,0 +1,28 @@
+import { useEffect, useState } from 'react';
+import { Models } from './Models';
+import { Providers, type ProvidersHeader } from './Providers';
+import { PageTabs } from './components/PageTabs';
+import { PanelContentHeader } from './components/PanelContentHeader';
+import type { ProviderScope } from './provider-connections';
+
+export type InferenceView = 'connections' | 'models';
+
+/** Provider credentials and model defaults share the scope chosen in Settings navigation. */
+export function InferenceSettings({ scope, initialView = 'connections' }: {
+  scope: ProviderScope;
+  initialView?: InferenceView;
+}) {
+  const [view, setView] = useState<InferenceView>(initialView);
+  const [connectionHeader, setConnectionHeader] = useState<ProvidersHeader | null>(null);
+  useEffect(() => { setView(initialView); }, [scope, initialView]);
+  return <PageTabs variant="tabs" ariaLabel="Inference sections" value={view} onChange={setView}
+    items={[{ value: 'connections', label: 'Connections' }, { value: 'models', label: 'Models' }]}
+    renderHeader={tabs => <PanelContentHeader
+      title={view === 'connections' ? connectionHeader?.title ?? 'Inference' : 'Inference'}
+      tabs={tabs} actions={view === 'connections' ? connectionHeader?.actions : undefined} />}
+  >
+    {view === 'connections'
+      ? <Providers key={scope} scope={scope} embedded onHeaderChange={setConnectionHeader} />
+      : <Models key={scope} scope={scope} embedded onOpenProviders={() => setView('connections')} />}
+  </PageTabs>;
+}

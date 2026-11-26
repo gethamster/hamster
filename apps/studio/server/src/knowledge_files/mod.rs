@@ -1,23 +1,29 @@
 //! Filesystem OKF knowledge: the only store for documents, decisions and the graph.
 //! PostgreSQL stores only heads/receipts and exact S3 references, never file bytes.
 pub(crate) mod acceptance;
+mod amend;
 pub mod artifacts;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
 mod drafts;
 pub(crate) mod graph;
+pub(crate) mod guidance;
+mod lessons;
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
 pub(crate) mod okf;
+mod own;
 pub(crate) mod request_scope;
 mod retrieval;
+pub mod revision_lines;
 mod selection;
 pub(crate) mod storage;
 mod studio;
 #[cfg(test)]
 mod tests;
+pub mod thread;
 pub(crate) mod vocabulary;
 use crate::{
     AppState,
@@ -125,7 +131,7 @@ struct ManifestFile {
     path: String,
     object: ObjectRef,
 }
-fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 fn invalid(message: &str) -> AppError {
@@ -227,7 +233,7 @@ fn terms(files: &[File]) -> AppResult<()> {
         from.1.links.iter().any(|l| {
             rels.contains(&l.rel.as_str())
                 && (okf::target_id(&l.target) == Some(to.id)
-                    || okf::resolve_path(&from.0.path, &l.target).as_deref() == Some(&to.path))
+                    || okf::link_paths(&from.0.path, &l.target).any(|p| p == to.path))
         })
     };
     let mut named: std::collections::BTreeMap<vocabulary::Phrase, usize> = Default::default();
@@ -257,48 +263,50 @@ fn terms(files: &[File]) -> AppResult<()> {
     Ok(())
 }
 
-/// A lesson (ADR 0010) is scoped guidance derived from a captured correction or
-/// verified outcome: it names its applicability, provenance and a stable capture
-/// ID, and one capture yields at most one lesson so retries cannot duplicate it.
+/// A lesson is what earlier work learned, written so later work matching it knows it. It
+/// applies without an accept, so it needs no provenance to be published; a capture ID, when
+/// given, still yields at most one lesson so retries cannot duplicate it. Near-duplicates of
+/// a lesson already published are refused by `lessons::duplicate_guard`.
 fn lessons(files: &[File]) -> AppResult<()> {
     let mut captures = BTreeSet::new();
     for file in files {
         let Ok(concept) = okf::parse(&file.content) else {
             continue;
         };
-        if !concept.kind.eq_ignore_ascii_case("lesson") {
+        if !okf::is_lesson(&concept.kind) {
             continue;
         }
-        let Some(capture) = concept.capture_id.as_deref() else {
+        if concept.title.trim().is_empty() {
             return Err(invalid(
-                "A lesson needs supabuild.capture_id, the stable ID of the correction or outcome it captures.",
-            ));
-        };
-        if concept.applies_to.is_empty() || concept.sources.is_empty() {
-            return Err(invalid(
-                "A lesson needs supabuild.applies_to (the work it changes) and supabuild.source (its evidence).",
+                "A lesson needs a title: the symptom and the fix in a few words.",
             ));
         }
-        if !captures.insert(capture.to_owned()) {
+        if let Some(capture) = concept.capture_id.as_deref()
+            && !captures.insert(capture.to_owned())
+        {
             return Err(AppError::Conflict(format!(
-                "Capture {capture} already has a lesson; revise that proposal instead of adding another."
+                "Capture {capture} already has a lesson; revise that lesson instead of adding another."
             )));
         }
     }
     Ok(())
 }
 
-/// Agents author proposals only. Decided files (accepted, rejected, superseded, retired) keep
-/// their exact bytes; lifecycle changes come from human acceptance (ADR 0007).
+/// Agents author proposals only. Decided files (accepted, superseded, retired) keep their
+/// exact bytes; lifecycle changes come from human acceptance (ADR 0007). A rejected proposal
+/// may only be revised back into a proposal (decision 8a7ff55c, rule 4).
 fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -> AppResult<()> {
+    let status = |content: &str| okf::parse(content).ok().and_then(|c| c.status);
     for (id, path, content, _) in base {
-        let decided = okf::parse(content)
-            .ok()
-            .and_then(|c| c.status)
-            .is_some_and(|s| s != okf::Status::Proposed);
-        if decided && !files.iter().any(|f| f.id == *id && f.content == *content) {
+        let was = status(content);
+        let decided = was.is_some_and(|s| s != okf::Status::Proposed);
+        let reopened = was == Some(okf::Status::Rejected)
+            && files
+                .iter()
+                .any(|f| f.id == *id && status(&f.content) == Some(okf::Status::Proposed));
+        if decided && !reopened && !files.iter().any(|f| f.id == *id && f.content == *content) {
             return Err(AppError::Conflict(format!(
-                "{path} is a decided record and cannot be changed or removed; author a proposal that supersedes it."
+                "{path} is a decided record: it can't be removed, and only a person's decision changes its status. To change its text, edit it: the edit becomes its pending version, which a person accepts. Author a proposal that supersedes it only for a genuinely different decision."
             )));
         }
     }
@@ -312,6 +320,68 @@ fn lifecycle_guard(base: &[(Uuid, String, String, ObjectRef)], files: &[File]) -
         }
     }
     Ok(())
+}
+
+/// An agent's edit of an accepted document's file (Chief's checkpoint) is its pending version,
+/// as `create knowledge/<id>/revisions` makes one (decision 8a7ff55c, rule 5b): the accepted
+/// bytes stay and a proposal marked `revises` carries the edit, so an edit never ends in a
+/// copy that supersedes the document. Its id comes from the operation and the document, so a
+/// retry publishes the same pending version.
+fn pending_edits(
+    project: Uuid,
+    operation: &str,
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: Vec<File>,
+) -> AppResult<Vec<File>> {
+    let mut out = Vec::with_capacity(files.len());
+    for file in files {
+        let accepted = base.iter().find(|b| {
+            b.0 == file.id
+                && b.2 != file.content
+                && okf::parse(&b.2).ok().and_then(|c| c.status) == Some(okf::Status::Accepted)
+        });
+        // A status other than proposed or accepted is a decision, which `lifecycle_guard` refuses.
+        let claimed = okf::parse(&file.content).ok().and_then(|c| c.status);
+        let (
+            Some((id, path, content, _)),
+            None | Some(okf::Status::Proposed | okf::Status::Accepted),
+        ) = (accepted, claimed)
+        else {
+            out.push(file);
+            continue;
+        };
+        let Ok((mut meta, body)) = okf::split(&file.content) else {
+            out.push(file);
+            continue;
+        };
+        let kept = File {
+            id: *id,
+            path: path.clone(),
+            content: content.clone(),
+        };
+        // What only a decision writes is not an edit: the same text without it changes nothing.
+        let bare = |text: &str| {
+            okf::split(text).ok().map(|(mut meta, body)| {
+                acceptance::strip_lifecycle(&mut meta, false);
+                (meta, body)
+            })
+        };
+        if bare(content) == bare(&file.content) {
+            out.push(kept);
+            continue;
+        }
+        amend::noted(content, &mut meta, None);
+        out.push(kept);
+        out.push(amend::pending_version(
+            project,
+            &format!("{operation}:{id}"),
+            *id,
+            path,
+            meta,
+            &body,
+        )?);
+    }
+    Ok(out)
 }
 
 /// An agent's new or changed file is first repaired into the shape it meant
@@ -387,6 +457,38 @@ pub(crate) async fn system_graph(
         )));
     };
     retrieval::published_graph(state, project, Some(revision), &Storage::configured()?).await
+}
+
+/// The documents among `ids` that every one of `members` may read in `project`, by the same
+/// project and per-file checks a member's own read gets. For posting to an audience (a chat
+/// channel) rather than to one person.
+pub(crate) async fn readable_by_all(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    members: &[Uuid],
+    ids: Vec<Uuid>,
+) -> AppResult<BTreeSet<Uuid>> {
+    let mut visible: BTreeSet<Uuid> = ids.into_iter().collect();
+    for member in members {
+        if visible.is_empty() {
+            break;
+        }
+        let authority = Authority {
+            actor_id: *member,
+            org_id: org,
+            project_id: project,
+            grant: None,
+            native: None,
+        };
+        match authorize(state, &authority, "read").await {
+            Ok(()) => {}
+            Err(AppError::Forbidden | AppError::NotFound) => return Ok(BTreeSet::new()),
+            Err(error) => return Err(error),
+        }
+        visible = readable_files(state, &authority, visible.into_iter().collect()).await?;
+    }
+    Ok(visible)
 }
 
 /// Trusted identity supplied by either the existing grant boundary or native context.
@@ -503,18 +605,31 @@ async fn readable_files(
     authority: &Authority<'_>,
     ids: Vec<Uuid>,
 ) -> AppResult<BTreeSet<Uuid>> {
-    let visible: Vec<Option<Uuid>> = futures::stream::iter(ids)
-        .map(|id| async move {
-            match authorize_file(state, authority, id, "read").await {
-                Ok(()) => Ok(Some(id)),
-                Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
-                Err(error) => Err(error),
-            }
-        })
-        .buffer_unordered(8)
-        .try_collect()
-        .await?;
-    Ok(visible.into_iter().flatten().collect())
+    // A file with no resource is readable to every reader of the project (`authorize_file`),
+    // so one read finds the few files that have their own resource, and only those are checked.
+    let governed: BTreeSet<Uuid> = sqlx::query_scalar("SELECT id FROM resources WHERE id=ANY($1)")
+        .bind(&ids)
+        .fetch_all(&state.pool)
+        .await?
+        .into_iter()
+        .collect();
+    let checked: Vec<Option<Uuid>> =
+        futures::stream::iter(ids.iter().copied().filter(|id| governed.contains(id)))
+            .map(|id| async move {
+                match authorize_file(state, authority, id, "read").await {
+                    Ok(()) => Ok(Some(id)),
+                    Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                    Err(error) => Err(error),
+                }
+            })
+            .buffer_unordered(8)
+            .try_collect()
+            .await?;
+    Ok(ids
+        .into_iter()
+        .filter(|id| !governed.contains(id))
+        .chain(checked.into_iter().flatten())
+        .collect())
 }
 
 async fn filter_snapshot(
@@ -679,10 +794,43 @@ async fn execute_authorized(
             publish(state, grant, input, storage).await
         }
         "knowledge.create" => {
+            if args.get("threadId").is_some_and(|id| {
+                !id.is_null()
+                    && id
+                        .as_str()
+                        .and_then(|id| Uuid::parse_str(id).ok())
+                        .is_none()
+            }) {
+                return Err(invalid("Give thread as a thread ID from read threads."));
+            }
             let input: create::Create = serde_json::from_value(args.clone()).map_err(|_| {
                 invalid("Provide operationId, a relative Markdown path and the document content.")
             })?;
             create::create(state, grant, input, storage).await
+        }
+        "knowledge.attach" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Attach {
+                thread_id: Uuid,
+                document_id: Uuid,
+            }
+            let input: Attach = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Give document as a document ID from read knowledge, and the thread's ID.")
+            })?;
+            thread::attach(state, grant, input.thread_id, input.document_id).await
+        }
+        "knowledge.amend" => {
+            let input: amend::Amend = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide operationId, the document id, the revision you read and the amendment.")
+            })?;
+            amend::amend(state, grant, input, storage).await
+        }
+        "knowledge.revise" => {
+            let input: own::Revise = serde_json::from_value(args.clone()).map_err(|_| {
+                invalid("Provide operationId, the document id, the revision you read and the new content.")
+            })?;
+            own::revise(state, grant, input, storage).await
         }
         "knowledge.accepted" => {
             authorize(state, grant, "read").await?;
@@ -722,7 +870,8 @@ async fn execute_authorized(
         }
         "knowledge.get" => {
             let found = retrieval::execute(state, grant, operation, args, storage).await?;
-            retrieval::with_provenance(state, grant.project_id, found, storage).await
+            let found = retrieval::with_provenance(state, grant.project_id, found, storage).await?;
+            with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
         "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
@@ -815,9 +964,11 @@ async fn publish(
     .into_iter()
     .map(|file| strip_decision(&base, file))
     .collect::<AppResult<Vec<_>>>()?;
+    let proposed_set = pending_edits(grant.project_id, &input.operation_id, &base, proposed_set)?;
     validate(&proposed_set)?;
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
+    lessons::duplicate_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
     let proposed = proposed_set.clone();
     let titles: std::collections::HashMap<Uuid, String> = proposed_set
@@ -861,6 +1012,16 @@ async fn publish(
     authorize(state, grant, "edit").await?;
     authorize_changes(state, grant, &base, &proposed).await?;
     commit_head(&mut tx, &commit, revision, &reference, &files, &titles).await?;
+    record_revisions(
+        state,
+        &mut tx,
+        grant,
+        (head, revision),
+        &base,
+        &proposed,
+        storage,
+    )
+    .await?;
     tx.commit().await?;
     Ok(publication_receipt(
         state,
@@ -870,6 +1031,225 @@ async fn publish(
         &base,
         &proposed,
     ))
+}
+
+/// A document as its readers discuss it: its comments, revisions and decisions
+/// (`crate::thread_conversation`), and, while it is proposed, the named deciders it waits on.
+async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppResult<Value> {
+    let Some(id) = found["document"]["id"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    else {
+        return Ok(found);
+    };
+    let mut conn = state.pool.acquire().await?;
+    found["discussion"] = json!(
+        crate::thread_conversation::subject_entries(
+            &mut conn,
+            org,
+            crate::thread_conversation::Subject::Document(id),
+        )
+        .await?
+    );
+    if found["document"]["standing"] == "proposed" {
+        let deciders: Vec<Uuid> = found["document"]["deciders"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
+            .collect();
+        found["waitingOn"] = waiting_on(&mut conn, &deciders, &found["discussion"]).await?;
+    }
+    Ok(found)
+}
+
+/// Who a proposal waits on: its named deciders, and the people asked to review it (shared with
+/// them, `crate::thread_conversation::operations::share_document`). `everyApprover` stays true
+/// while it names no deciders who are members. Naming or asking routes the request; who may accept is unchanged.
+pub(crate) async fn waiting_on(
+    conn: &mut sqlx::PgConnection,
+    deciders: &[Uuid],
+    discussion: &Value,
+) -> AppResult<Value> {
+    let mut wanted: Vec<Uuid> = deciders.to_vec();
+    wanted.extend(
+        discussion
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|e| e["kind"] == "review_requested")
+            .flat_map(|e| e["to"].as_array().cloned().unwrap_or_default())
+            .filter_map(|m| {
+                m["memberId"]
+                    .as_str()
+                    .and_then(|id| Uuid::parse_str(id).ok())
+            }),
+    );
+    wanted.sort_unstable();
+    wanted.dedup();
+    let named: Vec<(Uuid, String)> =
+        sqlx::query_as("SELECT id,name FROM users WHERE id=ANY($1) ORDER BY name,id")
+            .bind(&wanted)
+            .fetch_all(&mut *conn)
+            .await?;
+    Ok(json!({
+        "everyApprover": !named.iter().any(|(id, _)| deciders.contains(id)),
+        "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>(),
+    }))
+}
+
+/// Each proposal this publication changed, on a thread, gets a revision entry there: v<n> →
+/// v<n+1>, what changed against its previous version, and who revised it
+/// (`crate::thread_conversation`). A publication carries the whole project, so only a file whose
+/// own text changed is a revision (`revision_lines::replaced`).
+async fn record_revisions(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Authority<'_>,
+    (head, revision): (Option<Uuid>, Uuid),
+    base: &[(Uuid, String, String, ObjectRef)],
+    files: &[File],
+    storage: &Storage,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Subject};
+    let status = |content: &str| okf::parse(content).ok().and_then(|c| c.status);
+    let before: Vec<(Uuid, &str)> = base.iter().map(|b| (b.0, b.2.as_str())).collect();
+    for file in files {
+        // A new version of a proposal (a rejected one reopens), or a pending version of an
+        // accepted document, which shows as a revision of that document.
+        let revises = okf::parse(&file.content).ok().and_then(|c| {
+            c.links
+                .iter()
+                .find(|l| l.rel == okf::REVISES)
+                .and_then(|l| okf::target_id(&l.target))
+        });
+        let subject = revises.unwrap_or(file.id);
+        let Some(previous) = revision_lines::replaced(&before, file.id, &file.content, subject)
+        else {
+            continue;
+        };
+        let Some(old) = base.iter().find(|b| b.0 == subject) else {
+            continue;
+        };
+        let was = status(&old.2);
+        let follows = match revises {
+            Some(_) => was == Some(okf::Status::Accepted),
+            None => matches!(was, Some(okf::Status::Proposed | okf::Status::Rejected)),
+        };
+        if !follows || status(&file.content) != Some(okf::Status::Proposed) {
+            continue;
+        }
+        let shown = file.id;
+        let note = okf::change_note(&file.content);
+        let file = File {
+            id: subject,
+            path: old.1.clone(),
+            content: file.content.clone(),
+        };
+        let Some(thread) = conversation::document_thread(tx, file.id).await? else {
+            continue;
+        };
+        let earlier: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE org_id=$1 AND kind='revision' AND subject_kind='document' AND subject_id=$2")
+            .bind(grant.org_id)
+            .bind(file.id.to_string())
+            .fetch_one(&mut **tx)
+            .await?;
+        let title = okf::parse(&file.content)
+            .map(|c| c.title)
+            .unwrap_or_default();
+        let mut data = conversation::what_changed(previous.1, &file.content);
+        data["from"] = json!(earlier + 1);
+        data["to"] = json!(earlier + 2);
+        data["title"] = json!(title);
+        data["revision"] = json!(revision);
+        data["documentId"] = json!(shown);
+        data["previousRevision"] = json!(head);
+        data["previousDocumentId"] = json!(previous.0);
+        if revises.is_some() {
+            data["pending"] = json!(true);
+        }
+        // Whoever wrote the text this revision changes hears of it, unless they made it.
+        let addressed: Vec<Uuid> = match head {
+            Some(head) => own::writer(state, grant.project_id, file.id, head, storage)
+                .await?
+                .filter(|writer| *writer != grant.actor_id)
+                .into_iter()
+                .collect(),
+            None => Vec::new(),
+        };
+        conversation::record(
+            tx,
+            conversation::Entry {
+                org: grant.org_id,
+                project: Some(grant.project_id),
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "revision",
+                subject: Some(Subject::Document(file.id)),
+                addressed,
+                body: note.as_deref(),
+                data,
+                operation: conversation::revision_operation(revision, file.id),
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// A wording or title fix written into accepted guidance in place (`amend::in_place`) gets a
+/// revision line on the document's thread, with its change note, like a proposal's revision:
+/// it changed guidance people follow, and nothing else would tell the thread.
+async fn record_amendment(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    grant: &Authority<'_>,
+    (head, revision): (Uuid, Uuid),
+    id: Uuid,
+    (before, after): (&str, &str),
+    storage: &Storage,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Subject};
+    let Some(thread) = conversation::document_thread(tx, id).await? else {
+        return Ok(());
+    };
+    let earlier: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE org_id=$1 AND kind='revision' AND subject_kind='document' AND subject_id=$2")
+        .bind(grant.org_id)
+        .bind(id.to_string())
+        .fetch_one(&mut **tx)
+        .await?;
+    let mut data = conversation::what_changed(before, after);
+    data["from"] = json!(earlier + 1);
+    data["to"] = json!(earlier + 2);
+    data["title"] = json!(okf::parse(after).map(|c| c.title).unwrap_or_default());
+    data["revision"] = json!(revision);
+    data["documentId"] = json!(id);
+    data["previousRevision"] = json!(head);
+    data["previousDocumentId"] = json!(id);
+    data["amended"] = json!(true);
+    let note = okf::change_note(after);
+    let addressed: Vec<Uuid> = own::writer(state, grant.project_id, id, head, storage)
+        .await?
+        .filter(|writer| *writer != grant.actor_id)
+        .into_iter()
+        .collect();
+    conversation::record(
+        tx,
+        conversation::Entry {
+            org: grant.org_id,
+            project: Some(grant.project_id),
+            thread: Some(thread),
+            actor: Some(grant.actor_id),
+            kind: "revision",
+            subject: Some(Subject::Document(id)),
+            addressed,
+            body: note.as_deref(),
+            data,
+            operation: conversation::revision_operation(revision, id),
+        },
+    )
+    .await?;
+    Ok(())
 }
 
 /// The publication's revision and manifest, with where a person reviews it: the project's
@@ -888,7 +1268,7 @@ fn publication_receipt(
         "revision":revision,
         "manifest":manifest,
         "studioUrl":crate::system_mcp::links::knowledge_page(origin, project),
-        "changed":changed_links(origin, project, revision, base, files),
+        "changed":changed_links(origin, project, base, files),
     })
 }
 
@@ -897,21 +1277,14 @@ fn publication_receipt(
 fn changed_links(
     origin: &str,
     project: Uuid,
-    revision: Uuid,
     base: &[(Uuid, String, String, ObjectRef)],
     files: &[File],
 ) -> Vec<Value> {
-    let revision = revision.to_string();
     files
         .iter()
         .filter(|file| !base.iter().any(|b| b.0 == file.id && b.2 == file.content))
         .map(|file| {
-            let url = crate::system_mcp::links::document(
-                origin,
-                project,
-                &file.id.to_string(),
-                Some(&revision),
-            );
+            let url = crate::system_mcp::links::document(origin, project, &file.id.to_string());
             json!({"id":file.id,"path":file.path,"studioUrl":url})
         })
         .collect()
@@ -1152,6 +1525,49 @@ pub(crate) async fn load_unchecked(
     revision: Option<Uuid>,
     storage: &Storage,
 ) -> AppResult<Snapshot> {
+    let (revision, manifest) = manifest_at(state, project, revision, storage).await?;
+    let files = futures::stream::iter(manifest.files)
+        .map(|file| async move {
+            let bytes = storage.read(&file.object).await?;
+            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+            Ok::<_, AppError>((file.id, file.path, content, file.object))
+        })
+        .buffered(8)
+        .try_collect()
+        .await?;
+    Ok(Snapshot {
+        revision,
+        parent_revision: manifest.parent_revision,
+        files,
+    })
+}
+
+/// File `file` (its path, content and object) as published at `revision`, reading the
+/// revision's manifest and that one file: a caller that shows one document does not read the
+/// project's other files. The caller already enforced resource authority.
+pub(crate) async fn file_unchecked(
+    state: &AppState,
+    project: Uuid,
+    revision: Uuid,
+    file: Uuid,
+    storage: &Storage,
+) -> AppResult<Option<(String, String, ObjectRef)>> {
+    let (_, manifest) = manifest_at(state, project, Some(revision), storage).await?;
+    let Some(found) = manifest.files.into_iter().find(|f| f.id == file) else {
+        return Ok(None);
+    };
+    let content =
+        String::from_utf8(storage.read(&found.object).await?).map_err(anyhow::Error::from)?;
+    Ok(Some((found.path, content, found.object)))
+}
+
+/// The manifest published at `revision` (the head by default), checked against its identity.
+async fn manifest_at(
+    state: &AppState,
+    project: Uuid,
+    revision: Option<Uuid>,
+    storage: &Storage,
+) -> AppResult<(Uuid, Manifest)> {
     let revision = match revision {
         Some(revision) => revision,
         None => sqlx::query_scalar::<_, Option<Uuid>>(
@@ -1182,20 +1598,7 @@ pub(crate) async fn load_unchecked(
             "Published manifest identity mismatch.".into(),
         ));
     }
-    let files = futures::stream::iter(manifest.files)
-        .map(|file| async move {
-            let bytes = storage.read(&file.object).await?;
-            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
-            Ok::<_, AppError>((file.id, file.path, content, file.object))
-        })
-        .buffered(8)
-        .try_collect()
-        .await?;
-    Ok(Snapshot {
-        revision,
-        parent_revision: manifest.parent_revision,
-        files,
-    })
+    Ok((revision, manifest))
 }
 
 /// Public filesystem API uses the same opaque grant and live authority as System MCP.

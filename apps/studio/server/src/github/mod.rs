@@ -25,7 +25,7 @@ use axum::{
 };
 
 pub use app::GitHubApp;
-pub(crate) use flows::begin_install;
+pub(crate) use flows::{LinkedAccount, also_linked_by, begin_install, begin_link, linked_account};
 
 /// Set up this process's GitHub App from Studio's settings, once, at start-up.
 /// A partial set of Studio's own settings stops start-up; with none of them the
@@ -66,6 +66,10 @@ pub fn router() -> Router<AppState> {
         .route(
             "/api/v1/admin/organizations/{org}/github",
             get(repositories::overview),
+        )
+        .route(
+            "/api/v1/admin/organizations/{org}/projects/{project}/github",
+            get(repositories::project_overview),
         )
         .route(
             "/api/v1/admin/organizations/{org}/github/installations",

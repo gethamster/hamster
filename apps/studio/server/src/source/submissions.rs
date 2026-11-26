@@ -21,6 +21,12 @@ pub(super) struct Input {
     pub(super) thread_id: Uuid,
     pub(super) repository_id: Option<Uuid>,
     pub(super) head_sha: String,
+    /// The change's one-line title, when the member words it; else its commits name it.
+    #[serde(default)]
+    pub(super) title: Option<String>,
+    /// The change's short Markdown description; else the one its delivery reported.
+    #[serde(default)]
+    pub(super) description: Option<String>,
 }
 
 pub(super) async fn repositories(
@@ -49,9 +55,15 @@ pub(super) async fn recorded_repository(
 ) -> AppResult<RepositoryBinding> {
     let bindings = repositories(state, org, project, thread).await?;
     match repository {
-        Some(id) => bindings
+        Some(id) => match bindings
             .into_iter()
-            .find(|binding| binding.repository_id.parse::<Uuid>().ok() == Some(id)),
+            .find(|binding| binding.repository_id.parse::<Uuid>().ok() == Some(id))
+        {
+            Some(binding) => Some(binding),
+            // A change a member raised from their own branch needs no checkout by the thread:
+            // its repository is one the project selected (`raise.rs`).
+            None => raised_repository(state, org, project, thread, id).await?,
+        },
         None => match bindings.as_slice() {
             [binding] => Some(binding.clone()),
             [] => None,
@@ -72,6 +84,43 @@ pub(super) async fn recorded_repository(
         },
     }
     .ok_or(AppError::NotFound)
+}
+
+/// The project's selected Our Git repository `repository`, as a binding, for a change raised
+/// from a member's branch. None when the project does not select it.
+pub(super) async fn project_repository(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    repository: Uuid,
+) -> AppResult<Option<RepositoryBinding>> {
+    let row: Option<(String, String, Option<String>)> = sqlx::query_as("SELECT r.full_name,r.base_branch,p.public_config->>'remote' FROM our_git_repositories r JOIN provider_connections p ON p.id=r.id JOIN projects w ON w.id=r.project_id WHERE r.id=$1 AND r.project_id=$2 AND w.org_id=$3 AND r.selected AND p.org_id=w.org_id AND p.library_id='our-git'")
+        .bind(repository).bind(project).bind(org).fetch_optional(&state.pool).await?;
+    Ok(
+        row.map(|(full_name, base_branch, remote)| RepositoryBinding {
+            provider: Provider::OurGit,
+            repository_id: repository.to_string(),
+            full_name,
+            base_branch,
+            remote,
+        }),
+    )
+}
+
+/// The repository of a change raised on `thread` from a member's branch in `repository`.
+async fn raised_repository(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    thread: Uuid,
+    repository: Uuid,
+) -> AppResult<Option<RepositoryBinding>> {
+    let raised: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NOT NULL)")
+        .bind(thread).bind(project).bind(repository).fetch_one(&state.pool).await?;
+    match raised {
+        true => project_repository(state, org, project, repository).await,
+        false => Ok(None),
+    }
 }
 
 pub(super) async fn repository(
@@ -134,7 +183,8 @@ pub(super) async fn submit(
 }
 
 /// Freeze the thread's exact commit for review as `actor`, who needs `git_write`. The
-/// operation id names the submission: the same submission again is the same one.
+/// operation id names the submission: the same submission again is the same one. A thread
+/// its base branch has moved past is accepted too, as a held submission.
 pub(super) async fn submit_as(
     state: &AppState,
     actor: Uuid,
@@ -143,6 +193,8 @@ pub(super) async fn submit_as(
     input: Input,
 ) -> AppResult<Value> {
     state.authz.check(actor, org, project, "git_write").await?;
+    let title = super::raise::title(input.title.as_deref())?;
+    let given_description = super::raise::description(input.description.as_deref())?;
     if !matches!(input.head_sha.len(), 40 | 64)
         || !input.head_sha.bytes().all(|b| b.is_ascii_hexdigit())
     {
@@ -161,11 +213,16 @@ pub(super) async fn submit_as(
     .fetch_optional(&state.pool)
     .await?
     {
-        if row.get::<Uuid, _>("project_id") != project
-            || row.get::<Uuid, _>("thread_id") != input.thread_id
-            || row.get::<Uuid, _>("repository_id") != repository_id
-            || row.get::<String, _>("head_sha") != input.head_sha
-        {
+        let recorded: String = row.get("head_sha");
+        // Studio freezes a held submission again at a later head of the same thread (its
+        // own merge of the base, or the thread's resolution), so a retry that names the
+        // head it submitted is still the same submission.
+        let same = row.get::<Uuid, _>("project_id") == project
+            && row.get::<Uuid, _>("thread_id") == input.thread_id
+            && row.get::<Uuid, _>("repository_id") == repository_id
+            && (recorded == input.head_sha
+                || descends(&binding, input.thread_id, &input.head_sha, &recorded).await);
+        if !same {
             return Err(AppError::Conflict("Submission identity was reused.".into()));
         }
         return Ok(json!({"id":input.operation_id}));
@@ -187,22 +244,65 @@ pub(super) async fn submit_as(
             "Thread commit changed or has no changes.".into(),
         ));
     }
-    // Exit code 1 is an answer: the thread does not contain the base branch's tip.
-    match checkout
+    // Exit code 1 is an answer: the thread does not contain the base branch's tip. Its
+    // submission is recorded held, which accepts the change: Studio then brings the thread
+    // up to date (`changes::our_git::reconcile`) and returns it for approval.
+    let submitted = match checkout
         .exit(&["merge-base", "--is-ancestor", &base, &head], None, None)
         .await?
     {
-        (0, _) => {}
-        (1, _) => return Err(AppError::Conflict(behind(&binding.base_branch))),
+        (0, _) => "pending",
+        (1, _) => {
+            // The base contains the whole thread: nothing is left to bring up to date.
+            if let (0, _) = checkout
+                .exit(&["merge-base", "--is-ancestor", &head, &base], None, None)
+                .await?
+            {
+                return Err(AppError::Conflict("This change is already merged.".into()));
+            }
+            "held"
+        }
         _ => {
             return Err(AppError::Conflict(
                 "Our Git revision changed or could not be read. Refresh before retrying.".into(),
             ));
         }
-    }
+    };
     let tree = checkout
         .run(&["rev-parse", &format!("{head}^{{tree}}")], None, None)
         .await?;
+    // The counts the change's status shows, kept now so its first read downloads nothing.
+    // A held change is brought up to date first, and a count that fails is read later.
+    let file_stats = match submitted {
+        "pending" => super::changes::our_git::kept_stats(
+            &checkout,
+            &base,
+            &head,
+            &Default::default(),
+            title.as_deref(),
+        )
+        .await
+        .ok(),
+        // A held change keeps only the member's title; its counts are read when it is brought up to date.
+        _ => title
+            .as_ref()
+            .map(|title| json!({"subject": title, "subjectFrom": super::changes::our_git::RAISER})),
+    };
+    // The review's patch and merge check too, so opening the change downloads nothing. A
+    // pending head contains its base, so it lands as its own tree.
+    let files = file_stats.as_ref().and_then(|stats| {
+        serde_json::from_value::<Vec<serde_json::Value>>(stats["files"].clone()).ok()
+    });
+    let landed = (submitted == "pending").then(|| super::landing::Landing::Tree(tree.clone()));
+    super::changes::our_git::patch::keep_from(
+        state,
+        &checkout,
+        &repository_id.to_string(),
+        (&base, &head),
+        files,
+        landed.as_ref(),
+    )
+    .await;
     let mut tx = state.pool.begin().await?;
     state
         .authz
@@ -211,9 +311,16 @@ pub(super) async fn submit_as(
     super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_write")
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
-    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO NOTHING")
+    // Described by what its delivery reported, when it already reported.
+    let description = match given_description {
+        Some(given) => Some(given),
+        None => {
+            crate::team_work::completion::delivered_description(&mut tx, input.thread_id).await?
+        }
+    };
+    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
         .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
-        .bind(base).bind(&head).bind(tree).bind(actor).execute(&mut *tx).await?;
+        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).bind(file_stats).bind(description).execute(&mut *tx).await?;
     if inserted.rows_affected() == 0 {
         let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
             .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
@@ -223,13 +330,33 @@ pub(super) async fn submit_as(
         }
     }
     tx.commit().await?;
+    // The thread's walkthrough is the change's evidence too.
+    crate::team_work::screenshot::to_submission(state, actor, input.operation_id).await;
     Ok(json!({"id":input.operation_id}))
 }
 
-/// Why a thread that does not contain the base branch's tip cannot be submitted.
-fn behind(base_branch: &str) -> String {
-    format!(
-        "{base_branch} moved after this thread started. Studio brings the thread up to date unless they conflict. Read the change again, then submit its new commit."
+/// The branch a submission was frozen from: the member's branch it was raised from, or
+/// the thread's own `threads/<thread>`.
+pub(super) fn branch(thread: Uuid, source_branch: Option<String>) -> String {
+    source_branch.unwrap_or_else(|| format!("threads/{thread}"))
+}
+
+/// Whether the thread's recorded head `later` descends from `earlier`. A read that fails
+/// answers no.
+async fn descends(binding: &RepositoryBinding, thread: Uuid, earlier: &str, later: &str) -> bool {
+    let Some(remote) = binding.remote.as_deref() else {
+        return false;
+    };
+    let Ok(Some(checkout)) =
+        Checkout::fetch_if_exists(remote, &binding.base_branch, &format!("threads/{thread}")).await
+    else {
+        return false;
+    };
+    matches!(
+        checkout
+            .exit(&["merge-base", "--is-ancestor", earlier, later], None, None)
+            .await,
+        Ok((0, _))
     )
 }
 
@@ -264,7 +391,7 @@ pub(super) async fn approve_as(
         .authz
         .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
-    let row=sqlx::query("SELECT s.head_sha,s.state,s.thread_id,s.repository_id FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT s.head_sha,s.state,s.thread_id,s.repository_id,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3 AND p.archived_at IS NULL FOR UPDATE OF s").bind(id).bind(project).bind(org).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     if row.get::<String, _>("head_sha") != input.head_sha {
         return Err(AppError::Conflict(
             "Approve the exact submitted commit.".into(),
@@ -281,12 +408,26 @@ pub(super) async fn approve_as(
     super::require_repository_access_in(state, &mut tx, actor, org, project, &binding, "git_merge")
         .await?;
     require_live(&mut tx, org, project, &binding).await?;
+    if row.get::<String, _>("state") == "held"
+        && let Some(branch) = row.get::<Option<String>, _>("source_branch")
+    {
+        return Err(super::raise::held(&branch, &binding.base_branch));
+    }
     if row.get::<String, _>("state") == "held" {
         return Err(AppError::Conflict(
-            "Source changed. Reconcile the thread and submit again.".into(),
+            "Studio is bringing this change up to date with its base branch. Approve it when it returns for approval.".into(),
         ));
     }
     sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;
+    // The approver follows the thread, so they hear the change merged, published and live.
+    crate::thread_conversation::subscribe(
+        &mut tx,
+        org,
+        row.get("thread_id"),
+        &[actor],
+        crate::thread_conversation::Reason::Decided,
+    )
+    .await?;
     crate::authz::Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -300,6 +441,37 @@ pub(super) async fn approve_as(
     Ok(json!({"id":id}))
 }
 
+/// Hold a member's raised change that conflicts with its base, and keep the conflicting
+/// `paths` on its record (`file_stats.conflicts`) so a read that fetches no Git names them.
+/// No paths keeps those already kept. Only a pending or held raised change moves, so a
+/// thread's own change is never held here.
+pub(super) async fn hold_raised(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    paths: &[String],
+) -> AppResult<()> {
+    sqlx::query("UPDATE source_submissions s SET state='held',file_stats=CASE WHEN cardinality($4::text[])>0 THEN COALESCE(s.file_stats,'{}'::jsonb)||jsonb_build_object('conflicts',to_jsonb($4::text[])) ELSE s.file_stats END,updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state IN ('pending','held') AND s.source_branch IS NOT NULL")
+        .bind(id).bind(project).bind(org).bind(paths).execute(&state.pool).await?;
+    Ok(())
+}
+
+/// Release a member's held raised change that merges cleanly with its base again. One that was
+/// approved at its frozen head goes back to the merge worker, which checks the approver's
+/// access again and merges it; any other returns for approval. Only a held raised change
+/// moves. Returns its state now, or None when it was not held.
+pub(super) async fn release_raised(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+) -> AppResult<Option<String>> {
+    let released = sqlx::query_scalar("UPDATE source_submissions s SET state=CASE WHEN s.approved_by IS NULL THEN 'pending' ELSE 'approved' END,merge_sha=NULL,file_stats=s.file_stats-'conflicts',updated_at=now() FROM projects p WHERE s.id=$1 AND s.project_id=$2 AND p.id=s.project_id AND p.org_id=$3 AND s.state='held' AND s.source_branch IS NOT NULL RETURNING s.state")
+        .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?;
+    Ok(released)
+}
+
 /// Read the frozen submission, so review never silently follows a moving branch.
 pub(super) async fn detail(
     State(state): State<AppState>,
@@ -310,7 +482,7 @@ pub(super) async fn detail(
         .authz
         .check(user.user_id, org, project, "git_read")
         .await?;
-    let row=sqlx::query("SELECT s.thread_id,s.repository_id,s.base_sha,s.head_sha,s.tree_sha FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
+    let row=sqlx::query("SELECT s.thread_id,s.repository_id,s.base_sha,s.head_sha,s.tree_sha,s.source_branch FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.id=$1 AND s.project_id=$2 AND p.org_id=$3")
         .bind(id).bind(project).bind(org).fetch_optional(&state.pool).await?.ok_or(AppError::NotFound)?;
     let thread: Uuid = row.get("thread_id");
     let binding = repository(&state, org, project, thread, Some(row.get("repository_id"))).await?;
@@ -319,7 +491,7 @@ pub(super) async fn detail(
     let checkout = Checkout::fetch(
         binding.remote.as_deref().ok_or(AppError::Forbidden)?,
         &binding.base_branch,
-        &format!("threads/{thread}"),
+        &branch(thread, row.get("source_branch")),
     )
     .await?;
     let base: String = row.get("base_sha");

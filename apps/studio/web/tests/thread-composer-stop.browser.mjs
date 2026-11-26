@@ -4,7 +4,7 @@ import { activeLabel, createActivityFixture, evidenceDirectory, evidenceThemes, 
 import { toastGone, toastWith } from './toasts.mjs';
 import { THREAD_WORDS } from '../src/mcp-apps-cards.mjs';
 
-const warning = 'Stop this work? Its environment is deleted, unpushed changes are lost, and its agent takes no more messages.';
+const warning = 'Stop this work? Its delivery sandbox takes no more messages and is deleted, and unpushed changes are lost.';
 const fixture = await createActivityFixture();
 let browser;
 let version = 0;
@@ -105,7 +105,7 @@ try {
   assert.deepEqual(await composerGuide(), toThread, "Running work: the composer keeps the thread's own text");
   assert.equal(await page.locator('.detail-pane [data-thread-activity]').count(), 1, 'The work status line is shown once');
   assert.equal(await page.locator('.detail-pane .conversation-composer > [data-thread-activity="conversation"]').count(), 1, 'The status line sits above the composer');
-  assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'Shared work does not repeat the status line');
+  assert.equal(await page.locator('[data-thread-activity="summary"]').count(), 0, 'The artifacts list does not repeat the status line');
   assert.deepEqual(await stop.evaluate(button => {
     const style = getComputedStyle(button);
     return {
@@ -238,16 +238,6 @@ try {
   await expectStop();
   assert.equal(await confirmation.count(), 0, 'Emptying the draft does not reopen the confirmation');
 
-  // A file added is an edit too.
-  await intoDraftFromConfirmation();
-  await page.route('**/api/v1/attachments?**', route => route.fulfill({ json: { id: 'closing-upload', name: 'notes.md', mediaType: 'text/markdown', size: 5 } }));
-  await form.locator('input[type="file"]').setInputFiles({ name: 'notes.md', mimeType: 'text/markdown', buffer: Buffer.from('notes') });
-  await confirmation.waitFor({ state: 'detached' }); // Adding a file closes the confirmation
-  await send.waitFor();
-  await form.getByRole('button', { name: /^Remove notes\.md/ }).click();
-  await page.unroute('**/api/v1/attachments?**');
-  await expectStop();
-
   // With a message already in flight: typing closes the confirmation and the button reads
   // Sending…; Enter does nothing until the message is answered, then sends.
   fixture.command(snapshot(), { hold: true });
@@ -294,13 +284,16 @@ try {
   await expectStop();
   assert.equal(await menuTrigger.count(), 0, 'Moving work shows no header menu: its stop is the composer button');
 
-  // An attachment is a message too: it shows Send; removing it brings Stop back.
+  // An attachment is a message too: it shows Send; removing it brings Stop back. No file is offered
+  // while the work takes the message, so it is attached before the work moves and stays when it does.
   let uploadRoute;
   await page.route('**/api/v1/attachments?**', route => { uploadRoute = route; });
   await input.fill('');
+  await refresh({ delegated: false });
   await form.locator('input[type="file"]').setInputFiles({ name: 'pending.md', mimeType: 'text/markdown', buffer: Buffer.from('pending upload') });
   await until(() => Boolean(uploadRoute), 'The real attachment upload is held');
   await page.locator('.composer-attachment[data-status="uploading"]').waitFor();
+  await refresh();
   await send.waitFor();
   assert.equal(await stop.count(), 0, 'An uploading attachment shows Send');
   await uploadRoute.fulfill({ status: 400, contentType: 'application/json', body: JSON.stringify({ error: 'Fixture upload rejected' }) });
@@ -477,7 +470,7 @@ try {
     window.dispatchEvent(new Event('focus'));
   });
   const controls = async () => ({
-    label: (await indicator.innerText()).trim(),
+    label: (await indicator.getByRole('status').innerText()).trim(),
     mark: await indicator.locator('[data-thread-activity-mark]').count(),
     stop: await stop.count(),
     send: await send.count(),
@@ -490,7 +483,8 @@ try {
   const settled = await controls();
   assert.deepEqual(settled, { label: activeLabel, mark: 1, stop: 1, send: 0, menu: 0 });
   // Measured against the composer bar: a failed read's notice bar can move the whole page.
-  const labelBox = () => indicator.locator('[role="status"]').evaluate(element => {
+  // The visible label: a card's title (status-card.mjs), else the live region itself.
+  const labelBox = () => indicator.locator('.thread-status-title, [role="status"]:not(.sr-only)').first().evaluate(element => {
     const box = element.getBoundingClientRect();
     const bar = element.closest('.conversation-composer').querySelector('.chat-composer-bar').getBoundingClientRect();
     return { x: box.x - bar.x, y: box.y - bar.y, height: box.height };

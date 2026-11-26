@@ -95,7 +95,10 @@ async fn run_tool(state: &AppState, grant: &Grant, name: &str, input: &Value) ->
     };
     let result = match tools::route(verb, input) {
         Err(refused) => refused,
-        Ok(tools::Resolved::Ontology) => tools::ontology(None),
+        Ok(tools::Resolved::Ontology) => tools::ontology(None, crate::team_work::billed(state)),
+        Ok(tools::Resolved::Whole) => {
+            tools::ontology_text(tools::whole(crate::team_work::billed(state)))
+        }
         Ok(tools::Resolved::Section(text)) => tools::ontology_text(text),
         Ok(tools::Resolved::Call(call)) => {
             let outcome = match agent_access::operation_guard(state, grant.id).await {
@@ -254,7 +257,7 @@ async fn play(state: &AppState, vertex: &Vertex, persona: &mut Persona) -> anyho
 }
 
 /// A teammate in the first member's organization and project, with their own connection.
-pub(super) async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow::Result<Grant> {
+pub(crate) async fn teammate(state: &AppState, of: &Grant, name: &str) -> anyhow::Result<Grant> {
     let actor = Uuid::new_v4();
     let grant = Grant {
         id: Uuid::new_v4(),
@@ -323,6 +326,7 @@ async fn scenario(pool: PgPool) -> anyhow::Result<()> {
                 url,
                 authorization: Some(format!("Bearer {name}-routine")),
                 events: vec![THREAD_UPDATED.into()],
+                batch: None,
             },
             &Sender::loopback(),
         )
@@ -503,6 +507,7 @@ async fn alignment(pool: PgPool) -> anyhow::Result<()> {
                 url,
                 authorization: Some(format!("Bearer {name}-routine")),
                 events: vec![DISCOVERY_UPDATED.into()],
+                batch: None,
             },
             &Sender::loopback(),
         )

@@ -20,7 +20,9 @@ import {
   dockPanel,
   dockTarget,
   keyboardDock,
+  layoutForSize,
   loadPanelLayout,
+  rememberSize,
   reconcileOrder,
   resizeLayout,
   resizeBounds,
@@ -33,6 +35,8 @@ type Layout = {
   order: string[];
   orientation: "horizontal" | "vertical";
   ratio: number;
+  /** The kept panel's pixel width (horizontal) and height (vertical). */
+  sizes?: { horizontal?: number; vertical?: number };
 };
 type Side = "left" | "right" | "top" | "bottom";
 type PanelProps = {
@@ -41,8 +45,10 @@ type PanelProps = {
   children: ReactNode;
   hidden?: boolean;
   contentWidth?: "standard" | "wide" | "full" | "conversation";
-  /** "page" blends the pane into the page (no fill or border at rest), for a workspace's main pane. */
+  /** "page" blends the primary pane into the page and retains its header inset in every layout. */
   surface?: "panel" | "page" | "plain";
+  /** A list page that scrolls inside itself: its content is a flex column with no overflow of its own. */
+  fill?: boolean;
   /** Pixel constraints; defaults are 240px wide, 180px tall, and no maximum. */
   minWidth?: number;
   maxWidth?: number;
@@ -92,12 +98,15 @@ export function ReorderablePanels({
   children,
   className = "",
   hidden,
+  keepSize,
 }: {
   scope: string;
   children: ReactNode;
   className?: string;
   /** Keeps a mounted view (Chief) out of the layout while another page shows. */
   hidden?: boolean;
+  /** A panel whose width or height is kept in pixels, not as a share of the space. */
+  keepSize?: string;
 }) {
   const panels = Children.toArray(children).filter(
     (child): child is ReactElement<PanelProps> =>
@@ -133,9 +142,14 @@ export function ReorderablePanels({
     limits(visible[1]),
   );
   // Preserve the saved preference while adapting the rendered split to available space.
-  const layout: Layout = multiple
-    ? resizeLayout(requested, requested.ratio, bounds)
-    : requested;
+  const layout: Layout = !multiple
+    ? requested
+    : keepSize
+      ? layoutForSize(requested, keepSize, bounds.span, bounds, visible[0])
+      : resizeLayout(requested, requested.ratio, bounds);
+  /** A resized layout, with the kept panel's pixel size for this orientation. */
+  const remember = (next: Layout): Layout =>
+    keepSize ? rememberSize(next, keepSize, bounds.span, visible[0]) : next;
   useLayoutEffect(() => {
     const element = container.current;
     if (!element) return;
@@ -253,7 +267,7 @@ export function ReorderablePanels({
             : event.key === "End"
               ? bounds.max
               : layout.ratio + (delta ?? 0);
-        commit(resizeLayout(layout, ratio, bounds), "Pane sizes saved.");
+        commit(remember(resizeLayout(layout, ratio, bounds)), "Pane sizes saved.");
       }}
       onPointerDown={(event) => {
         if (event.button !== 0) return;
@@ -287,11 +301,13 @@ export function ReorderablePanels({
           orientation === "horizontal" ? event.clientX : event.clientY;
         state.moved ||= pointer !== state.startPointer;
         if (!state.moved) return;
-        state.current = resizeFromDelta(
-          state.initial,
-          state.initialRatio,
-          pointer - state.startPointer,
-          bounds,
+        state.current = remember(
+          resizeFromDelta(
+            state.initial,
+            state.initialRatio,
+            pointer - state.startPointer,
+            bounds,
+          ),
         );
         setSaved({ scope, layout: state.current });
       }}
@@ -324,6 +340,7 @@ export function ReorderablePanels({
             <section
               data-panel-id={id}
               data-surface={panel.props.surface ?? "panel"}
+              data-fill={panel.props.fill || undefined}
               data-position={visible.indexOf(id)}
               hidden={panel.props.hidden}
               aria-label={`${panel.props.label} pane`}

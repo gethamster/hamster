@@ -6,7 +6,7 @@ export type Session = {
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
   organizations: { id: string; name: string; canManageOrganization: boolean }[];
-  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; canReadGit?: boolean; canManageAccess?: boolean; archived?: boolean }[];
+  projects: { id: string; name: string; orgId: string; backendProjectId?: string | null; executionConfigured?: boolean; telemetryConfigured?: boolean; canReadGit?: boolean; canManageAccess?: boolean; canManageSource?: boolean; archived?: boolean; maintenanceFeedback?: boolean }[];
   canManageInstance: boolean;
 };
 export type ThreadCommand = (action: string, payload?: Record<string, unknown>) => Promise<any>;
@@ -30,7 +30,7 @@ async function responseError(response: Response): Promise<ApiError> {
     ? `Studio didn't answer in time (${response.status}). Refresh to check whether the change went through.`
     : response.status === 503 ? 'Studio is temporarily unavailable (503). Try again in a few minutes.'
     : response.status >= 500 ? `Studio hit an unexpected error (${response.status}). Refresh the page.`
-    : response.status === 403 ? 'You don’t have access to this. Ask an organization admin for access.'
+    : response.status === 403 ? 'You don’t have access to this. Ask an admin of this instance for access.'
     : response.status === 404 ? 'Studio can’t find this. Refresh the page.'
     : `Studio couldn’t complete that request (${response.status}). Refresh the page.`;
   return new ApiError(typeof error?.error === 'string' ? error.error : fallback, response.status, typeof error?.code === 'string' ? error.code : undefined, error?.stored === true);
@@ -49,8 +49,8 @@ export const operationId = () => crypto.randomUUID();
 export function post<T = any>(path: string, body: unknown) {
   return request<T>(path, { method: 'POST', body: JSON.stringify(body) });
 }
-/** A file is uploaded to its thread, or on the new-thread page to the organization. */
-export type AttachmentTarget = { threadId: string } | { orgId: string; projectId?: string };
+/** A file is uploaded to its thread. */
+export type AttachmentTarget = { threadId: string };
 /** Sends the file's bytes as the body. */
 export async function uploadAttachment(target: AttachmentTarget, file: File): Promise<MessageAttachment> {
   const query = new URLSearchParams({ ...Object.fromEntries(Object.entries(target).filter(([, value]) => value)), name: file.name });
@@ -63,6 +63,24 @@ export async function uploadAttachment(target: AttachmentTarget, file: File): Pr
     if (error instanceof ApiError && error.status === 413) throw new ApiError(`${file.name} is over the 1 MB limit per message.`, 413);
     throw error;
   }
+}
+/** A media item made for the composer, with the one-time link its file goes to. */
+export type ComposerMedia = { media: { id: string; mediaType: string; size: number; caption: string }; uploadUrl: string; expiresAt: string };
+/** Hex SHA-256 of a file's bytes, which the media upload link is bound to. */
+async function sha256(file: Blob) {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+/** Uploads an image or video as a media item of the thread (`media/composer.rs`): the item is made under the
+ * signed-in session, then its file goes to the upload link. It shows on the thread once a message refers to it. */
+export async function uploadMedia(threadId: string, file: File): Promise<ComposerMedia["media"]> {
+  const made = await post<ComposerMedia>("/api/v1/media", {
+    threadId, mediaType: file.type, size: file.size, sha256: await sha256(file), caption: file.name,
+  });
+  const uploaded = await request<{ media: ComposerMedia["media"] }>(made.uploadUrl, {
+    method: "PUT", body: file, headers: { "Content-Type": file.type || "application/octet-stream" },
+  });
+  return uploaded.media;
 }
 const pendingCommands = new Map<string,{operationId:string;expectedVersion?:number;action:string;payload:Record<string,unknown>}>();
 export async function command(id: string, version: number | undefined, action: string, payload: Record<string, unknown> = {}) {

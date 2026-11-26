@@ -76,6 +76,7 @@ impl Slot {
             github_callback: shift(base.github_callback),
             preparation: shift(base.preparation),
             our_git: shift(base.our_git),
+            model_broker: shift(base.model_broker),
         }
     }
 
@@ -134,6 +135,8 @@ pub struct Ports {
     pub preparation: u16,
     /// The bundled Our Git edge, published on the private LAN address.
     pub our_git: u16,
+    /// Listens only when `.env` names an install OpenRouter key (`model_broker.rs`).
+    pub model_broker: u16,
 }
 
 impl Ports {
@@ -152,10 +155,11 @@ impl Ports {
         github_callback: 28797,
         preparation: 28698,
         our_git: 28691,
+        model_broker: 28794,
     };
 
     /// The services a running stack listens on.
-    pub fn all(&self) -> [(&'static str, u16); 10] {
+    pub fn all(&self) -> [(&'static str, u16); 11] {
         [
             ("Postgres", self.postgres),
             ("RustFS", self.rustfs),
@@ -167,6 +171,7 @@ impl Ports {
             ("Studio web", self.web),
             ("Identity (Zitadel)", self.identity),
             ("dependency preparation", self.preparation),
+            ("model broker", self.model_broker),
         ]
     }
 }
@@ -335,6 +340,7 @@ mod tests {
                 ("Studio web", 28765),
                 ("Identity (Zitadel)", 28783),
                 ("dependency preparation", 28698),
+                ("model broker", 28794),
             ]
         );
         assert_eq!(

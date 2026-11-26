@@ -7,6 +7,7 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
     let (scoped, context) = native::scoped(state, scope).await?;
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let mut tx = state.pool.begin().await?;
+    super::super::admission_pool::bound_waits(&mut tx).await?;
     scoped
         .authz
         .check_in_tx(
@@ -60,7 +61,8 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     {
         return Err(AppError::Forbidden);
     }
-    let policy = policy(state, cfg, &args["scope"]).await?;
+    let policy =
+        super::super::admission_pool::when_unlocked(|| policy(state, cfg, &args["scope"])).await?;
     let deadline = DateTime::from_timestamp_millis(number(&policy, "deadlineUnixMs")?)
         .ok_or(AppError::Forbidden)?;
     if cfg.brokered {
@@ -79,7 +81,7 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     let claim = json!({"tenant_id":cfg.admission.tenant,"permit":permit["callPermit"],"route":PROVIDER,
         "model_id":cfg.binding.model_id,"wire_sha256":args["requestHash"],"input_bytes":args["inputBytes"],
         "max_output_tokens":permit["outputTokens"]});
-    permits::claim(state, &cfg.admission, &claim).await?;
+    permits::claim_native(state, &cfg.admission, &claim).await?;
     Ok(
         json!({"callId":permit["callId"],"outputTokens":permit["outputTokens"],
         "outputBytes":permit["outputBytes"],"policy":policy}),

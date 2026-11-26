@@ -11,29 +11,39 @@ function port(preview) {
   return Number.isInteger(preview?.port) && preview.port >= 1024 && preview.port <= 65535 ? preview.port : null;
 }
 
-/** `{ label, active, href, wake }` for one recorded preview, or null for a record this version cannot read. */
-export function previewLine(threadId, preview) {
+/**
+ * `{ label, active, href, wake }` for one recorded preview, or null for a record this version
+ * cannot read. The label is for people: a port number tells them nothing. `named` adds the
+ * app's name, only when the thread serves more than one app.
+ */
+export function previewLine(threadId, preview, named = false) {
   const number = port(preview);
   if (!number || typeof threadId !== 'string' || !UUID.test(threadId)) return null;
   const thread = threadId.toLowerCase();
   const name = typeof preview.name === 'string' && /^[a-z0-9-]{1,32}$/.test(preview.name) ? preview.name : 'app';
-  const where = `${name} on port ${number}`;
-  if (preview.active !== true) return { label: `Preview stopped: ${where}`, active: false, href: null, wake: null };
+  const which = named ? ` · ${name}` : '';
+  if (preview.active !== true) return { label: `App preview ended${which}`, active: false, href: null, wake: null };
   return preview.canOpen === true
     ? {
-      label: `Preview: ${where}`,
+      label: `Live app preview${which}`,
       active: true,
       href: `/sandbox-previews/open/${thread}/${number}`,
       wake: `/api/v1/threads/${thread}/previews/${number}/wake`,
     }
-    : { label: `Preview: ${where}`, active: true, href: null, wake: null };
+    : { label: `Live app preview${which} · only people who can run this thread can open it`, active: true, href: null, wake: null };
 }
 
-/** Where each preview goes in the timeline (see `timelineIndex`). */
+/**
+ * Where each preview goes in the timeline (see `timelineIndex`). A stopped preview of an app
+ * that runs again (the same port, declared by a later start) is left out: it is the same app.
+ */
 export function previewPlacements(threadId, messages, previews) {
   if (!Array.isArray(previews)) return [];
-  return previews
-    .map(preview => ({ preview, line: previewLine(threadId, preview) }))
+  const running = new Set(previews.filter(preview => preview?.active === true).map(port));
+  const shown = previews.filter(preview => preview?.active === true || !running.has(port(preview)));
+  const named = new Set(shown.map(port).filter(Boolean)).size > 1;
+  return shown
+    .map(preview => ({ preview, line: previewLine(threadId, preview, named) }))
     .filter(placed => placed.line)
     .map(({ preview, line }) => ({ index: timelineIndex(messages, preview?.at), line, preview }));
 }

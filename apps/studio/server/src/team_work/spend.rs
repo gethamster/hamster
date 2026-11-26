@@ -51,8 +51,9 @@ fn env(name: &str) -> Option<String> {
     studio_core::env::var(name).ok()
 }
 
-/// Whether the account site bills this instance, so a dollar figure means anything.
-pub(super) fn billed(state: &AppState) -> bool {
+/// Whether the account site manages and bills this instance: a dollar figure means anything,
+/// and an organization owns the instance and its billing.
+pub(crate) fn billed(state: &AppState) -> bool {
     is_billed(&state.config.federation, env)
 }
 
@@ -62,6 +63,32 @@ fn is_billed(
 ) -> bool {
     config.mode == crate::auth::federation::config::Mode::Tenant
         || env("STUDIO_FEDERATION_MODE").as_deref() == Some("tenant")
+}
+
+/// This instance's settings on the account site, where its size is changed (oss-dashboard
+/// `/tenants/{id}/settings`), or nothing outside a hosted instance.
+pub(crate) fn instance_settings_page(state: &AppState) -> Option<String> {
+    instance_settings_from(&state.config.federation, env)
+}
+
+fn instance_settings_from(
+    config: &crate::auth::federation::config::FederationConfig,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let origin = federation(
+        config.dashboard_origin.as_deref(),
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+        &env,
+    )?;
+    let tenant = federation(
+        config.tenant_id.as_deref(),
+        "STUDIO_FEDERATION_TENANT_ID",
+        &env,
+    )?;
+    Some(format!(
+        "{}/tenants/{tenant}/settings",
+        origin.trim_end_matches('/')
+    ))
 }
 
 /// The account site page with this instance's balance, auto top-up and monthly limit: its
@@ -177,6 +204,11 @@ mod tests {
         let standalone = |_: &str| None;
         assert!(!is_billed(&defaults, standalone));
         assert_eq!(billing_page_from(&defaults, standalone), None);
+        assert_eq!(
+            instance_settings_from(&defaults, hosted).as_deref(),
+            Some("https://account.example/tenants/t-1/settings")
+        );
+        assert_eq!(instance_settings_from(&defaults, standalone), None);
         let no_tenant = |name: &str| {
             (name == "STUDIO_FEDERATION_DASHBOARD_ORIGIN")
                 .then(|| "https://account.example".to_owned())

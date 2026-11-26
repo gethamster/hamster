@@ -28,6 +28,10 @@ pub fn router() -> Router<AppState> {
             get(document).patch(update),
         )
         .route(
+            "/api/v1/projects/{project}/knowledge/documents/{id}/shares",
+            post(share),
+        )
+        .route(
             "/api/v1/projects/{project}/knowledge/decisions",
             post(decide),
         )
@@ -335,8 +339,59 @@ async fn document(
         json!({"id":id,"revision":revision}),
     )
     .await?;
+    // A pending version of this document (`supabuild.revises`): it shows here, with its diff,
+    // and is accepted or rejected from here.
+    let pending = found["links"]["backlinks"].as_array().and_then(|links| {
+        links
+            .iter()
+            .find(|link| link["rel"] == okf::REVISES && link["document"]["standing"] == "proposed")
+    });
+    let pending = pending
+        .and_then(|link| link["document"]["id"].as_str())
+        .map(str::to_owned);
+    if let Some(id) = pending.as_deref() {
+        // One the viewer may not read is left out, not an error for the whole page.
+        if let Ok(read) = run(&state, &user, project, "knowledge.get", json!({"id":id})).await {
+            let current = found["document"]["content"].as_str().unwrap_or_default();
+            let content = read["document"]["content"].as_str().unwrap_or_default();
+            found["pending"] = json!({
+                "id":id,"revision":read["revision"],"content":content,
+                "rationale":read["document"]["rationale"],
+                "changes":crate::thread_conversation::what_changed(current, content),
+                "reason":pending_reason(current, content),
+            });
+            if let Ok(pending) = id.parse::<Uuid>() {
+                let written = history(&state, project, pending, &Storage::configured()?).await?;
+                // The newest entry: who published the pending version's current text.
+                if let Some(first) = written.as_array().and_then(|h| h.first()) {
+                    found["pending"]["proposedBy"] =
+                        json!({"actor":first["actor"],"actorId":first["actorId"],"at":first["at"]});
+                }
+            }
+        }
+    }
     let org = authority(&state, &user, project).await?;
-    found["history"] = history(&state, project, id, &Storage::configured()?).await?;
+    // Who proposed it, and who it waits on and was shared with, as `read knowledge/<id>` says.
+    let found_with =
+        retrieval::with_provenance(&state, project, found, &Storage::configured()?).await?;
+    let mut found = with_discussion(&state, org, found_with).await?;
+    found["sharedWith"] = json!(
+        crate::thread_conversation::operations::shared_with(
+            &mut *state.pool.acquire().await?,
+            org,
+            id
+        )
+        .await?
+    );
+    found["history"] = versions(&state, project, id, &Storage::configured()?).await?;
+    // The history holds every version only while the project has no more publications than
+    // its window; the page numbers versions only then, so a number never changes meaning.
+    let publications: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM knowledge_file_publications WHERE project_id=$1")
+            .bind(project)
+            .fetch_one(&state.pool)
+            .await?;
+    found["historyComplete"] = json!(publications <= HISTORY_WINDOW as i64);
     found["receipts"] = acceptance::receipts(&state, project, id).await?;
     found["head"] = json!(head(&state, project).await?);
     found["canDecide"] = json!(
@@ -377,6 +432,58 @@ async fn document(
     Ok(Json(found))
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Share {
+    operation_id: String,
+    member_id: Uuid,
+    note: Option<String>,
+}
+
+/// The Share button: shares the document with one teammate, as
+/// `create knowledge/<documentId>/shares` does over MCP.
+async fn share(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((project, id)): Path<(Uuid, Uuid)>,
+    Json(input): Json<Share>,
+) -> AppResult<Json<Value>> {
+    crate::integrations::operations::validate_operation(&input.operation_id)?;
+    let read = run(&state, &user, project, "knowledge.get", json!({"id": id})).await?;
+    let org = authority(&state, &user, project).await?;
+    use crate::thread_conversation::operations::{ShareDocument, Sharer, share_document};
+    let sharer = Sharer {
+        actor: user.user_id,
+        org,
+        project,
+    };
+    let input = ShareDocument {
+        id,
+        operation_id: input.operation_id,
+        member_id: input.member_id,
+        note: input.note,
+    };
+    Ok(Json(share_document(&state, sharer, &read, input).await?))
+}
+
+/// Why a pending version changes the accepted text: its change note, or for one written before
+/// versions had notes, what its rationale added to the accepted one's (one "Amended: …" run
+/// per reason, as `okf::amendment_runs` splits them).
+fn pending_reason(current: &str, pending: &str) -> Option<String> {
+    if let Some(note) = okf::change_note(pending) {
+        return Some(note);
+    }
+    let rationale = |text: &str| {
+        okf::parse(text)
+            .ok()
+            .and_then(|c| c.rationale)
+            .unwrap_or_default()
+    };
+    let (was, now) = (rationale(current), rationale(pending));
+    let added = now.strip_prefix(was.trim()).unwrap_or(&now).trim();
+    (!added.is_empty() && added != was.trim()).then(|| added.to_owned())
+}
+
 /// How many of the project's latest publications `history` reads.
 const HISTORY_WINDOW: usize = 100;
 /// How many of those publications' manifests `history` reads from storage at once.
@@ -395,8 +502,71 @@ pub(super) async fn history(
     Ok(json!(found.remove(&id).unwrap_or_default()))
 }
 
+/// `history` with each version's `status` as its own text gave it then (`null` for reference
+/// text), for the document page's version history. Reads one object per version.
+async fn versions(
+    state: &AppState,
+    project: Uuid,
+    id: Uuid,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let mut found = entries(state, project, &[id], storage).await?;
+    let mut history = found.remove(&id).unwrap_or_default();
+    let objects = history
+        .iter_mut()
+        .map(|entry| serde_json::from_value::<ObjectRef>(entry["object"].take()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(anyhow::Error::from)?;
+    let texts: Vec<Vec<u8>> = futures::stream::iter(objects)
+        .map(|object| {
+            let storage = storage.clone();
+            async move { storage.read(&object).await }
+        })
+        .buffered(MANIFEST_READS)
+        .try_collect()
+        .await?;
+    let notes: Vec<Option<String>> = texts
+        .iter()
+        .map(|text| std::str::from_utf8(text).ok().and_then(okf::change_note))
+        .collect();
+    for (index, (entry, text)) in history.iter_mut().zip(&texts).enumerate() {
+        let status = std::str::from_utf8(text)
+            .ok()
+            .and_then(|text| okf::parse(text).ok())
+            .and_then(|concept| concept.status)
+            .map(|status| status.as_str());
+        let object = entry.as_object_mut().expect("history entries are objects");
+        object.remove("object");
+        object.insert("status".into(), json!(status));
+        // A version's change note says why it changed; a later decision that only rewrote the
+        // frontmatter carries the same note, so only the version that wrote it shows it.
+        let note = &notes[index];
+        if note.is_some() && notes.get(index + 1) != Some(note) {
+            object.insert("reason".into(), json!(note));
+        }
+    }
+    Ok(json!(history))
+}
+
 /// `history` for several files from one read of the publications' manifests.
 pub(super) async fn histories(
+    state: &AppState,
+    project: Uuid,
+    ids: &[Uuid],
+    storage: &Storage,
+) -> AppResult<HashMap<Uuid, Vec<Value>>> {
+    let mut found = entries(state, project, ids, storage).await?;
+    for entry in found.values_mut().flatten() {
+        entry
+            .as_object_mut()
+            .expect("history entries are objects")
+            .remove("object");
+    }
+    Ok(found)
+}
+
+/// `histories`, each entry also naming its content's stored `object`.
+async fn entries(
     state: &AppState,
     project: Uuid,
     ids: &[Uuid],
@@ -438,7 +608,7 @@ pub(super) async fn histories(
         for file in &manifest.files {
             if let Some(&i) = wanted.get(&file.id) {
                 *publications[i].last_mut().expect("pushed above") = Some(
-                    json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}),
+                    json!({"revision":row.get::<Uuid,_>("revision"),"path":file.path,"contentSha256":file.object.sha256(),"object":file.object,"actorId":row.get::<Uuid,_>("actor_id"),"actor":row.get::<String,_>("name"),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}),
                 );
             }
         }
@@ -514,6 +684,25 @@ async fn decide(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_pending_reason_is_its_note_or_what_its_rationale_added() {
+        let doc = |rationale: &str, extra: &str| {
+            format!(
+                "---\ntype: decision\ntitle: T\nsupabuild:\n  rationale: \"{rationale}\"\n{extra}---\nBody\n"
+            )
+        };
+        let current = doc("Why.", "");
+        assert_eq!(
+            pending_reason(&current, &doc("Why.", "  change_note: Title says 8 s.\n")).as_deref(),
+            Some("Title says 8 s.")
+        );
+        assert_eq!(
+            pending_reason(&current, &doc("Why.\\n\\nAmended: Longer wait.", "")).as_deref(),
+            Some("Amended: Longer wait.")
+        );
+        assert_eq!(pending_reason(&current, &doc("Why.", "")), None);
+    }
     use super::*;
 
     fn input(content: &str) -> CreateDocument {

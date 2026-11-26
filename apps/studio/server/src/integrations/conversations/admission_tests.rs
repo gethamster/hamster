@@ -87,6 +87,107 @@ async fn admission_lease_preserves_concurrent_uncertainty(
     Ok(())
 }
 
+async fn operation_state(
+    pool: &sqlx::PgPool,
+    actor: Uuid,
+    operation: &str,
+) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT state FROM backend_operations WHERE actor_id=$1 AND operation_id=$2")
+        .bind(actor)
+        .bind(operation)
+        .fetch_one(pool)
+        .await
+}
+
+/// Makes a delivery old enough that its session has had time to receive it.
+async fn age(pool: &sqlx::PgPool, actor: Uuid, operation: &str) -> sqlx::Result<()> {
+    sqlx::query("UPDATE backend_operations SET updated_at=now()-interval '5 minutes' WHERE actor_id=$1 AND operation_id=$2")
+        .bind(actor).bind(operation).execute(pool).await?;
+    Ok(())
+}
+
+/// What an opened conversation shows for one of the person's undelivered messages.
+async fn shown(state: &AppState, actor: Uuid, chief: Uuid, operation: &str) -> AppResult<Value> {
+    let snapshot = history_with(state, actor, chief, Freshness::Required, None).await?;
+    Ok(snapshot["pendingMessages"]
+        .as_array()
+        .and_then(|pending| pending.iter().find(|item| item["operationId"] == operation))
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+// A session can accept a message and never run it (its run belongs to a build no worker
+// claims, or its sandbox went away). Opening the conversation sends that message again,
+// once, unless a later message of the person has arrived since.
+async fn unreceived_messages_recover(
+    state: &AppState,
+    harness: &Harness,
+    user: CurrentUser,
+    chief: Uuid,
+) -> anyhow::Result<()> {
+    let (pool, actor) = (&state.pool, user.user_id);
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    enqueue(state, user, chief, "lost", "Where is my answer?").await?;
+    assert!(admission::dispatch_one(state).await?);
+    let delivered = harness.messages.lock().unwrap().len();
+    // A fresh delivery can still be on its way to the session.
+    assert_eq!(
+        shown(state, actor, chief, "lost").await?["state"],
+        "complete"
+    );
+    age(pool, actor, "lost").await?;
+    harness.end_sessions();
+    assert_eq!(
+        shown(state, actor, chief, "lost").await?["state"],
+        "pending"
+    );
+    assert!(admission::dispatch_one(state).await?);
+    let sent = harness.messages.lock().unwrap().clone();
+    assert_eq!(
+        sent.len(),
+        delivered + 1,
+        "the lost message reaches a new session"
+    );
+    assert_eq!(sent[delivered]["deliveryId"], format!("{actor}:lost"));
+    assert_eq!(shown(state, actor, chief, "lost").await?, Value::Null);
+
+    // Studio sends an unreceived message again once, not every time the conversation opens.
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    enqueue(state, user, chief, "twice", "Lost two times").await?;
+    assert!(admission::dispatch_one(state).await?);
+    age(pool, actor, "twice").await?;
+    assert_eq!(
+        shown(state, actor, chief, "twice").await?["state"],
+        "pending"
+    );
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    assert!(admission::dispatch_one(state).await?);
+    age(pool, actor, "twice").await?;
+    assert_eq!(
+        shown(state, actor, chief, "twice").await?["state"],
+        "complete"
+    );
+    assert!(!admission::dispatch_one(state).await?);
+
+    // The person sent a later message that arrived: the lost one is not answered out of order.
+    harness.swallow_next.store(true, Ordering::SeqCst);
+    enqueue(state, user, chief, "gone", "Asked before").await?;
+    assert!(admission::dispatch_one(state).await?);
+    enqueue(state, user, chief, "after", "Asked again").await?;
+    assert!(admission::dispatch_one(state).await?);
+    age(pool, actor, "gone").await?;
+    let gone = shown(state, actor, chief, "gone").await?;
+    assert_eq!(gone["state"], "rejected");
+    assert_eq!(
+        gone["result"]["error"],
+        "Chief did not receive this message. Send it again."
+    );
+    assert_eq!(operation_state(pool, actor, "after").await?, "complete");
+    assert!(!admission::dispatch_one(state).await?);
+    assert_eq!(harness.messages.lock().unwrap().len(), delivered + 2);
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "isolated TEST_DATABASE_URL; real PostgreSQL and local harness, no model calls"]
 async fn postgres_browser_chief_admission_survives_readiness_restart_and_retries()
@@ -600,6 +701,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         StatusCode::ACCEPTED
     );
     assert!(admission::dispatch_one(&restarted).await?);
+    unreceived_messages_recover(&restarted, &harness, user, chief).await?;
     // Conversely, accepting a duplicate cannot relabel an active direct lease.
     let direct_payload = json!({"text":"Direct dispatch in flight","sourceKind":"human"});
     let operations::Reservation::Held(direct_lease) = operations::begin(
@@ -667,7 +769,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(!admission::dispatch_one(&restarted).await?);
     let row: String = sqlx::query_scalar("SELECT state FROM backend_operations WHERE org_id=$1 AND actor_id=$2 AND operation_id='revoked'").bind(org).bind(actor).fetch_one(&pool).await?;
     assert_eq!(row, "rejected");
-    assert_eq!(harness.messages.lock().unwrap().len(), 7);
+    assert_eq!(harness.messages.lock().unwrap().len(), 9);
     assert!(matches!(
         admission::observe(
             State(restarted),

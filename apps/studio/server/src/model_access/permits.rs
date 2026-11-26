@@ -62,6 +62,8 @@ pub(crate) async fn reserve_selected(
     reserve_owned(state, cfg, args, None, Some(selection), coding).await
 }
 
+/// A reservation, logged with its step timings when it takes [`SLOW_CLAIM`] or longer: it
+/// holds the windows a claim may need, so a slow one says which step held them.
 async fn reserve_owned(
     state: &AppState,
     cfg: &config::Config,
@@ -69,6 +71,39 @@ async fn reserve_owned(
     native_deadline: Option<DateTime<Utc>>,
     selection: Option<&crate::provider_models::Selection>,
     coding_path: bool,
+) -> AppResult<Value> {
+    let step = Step::new("read the request");
+    let started = std::time::Instant::now();
+    let reserved = admission_pool::when_unlocked(|| {
+        reserve_steps(
+            state,
+            cfg,
+            args,
+            native_deadline,
+            selection,
+            coding_path,
+            &step,
+        )
+    })
+    .await;
+    if started.elapsed() >= SLOW_CLAIM {
+        tracing::warn!(
+            timings = step.timings(),
+            reserved = reserved.is_ok(),
+            "hosted model reservation was slow"
+        );
+    }
+    reserved
+}
+
+async fn reserve_steps(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    native_deadline: Option<DateTime<Utc>>,
+    selection: Option<&crate::provider_models::Selection>,
+    coding_path: bool,
+    step: &Step,
 ) -> AppResult<Value> {
     let request_hash = text(args, "requestHash", 64)?;
     if request_hash.len() != 64 || !request_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -98,8 +133,11 @@ async fn reserve_owned(
         ));
     }
     let session = text(&args["scope"], "sessionId", 256)?;
+    step.at("check the call's scope");
     let (scoped, context) = budgets::scoped(state, &args["scope"]).await?;
+    step.at("check the caller's authorization and the connection");
     let mut tx = state.pool.begin().await?;
+    admission_pool::bound_waits(&mut tx).await?;
     scoped
         .authz
         .check_in_tx(
@@ -119,14 +157,7 @@ async fn reserve_owned(
         .await?;
     }
     let (connection_id, provider_connection_id, revision) = if let Some(selection) = selection {
-        crate::provider_models::authorize_selected(
-            &scoped,
-            &context,
-            &mut tx,
-            selection,
-            args["scope"]["specialist"].as_str(),
-        )
-        .await?;
+        crate::provider_models::authorize_selected(&mut tx, &context, selection).await?;
         (
             None,
             Some(selection.connection_id),
@@ -154,6 +185,7 @@ async fn reserve_owned(
         )
     };
     let mut held_until: Option<DateTime<Utc>> = None;
+    step.at("lock the conversation window");
     let (budget, input, output, window, max_tokens, aggregate) = {
         let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
         let row = class_window(
@@ -168,7 +200,9 @@ async fn reserve_owned(
         let budget: Uuid = row.get("id");
         // Window, then aggregate, then permit rows, as in `claim`. Both locks are held before
         // the replacement reads the clock, so no wait after it shortens a permit's claim time.
+        step.at("lock the instance window");
         let aggregate = aggregate(&mut tx, cfg, context.organization_id).await?;
+        step.at("count the windows and record the permit");
         if native_deadline.is_none() {
             // A retry of the same request from the same session (the agent's wait-out sends
             // the same request hash with a new call id) replaces that session's unclaimed
@@ -313,6 +347,7 @@ async fn reserve_owned(
         .min(deadline);
     sqlx::query("INSERT INTO model_call_permits(aggregate_budget_id,call_id,tenant_id,org_id,actor_id,conversation_id,session_id,scope,interactive_budget_id,connection_id,connection_revision,provider,model_id,permit_hash,permit_expires_at,deadline,input_reserved,output_reserved,max_output_tokens,request_hash,native_call,provider_connection_id,class) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)")
  .bind(aggregate.get::<Uuid,_>("id")).bind(call).bind(&cfg.tenant).bind(context.organization_id).bind(context.actor_id).bind(context.conversation_id).bind(session).bind(&args["scope"]).bind(budget).bind(connection_id).bind(revision).bind(provider).bind(model).bind(hash(&permit)).bind(expires).bind(deadline).bind(input).bind(output).bind(max_tokens).bind(request_hash).bind(native_deadline.is_some()).bind(provider_connection_id).bind(class.as_str()).execute(&mut *tx).await?;
+    step.at("commit the permit");
     tx.commit().await?;
     Ok(
         json!({"callId":call,"callPermit":permit,"connectionId":connection_id.or(provider_connection_id),"connectionRevision":revision,"outputTokens":max_tokens,"outputBytes":output,"policy":{"kind":"bounded_calls","deadlineUnixMs":deadline.timestamp_millis(),"maxInputBytes":input,"maxOutputBytes":output}}),
@@ -637,7 +672,7 @@ async fn authorized(
         .get::<Option<Uuid>, _>("provider_connection_id")
         .is_some()
     {
-        crate::provider_models::authorize_call(state, context, conn, row).await?;
+        crate::provider_models::authorize_call(conn, context, row).await?;
     } else {
         connections::valid(state, conn, row).await?;
     }
@@ -663,53 +698,214 @@ fn projection(row: &PgRow, lease: Uuid) -> Value {
     json!({"tenant_id":row.get::<String,_>("tenant_id"),"call_id":row.get::<Uuid,_>("call_id"),"lease_id":lease,"organization_id":row.get::<Uuid,_>("org_id"),"actor_id":row.get::<Uuid,_>("actor_id"),"conversation_id":row.get::<Uuid,_>("conversation_id"),"session_id":row.get::<String,_>("session_id"),"invocation_id":null,"provider":row.get::<String,_>("provider"),"model_id":row.get::<String,_>("model_id"),"connection_id":connection_id(row).ok(),"connection_revision":row.get::<i64,_>("connection_revision"),"budget_kind":"bounded_calls","deadline_unix_ms":row.get::<DateTime<Utc>,_>("deadline").timestamp_millis(),"max_input_bytes":row.get::<i64,_>("input_reserved"),"max_output_bytes":row.get::<i64,_>("output_reserved"),"max_output_tokens":row.get::<i64,_>("max_output_tokens")})
 }
 
+/// How long Studio works on a claim before it answers 503. The broker waits 5 s for the
+/// reply and then refuses the call with its own 403, a refusal the agent does not wait out.
+/// A 503 the agent waits out with a fresh reservation.
+/// So a claim that cannot finish in time (its credential export, or a budget row another
+/// call's reservation holds) gives up before the broker does, and takes no lease.
+const CLAIM_SECONDS: u64 = 4;
+/// A claim of a permit with less than this left locks the budget windows, as a top-up does.
+const UNLOCKED_CLAIM_MARGIN_SECONDS: i64 = 10;
+const _: () = assert!(CLAIM_SECONDS < 5);
+
+/// What a claim is doing, and how long each step took, for the one line Studio logs when it
+/// refuses the claim, gives it up, or finishes slowly: the broker answers either with its own
+/// status, and this server's request log says nothing for a 4xx.
+struct Step(std::sync::Mutex<Steps>);
+struct Steps {
+    current: &'static str,
+    started: std::time::Instant,
+    /// Each finished step and its milliseconds, in order.
+    done: Vec<(&'static str, u128)>,
+}
+impl Step {
+    fn new(first: &'static str) -> Self {
+        Self(std::sync::Mutex::new(Steps {
+            current: first,
+            started: std::time::Instant::now(),
+            done: Vec::new(),
+        }))
+    }
+    fn steps(&self) -> std::sync::MutexGuard<'_, Steps> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+    fn at(&self, step: &'static str) {
+        let mut steps = self.steps();
+        let now = std::time::Instant::now();
+        let elapsed = now.duration_since(steps.started).as_millis();
+        let finished = steps.current;
+        steps.done.push((finished, elapsed));
+        steps.current = step;
+        steps.started = now;
+    }
+    fn get(&self) -> &'static str {
+        self.steps().current
+    }
+    /// Every step so far with its milliseconds, the current one last and still running:
+    /// `find the permit=12ms, ...`.
+    fn timings(&self) -> String {
+        let steps = self.steps();
+        let running = (steps.current, steps.started.elapsed().as_millis());
+        steps
+            .done
+            .iter()
+            .chain(std::iter::once(&running))
+            .map(|(step, ms)| format!("{step}={ms}ms"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    /// A refusal of this claim for `check`.
+    fn refused(&self, check: &'static str) -> AppError {
+        self.at(check);
+        AppError::Forbidden
+    }
+}
+/// A claim that takes longer than this is logged with its step timings even when it succeeds.
+const SLOW_CLAIM: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The broker's claim of a permit, within [`CLAIM_SECONDS`].
 pub(super) async fn claim(
     state: &AppState,
     cfg: &config::Config,
     args: &Value,
 ) -> AppResult<Value> {
+    let limit = std::time::Duration::from_secs(CLAIM_SECONDS);
+    claim_within(state, cfg, args, Some(limit)).await
+}
+
+/// A native call's claim of the permit its own reservation just made, in that reservation's
+/// request. No broker waits for it, so it has no time limit.
+pub(super) async fn claim_native(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+) -> AppResult<Value> {
+    claim_within(state, cfg, args, None).await
+}
+
+async fn claim_within(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    limit: Option<std::time::Duration>,
+) -> AppResult<Value> {
+    let step = Step::new("read the claim");
+    let started = std::time::Instant::now();
+    let taken = match limit {
+        Some(limit) => tokio::time::timeout(limit, take(state, cfg, args, &step)).await,
+        None => Ok(take(state, cfg, args, &step).await),
+    };
+    let error = match taken {
+        // Only a claim that finished in time commits. One that ran out of time is dropped
+        // before this, so its transaction rolls back and the permit stays unclaimed: no
+        // lease is ever committed behind a 503.
+        Ok(Ok((tx, lease))) => {
+            step.at("commit the lease");
+            tx.commit().await?;
+            if started.elapsed() >= SLOW_CLAIM {
+                tracing::warn!(timings = step.timings(), "hosted model claim was slow");
+            }
+            return Ok(lease);
+        }
+        Ok(Err(error)) => error,
+        Err(_) => {
+            tracing::warn!(
+                step = step.get(),
+                timings = step.timings(),
+                seconds = CLAIM_SECONDS,
+                "hosted model claim not taken in time"
+            );
+            return Err(AppError::Unavailable(
+                "Studio could not admit the model call in time. Try again in a few minutes.".into(),
+            ));
+        }
+    };
+    // Every failed claim says where it stopped and how long each step took: a 503 the agent
+    // waits out, a 500, or a refusal the caller reads only as the broker's 403.
+    if matches!(
+        error,
+        AppError::Unavailable(_) | AppError::Database(_) | AppError::Internal(_)
+    ) {
+        tracing::warn!(step = step.get(), timings = step.timings(), %error, "hosted model claim gave up");
+    } else {
+        tracing::warn!(step = step.get(), timings = step.timings(), %error, "hosted model claim refused");
+    }
+    Err(error)
+}
+
+/// Everything of a claim before its commit: the open transaction that holds the lease, and
+/// the lease as the broker reads it.
+async fn take(
+    state: &AppState,
+    cfg: &config::Config,
+    args: &Value,
+    step: &Step,
+) -> AppResult<(sqlx::Transaction<'static, sqlx::Postgres>, Value)> {
     if text(args, "tenant_id", 128)? != cfg.tenant {
-        return Err(AppError::Forbidden);
+        return Err(step.refused("tenant differs from this installation's"));
     }
     let token = text(args, "permit", 43)?;
     let bytes = number(args, "input_bytes")?;
     if token.len() != 43 {
-        return Err(AppError::Forbidden);
+        return Err(step.refused("permit is not a permit"));
     }
+    step.at("find the permit");
     let row = sqlx::query("SELECT * FROM model_call_permits WHERE permit_hash=$1 AND tenant_id=$2")
         .bind(hash(token))
         .bind(&cfg.tenant)
         .fetch_optional(&state.pool)
         .await?
-        .ok_or(AppError::Forbidden)?;
-    validate_claim(&row, args)?;
+        .ok_or_else(|| step.refused("no such permit: never reserved, or replaced by a retry"))?;
+    validate_claim(&row, args).map_err(|check| step.refused(check))?;
+    // The call's scope is resolved once, and the credential export and the transaction
+    // below both check against it.
+    step.at("check the call's scope");
+    let (scoped, context) = context(state, &row).await?;
     // Resolve before claiming and outside database locks. A failed or slow export
     // leaves the permit unconsumed; concurrent claimants still race on one lease.
+    step.at("export the provider credential, with its connection checks");
     let credential = if row
         .get::<Option<Uuid>, _>("provider_connection_id")
         .is_some()
     {
-        Some(crate::provider_models::credentials::for_call(state, &row).await?)
+        Some(crate::provider_models::credentials::for_call(state, &context, &row).await?)
     } else {
         None
     };
-    let (scoped, context) = context(state, &row).await?;
+    step.at("open the claim's transaction");
     let mut tx = state.pool.begin().await?;
+    step.at("check the caller's authorization and the connection");
     authorized(&scoped, &context, &mut tx, &row).await?;
-    // Lock order: organization authorization, interactive budget, aggregate, call, as in
-    // `reserve_owned`.
     let budget = row.get::<Option<Uuid>, _>("interactive_budget_id");
-    if let Some(b) = budget {
-        sqlx::query("SELECT id FROM model_interactive_budgets WHERE id=$1 FOR UPDATE")
-            .bind(b)
+    let aggregate = row.get::<Uuid, _>("aggregate_budget_id");
+    // The windows' counts change only when the claim takes more than its reservation, or
+    // when it claims a permit that is about to expire (an expired unclaimed permit counts
+    // nothing, a claimed one counts its bytes). Only then does the claim lock the windows.
+    // Otherwise it locks just its own permit: the instance's aggregate window is one row
+    // that every reservation locks, and a claim queued behind them gave up (Foundry,
+    // 2026-11-25). A reservation also locks the permits it replaces after the windows, so
+    // this order cannot deadlock with it.
+    let counts_change = bytes > row.get::<i64, _>("input_reserved")
+        || row.get::<DateTime<Utc>, _>("permit_expires_at")
+            <= Utc::now() + Duration::seconds(UNLOCKED_CLAIM_MARGIN_SECONDS);
+    if counts_change {
+        // Lock order: organization authorization, interactive budget, aggregate, call, as in
+        // `reserve_owned`.
+        step.at("lock the budget windows");
+        if let Some(b) = budget {
+            sqlx::query("SELECT id FROM model_interactive_budgets WHERE id=$1 FOR UPDATE")
+                .bind(b)
+                .fetch_one(&mut *tx)
+                .await?;
+        }
+        sqlx::query("SELECT id FROM model_aggregate_budgets WHERE id=$1 FOR UPDATE")
+            .bind(aggregate)
             .fetch_one(&mut *tx)
             .await?;
     }
-    let aggregate = row.get::<Uuid, _>("aggregate_budget_id");
-    sqlx::query("SELECT id FROM model_aggregate_budgets WHERE id=$1 FOR UPDATE")
-        .bind(aggregate)
-        .fetch_one(&mut *tx)
-        .await?;
+    step.at("lock the permit");
     // Only the permit the token names: a retry of the same request may have replaced it
     // since it was read, and a later reservation may reuse its call id.
     let row = sqlx::query(
@@ -719,13 +915,18 @@ pub(super) async fn claim(
     .bind(hash(token))
     .fetch_optional(&mut *tx)
     .await?
-    .ok_or(AppError::Forbidden)?;
-    validate_claim(&row, args)?;
+    .ok_or_else(|| step.refused("permit replaced by a retry while the claim ran"))?;
+    validate_claim(&row, args).map_err(|check| step.refused(check))?;
     let reserved = row.get::<i64, _>("input_reserved");
+    if bytes > reserved && !counts_change {
+        // Not reached: only a claim changes a permit's reservation, and a claimed permit is
+        // refused above. Refused rather than topped up without the window locks.
+        return Err(step.refused("reservation changed while the claim ran"));
+    }
     if bytes > reserved {
         // A native call claims its own reservation size; only a hosted call is topped up.
         let (Some(budget), false) = (budget, row.get::<bool, _>("native_call")) else {
-            return Err(denied("claim: wire body above the reservation"));
+            return Err(step.refused("wire body above the reservation"));
         };
         let class = match row.get::<String, _>("class").as_str() {
             "coding" => BudgetClass::Coding,
@@ -737,18 +938,19 @@ pub(super) async fn claim(
             (budget, aggregate, class),
             bytes,
             bytes - reserved,
+            step,
         )
         .await?;
     }
+    step.at("take the lease");
     let wire = text(args, "wire_sha256", 64)?;
     let lease = Uuid::new_v4();
     let row = sqlx::query("UPDATE model_call_permits SET lease_id=$2,wire_sha256=$3,wire_input_bytes=$4,input_reserved=GREATEST(input_reserved,$4),claimed_at=now() WHERE call_id=$1 RETURNING *").bind(row.get::<Uuid,_>("call_id")).bind(lease).bind(wire).bind(bytes).fetch_one(&mut *tx).await?;
-    tx.commit().await?;
     let mut projection = projection(&row, lease);
     if let Some(credential) = credential {
         projection["provider_credential"] = json!(credential.as_str());
     }
-    Ok(projection)
+    Ok((tx, projection))
 }
 /// A call reserves its abstract request size; the broker measures the provider wire body,
 /// which adds provider defaults and can be larger. The claim takes the difference from what
@@ -756,15 +958,17 @@ pub(super) async fn claim(
 /// wire body above the reservation always was. The refusal is 403, like every other refused
 /// claim: the broker answers any refused claim (other than 502-504) with its own 403 and no
 /// lease, so nothing is sent or settled, and a 409 here would reach the agent the same way.
+/// The claim's one log line names the refusal (`step`).
 async fn top_up(
     tx: &mut PgConnection,
     cfg: &config::Config,
     (budget, aggregate, class): (Uuid, Uuid, BudgetClass),
     wire: i64,
     extra: i64,
+    step: &Step,
 ) -> AppResult<()> {
     if wire > MAX_CALL_INPUT_BYTES {
-        return Err(denied("claim: wire body above the per-call input limit"));
+        return Err(step.refused("wire body above the per-call input limit"));
     }
     let window: i64 = sqlx::query_scalar(
         "SELECT max_input_bytes::bigint FROM model_interactive_budgets WHERE id=$1",
@@ -782,7 +986,7 @@ async fn top_up(
         (instance, aggregate_usage(&mut *tx, aggregate, class).await?),
     ] {
         if extra > max - used.get::<i64, _>("input") {
-            return Err(denied("claim: no room to top up the input reservation"));
+            return Err(step.refused("no room to top up the input reservation to the wire body"));
         }
     }
     Ok(())
@@ -937,22 +1141,43 @@ pub(super) async fn telemetry(
     Ok(json!({"accepted":true}))
 }
 
-/// Checks a claim against its permit. The wire size is checked against the reservation
-/// under the conversation lock, where `claim` may top it up.
-fn validate_claim(row: &PgRow, args: &Value) -> AppResult<()> {
-    let wire = text(args, "wire_sha256", 64)?;
-    if wire.len() != 64
-        || !wire.bytes().all(|b| b.is_ascii_hexdigit())
-        || row.get::<Option<Uuid>, _>("lease_id").is_some()
-        || row.get::<DateTime<Utc>, _>("permit_expires_at") <= Utc::now()
-        || text(args, "route", 128)? != row.get::<String, _>("provider")
-        || text(args, "model_id", 256)? != row.get::<String, _>("model_id")
-        || number(args, "max_output_tokens")? <= 0
-        || number(args, "max_output_tokens")? > row.get::<i64, _>("max_output_tokens")
-    {
-        return Err(AppError::Forbidden);
+/// Checks a claim against its permit; the error names the check that refused it. The wire
+/// size is checked against the reservation under the conversation lock, where `claim` may
+/// top it up.
+fn validate_claim(row: &PgRow, args: &Value) -> Result<(), &'static str> {
+    let text = |key: &str| args[key].as_str().unwrap_or_default();
+    let wire = text("wire_sha256");
+    let tokens = args["max_output_tokens"].as_i64().unwrap_or(0);
+    let checks = [
+        (
+            "wire hash is not a SHA-256 digest",
+            wire.len() != 64 || !wire.bytes().all(|b| b.is_ascii_hexdigit()),
+        ),
+        (
+            "permit already claimed",
+            row.get::<Option<Uuid>, _>("lease_id").is_some(),
+        ),
+        (
+            "permit expired",
+            row.get::<DateTime<Utc>, _>("permit_expires_at") <= Utc::now(),
+        ),
+        (
+            "route differs from the reserved provider",
+            text("route") != row.get::<String, _>("provider"),
+        ),
+        (
+            "model differs from the reserved model",
+            text("model_id") != row.get::<String, _>("model_id"),
+        ),
+        (
+            "output tokens missing or above the reservation",
+            tokens <= 0 || tokens > row.get::<i64, _>("max_output_tokens"),
+        ),
+    ];
+    match checks.iter().find(|(_, refused)| *refused) {
+        Some((check, _)) => Err(check),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]

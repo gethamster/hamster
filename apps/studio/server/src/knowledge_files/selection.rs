@@ -16,12 +16,17 @@
 //! binds all work; a lesson always carries `applies_to` and binds only matching
 //! work. Proposed, rejected, superseded and retired lessons never bind.
 //!
+//! Lessons apply without an accept: every lesson that matches the work (by `applies_to`
+//! or by its words) and is not rejected, retired or replaced by a newer lesson is a lesson
+//! to know (`Selection::lessons`). Lessons to know never bind and never leave a gap; the
+//! delivery prompt, the coding session and context packages carry them with their text.
+//!
 //! Vocabulary terms are never required guidance themselves. An accepted term the
 //! request names (by its preferred name, an alias or an avoided name) seeds the
 //! closure, so the rules a person linked to it apply, and lends its names and keys to
 //! `applies_to` matching with `matched: "alias"`. Proposed terms change nothing.
 use super::graph::Graph;
-use super::okf::{Status, is_method_like, is_scope, is_term};
+use super::okf::{Status, is_lesson, is_method_like, is_scope, is_term};
 use super::vocabulary::{Phrase, Via};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -38,6 +43,8 @@ pub const MAX_DEPTH: usize = 4;
 pub const MAX_REQUIRED: usize = 64;
 /// Most vocabulary terms one selection carries; more are counted, never silently cut.
 pub const VOCABULARY_CAP: usize = 32;
+/// Most lessons to know one selection carries; more are counted, never silently cut.
+pub const LESSON_CAP: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
@@ -91,6 +98,11 @@ pub struct Selection {
     pub vocabulary: Vec<(Uuid, Vec<Value>)>,
     /// Applicable terms beyond `VOCABULARY_CAP`.
     pub vocabulary_truncated: usize,
+    /// Lessons to know: matching lessons that are not bound as methods, best match and
+    /// newest first, each with why it matched. Context the work must know, never a gap.
+    pub lessons: Vec<(Uuid, Value)>,
+    /// Matching lessons beyond `LESSON_CAP`.
+    pub lessons_truncated: usize,
 }
 
 impl Selection {
@@ -405,6 +417,9 @@ pub fn select_for(
                 .push((node.id, json!({"kind":"scopedElsewhere","appliesTo":keys})));
         }
     }
+    let (lessons, lessons_truncated) = lessons_to_know(graph, &work, &relevance, &b.methods);
+    out.lessons = lessons;
+    out.lessons_truncated = lessons_truncated;
     out.required = b
         .required_order
         .iter()
@@ -430,4 +445,80 @@ pub fn select_for(
             "detail":"The work requires more guidance than one delegation can bind; split or narrow the scope."}));
     }
     out
+}
+
+/// Whether a lesson still applies: not rejected, retired or superseded, and no newer lesson
+/// that itself applies names it under `supersedes`. A lesson needs no accept to replace an
+/// older one, as it needs none to apply.
+pub fn lesson_effective(graph: &Graph, id: Uuid) -> bool {
+    lesson_effective_at(graph, id, 0)
+}
+
+fn lesson_effective_at(graph: &Graph, id: Uuid, depth: usize) -> bool {
+    if matches!(
+        graph.status(id),
+        Some(Status::Rejected | Status::Superseded | Status::Retired)
+    ) {
+        return false;
+    }
+    depth >= MAX_DEPTH
+        || !graph.incoming(id).any(|e| {
+            e.rel == "supersedes"
+                && e.from != id
+                && is_lesson(&kind(graph, e.from))
+                && lesson_effective_at(graph, e.from, depth + 1)
+        })
+}
+
+fn recorded(graph: &Graph, id: Uuid) -> Option<&str> {
+    graph.nodes[&id].concept.as_ref()?.recorded.as_deref()
+}
+
+/// Lessons to know for the work: (lesson, why) best first, and how many more matched.
+/// A lesson matches by its `applies_to` keys (as methods do) or by the request's words
+/// (`relevance`). Explicit matches come before word matches; within each, the newest
+/// `recorded` first, then the stronger word match.
+fn lessons_to_know(
+    graph: &Graph,
+    work: &WorkKeys,
+    relevance: &BTreeMap<Uuid, f64>,
+    bound: &BTreeMap<Uuid, Vec<Value>>,
+) -> (Vec<(Uuid, Value)>, usize) {
+    let mut found: Vec<(u8, Option<&str>, f64, Uuid, Value)> = graph
+        .nodes
+        .keys()
+        .copied()
+        .filter(|id| is_lesson(&kind(graph, *id)) && !bound.contains_key(id))
+        .filter(|id| lesson_effective(graph, *id))
+        .filter_map(|id| {
+            let score = relevance.get(&id).copied();
+            if let Some(reason) = key_match(&applies_to(graph, id), work) {
+                return Some((0, recorded(graph, id), score.unwrap_or(0.0), id, reason));
+            }
+            let score = score?;
+            Some((
+                1,
+                recorded(graph, id),
+                score,
+                id,
+                json!({"kind":"relevant","score":(score * 1000.0).round() / 1000.0}),
+            ))
+        })
+        .collect();
+    found.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| b.1.is_some().cmp(&a.1.is_some()))
+            .then_with(|| b.1.cmp(&a.1))
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.3.cmp(&b.3))
+    });
+    let truncated = found.len().saturating_sub(LESSON_CAP);
+    (
+        found
+            .into_iter()
+            .take(LESSON_CAP)
+            .map(|(_, _, _, id, why)| (id, why))
+            .collect(),
+        truncated,
+    )
 }

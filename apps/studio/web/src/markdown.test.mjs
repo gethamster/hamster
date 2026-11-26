@@ -15,6 +15,11 @@ test("frontmatter yields top-level and extension fields without the body", () =>
   assert.equal(body, "# Body\n");
 });
 
+test("quoted YAML titles read as their text, not their escaping", () => {
+  const { meta } = splitFrontmatter("---\ntitle: 'The thread''s panel'\nother: \"Say \\\"hi\\\"\"\n---\nBody");
+  assert.deepEqual(meta, [["title", "The thread's panel"], ["other", 'Say "hi"']]);
+});
+
 test("chat text keeps a leading --- block; files still parse frontmatter", () => {
   const chat = markdownDocument("---\nImportant finding\n---\nrest", { frontmatter: false });
   assert.deepEqual(chat.meta, []);
@@ -24,13 +29,24 @@ test("chat text keeps a leading --- block; files still parse frontmatter", () =>
   assert.equal(file.body, "Body");
 });
 
-test("omitTitle drops only a leading H1 that exactly repeats the title", () => {
+test("omitTitle drops a leading H1 only when it exactly repeats the title", () => {
   const body = (content, options) => markdownDocument(content, options).body;
   assert.equal(body("# Use Postgres\n\nBody", { omitTitle: " Use Postgres " }), "\nBody");
   assert.equal(body("## Use Postgres\n\nBody", { omitTitle: "Use Postgres" }), "## Use Postgres\n\nBody");
   assert.equal(body("# Something else\n\nBody", { omitTitle: "Use Postgres" }), "# Something else\n\nBody");
   assert.equal(body("---\ntitle: Use Postgres\n---\n# Use Postgres\nBody", { omitTitle: "Use Postgres" }), "Body");
   assert.equal(body("# Use Postgres", { omitTitle: "  " }), "# Use Postgres");
+});
+
+test("omitTitle also drops a leading title line and the frontmatter title row that repeat the title", () => {
+  const view = content => markdownDocument(content, { omitTitle: "Use Postgres" });
+  assert.equal(view("Use Postgres\n\nBody").body, "\nBody");
+  assert.equal(view("Use Postgres").body, "Use Postgres");
+  assert.equal(view("# Use Postgres\n").body, "# Use Postgres\n");
+  assert.equal(view("Use Postgres is the default\n\nBody").body, "Use Postgres is the default\n\nBody");
+  assert.equal(view("Use Postgres\nfor every service\n\nBody").body, "Use Postgres\nfor every service\n\nBody");
+  assert.deepEqual(view("---\ntype: decision\ntitle: Use Postgres\n---\nBody").meta, [["type", "decision"]]);
+  assert.deepEqual(view("---\ntitle: Something else\n---\nBody").meta, [["title", "Something else"]]);
 });
 
 test("GFM and CommonMark constructs the old hand-rolled parser dropped", () => {
@@ -55,4 +71,19 @@ test("raw HTML and unsafe link schemes are not rendered", () => {
   const out = html("<script>alert(1)</script>\n\ninline <b>x</b>\n\n[x](javascript:alert(1)) [ok](https://a.b)");
   assert.ok(!out.includes("<script") && !out.includes("<b>"), out);
   assert.ok(out.includes("<a href=\"\">x</a>") && out.includes("href=\"https://a.b\""), out);
+});
+
+test("a document body drops its leading H1 even when it differs from the title, and starts at H2", async () => {
+  const { documentBody } = await import("./markdown.mjs");
+  assert.deepEqual(documentBody("# Slack and Teams bots\n\n## Goal\nText"), { heading: "Slack and Teams bots", body: "\n## Goal\nText" });
+  assert.deepEqual(documentBody("# Title\n\n# Part one\n## Detail\n```\n# not a heading\n```"),
+    { heading: "Title", body: "\n## Part one\n### Detail\n```\n# not a heading\n```" });
+  assert.deepEqual(documentBody("Plain body"), { heading: null, body: "Plain body" });
+  assert.deepEqual(documentBody("# Only a heading"), { heading: "Only a heading", body: "" });
+});
+
+test("a titled body puts the frontmatter title first, so a title fix shows in a diff", async () => {
+  const { titledBody } = await import("./markdown.mjs");
+  assert.equal(titledBody("---\ntitle: Batch (8 s)\ntype: decision\n---\n## Decision\nWait.\n"), "# Batch (8 s)\n\n## Decision\nWait.\n");
+  assert.equal(titledBody("No frontmatter."), "No frontmatter.");
 });

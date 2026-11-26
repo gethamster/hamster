@@ -63,8 +63,9 @@ const EARLIER: &str = "An earlier coding session worked on this thread and stopp
 /// The longest summary `team.complete` accepts, in bytes: Studio's `team_work/completion.rs`
 /// reads it with `text(args, "summary", 4000)`, and `text` (`team_work.rs`) measures `len()`.
 const SUMMARY_BYTES: usize = 4000;
-const UNATTACHED: &str =
-    "\n\nScreenshots that were not attached to the thread (the files stay in the sandbox):";
+/// The longest title Studio accepts on completion (`completion.rs` `delivered`).
+const TITLE_CHARS: usize = 120;
+const UNATTACHED: &str = "\n\nScreenshots and media that were not attached to the thread (the files stay in the sandbox):";
 /// Most screenshots a thread shows for one sandbox generation (Studio's indexes 0 to 7).
 const SCREENSHOTS: usize = 8;
 /// The largest screenshot Studio stores.
@@ -84,8 +85,10 @@ pub struct Input {
     /// you continue the same round.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// repositoryId of each repository to check out. Needed only when a result of
-    /// `chooseRepositories` asked for it.
+    /// repositoryId of each repository to check out: when a result of `chooseRepositories`
+    /// asked for it, or to add a repository of the project the work also needs (it is checked
+    /// out beside the thread's existing checkouts, with its Git credential). Never clone a
+    /// project repository by hand: only a checkout has a credential.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<String>,
     /// Set only when the request names a coding harness (`native` is the built-in coding
@@ -102,6 +105,39 @@ pub struct Input {
 pub(crate) struct Repository {
     pub repository_id: String,
     pub full_name: String,
+    /// GitHub's own answer to whether the thread's starter can push to it. None when
+    /// Studio has no answer: the repository is not on GitHub, or GitHub did not answer.
+    #[serde(default)]
+    pub push: Option<Push>,
+    /// The directory of its checkout in this thread, once it is checked out.
+    #[serde(default)]
+    pub directory: Option<String>,
+}
+
+/// What a repository's `push` means, for each place the model reads it: the
+/// `repositories_list` description and the `chooseRepositories` next step. A macro, so both
+/// can join it into their text with `concat!`.
+macro_rules! push_meaning {
+    () => {
+        "A GitHub repository's push is GitHub's answer to whether the member who started the \
+         thread can push to it: write when they can, denied when they cannot, notLinked when \
+         they have no GitHub account linked, notCovered when the repository is no longer in the \
+         GitHub App's installation; there is no push when GitHub did not answer."
+    };
+}
+pub(crate) use push_meaning;
+
+/// What GitHub answered when Studio asked whether the thread's starter can push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum Push {
+    Write,
+    Denied,
+    NotLinked,
+    NotCovered,
+    /// An answer this release does not know, which never stops the work.
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -140,6 +176,9 @@ struct Dependency {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Report {
     status: Standing,
+    /// One line for the thread's status card. Optional: without it Studio shows the summary.
+    #[serde(default)]
+    title: Option<String>,
     #[serde(default)]
     summary: String,
     #[serde(default)]
@@ -155,6 +194,14 @@ pub(crate) struct Report {
     /// so no screenshot problem rejects the report: `attach` names each one instead.
     #[serde(default)]
     screenshots: Value,
+    /// Larger images and short videos, sent to the thread in parts after the screenshots
+    /// (`media::attach`). Kept as written, like `screenshots`.
+    #[serde(default)]
+    media: Value,
+    /// The app to open as the thread's preview, when the project asks for one. Kept as the
+    /// session wrote it, so no preview problem rejects the report: [`preview`] names it.
+    #[serde(default)]
+    preview: Value,
 }
 
 impl Report {
@@ -267,6 +314,17 @@ pub(crate) trait Effects: Send + Sync {
     async fn publishable(&self, runs: &[String]) -> anyhow::Result<()>;
     /// Sends one screenshot to the thread (`team.delivery_screenshot`).
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value>;
+    /// One `team.media` call: a step of an upload in parts.
+    async fn media(&self, arguments: Value) -> anyhow::Result<Value> {
+        let _ = arguments;
+        anyhow::bail!("this sandbox sends no media")
+    }
+    /// Brings `/sandbox/media` to the thread's media now; returns the items that are new.
+    async fn refresh_media(&self) -> anyhow::Result<Vec<crate::sandbox_media::NewItem>> {
+        Ok(Vec::new())
+    }
+    /// Starts the app unless it already answers, then declares it (`team.preview`).
+    async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value>;
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
     async fn say(&self, progress: &str);
@@ -335,6 +393,12 @@ fn also(harness: Harness) -> String {
     }
 }
 
+/// Whether delivery may start Cursor sessions. Off since Foundry, November 2026: every Cursor
+/// start in a thread sandbox failed with "Start coding provider: Permission denied", and a
+/// connected Cursor was chosen before the built-in session. Claude and Codex come first in
+/// [`Effects::connected`] in any case; turn this on again once a thread runs Cursor end to end.
+const CURSOR_ON: bool = false;
+
 /// The harness of a new session: the one the request names, or the first the member has
 /// connected, the built-in coding session last (`connected` lists it last when Studio offers
 /// it). `Err` is the result when none of those can start.
@@ -343,15 +407,29 @@ fn also(harness: Harness) -> String {
 /// that sentence, the session started with Claude, and the member had only Codex
 /// connected. It failed twice before the thread said so.
 fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Value> {
+    if asked == Some(Harness::Cursor) && !CURSOR_ON {
+        return Err(failed(
+            match connected.first() {
+                Some(other) => format!(
+                    "Cursor coding sessions are turned off for now. {} can start: call delivery_run again without harness.",
+                    sentence_start(*other)
+                ),
+                None => "Cursor coding sessions are turned off for now, and no other coding session can start.".into(),
+            },
+            "Tell the member that Cursor is turned off for now. When another session can start, use it; otherwise ask the member with team_question and waitForAnswer true to connect Claude or Codex in Studio Settings, then end the turn. Never simulate the work.",
+        ));
+    }
     const NEXT: &str = "Ask the member with team_question and waitForAnswer true to connect it in Studio Settings, then end the turn. The thread resumes when they do. Never simulate the work.";
     const NEXT_ANY: &str = "Ask the member with team_question and waitForAnswer true to connect a coding subscription in Studio Settings, or an organization admin to turn on the hosted model for coding, then end the turn. The thread resumes when one is ready. Never simulate the work.";
     match asked {
         Some(asked) if connected.contains(&asked) => Ok(asked),
         Some(Harness::Native) => Err(failed(
             match connected.first() {
+                // Not offered means Studio turned the hosted model off for coding, or Settings
+                // chose another Delivery model: never because of a connected subscription.
                 Some(other) => format!(
-                    "The built-in coding session is not available in this thread. The member has {} connected.",
-                    named(*other)
+                    "The built-in coding session is not available in this thread. {} can start: call delivery_run again without harness.",
+                    sentence_start(*other)
                 ),
                 None => "The built-in coding session is not available in this thread, and the member has no coding subscription connected.".into(),
             },
@@ -476,9 +554,49 @@ fn pins(entries: &Value) -> String {
     }
 }
 
+/// Most characters of lesson text the task carries; the binding already bounds each one.
+const LESSON_TEXT: usize = 6000;
+
+/// Lessons to know, with their text: what earlier work learned that matches the scope. Older
+/// bindings have none, and the task then says nothing about lessons.
+fn lessons(entries: &Value) -> String {
+    let mut budget = LESSON_TEXT;
+    let lines: Vec<String> = entries
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|entry| {
+            let title = entry["title"].as_str().unwrap_or("Lesson");
+            let place = entry["path"]
+                .as_str()
+                .map_or_else(String::new, |path| format!(" ({KNOWLEDGE}/{path})"));
+            let text: String = entry["excerpt"]
+                .as_str()
+                .unwrap_or("")
+                .chars()
+                .take(budget)
+                .collect();
+            budget = budget.saturating_sub(text.chars().count());
+            format!("- {title}{place}:\n  {}", text.trim().replace('\n', "\n  "))
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "Lessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}\n",
+        lines.join("\n")
+    )
+}
+
 /// The session's task. Composed here, never by a model: it names files and does not
-/// restate them.
-fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
+/// restate them, except lessons, whose text it carries.
+fn task(
+    status: &Value,
+    places: &[PathBuf],
+    unpushable: Option<&str>,
+    message: Option<&str>,
+) -> String {
     let binding = &status["scopeBinding"];
     let thread = status["threadId"].as_str().unwrap_or("unknown");
     let places = places
@@ -486,70 +604,233 @@ fn task(status: &Value, places: &[PathBuf], message: Option<&str>) -> String {
         .map(|path| format!("- {}", path.display()))
         .collect::<Vec<_>>()
         .join("\n");
+    let unpushable = unpushable.map_or_else(String::new, |line| format!("\n{line}"));
     let asked = message.map_or_else(String::new, |message| {
         format!("\n\nWhat was asked of this thread, as written:\n{message}")
     });
+    let preview = if previews_asked(status) {
+        "\n\nThis project asks for a preview link: when the change has a web app, add \
+         `preview` to the report as the guide says."
+    } else {
+        ""
+    };
     format!(
-        "You are the coding session of System delivery thread {thread}. Deliver its accepted \
+        "You are the coding session in the delivery sandbox of System thread {thread}. Deliver its accepted \
          scope. First read {root}/{GUIDE_FILE}: it says how to branch, publish, check and \
          report, and System completes the thread from the report you write.\n\n\
          Scope (knowledge revision {revision}):\n{scope}\n\
          Decisions the scope requires:\n{decisions}\n\
-         Methods to follow:\n{methods}\n\n\
-         The code:\n{places}{asked}",
+         Methods to follow:\n{methods}\n{lessons}\n\
+         The code:\n{places}{unpushable}{asked}{preview}",
         root = crate::coding::sandbox_dirs().0.display(),
         revision = binding["revision"].as_str().unwrap_or("unknown"),
         scope = pins(&binding["scope"]),
         decisions = pins(&binding["decisions"]),
         methods = pins(&binding["method"]),
+        lessons = lessons(&binding["lessons"]),
     )
 }
 
-/// Where the code is: the checkouts there are, or the ones made now. `Err` is the result
-/// that asks the model which repositories to check out.
+/// Where the code is: the checkouts there are, or the ones made now, with the lines that
+/// name those the starter cannot push to, and the checkouts this call added to ones that
+/// already existed. `Err` is the result to return instead: one that asks the model which
+/// repositories to check out, or one that stops before the work because the starter can push
+/// to none of them. Checkouts that already exist, as in a follow-up thread, are checked at
+/// the first turn of a round; later calls of the round only wait.
+///
+/// Foundry, 25 November 2026: a thread with oss-system checked out named oss-verdict in
+/// `repositories`, and the call ignored it because a checkout existed. The coding session
+/// then cloned it by hand without a credential and Our Git answered 403. A repository the
+/// call names that is not checked out yet is now checked out beside the others.
 async fn places<E: Effects>(
     effects: &E,
     input: &Input,
-) -> anyhow::Result<Result<Vec<PathBuf>, Value>> {
-    let existing = effects.checkouts();
+    first_turn: bool,
+) -> anyhow::Result<Result<(Vec<PathBuf>, Option<String>, Vec<PathBuf>), Value>> {
+    let mut existing = effects.checkouts();
     if !existing.is_empty() {
-        return Ok(Ok(existing));
+        if !first_turn && input.repositories.is_empty() {
+            return Ok(Ok((existing, None, Vec::new())));
+        }
+        // The same check stops work on existing checkouts the starter cannot push to; only a
+        // list that fails skips it, and the work runs as before the check existed.
+        let offered = match effects.repositories().await {
+            Ok(offered) => offered,
+            Err(error) if input.repositories.is_empty() => {
+                tracing::warn!(error = %format!("{error:#}"), "the push check on existing checkouts was skipped: the repositories could not be listed");
+                return Ok(Ok((existing, None, Vec::new())));
+            }
+            Err(error) => return Err(error),
+        };
+        let is_checked_out = |repository: &Repository| {
+            let directory = repository.directory.as_deref().map(std::ffi::OsStr::new);
+            directory.is_some_and(|directory| {
+                existing
+                    .iter()
+                    .any(|path| path.file_name() == Some(directory))
+            })
+        };
+        let checked_out: Vec<&Repository> = offered.iter().filter(|r| is_checked_out(r)).collect();
+        let added: Vec<&Repository> = requested(&offered, &input.repositories)?
+            .into_iter()
+            .filter(|r| !is_checked_out(r))
+            .collect();
+        let checked: Vec<&Repository> = if first_turn {
+            checked_out.iter().chain(&added).copied().collect()
+        } else {
+            added.clone()
+        };
+        let lines = match push_check(&checked) {
+            Ok(lines) => lines,
+            Err(stop) => return Ok(Err(stop)),
+        };
+        let mut new = Vec::with_capacity(added.len());
+        for repository in added {
+            new.push(effects.checkout(&repository.repository_id).await?);
+        }
+        existing.extend(new.iter().cloned());
+        return Ok(Ok((existing, lines, new)));
     }
     let offered = effects.repositories().await?;
     if offered.is_empty() {
         let application = effects
             .application()
             .context("This thread has no repository and no application source to work on")?;
-        return Ok(Ok(vec![application]));
+        return Ok(Ok((vec![application], None, Vec::new())));
     }
     let chosen: Vec<&Repository> = if input.repositories.is_empty() {
         if offered.len() > AUTO_CHECKOUT {
             return Ok(Err(json!({"state":"chooseRepositories",
-                "repositories": offered.iter().map(|r| json!({"repositoryId":r.repository_id,"fullName":r.full_name})).collect::<Vec<_>>(),
-                "next":"Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes."})));
+                "repositories": offered.iter().map(choice).collect::<Vec<_>>(),
+                "next":concat!("Call delivery_run again with the same operationId and message, and repositories set to the repositoryId of each repository this scope changes. ", push_meaning!())})));
         }
         offered.iter().collect()
     } else {
-        let chosen: Vec<&Repository> = offered
-            .iter()
-            .filter(|repository| input.repositories.contains(&repository.repository_id))
-            .collect();
-        ensure!(
-            chosen.len() == input.repositories.len(),
-            "repositories names a repository this thread cannot access. It can access: {}",
-            offered
-                .iter()
-                .map(|r| format!("{} ({})", r.full_name, r.repository_id))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        chosen
+        requested(&offered, &input.repositories)?
+    };
+    let lines = match push_check(&chosen) {
+        Ok(lines) => lines,
+        Err(stop) => return Ok(Err(stop)),
     };
     let mut paths = Vec::with_capacity(chosen.len());
     for repository in chosen {
         paths.push(effects.checkout(&repository.repository_id).await?);
     }
-    Ok(Ok(paths))
+    Ok(Ok((paths, lines, Vec::new())))
+}
+
+/// The repositories of `offered` that `ids` names; an error names what the thread can access
+/// when one of `ids` is not among them.
+fn requested<'a>(offered: &'a [Repository], ids: &[String]) -> anyhow::Result<Vec<&'a Repository>> {
+    let chosen: Vec<&Repository> = offered
+        .iter()
+        .filter(|repository| ids.contains(&repository.repository_id))
+        .collect();
+    ensure!(
+        chosen.len() == ids.len(),
+        "repositories names a repository this thread cannot access. It can access: {}",
+        offered
+            .iter()
+            .map(|r| format!("{} ({})", r.full_name, r.repository_id))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(chosen)
+}
+
+/// A repository the model can choose, with the starter's push answer when there is one.
+fn choice(repository: &Repository) -> Value {
+    let mut entry =
+        json!({"repositoryId":repository.repository_id,"fullName":repository.full_name});
+    if let Some(push) = repository.push {
+        entry["push"] = json!(push);
+    }
+    entry
+}
+
+/// Why GitHub answered that the thread's starter cannot push to `repository`; none when
+/// they can or there is no answer.
+fn cannot_push(repository: &Repository) -> Option<Push> {
+    repository
+        .push
+        .filter(|push| matches!(push, Push::Denied | Push::NotLinked | Push::NotCovered))
+}
+
+/// The sentence that names the repositories the thread's starter cannot push to.
+fn needs_write(names: &[&str]) -> String {
+    format!(
+        "The member who started this thread needs write access on GitHub to {}.",
+        names.join(", ")
+    )
+}
+
+/// The sentence that names the repositories the GitHub App's installation no longer includes.
+fn not_covered(names: &[&str]) -> String {
+    format!(
+        "The GitHub App's installation no longer includes {}.",
+        names.join(", ")
+    )
+}
+
+/// What GitHub's push answers mean for the work on `chosen`. `Err` is the stop when the
+/// starter can push to none of them: they lack write access or a linked account, or the
+/// GitHub App's installation no longer includes the repository, which GitHub's own listing of
+/// the installation says. `Ok` holds the task's lines naming each one they cannot push to,
+/// with GitHub's reason; one they can push to, or one without an answer, runs the work.
+fn push_check(chosen: &[&Repository]) -> Result<Option<String>, Value> {
+    const NEXT_WRITE: &str = "Ask the member with team_question and waitForAnswer true to get \
+        write access to each named repository from someone who administers it on GitHub, and to \
+        answer once they have it, then end the turn. Never simulate the work.";
+    const NEXT_LINK: &str = "Ask the member with team_question and waitForAnswer true to link \
+        their GitHub account in Studio Settings, and to answer once it is linked, then end the \
+        turn. Never simulate the work.";
+    const NEXT_COVER: &str = "Ask the member with team_question and waitForAnswer true to have \
+        an admin of this instance add each named repository to the GitHub App's installation on \
+        GitHub, and to answer once it is added, then end the turn. Never simulate the work.";
+    const NEXT_WRITE_AND_COVER: &str = "Ask the member with team_question and waitForAnswer true \
+        to get write access to each repository named as needing it from someone who administers \
+        it on GitHub, to have an admin of this instance add each repository the installation no \
+        longer includes to the GitHub App's installation on GitHub, and to answer once both are \
+        done, then end the turn. Never simulate the work.";
+    let named = |reason: Push| -> Vec<&str> {
+        chosen
+            .iter()
+            .filter(|repository| cannot_push(repository) == Some(reason))
+            .map(|repository| repository.full_name.as_str())
+            .collect()
+    };
+    let denied = named(Push::Denied);
+    let unlinked = named(Push::NotLinked);
+    let uncovered = named(Push::NotCovered);
+    if !chosen.is_empty() && denied.len() + unlinked.len() + uncovered.len() == chosen.len() {
+        return Err(match (denied.is_empty(), uncovered.is_empty()) {
+            (true, true) => failed(
+                "The member who started this thread has no GitHub account linked. Branches and \
+                pull requests from threads they start use their GitHub account.",
+                NEXT_LINK,
+            ),
+            (false, true) => failed(needs_write(&denied), NEXT_WRITE),
+            (true, false) => failed(not_covered(&uncovered), NEXT_COVER),
+            (false, false) => failed(
+                format!("{} {}", needs_write(&denied), not_covered(&uncovered)),
+                NEXT_WRITE_AND_COVER,
+            ),
+        });
+    }
+    let mut lines = Vec::new();
+    if !denied.is_empty() {
+        lines.push(needs_write(&denied));
+    }
+    if !unlinked.is_empty() {
+        lines.push(format!(
+            "The member who started this thread has no GitHub account linked to push to {}.",
+            unlinked.join(", ")
+        ));
+    }
+    if !uncovered.is_empty() {
+        lines.push(not_covered(&uncovered));
+    }
+    Ok((!lines.is_empty()).then(|| lines.join("\n")))
 }
 
 /// Gives the session a turn: a steer of the thread's session, or a new session when there
@@ -674,6 +955,49 @@ async fn settle<E: Effects>(
     }
 }
 
+/// The session's title as Studio's status card takes it (`team_work/completion.rs`
+/// `delivered`): one line of at most [`TITLE_CHARS`] characters, or `None` without one.
+/// Studio before level 8 of studio-agent-api ignores it.
+fn card_title(report: &Report) -> Option<String> {
+    let line = report.title.as_deref()?.lines().next()?.trim();
+    match line.chars().count() {
+        0 => None,
+        n if n <= TITLE_CHARS => Some(line.to_owned()),
+        _ => Some(format!(
+            "{}…",
+            line.chars()
+                .take(TITLE_CHARS - 1)
+                .collect::<String>()
+                .trim_end()
+        )),
+    }
+}
+
+/// Where the work is, as fields for Studio's status card; the summary keeps the same lines
+/// as text for a Studio that does not read them.
+fn card_repositories(report: &Report) -> Vec<Value> {
+    // Only values Studio's `delivered` accepts: one it refuses would refuse the completion.
+    report
+        .repositories
+        .iter()
+        .filter_map(|delivered| {
+            let name = delivered.path.trim_end_matches('/').rsplit('/').next()?.trim();
+            let branch = delivered.branch.trim();
+            let commit = delivered.commit.trim();
+            let one_line = |s: &str| !s.is_empty() && !s.contains(['\0', '\n']);
+            let hex = (7..=64).contains(&commit.len()) && commit.bytes().all(|b| b.is_ascii_hexdigit());
+            (one_line(name) && name.chars().count() <= 200 && one_line(branch)
+                && branch.chars().count() <= 255 && hex)
+                .then(|| {
+                    let pull_request = delivered.pull_request.as_deref().map(str::trim).filter(|url| {
+                        url.starts_with("https://") && one_line(url) && url.chars().count() <= 500
+                    });
+                    json!({"name": name, "branch": branch, "commit": commit, "pullRequest": pull_request})
+                })
+        })
+        .collect()
+}
+
 /// The completion summary: the session's words, then the `unattached` screenshot lines, then
 /// where the work is. Where the work is comes last and is never cut: Studio takes the last pull
 /// request URL in the summary as the thread's. The rest shares what [`SUMMARY_BYTES`] leaves:
@@ -686,7 +1010,7 @@ fn summary(report: &Report, unattached: &[String]) -> String {
         .repositories
         .iter()
         .map(|delivered| {
-            let commit: String = delivered.commit.chars().take(12).collect();
+            let commit = &delivered.commit;
             match &delivered.pull_request {
                 Some(url) => format!(
                     "\n- {}: branch {} at {commit}, pull request {url}",
@@ -737,6 +1061,39 @@ fn summary(report: &Report, unattached: &[String]) -> String {
     }
     summary.push_str(&places);
     summary
+}
+
+/// Whether the project asks for a preview link. Studio sends `previewLink` only where it
+/// offers `team.preview`; a Studio of an earlier release sends nothing, which means no.
+fn previews_asked(status: &Value) -> bool {
+    status["previewLink"].as_bool() == Some(true)
+}
+
+/// Opens the report's `preview` entry as the thread's preview. `Err` says, for the member,
+/// why there is none. One bounded wait for the app; no session turn and no retry.
+async fn preview<E: Effects>(
+    effects: &E,
+    input: &Input,
+    progress: &Progress,
+    report: &Report,
+) -> Result<Value, String> {
+    if report.preview.is_null() {
+        return Err("the coding session found no web app to show".into());
+    }
+    let entry: crate::preview::Restorable = serde_json::from_value(report.preview.clone())
+        .map_err(|error| format!("the report's preview entry is not valid ({error})"))?;
+    let open = crate::preview::Open {
+        operation_id: format!("{}:preview:{}", input.operation_id, progress.turns),
+        port: entry.port,
+        name: entry.name,
+        start: entry.start,
+    };
+    open.validate()
+        .map_err(|error| format!("the report's preview entry is not valid ({error:#})"))?;
+    effects
+        .preview(open)
+        .await
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// `text` cut to at most `bytes`, at a character boundary.
@@ -826,11 +1183,16 @@ fn single_slashes(line: &str) -> String {
 /// Why a screenshot was not attached, in words for a member: Studio's own reason when Studio
 /// refused it, without the text the client adds for a caller.
 fn unattached_reason(error: &anyhow::Error) -> String {
+    refused_because(error, "screenshots")
+}
+
+/// [`unattached_reason`] for `what` the session listed: screenshots or media.
+fn refused_because(error: &anyhow::Error, what: &str) -> String {
     match error.downcast_ref::<crate::client::CapabilityError>() {
         // Studio refuses an operation it does not permit before it reads the arguments: a
-        // Studio from before `team.delivery_screenshot` answers every screenshot this way.
+        // Studio from before `team.delivery_screenshot` (or `team.media`) answers this way.
         Some(refused) if refused.status == reqwest::StatusCode::FORBIDDEN => {
-            "this Studio version does not take screenshots from delivery yet".into()
+            format!("this Studio version does not take {what} from delivery yet")
         }
         Some(refused) => refused.message.clone(),
         None => format!("{error:#}"),
@@ -843,6 +1205,11 @@ fn unattached_reason(error: &anyhow::Error) -> String {
 /// the sandbox, so this keeps a device or pipe from filling memory or holding the call; it is
 /// not a boundary against the session.
 fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
+    file(dir, path, SCREENSHOT_BYTES)
+}
+
+/// A file a session saved at `path` under `dir`, at most `limit` bytes, read as [`png`] reads.
+fn file(dir: &Path, path: &Path, limit: u64) -> anyhow::Result<Vec<u8>> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
     let resolved = path
@@ -862,16 +1229,18 @@ fn png(dir: &Path, path: &Path) -> anyhow::Result<Vec<u8>> {
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "it is not a regular file");
     ensure!(
-        metadata.len() <= SCREENSHOT_BYTES,
-        "it is larger than 1 MiB"
+        metadata.len() <= limit,
+        "it is larger than {} MiB",
+        limit >> 20
     );
     let mut png = Vec::with_capacity(metadata.len() as usize);
-    file.take(SCREENSHOT_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut png)
         .with_context(|| format!("could not read {}", path.display()))?;
     ensure!(
-        png.len() as u64 <= SCREENSHOT_BYTES,
-        "it is larger than 1 MiB"
+        png.len() as u64 <= limit,
+        "it is larger than {} MiB",
+        limit >> 20
     );
     Ok(png)
 }
@@ -1325,7 +1694,8 @@ async fn after<E: Effects>(
     // Staging, 16 November 2026, thread 7a970964: a member wrote "hold off, use SQLite" while
     // the session worked. The message reached this agent's inbox, but this call completed
     // the thread first, so the session never saw it and the change shipped as first asked.
-    if newest_message(&effects.status().await?) > progress.seen_sequence.unwrap_or(0) {
+    let status = effects.status().await?;
+    if newest_message(&status) > progress.seen_sequence.unwrap_or(0) {
         return Ok(Step::Done(json!({"state":"messageWaiting",
             "next":"A member sent a message while the session worked, and the session has not seen it. The work is not complete. Read the message, then call delivery_run with a new operationId and the member's words as message."})));
     }
@@ -1334,12 +1704,28 @@ async fn after<E: Effects>(
     // attempt composed, whatever its uploads would do this time.
     let unattached = match progress.unattached.take() {
         Some((turn, unattached)) if turn == progress.turns => unattached,
-        _ => attach(effects, input, progress, &report).await,
+        _ => {
+            let mut unattached = attach(effects, input, progress, &report).await;
+            unattached.extend(media::attach(effects, input, progress, &report).await);
+            unattached
+        }
     };
     progress.unattached = Some((progress.turns, unattached.clone()));
     effects.save(progress)?;
     let summary = summary(&report, &unattached);
+    // Never holds up completion: a preview that does not open is named, not repaired.
+    let preview = match previews_asked(&status) {
+        true => Some(preview(effects, input, progress, &report).await),
+        false => None,
+    };
     let mut next = "The delivery is complete and published. Suspend with knowledge_files action suspend, then tell the member what was delivered in one or two sentences.".to_owned();
+    match &preview {
+        Some(Ok(_)) => next.push_str(" Also tell them the thread has a Preview link to the changed app."),
+        Some(Err(problem)) => next.push_str(&format!(
+            " The project asks for a preview link, but none was opened: {problem}. Tell them so in one sentence."
+        )),
+        None => {}
+    }
     if !unattached.is_empty() {
         next.push_str(
             " Also tell them which screenshots were not attached, why, and where the files are: \
@@ -1349,7 +1735,9 @@ async fn after<E: Effects>(
     let completion = effects
         .complete(
             json!({"operationId": format!("{}:complete", input.operation_id),
-            "summary": summary, "validationRuns": runs}),
+            "summary": summary, "validationRuns": runs,
+            "title": card_title(&report), "details": cut(report.summary.trim(), SUMMARY_BYTES),
+            "repositories": card_repositories(&report)}),
         )
         .await;
     Ok(Step::Done(match completion {
@@ -1358,6 +1746,11 @@ async fn after<E: Effects>(
                 json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
             if !unattached.is_empty() {
                 done["unattachedScreenshots"] = json!(unattached);
+            }
+            match preview {
+                Some(Ok(opened)) => done["preview"] = opened["preview"].clone(),
+                Some(Err(problem)) => done["previewProblem"] = json!(problem),
+                None => {}
             }
             done
         }
@@ -1389,11 +1782,17 @@ pub(crate) async fn run<E: Effects>(
         progress.seen_sequence = Some(newest_message(&status));
         effects.save(&progress)?;
     }
-    let places = match places(effects, input).await? {
+    let first_turn = progress.turns == 0;
+    let (places, unpushable, added) = match places(effects, input, first_turn).await? {
         Ok(places) => places,
         Err(choose) => return Ok(choose),
     };
-    let task = task(&status, &places, input.message.as_deref());
+    let task = task(
+        &status,
+        &places,
+        unpushable.as_deref(),
+        input.message.as_deref(),
+    );
     // A file an earlier release wrote names the session and not its harness.
     if let (Some(attempt_id), None, Some(_)) =
         (&progress.attempt_id, progress.harness, input.harness)
@@ -1410,9 +1809,11 @@ pub(crate) async fn run<E: Effects>(
     // A round that names another harness than the thread's session runs on replaces the
     // session. Foundry, 12 November 2026: rounds that named Claude and Cursor were given
     // to the thread's Codex session, which could not connect, and failed as Codex had.
+    // A thread's Cursor session is replaced as well while Cursor is off ([`CURSOR_ON`]).
     let replaces = progress.turns == 0
         && progress.attempt_id.is_some()
-        && matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current);
+        && (matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current)
+            || (!CURSOR_ON && progress.harness == Some(Harness::Cursor)));
     let mut harness = match progress
         .harness
         .filter(|_| progress.attempt_id.is_some() && !replaces)
@@ -1431,6 +1832,12 @@ pub(crate) async fn run<E: Effects>(
     let mut latest = None;
     if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
         effects.say("The coding session is working.").await;
+        // A member's message to the thread's session: the media it refers to may have
+        // arrived since the boot placed /sandbox/media.
+        let fresh = match (&progress.attempt_id, &input.message) {
+            (Some(_), Some(_)) => media::refresh(effects, &status).await,
+            _ => None,
+        };
         let follow_up = if progress.attempt_id.is_some() {
             input.message.as_deref().map(|message| {
                 format!(
@@ -1440,6 +1847,26 @@ pub(crate) async fn run<E: Effects>(
             })
         } else {
             replaces.then(|| EARLIER.to_owned())
+        };
+        let follow_up = match (follow_up, fresh) {
+            (Some(follow_up), Some(fresh)) => Some(format!("{follow_up}\n\n{fresh}")),
+            (follow_up, fresh) => follow_up.or(fresh),
+        };
+        // A session that is already running learns of a checkout only from its turn.
+        let follow_up = match (
+            follow_up,
+            progress.attempt_id.is_some() && !added.is_empty(),
+        ) {
+            (follow_up, true) => {
+                let listed = added
+                    .iter()
+                    .map(|path| format!("- {}", path.display()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let line = format!("Repositories now checked out for this thread:\n{listed}");
+                Some(follow_up.map_or_else(|| line.clone(), |text| format!("{text}\n\n{line}")))
+            }
+            (follow_up, false) => follow_up,
         };
         latest = Some(
             turn(
@@ -1583,7 +2010,8 @@ impl Effects for Sandbox {
             (Harness::Codex, snapshot("SYSTEM_CODEX_ACCESS_TOKEN")),
             (
                 Harness::Cursor,
-                std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
+                CURSOR_ON
+                    && std::env::var("CURSOR_AUTH_TOKEN").is_ok_and(|token| !token.is_empty()),
             ),
         ]
         .into_iter()
@@ -1649,6 +2077,19 @@ impl Effects for Sandbox {
         self.client.execute("team.complete", arguments).await
     }
 
+    async fn media(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.media", arguments).await
+    }
+
+    async fn refresh_media(&self) -> anyhow::Result<Vec<crate::sandbox_media::NewItem>> {
+        media::refresh_tree(&self.client).await
+    }
+
+    async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value> {
+        crate::preview_runtime::serve(open.port, &open.start).await?;
+        crate::preview::declare(&self.client, &open).await
+    }
+
     async fn say(&self, progress: &str) {
         if let Err(error) = self
             .client
@@ -1687,5 +2128,6 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
     run(&Sandbox { client, root }, &input, CALL_LIMIT).await
 }
 
+mod media;
 #[cfg(test)]
 mod tests;

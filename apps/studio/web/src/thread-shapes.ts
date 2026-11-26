@@ -9,11 +9,12 @@ import type { UndeliveredMessage } from "./api";
 import type { StartImage } from "./start-image.mjs";
 import type { ThreadPreview } from "./preview-line.mjs";
 import type { ThreadScreenshot } from "./walkthrough-line.mjs";
+import type { ThreadMedia } from "./media-card.mjs";
 
-export type ThreadKind = "goal" | "initiative" | "work";
 export type ThreadPhase = "discovery" | "building" | "prototype" | "review" | "released";
 /** The attention state a status maps to, as the filter tabs read it. */
-export type AttentionState = "Needs you" | "Working" | "Done";
+/** "Open": nothing is under way and nothing waits for anyone (a quiet record thread). */
+export type AttentionState = "Needs you" | "Working" | "Open" | "Done";
 
 /** A thread message as people read it (`projection.rs::message`), with its forwarding address. */
 export interface ThreadMessage {
@@ -28,6 +29,8 @@ export interface ThreadMessage {
   destinationId?: string;
   deliveryId?: string;
   attachments?: MessageAttachment[];
+  /** The images and videos sent with it (`media/composer.rs`); they show under it, from the thread's `media`. */
+  mediaIds?: string[];
   /** Stored in the thread, but Chief did not receive it: the command to resend. */
   undelivered?: UndeliveredMessage;
 }
@@ -37,8 +40,25 @@ export interface ThreadMessage {
 export interface TeamWorkAttention {
   stage: string;
   state: AttentionState;
+  /** How the work stands, for labels: done, done_no_change, stopped, in_progress, open or needs_you. Absent from an older server. */
+  key?: string;
   /** Every waiting reason carries its message and whether a person must act (`attention.rs`). */
   waitingFor: { kind: string; message: string; actionRequired: boolean; actorId?: string | null; exhausted?: boolean; [field: string]: unknown } | null;
+  /** What the list shows (`team_work/status.rs`). Absent from an older server. */
+  status?: ThreadStatus;
+}
+
+/** A thread's status as the list shows it: one of needs_you, waiting, idle, not_started, in_progress, failed, done, closed. */
+export interface ThreadStatus {
+  key: string;
+  label: string;
+  /** The reason line; a warning for finished work whose commits were not sent for review. */
+  detail: string | null;
+  waitingOn: { id: string; name?: string | null; members?: { id: string; name?: string | null }[] } | null;
+  /** What the list offers: nudge the person it waits on, or send the thread's commits for review. */
+  action: { kind: "nudge"; recipientId: string; recipientName?: string | null } | { kind: "send_for_review"; repositoryId: string; head: string } | null;
+  /** Closed: why, by whom and when (`team_work/status.rs`). Absent from an older server. */
+  closed?: { reason: "finished" | "replaced" | "dropped"; note?: string | null; by?: string | null; byName?: string | null; at?: string | null; replacedBy?: { id: string; title: string } | null } | null;
 }
 
 /** A review of an artifact's current version. */
@@ -99,8 +119,6 @@ interface ThreadFields {
   project: string;
   version: number;
   runId: string | null;
-  threadKind: ThreadKind;
-  parentThreadIds: string[];
   title: string;
   summary: string;
   brief: string;
@@ -116,8 +134,14 @@ interface ThreadFields {
  * open execution questions for the viewer and its team work. */
 export interface ThreadSummary extends ThreadFields {
   teamWork: { attention: TeamWorkAttention; activity?: ThreadActivity };
+  /** Who started the thread (a person or an agent), and when it last changed. */
+  creatorId?: string | null;
+  creator?: string | null;
+  updatedAt?: string;
   /** The latest thread message the viewer can read, if any. */
   lastMessage: ThreadMessage | null;
+  /** Whether this member may Close or Reopen the thread. Absent from an older server. */
+  closure?: { canClose: boolean };
   discussions: DiscussionSummary[];
   records: { artifacts: ArtifactSummary[]; prototypes: PrototypeSummary[] };
 }
@@ -135,6 +159,13 @@ export interface ArtifactDetail extends ArtifactSummary {
   versions: { id: string; checkpointId: string; revision: string; version: number; title: string | null; body: string; at: string }[];
   reviewEvents: { id: string; reviewerId: string | null; version: number; status: string; comment: string; at: string }[];
   conversationId: string | null;
+  /** The knowledge file it shows. */
+  fileId?: string;
+  /** Who put it on the thread, when a member did (`knowledge_files/thread.rs`). */
+  attachedBy?: string | null;
+  /** Its latest acceptance, when accepted. */
+  acceptedAt?: string | null;
+  acceptedBy?: string | null;
 }
 
 export interface PrototypeDetail extends PrototypeSummary {
@@ -187,13 +218,38 @@ export interface TeamWorkStatus {
   activity?: ThreadActivity;
   state: string | null;
   progress: string | null;
-  sourceChanges?: { id: string; repository: string; state: string }[];
+  /** Each change's state and branch (`team_work.rs` `show_changes`): a sandbox's own change is on
+   * `threads/<threadId>`; a change raised from a person's branch names it, and who raised it. */
+  sourceChanges?: {
+    id: string; repository: string; state: string; branch?: string; sourceBranch?: string | null; requestedBy?: string; raisedBy?: string | null;
+    approvedBy?: string; approvedAt?: string;
+    /** The change's own summary: its first commit's subject (`our_git::kept_stats`), once Studio has read it. */
+    subject?: string | null;
+    /** When it was raised, last moved and rejected (`team_work.rs` `attribute`), for the timeline. */
+    raisedAt?: string; updatedAt?: string; rejectedAt?: string; rejectedBy?: string;
+  }[];
+  /** When the work last changed state or progress (`team_work.updated_at`). */
+  updatedAt?: string | null;
   /** The thread's own pull request address (`team_work.rs` `show_changes`), else the one its summary links. */
   pullRequest?: string | null;
+  /** The thread's Delivery results, oldest first (`team_work/completion.rs` `results`): each
+   * cites its validation runs and, from level 8 of studio-agent-api, what the status card shows. */
+  results?: {
+    fileId?: string;
+    /** When the delivery reported it. */
+    at?: string;
+    validationRuns?: { command: string[]; exitCode: number | null }[];
+    delivered?: {
+      title: string | null;
+      details?: string | null;
+      repositories: { name: string; branch: string; commit: string; pullRequest: string | null }[];
+    };
+  }[];
   /** What the thread's hosted model calls and sandbox time add to the bill (`team_work/spend.rs`); absent with neither. */
   spend?: { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
 
-  workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean } | null;
+  /** `observedAt`: when the runtime reported this phase; absent on an observation older than it. */
+  workspace: { phase: string; generation: number; draftCheckpoint?: string | null; hydratedRevision?: string | null; previewHeld?: boolean; observedAt?: string } | null;
   deliveries: { id: string; sequence: number; state: string; attempts: number; failureCode: string | null }[];
   questions: { id: string; question: string; respondentId: string; answer: string | null; answeredBy: string | null; answeredAt: string | null }[];
   /** The thread's latest environment recovery (`team_work/recovery.rs::latest`). */
@@ -225,6 +281,18 @@ export interface TeamWorkStatus {
 
 /** An accepted knowledge file at the project's head: `knowledge_files/graph.rs::summary` plus the
  * `fileId` that `knowledge_files/acceptance.rs::current` adds. */
+/** A thread's guidance: a delivery's binding at its revision, or a selection seeded from the thread at the head. */
+export interface ThreadGuidance {
+  basis: "binding" | "selection";
+  revision: string;
+  decisions: AcceptedKnowledge[];
+  method: AcceptedKnowledge[];
+  /** What earlier work learned that matches the thread; each carries its text in `excerpt`. */
+  lessons: (AcceptedKnowledge & { excerpt?: string; recorded?: string })[];
+  vocabulary: AcceptedKnowledge[];
+  detail?: string;
+}
+
 export interface AcceptedKnowledge {
   id: string;
   fileId: string;
@@ -245,6 +313,10 @@ export interface KnowledgeProposal {
   headRevision: string | null;
   applicability: string;
   file: { id: string; path: string; content: string };
+  /** When this revision was published, and when and by whom it was accepted (`acceptance.rs` `proposals`). */
+  proposedAt?: string | null;
+  acceptedAt?: string | null;
+  acceptedBy?: string | null;
 }
 
 /** The commit, preview and validation ids a delivery readback ties a preview or acceptance to. */
@@ -265,6 +337,17 @@ export interface ThreadBackend {
   acceptance?: { payload?: BackendEvidence };
   [field: string]: unknown;
 }
+
+/** The open thread's detail, kept for reload (`tab-cache.mjs`). Raise `version` when
+ * `ThreadDetail` changes in a way an older kept copy cannot render (a new required field, a
+ * renamed or retyped one), so a deploy drops older copies; a change that keeps old copies
+ * renderable keeps it. */
+export const THREAD_SLOT = {
+  name: "thread",
+  version: 1,
+  valid: (kept: ThreadDetail) => typeof kept.orgId === "string" && Array.isArray(kept.messages) && Array.isArray(kept.discussions)
+    && Array.isArray(kept.members) && Array.isArray(kept.records?.artifacts),
+};
 
 /** A thread as its own read, a command or a create gives it. */
 export interface ThreadDetail extends ThreadFields {
@@ -295,8 +378,35 @@ export interface ThreadDetail extends ThreadFields {
   prototype?: Record<string, unknown> | null;
   acceptanceOperationId?: string | null;
   knowledgeProposals: KnowledgeProposal[];
-  /** Present only when the viewer can read the thread's project. */
+  /** Whether the viewer may Close or Reopen the thread: its owner or a project admin. */
+  closure?: { canClose: boolean };
+  /** The thread this one follows from, when the viewer can read it. */
+  followsFrom?: { id: string; title: string; studioUrl?: string } | null;
+  /** Present only when the viewer can read the thread's project: every record of `guidance`, once each. */
   acceptedKnowledge?: AcceptedKnowledge[];
+  /** What the thread really follows (`knowledge_files/guidance.rs`); the data Follows reads. */
+  guidance?: ThreadGuidance;
+  /** The local sessions working on the thread, from joining it; absent where Studio does not record them. */
+  localSessions?: LocalSession[];
+  /** The images and videos on its timeline, oldest first (`media/composer.rs::thread_media`). */
+  media?: ThreadMedia[];
+  /** The conversation with Chief that opened the thread (`projection.rs` `origin`); its id only
+   * for a reader who may read it. Absent or null for a thread not opened from one. */
+  origin?: { conversationId: string | null; at: string; by: string | null } | null;
+  /** What happened around the thread, attributed (`thread_conversation.rs`); absent before it existed. */
+  conversation?: import("./thread-timeline.mjs").ConversationEntry[];
+  /** Whether the viewer follows the thread, and why. */
+  following?: { subscribed: boolean; reason: string | null; since: string | null };
+}
+
+/** A member working on a thread from a local session (Claude Code, Codex) on a repository and branch. */
+export interface LocalSession {
+  memberId?: string;
+  name?: string;
+  repository?: string;
+  branch?: string;
+  /** When the session joined. */
+  at?: string;
 }
 
 /** What a conversation is about when it is not a thread's own or a discussion. */

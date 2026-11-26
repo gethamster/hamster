@@ -17,9 +17,10 @@ import { Plus, Upload } from "lucide-react";
 import { ConfirmPopover } from "./ConfirmPopover";
 import { Button } from "@/components/ui/button";
 import { shouldSubmitOnEnter } from "../composer-keyboard.mjs";
-import { FieldShell, FieldSubmit, useFieldError } from "./FieldShell";
+import { FieldSubmit, useFieldError } from "./FieldShell";
+import { InputGroup, InputGroupAddon, InputGroupTextarea } from "@/components/ui/input-group";
+import { cn } from "cn";
 import { liftToastsAbove } from "./toast-lift";
-import "./chat.css";
 
 type ComposerAction = { label: string; icon?: ReactNode; onSelect: () => void };
 type ChatComposerProps = {
@@ -56,6 +57,10 @@ type ChatComposerProps = {
   controls?: ReactNode;
   /** Files picked from `+` → Upload files, pasted, or dropped on the composer. */
   onFiles?: (files: File[]) => void;
+  /** The file types the picker offers; every attachment type by default. */
+  accept?: string;
+  /** The picker's menu item. */
+  uploadLabel?: string;
   /** Pending attachments, shown above the text. */
   attachments?: ReactNode;
   /** Lets a message of only attachments send with empty text. */
@@ -64,6 +69,15 @@ type ChatComposerProps = {
    * following their height. */
   liftToasts?: boolean;
 };
+
+/** The composer pill (shadcn InputGroup): `+` and controls at the start, send at the end, each a 32px circle on the
+ * last line of a growing draft; the stroke steps one notch on focus, with no ring. Under the thread's status tab its
+ * top corners are square, so tab and pill read as one outline. `chat-composer-bar` is a test hook. */
+const BAR = cn(
+  "chat-composer-bar h-auto min-h-11 items-end gap-2 rounded-3xl border-border bg-surface-control p-1.5 dark:bg-surface-control",
+  "has-[[data-slot=input-group-control]:focus-visible]:border-stroke-hover has-[[data-slot=input-group-control]:focus-visible]:ring-0",
+  "in-[.thread-activity-tab+.chat-composer]:rounded-t-none",
+);
 
 export function ChatComposer({
   value,
@@ -82,6 +96,8 @@ export function ChatComposer({
   recoveryAction,
   controls,
   onFiles,
+  accept = ATTACHMENT_ACCEPT,
+  uploadLabel = "Upload files",
   attachments,
   canSubmitEmpty = false,
   liftToasts = false,
@@ -165,7 +181,7 @@ export function ChatComposer({
         render={
           <Button
             type="button"
-            variant="ghost"
+            variant="secondary"
             size="icon"
             className="chat-composer-add"
           />
@@ -182,7 +198,7 @@ export function ChatComposer({
             onClick={() => filePicker.current?.click()}
           >
             <Upload size={16} aria-hidden="true" />
-            <span>Upload files</span>
+            <span>{uploadLabel}</span>
           </Menu.Item>
         )}
         {actions.map((action) => (
@@ -204,7 +220,7 @@ export function ChatComposer({
   return (
     <form
       ref={form}
-      className={`chat-composer${dragging ? " chat-composer-dragging" : ""}`}
+      className={cn("chat-composer relative mt-4 [.thread-activity-tab+&]:mt-0", dragging && "chat-composer-dragging")}
       onSubmit={(event) => {
         event.preventDefault();
         // The one place that decides it: while Stop shows, nothing submits (Enter included), so Enter never stops work.
@@ -244,8 +260,8 @@ export function ChatComposer({
           type="file"
           multiple
           hidden
-          accept={ATTACHMENT_ACCEPT}
-          aria-label="Upload files"
+          accept={accept}
+          aria-label={uploadLabel}
           onChange={(event) => {
             const files = Array.from(event.currentTarget.files ?? []);
             event.currentTarget.value = "";
@@ -254,18 +270,17 @@ export function ChatComposer({
         />
       )}
       {suggestions && (
-        <div className="chat-composer-suggestions">{suggestions}</div>
+        <div className="chat-composer-suggestions absolute inset-x-0 bottom-[calc(100%+--spacing(2))] z-25">{suggestions}</div>
       )}
       {attachments}
-      <FieldShell className="chat-composer-bar">
-        {controls ? (
-          <div className="chat-composer-controls">
-            {addMenu}
-            {controls}
-          </div>
-        ) : addMenu}
-        <textarea
+      <InputGroup className={cn(BAR, dragging && "outline-2 outline-offset-2 outline-dashed outline-stroke-strong")}>
+        {(addMenu || controls) && <InputGroupAddon align="inline-start" className="chat-composer-controls ml-0 max-w-1/2 min-w-0 shrink-0 self-end p-0">
+          {addMenu}
+          {controls}
+        </InputGroupAddon>}
+        <InputGroupTextarea
           rows={1}
+          className="min-h-0 px-1.5 py-1.5 text-sm leading-5 pointer-coarse:text-base [&:first-child]:pl-3"
           maxLength={TEXT_LIMIT_BYTES}
           {...textareaProps}
           disabled={disabled || textareaProps?.disabled}
@@ -303,20 +318,22 @@ export function ChatComposer({
             }
           }}
         />
+        <InputGroupAddon align="inline-end" className="mr-0 self-end p-0">
         <FieldSubmit
           ref={submitButton}
           label={stopAction ? "Stop work" : submitLabel}
           disabled={stopAction ? stopAction.disabled : disabled || submitDisabled || !!recoveryAction || !ready}
           stop={stopAction && { expanded: stopAction.confirming, onSelect: () => stopAction.onConfirmingChange(true) }}
         />
+        </InputGroupAddon>
         {stopAction && (
           // Placed against the whole bar, end-aligned at the stop button's corner, so the text field is never covered.
-          <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest(".field-shell") ?? null} popupRef={liftAboveConfirmation}
+          <ConfirmPopover button={submitButton} anchor={() => submitButton.current?.closest("[data-slot=input-group]") ?? null} popupRef={liftAboveConfirmation}
             open={stopAction.confirming} onOpenChange={stopAction.onConfirmingChange} label="Stop work" side="top" align="end">
             {stopAction.confirmation}
           </ConfirmPopover>
         )}
-      </FieldShell>
+      </InputGroup>
       {hint && (
         <span id={hintId} className="sr-only">
           {hint}

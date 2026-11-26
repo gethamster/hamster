@@ -2,14 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/api';
 import { toast } from '@/components/ui/sonner';
 import { runAction } from '../run-action';
+import { useRefreshOnReturn } from '@/hooks/useRefreshOnReturn';
 import { ADMIN_RELOAD_TOAST, reloadWarning } from './AdminControls';
 import { failedReadOutcome, userMessage } from "../api-errors.mjs";
 
 export type IdentityMember = { id: string; name: string; email?: string; active: boolean; recovery: boolean; subject?: string };
 export type IdentityData = {
   issuer: string; mode: string; users: IdentityMember[]; providers: { id: string; name: string }[];
-  invitations: { id: string; subject: string; name?: string | null; email?: string | null; expiresAt?: string }[];
-  capabilities?: { manageIdentity: boolean; inviteNewIdentity: boolean; emailInvitations?: boolean };
+  invitations: { id: string; subject: string; name?: string | null; email?: string | null; expiresAt?: string; existingAccount?: boolean }[];
+  capabilities?: { manageIdentity: boolean; inviteMembers?: boolean; inviteNewIdentity: boolean; emailInvitations?: boolean };
   invitationPolicyError: string | null;
 };
 
@@ -28,6 +29,7 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
   const readFailed = useCallback((e: unknown, shown: boolean, started: boolean) => {
     if (!alive.current) return;
     const outcome = failedReadOutcome(e, { shown, started });
+    if (outcome === 'silent') return;
     if (outcome === 'toast') reloadWarning('identity settings', ADMIN_RELOAD_TOAST, e);
     else { setData(null); setError(userMessage(e, 'Identity settings could not be loaded. Refresh the page.')); setRefused(outcome === 'refused'); }
   }, []);
@@ -37,16 +39,20 @@ export function useIdentitySettings(orgId: string, onChanged?: () => Promise<boo
     void refresh().catch(e => readFailed(e, false, false));
     return () => { alive.current = false; };
   }, [refresh, readFailed]);
+  useRefreshOnReturn(() => {
+    if (data) void refresh().catch(e => readFailed(e, true, false));
+  });
   /** `work` may return its success sentence; it is toasted only once every reload after the change has loaded. */
-  async function act(work: () => Promise<string | void>, { toastId, onError }: {
+  async function act(work: () => Promise<string | void>, { toastId, onError, onFormError }: {
     toastId?: string;
     onError?: (error: unknown) => boolean;
+    onFormError?: (message: string) => void;
   } = {}) {
     if (operating.current) return;
     operating.current = true; setBusy(true); setError(''); setNotice('');
     try {
       let saved: string | void = '';
-      if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) setError(message); }, describe: e => {
+      if (await runAction(async () => { saved = await work(); }, { toastId, onFormError: message => { if (alive.current) (onFormError ?? setError)(message); }, describe: e => {
         if (onError?.(e)) return null;
         if (e instanceof ApiError && e.code === 'reauthentication_required') { if (alive.current) setReauthenticate(true); return null; }
         return userMessage(e, 'The change could not be completed. Refresh the page.');

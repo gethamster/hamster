@@ -1,0 +1,124 @@
+[
+  {
+    "id": "product-route",
+    "issue_id": "issue-product-route",
+    "tenant_id": "tenant-1",
+    "project_id": "",
+    "scope": "product",
+    "environment": "production",
+    "service": "checkout",
+    "kind": "service.http_5xx",
+    "status": "open",
+    "opened_at": "2026-11-22T14:04:00Z",
+    "last_failure_at": "2026-11-22T14:04:00Z",
+    "evidence": {
+      "product": {
+        "route": "POST /orders/{id}",
+        "status_class": "5xx",
+        "requests": 40,
+        "errors": [
+          {
+            "error_type": "PaymentDeclined",
+            "release": "2.4.1",
+            "source_revision": "aaaaaaaabbbbbbbbccccccccddddddddeeeeeeee",
+            "trace_id": "0af7651916cd43dd8448eb211c80319c",
+            "group_id": "g-payment",
+            "count": 3,
+            "first_seen": "2026-11-22T14:03:04Z",
+            "last_seen": "2026-11-22T14:03:52Z"
+          },
+          {
+            "error_type": "PaymentDeclined",
+            "release": "2.4.0",
+            "source_revision": "1111111122222222333333334444444455555555",
+            "group_id": "g-payment",
+            "count": 1,
+            "first_seen": "2026-11-22T14:03:04Z",
+            "last_seen": "2026-11-22T14:03:04Z"
+          },
+          {
+            "error_type": "",
+            "group_id": "g-unnamed",
+            "count": 1,
+            "first_seen": "2026-11-22T14:03:52Z",
+            "last_seen": "2026-11-22T14:03:52Z"
+          }
+        ]
+      },
+      "rule_id": "product-http-5xx",
+      "scope": "product",
+      "environment": "production",
+      "service": "checkout",
+      "operator": "gte",
+      "threshold": 0.05,
+      "value": 0.1,
+      "start": "2026-11-22T14:03:00Z",
+      "end": "2026-11-22T14:04:00Z"
+    }
+  },
+  {
+    "id": "product-logs",
+    "issue_id": "issue-product-logs",
+    "tenant_id": "tenant-1",
+    "project_id": "",
+    "scope": "product",
+    "environment": "production",
+    "service": "worker",
+    "kind": "service.error_log",
+    "status": "open",
+    "opened_at": "2026-11-22T14:04:00Z",
+    "last_failure_at": "2026-11-22T14:04:00Z",
+    "evidence": {
+      "product": {
+        "route": "",
+        "errors": [
+          {
+            "error_type": "TimeoutError",
+            "release": "2.4.1",
+            "group_id": "g-timeout",
+            "count": 3,
+            "first_seen": "2026-11-22T14:03:04Z",
+            "last_seen": "2026-11-22T14:03:52Z"
+          }
+        ],
+        "errors_truncated": true
+      },
+      "rule_id": "product-error-logs",
+      "scope": "product",
+      "environment": "production",
+      "service": "worker",
+      "operator": "gte",
+      "threshold": 1,
+      "value": 3,
+      "start": "2026-11-22T14:03:00Z",
+      "end": "2026-11-22T14:04:00Z"
+    }
+  },
+  {
+    "id": "product-empty",
+    "issue_id": "issue-product-empty",
+    "tenant_id": "tenant-1",
+    "project_id": "",
+    "scope": "product",
+    "environment": "production",
+    "service": "mailer",
+    "kind": "service.error_log",
+    "status": "open",
+    "opened_at": "2026-11-22T14:04:00Z",
+    "last_failure_at": "2026-11-22T14:04:00Z",
+    "evidence": {
+      "product": {
+        "route": ""
+      },
+      "rule_id": "product-error-logs",
+      "scope": "product",
+      "environment": "production",
+      "service": "mailer",
+      "operator": "gte",
+      "threshold": 1,
+      "value": 1,
+      "start": "2026-11-22T14:03:00Z",
+      "end": "2026-11-22T14:04:00Z"
+    }
+  }
+]

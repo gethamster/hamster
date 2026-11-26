@@ -1,0 +1,473 @@
+//! Receive: the public route each provider posts events to. It is a path on the existing public
+//! host and needs no Studio session: the provider's own proof (`Provider::verify`) authenticates
+//! every request, and the route does one thing, turn a verified event into a queued
+//! `chat_events` row, or, for an unaddressed message in a channel an admin opted into ambient
+//! engagement, a `chat_ambient_messages` row (`ambient`). It reads no Studio resource and
+//! returns no Studio data.
+use super::{Inbound, Provider};
+use crate::{AppState, error::AppResult};
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use std::{
+    collections::HashMap,
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+/// Chat event envelopes are small; this leaves room for long messages and rich blocks.
+const BODY_LIMIT: usize = 256 * 1024;
+/// How long a verification secret read from the secret store is reused, so an acknowledgement
+/// does not wait on the secret store for every event.
+const SECRET_TTL: Duration = Duration::from_secs(300);
+
+pub fn router() -> Router<AppState> {
+    Router::new()
+        .route(
+            "/api/v1/chat/{provider}/events/{org}",
+            post(receive).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/chat/{provider}/commands/{org}",
+            post(receive_command).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+        .route(
+            "/api/v1/chat/{provider}/actions/{org}",
+            post(receive_action).layer(DefaultBodyLimit::max(BODY_LIMIT)),
+        )
+}
+
+/// The URL a provider posts button clicks to for this organization.
+pub(crate) fn actions_url(origin: &str, provider: Provider, org: Uuid) -> String {
+    format!(
+        "{}/api/v1/chat/{}/actions/{org}",
+        origin.trim_end_matches('/'),
+        provider.as_str()
+    )
+}
+
+/// A button click on a prompt: proved like an event, saved once under its own id before the
+/// provider gets its answer (Slack allows three seconds), and acted on by the worker. It reads
+/// and returns no Studio data.
+async fn receive_action(
+    State(state): State<AppState>,
+    Path((provider, org)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(provider) = Provider::parse(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match save_action(&state, provider, org, &headers, &body).await {
+        Ok(status) => status.into_response(),
+        Err(error) => {
+            tracing::warn!(%org, provider = provider.as_str(), %error, "chat action not accepted");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn save_action(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<StatusCode> {
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
+        "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, reference, workspace)) = active else {
+        return Ok(StatusCode::UNAUTHORIZED);
+    };
+    let secret = match reference {
+        Some(reference) => Some(verification_secret(install, &reference).await?),
+        None => None,
+    };
+    let (event_id, envelope) = match click(provider, secret.as_deref(), &workspace, headers, body) {
+        Err(status) => return Ok(status),
+        Ok(None) => return Ok(StatusCode::OK),
+        Ok(Some(click)) => click,
+    };
+    let queued = sqlx::query(
+        "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+    )
+    .bind(install)
+    .bind(&event_id)
+    .bind(&envelope)
+    .execute(&state.pool)
+    .await?;
+    tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat action queued");
+    Ok(StatusCode::OK)
+}
+
+/// The click a request carries, once the provider's proof checks with `secret` and the click is
+/// from the app's own workspace. Unproven or from another workspace: refused. Proven but not a
+/// click: `None`, acknowledged and not saved.
+pub(super) fn click(
+    provider: Provider,
+    secret: Option<&str>,
+    workspace: &str,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Option<(String, serde_json::Value)>, StatusCode> {
+    if !provider.verify(secret, headers, body) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let Some((id, envelope)) = provider.action(body) else {
+        return Ok(None);
+    };
+    if envelope["team"]
+        .as_str()
+        .is_some_and(|team| team != workspace)
+    {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(Some((id, envelope)))
+}
+
+/// The URL a provider posts the app's commands to for this organization.
+pub(crate) fn command_url(origin: &str, provider: Provider, org: Uuid) -> String {
+    format!(
+        "{}/api/v1/chat/{}/commands/{org}",
+        origin.trim_end_matches('/'),
+        provider.as_str()
+    )
+}
+
+/// A command (`/hamster …`): proved like an event, run at once, and answered to the person who
+/// ran it alone (the provider allows three seconds). It reads and returns no Studio data.
+async fn receive_command(
+    State(state): State<AppState>,
+    Path((provider, org)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(provider) = Provider::parse(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match run_command(&state, provider, org, &headers, &body).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(%org, provider = provider.as_str(), %error, "chat command not run");
+            // Shown to the person: a failure still answers, so the provider shows no error page.
+            Json(provider.private_reply("I could not run that command. Try again in a moment."))
+                .into_response()
+        }
+    }
+}
+
+async fn run_command(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
+        "SELECT id,verification_reference,workspace_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install, reference, workspace)) = active else {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if !proven(provider, install, reference.as_deref(), headers, body).await? {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let Some(call) = provider.command(body) else {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    };
+    if call.workspace.as_deref().is_some_and(|w| w != workspace) {
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    let run = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            super::command::run(
+                &state,
+                provider,
+                install,
+                org,
+                &call.conversation,
+                &call.user,
+                &call.text,
+            )
+            .await
+        })
+    };
+    let reply = match in_time(COMMAND_WAIT, run).await {
+        Ok(done) => done.map_err(|error| {
+            crate::error::AppError::Unavailable(format!("The command stopped ({error})."))
+        })??,
+        // The provider shows an error after about three seconds. A command that reads as the
+        // member (`pending`) can take longer: it answers now, and its answer replaces this.
+        Err(running) => {
+            let Some(later) = call.later else {
+                return Ok(Json(provider.private_reply(&running.await.map_err(|error| {
+                    crate::error::AppError::Unavailable(format!("The command stopped ({error})."))
+                })??))
+                .into_response());
+            };
+            tokio::spawn(async move {
+                let text = match running.await {
+                    Ok(Ok(text)) => text,
+                    Ok(Err(error)) => {
+                        tracing::warn!(%org, %error, "chat command not run");
+                        "I could not run that command. Try again in a moment.".into()
+                    }
+                    Err(error) => {
+                        tracing::error!(%org, %error, "chat command stopped");
+                        "I could not run that command. Try again in a moment.".into()
+                    }
+                };
+                if let Err(error) = provider.late_reply(&later, &text).await {
+                    tracing::warn!(%org, %error, "chat command answer not sent");
+                }
+            });
+            "One moment. The answer will show here.".to_owned()
+        }
+    };
+    Ok(Json(provider.private_reply(&reply)).into_response())
+}
+
+/// How long a command may take before the person gets a first reply instead of its answer.
+const COMMAND_WAIT: Duration = Duration::from_millis(2000);
+
+/// The task's result when it ends within `limit`; otherwise the task, still running.
+async fn in_time<T>(
+    limit: Duration,
+    mut task: tokio::task::JoinHandle<T>,
+) -> Result<Result<T, tokio::task::JoinError>, tokio::task::JoinHandle<T>> {
+    match tokio::time::timeout(limit, &mut task).await {
+        Ok(done) => Ok(done),
+        Err(_) => Err(task),
+    }
+}
+
+/// The URL a provider posts events to for this organization. It stays the same when an admin
+/// replaces the app's credentials.
+pub(crate) fn request_url(origin: &str, provider: Provider, org: Uuid) -> String {
+    format!(
+        "{}/api/v1/chat/{}/events/{org}",
+        origin.trim_end_matches('/'),
+        provider.as_str()
+    )
+}
+
+async fn receive(
+    State(state): State<AppState>,
+    Path((provider, org)): Path<(String, Uuid)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(provider) = Provider::parse(&provider) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match handle(&state, provider, org, &headers, &body).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::warn!(%org, provider = provider.as_str(), %error, "chat event not accepted");
+            StatusCode::SERVICE_UNAVAILABLE.into_response()
+        }
+    }
+}
+
+async fn handle(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
+    // No active install looks the same as a failed proof to the caller.
+    let active = sqlx::query_as::<_, (Uuid, Option<String>, String)>(
+        "SELECT id,verification_reference,app_user_id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let (install, app_user) = match active {
+        Some((install, reference, app_user))
+            if proven(provider, install, reference.as_deref(), headers, body).await? =>
+        {
+            (install, app_user)
+        }
+        // An app Studio made that waits to be allowed may already check its request URL. It
+        // gets the handshake answer only; it has no install for events yet.
+        _ => return handshake_for_waiting_app(state, provider, org, headers, body).await,
+    };
+    // Any proven request shows the provider reaches the request URL.
+    sqlx::query("UPDATE chat_installs SET verified_at=now(), updated_at=now() WHERE id=$1 AND verified_at IS NULL")
+        .bind(install)
+        .execute(&state.pool)
+        .await?;
+    match provider.inbound(body) {
+        None => Ok(StatusCode::BAD_REQUEST.into_response()),
+        Some(Inbound::Handshake(answer)) => Ok(Json(answer).into_response()),
+        Some(Inbound::Event { event_id, envelope }) => {
+            if !acted_on(state, provider, install, &app_user, &envelope).await? {
+                super::ambient::buffer(state, provider, install, &app_user, &event_id, &envelope)
+                    .await?;
+                return Ok(StatusCode::OK.into_response());
+            }
+            // Saved before the provider gets its answer; its retry of the same event changes nothing.
+            let queued = sqlx::query(
+                "INSERT INTO chat_events(install_id,event_id,envelope) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+            )
+            .bind(install)
+            .bind(&event_id)
+            .bind(&envelope)
+            .execute(&state.pool)
+            .await?;
+            tracing::info!(%install, provider = provider.as_str(), %event_id, replay = queued.rows_affected() == 0, "chat event queued");
+            Ok(StatusCode::OK.into_response())
+        }
+        Some(Inbound::Other) => Ok(StatusCode::OK.into_response()),
+    }
+}
+
+/// Whether the app acts on the event, so only those are stored: a channel message is kept only
+/// when it asks the app or replies in a thread that holds an ask.
+async fn acted_on(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    app_user: &str,
+    envelope: &serde_json::Value,
+) -> AppResult<bool> {
+    let Some(message) = provider.message(envelope, app_user).or_else(|| {
+        provider
+            .ambient_message(envelope, app_user)
+            .map(|(message, _)| message)
+    }) else {
+        return Ok(false);
+    };
+    // A message that calls the app by name is answered, or asked about, like a mention.
+    let label = super::app_label(state.config.origin());
+    if message.direct || message.mention || super::named(&message.text, &label) != super::Named::No
+    {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)",
+    )
+    .bind(install)
+    .bind(&message.conversation)
+    .bind(&message.thread)
+    .fetch_one(&state.pool)
+    .await?)
+}
+
+async fn proven(
+    provider: Provider,
+    owner: Uuid,
+    reference: Option<&str>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<bool> {
+    let secret = match reference {
+        Some(reference) => Some(verification_secret(owner, reference).await?),
+        None => None,
+    };
+    Ok(provider.verify(secret.as_deref(), headers, body))
+}
+
+async fn handshake_for_waiting_app(
+    state: &AppState,
+    provider: Provider,
+    org: Uuid,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> AppResult<Response> {
+    let waiting = sqlx::query_as::<_, (Uuid, Option<String>)>(
+        "SELECT install_id,verification_reference FROM chat_setups WHERE org_id=$1 AND provider=$2 AND expires_at>now()",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((owner, reference)) = waiting else {
+        tracing::warn!(%org, provider = provider.as_str(), "chat request refused");
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    };
+    if !proven(provider, owner, reference.as_deref(), headers, body).await? {
+        tracing::warn!(%org, provider = provider.as_str(), "chat request refused");
+        return Ok(StatusCode::UNAUTHORIZED.into_response());
+    }
+    match provider.inbound(body) {
+        Some(Inbound::Handshake(answer)) => {
+            sqlx::query("UPDATE chat_setups SET verified_at=now() WHERE install_id=$1")
+                .bind(owner)
+                .execute(&state.pool)
+                .await?;
+            Ok(Json(answer).into_response())
+        }
+        _ => Ok(StatusCode::OK.into_response()),
+    }
+}
+
+/// The install's verification secret, reused for [`SECRET_TTL`].
+// ponytail: process-local cache; one Studio process per instance today. A replaced secret is a
+// new reference, so it is read fresh at once.
+async fn verification_secret(install: Uuid, reference: &str) -> AppResult<String> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some((at, secret)) = cache.lock().expect("cache lock").get(reference)
+        && at.elapsed() < SECRET_TTL
+    {
+        return Ok(secret.clone());
+    }
+    let secret = crate::variables::secret_store::read(install, reference).await?;
+    cache
+        .lock()
+        .expect("cache lock")
+        .insert(reference.to_owned(), (Instant::now(), secret.clone()));
+    Ok(secret)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A command that ends in time answers itself; a slower one is handed back still running,
+    /// so the person gets a first reply and its answer follows.
+    #[tokio::test]
+    async fn a_slow_command_is_handed_back_running() {
+        use std::time::Duration;
+        let quick = tokio::spawn(async { "done" });
+        let done = super::in_time(Duration::from_secs(5), quick).await;
+        assert_eq!(done.ok().unwrap().unwrap(), "done");
+        let slow = tokio::spawn(async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            "late"
+        });
+        let Err(running) = super::in_time(Duration::from_millis(5), slow).await else {
+            panic!("a slow command must not block the first reply");
+        };
+        assert_eq!(running.await.unwrap(), "late");
+    }
+
+    #[test]
+    fn request_url_names_provider_and_organization() {
+        assert_eq!(
+            super::request_url(
+                "https://team.example.dev/",
+                super::Provider::Slack,
+                uuid::Uuid::nil()
+            ),
+            "https://team.example.dev/api/v1/chat/slack/events/00000000-0000-0000-0000-000000000000"
+        );
+    }
+}

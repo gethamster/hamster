@@ -1,0 +1,205 @@
+# Agent kit
+
+The agent kit is the generic hamster-oss skill, its session hooks and the Claude Code
+and Codex settings that load them, as one versioned bundle each Hamster instance serves,
+filled in with that instance's MCP address. A person's own agent installs it once per
+machine, at user level, so it works in every repository of their Hamster projects and
+stays silent everywhere else. The design is the decision "Every instance serves its own
+agent kit" (`decisions/agent-kit-served-by-each-instance-v2.md`).
+
+oss-system uses this same skill (`.agents/skills/hamster-oss/` is a thin entry point
+that adds the repository's own rules) and runs these hooks from its own
+`.claude/settings.json` and `.codex/hooks.json` with `--project-hook`.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `skills/hamster-oss/` | The generic skill: `SKILL.md`, `references/` (setup, notes, claims, media), `scripts/media.py` (describes a screenshot before it is shared) and `agents/openai.yaml`. No repository, instance or oss-system path. |
+| `scripts/hooks.py` | The session hooks (`start`, `stop`) and `signed-in`, `repos`, `install`, `uninstall`, `doctor`, `git-credential`, `git-logout`. Standard-library Python 3.9+. |
+| `scripts/kit.py` | `install`, `uninstall` and `doctor` for one client, run from a built kit. |
+| `scripts/git_credential.py` | The Git credential helper for the instance's Our Git: browser or device sign-in, keychain storage, doctor's Git checks. |
+| `scripts/build_kit.py` | Builds the kit for one instance: the folder or tarball the instance serves. |
+| `scripts/hooks_test.py` | Tests for all of the above. |
+| `claude/` | The Claude Code marketplace (`hamster-oss`) and plugin (`hamster-oss`): its manifest and hooks. The build copies the skill and scripts into the plugin. |
+| `codex/hooks.json` | The three Codex hooks (session start, after each tool, stop), merged into `~/.codex/hooks.json` at install. |
+
+## When the hooks speak
+
+Only in a switched-on repository, outside delivery sandboxes and Chief's workspace
+(`IS_SANDBOX=1`, `SYSTEM_AGENT_ROLE`, or a delivery marker file), and unless
+`HAMSTER_OSS_LOCAL_DEV=off` (or the older `SUPABUILD_LOCAL_DEV=off`):
+
+1. `.hamster-oss/off` in the checkout: off. `.hamster-oss/on`: on. The older
+   `.supabuild/` folder counts too.
+2. Otherwise on when one of the repository's git remotes is a project repository of an
+   instance in `~/.hamster-oss/agent-kit/instances.json`: for GitHub, `github.com/<fullName>`;
+   for Our Git, the instance's own host at `/git/<fullName>`. The agent saves that list
+   from `read source` with `hooks.py repos --url <MCP address>`.
+3. Otherwise on only with `--project-hook` (a repository that ships the hooks), and the
+   project hook stays quiet when the user-level kit is installed for that client.
+
+Where it is on but the client has no MCP server for the matched instance, the start hook
+suggests connecting it once and never blocks. Everywhere else it prints nothing.
+
+## Progress on the thread
+
+People follow work on its thread, so the hooks keep a session's thread current while it
+works, not only at close-out. They speak only when the work file names a thread and is not
+`scale: small`:
+
+- **Session start** says to join the thread first while the work file has no `joined: yes`,
+  and that progress goes on the thread as the session goes: a short comment after each
+  commit and each screenshot of a working state as media. The change is raised once, when
+  the work is done.
+- **After a shell command or an instance write** (`hooks.py post`, from `PostToolUse` in both
+  clients with the matcher `^(Bash|mcp__.+__(create|update|message))$`; both clients name
+  their shell tool `Bash` and an MCP tool `mcp__<server>__<tool>`). The hook command first
+  reads its input in POSIX `sh` and starts Python only when it holds `git commit`,
+  `git push`, an image or video file name (`.png .jpg .jpeg .webp .gif .mp4 .webm .mov`) or
+  a thread write (`threads/`, `thread:`, `thread=`); anything else ends in about a
+  millisecond with no output. Measured on the same scripted session (two commits, one
+  screenshot): Claude Code went from 14 hook runs and 14 Python starts to 11 and 10, Codex
+  from 21 and 21 to 17 and 12, with the same reminders and posts.
+  - a successful instance `create` that puts something on the thread (a join, a comment,
+    media aimed at it, a document or a change) is recorded: `last-shared: <time>` in the
+    work file, and `joined: yes` for a join. Nothing is said.
+  - a `git commit` or `git push` asks for a short progress comment, once per commit, at most
+    once every 10 minutes, and not while the session shared something in the last 10.
+  - a screenshot or recording saved in the last 5 minutes (named by a command or
+    its output) asks to share it as media, once per file and at most once every 10 minutes.
+    `media: no` silences it.
+  - about 30 minutes with nothing shared on the thread while the session keeps working (a
+    long build or stack setup with no commits) asks once for a short comment. The clock is
+    `.hamster-oss/.shared`: the hook touches it when the session joins, shares anything on
+    the thread, starts a new session on a joined work file, or is reminded. For a call the
+    first check lets through, the hook command runs `find .hamster-oss/.shared -mmin +29`
+    in the checkout's top folder and starts Python only when the file is that old (about
+    2 ms more in a joined checkout, nothing elsewhere), so the reminder comes at most once
+    every 30 minutes, stays quiet while the session shares, and is off until it joined.
+    `HAMSTER_OSS_IDLE_MINUTES` changes the 30 minutes for both checks (live tests use 1).
+  Nudge bookkeeping is kept in `.hamster-oss/.progress.json`.
+- **Stop** blocks once per session and reason when the session has not joined, or when the
+  branch has a commit of its own and nothing reached the thread since that commit.
+
+## Design choices go up as proposals
+
+Decisions are what invite people to weigh in, so the hooks ask for one when the session's
+own changes look like a design choice (`scripts/design.py`; the decision "The agent kit
+spots design-choice signals in a session's own diff"). After a commit, and at Stop, they
+compare the branch's tracked files with its base (untracked files never count):
+
+| Signal | What counts |
+|---|---|
+| New dependency | a name added to the dependencies of a `package.json`, `Cargo.toml`, `pyproject.toml` or `go.mod`; a version bump does not count |
+| New migration | an added file under a `migrations/` folder |
+| New config or agent-rule file | an added `AGENTS.md`, `CLAUDE.md`, `components.json`, `.mcp.json`, `hooks.json`, `.claude/settings.json` or `.codex/hooks.json` |
+| New MCP route or ontology section | an added `## ` heading in an `ontology*.md`, or an added file under a `system_mcp/` or `mcp/` folder |
+| New top-level area | an added file in a top-level directory, or one directly under `apps/`, `packages/`, `crates/` or `services/`, that did not exist at the base |
+| Removed subsystem | 10 or more files deleted; renames do not count |
+
+After a commit with signals it has not named before, the agent is asked once to publish a
+decision proposal on the thread: the choice, the options considered, why, and the
+consequences. At Stop it blocks once per set of signals while the work has no proposal. A
+proposal the session publishes (`create knowledge/decisions/…` or a document of type
+`decision`, with the thread), or a revision of a document (`create knowledge/<id>/revisions`),
+is recorded as `proposed: <time>` in the work file and settles
+both, including signals that land after it (propose first, then build). `decision: none` in
+the work file settles it when the choice is already made. Session start says to propose first
+when the planned work is itself a design choice. A branch with no signals gets nothing.
+
+`progress: no` in the work file silences the comment nudges and the stop gate (the developer
+asked not to post). Inside delivery sandboxes all of this stays off, as every hook does.
+
+## Build and install locally
+
+```sh
+v=$(python3 apps/studio/agent-kit/scripts/build_kit.py --mcp-url https://<instance>.tryhamster.dev/mcp \
+      --out ~/.hamster-oss/agent-kit/pending | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+mv ~/.hamster-oss/agent-kit/pending ~/.hamster-oss/agent-kit/$v
+python3 ~/.hamster-oss/agent-kit/$v/scripts/hooks.py install --client claude   # or codex
+python3 ~/.hamster-oss/agent-kit/current/scripts/hooks.py doctor --client claude
+```
+
+`install --client claude` adds `~/.hamster-oss/agent-kit/current/claude` as the
+`hamster-oss` marketplace and installs `hamster-oss@hamster-oss`; `--client codex` copies
+the skill to `~/.agents/skills/hamster-oss` and merges the hooks into
+`~/.codex/hooks.json`, keeping the person's own hooks. Codex asks the person to approve
+new hooks in `/hooks` once.
+
+## Git sign-in
+
+Decision `c54d5743` section 4. `install` (either client) writes, in the person's global Git
+config, for the instance's Git address only:
+
+```ini
+[credential "https://<instance>/git"]
+	helper =
+	helper = "!python3 \"<home>/.hamster-oss/agent-kit/current/scripts/hooks.py\" git-credential --origin https://<instance>"
+```
+
+The empty first value clears helpers set more widely (osxkeychain, `store`), so they never
+answer with an old token for this address. Git then runs the helper:
+
+- `get`: returns the stored Git token as HTTP Basic (`hamster-oss` / `hog_…`) with
+  `password_expiry_utc`. Before it does, it checks the token with one small request
+  (`GET <origin>/git/api/v1/me`); a 401 means revoked or expired. With no live token it
+  signs Git in once in the browser: OAuth 2.0 with PKCE, client `hamster-git`, a redirect
+  to `http://127.0.0.1:<free port>/callback`, resource `<origin>/git`, scope `git:write`,
+  and `label=<host name>`. It prints the approval address on stderr (Git shows it) in case
+  the browser does not open, waits up to 5 minutes (`HAMSTER_OSS_GIT_APPROVAL_SECONDS`), and
+  checks `state` and `iss`. One approval runs at a time on the machine. So the next Git
+  command after 30 days or a revocation opens the browser again, rather than failing once.
+  On a machine with no browser it uses the device sign-in (RFC 8628) instead: in an SSH
+  session (`SSH_CONNECTION` or `SSH_TTY`), on Linux with no `DISPLAY` or `WAYLAND_DISPLAY`,
+  when no loopback port opens or no browser starts, or with `HAMSTER_OSS_GIT_SIGN_IN=device`
+  (`=browser` forces the browser). It asks `POST <origin>/oauth/device_authorization`,
+  prints the code and `<origin>/device` on stderr, and polls `/oauth/token` with the device
+  grant at the interval Studio gives (5 seconds more on `slow_down`) for up to 10 minutes.
+- `erase`: forgets the token when it is the one Git says failed. `store`: nothing.
+- `HAMSTER_OSS_GIT_NO_BROWSER=1`: never starts a sign-in, in the browser or by device code
+  (doctor sets it).
+
+The token is kept in the macOS Keychain (`security`, generic password, service
+`hamster-oss-git <origin>`; the value goes on stdin, never on a command line), else the
+Secret Service on Linux (`secret-tool`, attributes `service=hamster-oss-git`,
+`origin=<origin>`), else `~/.hamster-oss/git-credentials.json` with mode 0600 (a machine
+with neither, or `HAMSTER_OSS_GIT_STORE=file`). Doctor's `git` entry names the store.
+
+`doctor` reports, for each instance, `helper` (configured as above), `token`, `expiresAt`,
+`expired`, `expiresSoon` (3 days), and, when the repository list has a `cloneUrl`, a dry
+`git ls-remote` of it and `canPush` (Studio's answer to `info/refs?service=git-receive-pack`).
+`state` is one of `not_configured`, `not_signed_in`, `signed_in`, `ok`, `expired`, `revoked`
+or `ls_remote_failed`, with `next` in plain words. Its overall `ok` needs the helper
+configured, not a token: the first Git command signs in. `uninstall` of the last client
+revokes the token (`POST <origin>/oauth/revoke`), forgets it and removes the section;
+`hooks.py git-logout --origin <origin>` does the revoke alone. The session-start hook says
+once when the token ends within 3 days.
+
+## How Studio serves it
+
+Studio embeds these files at build time (`apps/studio/server/src/agent_kit.rs`, which lists
+them; a Studio test fails when a file here is missing from that list) and serves, without
+sign-in:
+
+- `GET /agent-kit/manifest.json`: `version`, `instance` (`name`, `mcpUrl`, `origin`),
+  `bundle` (`url`, `sha256`, `bytes`), `clients` and `minimumClient`, with an `ETag`.
+- `GET /agent-kit/<version>/agent-kit.tar.gz`: the bundle, immutable.
+
+The bundle is what `build_kit.py` writes for the instance's public MCP address. The version
+is `<Studio source revision, 12 characters>+<first 8 hex of the hash over the source
+files>`; `kit.json` holds the clients and minimum versions both read. System MCP
+`read agent-kit[?client=claude-code|codex]` returns the manifest with the `install`,
+`update`, `uninstall` and `doctor` steps, and the `agent-kit` MCP prompt runs them. The
+session-start hook checks the manifest at most once a day and offers an update once per new
+version; a new Studio release with the same kit files is not an update.
+
+## Test
+
+The tests keep Git config (`GIT_CONFIG_GLOBAL`) and the Git token (`HAMSTER_OSS_GIT_STORE=file`)
+in a temporary home, and play Studio's OAuth, revoke and Git routes with a local server.
+
+
+```sh
+python3 -I apps/studio/agent-kit/scripts/hooks_test.py
+```

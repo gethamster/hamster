@@ -37,7 +37,7 @@ const consentHeaders: Plugin = {
   name: 'consent-security-headers',
   configureServer(server) {
     server.middlewares.use((request, response, next) => {
-      if (request.url?.split('?')[0] === '/agent-consent') {
+      if (['/agent-consent', '/git-device'].includes(request.url?.split('?')[0] ?? '')) {
         response.setHeader('X-Frame-Options', 'DENY')
         response.setHeader('Referrer-Policy', 'no-referrer')
         response.setHeader('Cache-Control', 'no-store')
@@ -49,4 +49,4 @@ const consentHeaders: Plugin = {
     })
   },
 }
-export default defineConfig({ plugins: [localCardAssets, consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/chatgpt":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })
+export default defineConfig({ plugins: [localCardAssets, consentHeaders, react(), tailwindcss()], server: {proxy:{"/api":{target:backend,ws:true},"/otlp":{target:backend},"/auth":{target:backend},"/oauth":{target:backend},"^/device($|\\?)":{target:backend},"/.well-known":{target:backend},"/mcp":{target:backend},"/agent-kit":{target:backend},"/git/":{target:backend},"/chatgpt":{target:backend},"^/m/":{target:backend}}}, resolve: { alias: { '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src') } } })

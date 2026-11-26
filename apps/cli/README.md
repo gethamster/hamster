@@ -8,7 +8,7 @@ Before the first run, make sure your Google account is a member of the
 `developers@tryhamster.com` group. The group grants the development access
 `cargo dev` needs: pulling the pinned Zitadel image from the `oss-foundry`
 `dashboard` repository, and Vertex AI in `oss-tenant-team-systems` for Chief and
-thread minions. Then sign in as that account:
+delivery sandboxes. Then sign in as that account:
 
 ```sh
 gcloud auth login
@@ -23,17 +23,27 @@ run failed (exit 125)`. A new membership can take a few minutes to apply. If you
 set `GOOGLE_CLOUD_PROJECT` to another project, your account also needs Vertex AI
 access there.
 
-To push, point `origin` at Foundry and store that host's credential in
-`~/.git-credentials`:
+To push, point `origin` at Foundry and sign Git in with your own Git credential:
 
 ```sh
 git remote set-url origin https://foundry.tryhamster.dev/git/gethamster/oss-system.git
-git config --global credential.https://foundry.tryhamster.dev.helper 'store --file ~/.git-credentials'
 ```
 
-Sign in at <https://foundry.tryhamster.dev/git> and create an access token.
-The next `git fetch` or `git push` prompts once; use your Foundry email and
-that token. Git writes `~/.git-credentials`.
+With the Hamster OSS agent kit installed, its Git helper signs Git in on the first
+`git fetch` or `git push`: it opens the browser once and keeps the credential in
+your keychain. On a machine with no browser it prints a code to enter at
+<https://foundry.tryhamster.dev/device> from any other device. Without the kit,
+create a Git credential in Hamster under Settings → Agents → Git connections and
+store it with your system's credential helper:
+
+```sh
+git config --global credential.https://foundry.tryhamster.dev/git.username hamster-oss
+git config --global credential.https://foundry.tryhamster.dev/git.helper osxkeychain
+```
+
+The next `git fetch` or `git push` asks once for the password: paste the `hog_`
+credential. It lasts at most 30 days; then Git asks again. An access token made
+on Foundry's older Git sign-in page keeps working until that page is retired.
 
 From this repository, run:
 
@@ -55,10 +65,10 @@ private ingress. Local runs the cloud path: the owner, Studio and the agent reac
 OpenShell only through sandbox access, each with its own tenant Zitadel principal,
 and sandbox access asks Studio to authorize every operation. Only sandbox access
 holds the gateway's operator certificate; sandboxes are still local Docker containers. Chief serves members from
-its team workspace sandbox, and each started thread gets a delivery minion in
-its own sandbox (ADR 0005/0006). Every Chief session belongs to a project and runs
+its team workspace sandbox, and each started thread gets its own delivery
+sandbox (ADR 0005/0006). Every Chief session belongs to a project and runs
 in that project's workspace, so model access stays in the sandboxes. When ready it opens Studio and prints the local
-founder's sign-in. Ctrl-C stops the processes. Data, sandboxes and grants persist
+founder's sign-in. Ctrl-C stops the processes and the slot's containers. Data, sandboxes and grants persist
 across runs.
 
 Sandbox images are keyed by their inputs: the build recipe, the System files it
@@ -118,7 +128,7 @@ it only proves the enrollment caller to local sandbox access.
 A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
-- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and thread minions
+- `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and delivery sandboxes
   (default `oss-tenant-team-systems`, global location, `gemini-4-hydrogen`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
@@ -178,6 +188,10 @@ repository IDs and history. External provider connections are not rewritten.
 Its tokens are generated into `our-git/tokens.json` in the
 state directory. To use another Our Git host, set `STUDIO_OUR_GIT_URL`,
 `STUDIO_OUR_GIT_ALLOWED_IPS`, and the `STUDIO_OUR_GIT_*_TOKEN` settings instead.
+Add `STUDIO_GIT_AUTH_URL` (that host's loopback `/_auth/me`), the two
+`STUDIO_GIT_*SERVICE_PRINCIPALS_JSON` lists and `STUDIO_OUR_GIT_MEMBER_TOKEN` for
+Studio to serve `/git/` in front of it, as an install that runs its own Git service
+does.
 A stack that ran the earlier `supabuild-dev-our-git` container starts with no
 repositories: that container is removed and its data volume is kept, not moved.
 Docker must reach the published address; check firewall rules if threads cannot clone.
@@ -186,7 +200,11 @@ Studio Signals settings supplied through `STUDIO_SIGNALS_URL` and
 `STUDIO_BACKEND_CREDENTIALS_JSON` are retained in the private state file `studio-integrations.json`. Subsequent
 starts reuse them across checkouts; explicit environment or `.env` settings
 override the retained values. Keep this file private and outside Git. Project
-bindings and provider selections remain in the existing database.
+bindings and provider selections remain in the existing database. The sender list in
+`STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` is retained in `studio-integrations.json`
+as well, so the hosted feedback route stays on in later starts after the variable is
+unset. To turn it off, remove that key from `studio-integrations.json`; setting it to an
+empty value keeps the route on and makes it answer `unavailable`.
 
 Private state lives in `~/.local/share/supabuild/dev` (override with
 `SUPABUILD_DEV_HOME`), never in the checkout. Ports are loopback-only in the
@@ -220,6 +238,13 @@ running, is reset like `cargo dev reset --yes` and its state directory is
 removed. It prints `Removed slot N: …` for each one. Slots with no recorded
 checkout are never touched, and nothing is cleaned up when
 `SUPABUILD_DEV_HOME` is set.
+
+The same start also stops the containers of every other idle slot: one whose
+Studio and gateway are not listening and whose last `cargo dev` process has
+exited, such as a stack that was killed. Their data volumes stay, and that
+slot's next start restarts them. Running and starting slots are never touched.
+Slots share one copy of each sandbox base image archive under
+`~/.local/share/supabuild/shared/base-images`, hard-linked into each slot.
 
 ### Reaching the stack from hosted MCP clients
 

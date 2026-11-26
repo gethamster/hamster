@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, CircleAlert, CircleCheck, KeyRound, Lock, Mail, Ticket } from 'lucide-react';
+import { ArrowLeft, CircleAlert, CircleCheck, KeyRound } from 'lucide-react';
 import { HamsterLogo } from '../components/HamsterLogo';
 import { LoadingPulse } from '../components/LoadingPulse';
 import { Button } from '../components/ui/button';
@@ -8,13 +8,20 @@ import { AuthField, AuthMessage } from './AuthField';
 import { assertionOptions, bindingExpired, IdentityError, credentialJson, decode, expiry, loadConfiguration, loadPasswordPolicy, passwordRequirements, send, type LoginConfig, type PasswordPolicy } from './identity-client';
 import { userMessage } from "../api-errors.mjs";
 
+/** The server's sentences for a join link it will not take, for the redirected sign-ins. */
+const INVITATION_LINK_DEAD = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
+const INVITATION_OTHER_ACCOUNT = 'This invitation is for another account. Sign in with the account that uses the invited email address.';
+const SIGN_IN_EXPIRED = 'Your sign-in expired. Start sign-in again.';
+const PASSKEY_CANCELLED = 'Passkey sign-in cancelled or timed out. Try again, or use your password.';
 function providerFailureMessage(code: string): string {
   switch (code) {
-    case 'accessDenied': return 'This account doesn’t have access to this instance. Use another Hamster account or ask an administrator for access.';
+    case 'accessDenied': return 'This account doesn’t have access to this instance. Ask an administrator for access.';
     case 'cancelled': return 'Sign-in was cancelled. Choose a sign-in method to continue.';
-    case 'expired': return 'Your sign-in expired. Start sign-in again.';
+    case 'expired': return SIGN_IN_EXPIRED;
     case 'unavailable': return 'The sign-in service is unavailable. Try again in a few minutes.';
     case 'existingAccount': return 'An account with this email already exists. Sign in, then connect the provider in Settings → Security.';
+    case 'invitationLinkDead': return INVITATION_LINK_DEAD;
+    case 'invitationOtherAccount': return INVITATION_OTHER_ACCOUNT;
     default: return code ? 'Provider sign-in could not finish. Start sign-in again.' : '';
   }
 }
@@ -25,7 +32,7 @@ function signInReturnPath(): string {
     && !/^\/(?:%2f|%5c)/i.test(next) && !/[\u0000-\u001f\u007f-\u009f]/.test(next)
     && new URL(next, url.origin).origin === url.origin) return next;
   for (const key of ['identityError', 'mfa', 'enroll']) url.searchParams.delete(key);
-  const fragment = /(?:^#|&)(?:invite|reset|setup)=/.test(url.hash) ? '' : url.hash;
+  const fragment = /(?:^#|&)(?:invite|reset|setup|join)=/.test(url.hash) ? '' : url.hash;
   return url.pathname + url.search + fragment;
 }
 type Recovery = { subject: string; code: string; emailCode?: string; invite?: true };
@@ -38,8 +45,7 @@ function recoveryLink(): Recovery | null {
   try {
     const hash = new URLSearchParams(window.location.hash.slice(1));
     const invite = hash.get('invite');
-    // A hosted instance's identity service emails `<user>:<code>`. A Standalone private link
-    // is a base64url payload, which never contains a colon.
+    // Emailed invitations carry `subject:code`; private links use base64url, with no colon.
     const emailed = subjectAndCode(invite);
     if (emailed) return { ...emailed, invite: true };
     if (invite) {
@@ -64,8 +70,26 @@ function recoveryFragment(): RecoveryLink {
 }
 /** The server's codes for a link whose code the identity service will not take. */
 const DEAD_LINK_CODES: Record<string, true> = { code_invalid_or_expired: true, invitation_link_dead: true };
+/** A `#join=<user>:<token>` link: an invitation to an account that already exists. Its token is
+ * held for the next sign-in from this browser, which joins only as that account. */
+type Join = { subject: string; code: string };
+/** The join link in the address: its token, `invalid` when it does not parse, or null. */
+function joinFragment(): Join | 'invalid' | null {
+  const keys = new URLSearchParams(window.location.hash.slice(1));
+  if (!keys.has('join')) return null;
+  return subjectAndCode(keys.get('join')) ?? 'invalid';
+}
+/** The server's codes that end a held join link: the next sign-in is an ordinary one. A
+ * sign-in as another account keeps it, so the invited account's sign-in carries it again. */
+const JOIN_ENDED_CODES: Record<string, true> = { invitation_link_dead: true };
 function clearFragment() {
   const url = new URL(window.location.href); url.hash = ''; window.history.replaceState(null, '', url);
+}
+/** Removes search parameters from the address without a new history entry. */
+function dropFromAddress(...keys: string[]) {
+  const url = new URL(window.location.href);
+  for (const key of keys) url.searchParams.delete(key);
+  window.history.replaceState(null, '', url);
 }
 // The local installer opens `#setup=CODE`; a fragment never reaches server logs.
 function setupLink(): string {
@@ -77,7 +101,9 @@ function callbackFlow(): Flow | null {
   const id = params.get('mfa');
   return id ? { id, token: '', enrollment: params.get('enroll') === '1', expiresAt: expiry() } : null;
 }
-export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated: () => Promise<void>; sessionError?: string }) {
+export function Login({ onAuthenticated, sessionError = '', expiredNotice = '' }: {
+  onAuthenticated: () => Promise<void>; sessionError?: string; expiredNotice?: string;
+}) {
   const [config, setConfig] = useState<LoginConfig | null>(null);
   const [providerFailure, setProviderFailure] = useState(() => new URLSearchParams(window.location.search).get('identityError') || '');
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState(() => providerFailureMessage(new URLSearchParams(window.location.search).get('identityError') || '')), [notice, setNotice] = useState('');
@@ -97,6 +123,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   }
 
   const [link, setLink] = useState(noLink);
+  const joinCode = useRef<Join | null>(null), [joining, setJoining] = useState(false), [invalidJoin, setInvalidJoin] = useState(false);
+  function forgetJoin() { joinCode.current = null; setJoining(false); }
   const { recovery, invitation, invalid: invalidRecovery } = link;
 
   const [flow, setFlow] = useState<Flow | null>(callbackFlow), [code, setCode] = useState('');
@@ -114,6 +142,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     alive.current = true;
     void reload();
     if (!openLink() && setupToken) clearFragment();
+    // The provider failure is now held in state, so reloading the page does not show it again.
+    dropFromAddress('identityError');
     // A link pasted into this open tab changes only the fragment.
     const openPastedLink = () => { openLink(); };
     window.addEventListener('hashchange', openPastedLink);
@@ -122,6 +152,13 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   /** An `#invite=` or `#reset=` link in the address replaces whatever step was open with the
    * password entry for that link, on page load and when only the fragment changes. */
   function openLink(): boolean {
+    const join = joinFragment();
+    if (join) {
+      restart(); setScreen('login'); setProviderFailure(''); setLink(noLink); clearFragment();
+      forgetJoin(); setInvalidJoin(join === 'invalid'); setError('');
+      if (join !== 'invalid') { joinCode.current = join; setJoining(true); }
+      return true;
+    }
     const pasted = recoveryFragment();
     if (!pasted.recovery && !pasted.invalid) return false;
     restart();
@@ -134,21 +171,30 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     setPasswordError('');
     setCodeError('');
 
-    const url = new URL(window.location.href);
-    url.searchParams.delete('mfa'); url.searchParams.delete('enroll'); url.searchParams.delete('identityError');
-    window.history.replaceState(null, '', url);
+    dropFromAddress('mfa', 'enroll', 'identityError');
   }
   useEffect(() => {
     if (!flow) return;
-    const timer = window.setTimeout(() => { restart(); setError('Verification expired. Sign in again to restart.'); }, Math.max(0, flow.expiresAt - Date.now()));
+    const timer = window.setTimeout(() => { restart(); setError(SIGN_IN_EXPIRED); }, Math.max(0, flow.expiresAt - Date.now()));
     return () => window.clearTimeout(timer);
   }, [flow]);
   async function freshBinding(expected?: string) {
     const value = await loadConfiguration();
     if (alive.current) setConfig(value);
-    if (expected && value.loginToken !== expected) { restart(); throw new Error('Verification expired. Sign in again to restart.'); }
+    if (expected && value.loginToken !== expected) { restart(); throw new Error(SIGN_IN_EXPIRED); }
+    // Each sign-in carries the held join token under its own binding.
+    if (joinCode.current) await send('/auth/join', { ...joinCode.current, loginToken: value.loginToken });
     return value;
   }
+  // A join link that no longer works says so before anyone signs in.
+  useEffect(() => {
+    const join = joinCode.current, loginToken = config?.loginToken;
+    if (!joining || !join || !loginToken) return;
+    void send('/auth/join', { ...join, loginToken }).catch(e => {
+      if (!alive.current || !(e instanceof IdentityError) || !e.code || !JOIN_ENDED_CODES[e.code]) return;
+      forgetJoin(); setError(e.message);
+    });
+  }, [joining, config?.loginToken]);
   async function finish(result: any, binding: LoginConfig) {
     if (!alive.current) return;
     setPassword(''); setSetupToken('');
@@ -173,7 +219,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       if (sameDocument) window.location.reload();
       return;
     }
-    setLink(noLink); restart();
+    setLink(noLink); restart(); forgetJoin();
     await onAuthenticated();
   }
   async function act(work: () => Promise<void>) {
@@ -206,7 +252,8 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       }
       // A dead link lands on sign-in, its sentence in the slot a redirected sign-in failure uses.
       if (e instanceof IdentityError && e.code && DEAD_LINK_CODES[e.code]) { restart(); setLink(noLink); }
-      setError(bindingExpired(e) ? 'Your sign-in session expired. Sign in again to restart verification.' : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? 'Passkey sign-in was cancelled or timed out. You can try again.' : userMessage(e, 'Sign-in failed. Try again.'));
+      if (e instanceof IdentityError && e.code && JOIN_ENDED_CODES[e.code]) forgetJoin();
+      setError(bindingExpired(e) ? SIGN_IN_EXPIRED : e instanceof DOMException && (e.name === 'NotAllowedError' || e.name === 'AbortError') ? PASSKEY_CANCELLED : userMessage(e, 'Sign-in failed. Try again.'));
     } finally { operating.current = false; if (alive.current && !navigating.current) setBusy(false); }
   }
   function submit(event: FormEvent) {
@@ -214,7 +261,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     void act(async () => {
       const binding = await freshBinding(flow?.token);
       if (flow) {
-        if (Date.now() >= flow.expiresAt) throw new Error('Verification expired. Sign in again to restart.');
+        if (Date.now() >= flow.expiresAt) throw new Error(SIGN_IN_EXPIRED);
         await finish(await send('/auth/mfa/finish', { loginToken: binding.loginToken, flowId: flow.id, code, enroll: flow.enrollment }), binding);
       } else if (recovery) {
         await finish(await send('/auth/recovery/finish', { ...recovery, password, loginToken: binding.loginToken }), binding);
@@ -238,7 +285,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     const expiresAt = expiry(challenge.expiresIn);
     const value = typeof challenge.publicKey === 'string' ? JSON.parse(challenge.publicKey) : challenge.publicKey;
     const credential = await navigator.credentials.get({ publicKey: assertionOptions(value), mediation, signal: controller.signal }) as PublicKeyCredential | null;
-    if (!credential) throw new Error('Passkey sign-in cancelled. Try again, or use your password.');
+    if (!credential) throw new Error(PASSKEY_CANCELLED);
     controller.signal.throwIfAborted();
     if (Date.now() >= expiresAt) throw new Error('Passkey verification expired. Start passkey sign-in again.');
     return { binding, flowId: challenge.flowId, credential };
@@ -260,6 +307,9 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
     });
   }
   const normalLogin = !flow && !recovery && screen === 'login';
+  // The ended session's notice belongs to sign-in itself, not to account creation, recovery or a
+  // link's step.
+  const sessionMessage = sessionError || (normalLogin && !joining ? expiredNotice : '');
   const passwordEnabled = Boolean(config?.configured && config.methods?.password !== false);
   const passkeyEnabled = Boolean(config?.configured && config.methods?.passkey !== false);
   const accessDenied = providerFailure === 'accessDenied';
@@ -287,10 +337,11 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const backToSignIn = flow || screen === 'recover' || Boolean(recovery && error);
   const instanceName = config?.instance?.name || 'Studio';
   const recoveryTitle = invitation ? `You’re invited to ${instanceName}` : 'Reset password';
-  const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : `Sign in to ${instanceName}`;
+  const title = flow ? 'Verify your sign-in' : recovery ? recoveryTitle : screen === 'setup' ? 'Create your account' : screen === 'recover' ? 'Recover your account' : joining ? `Join ${instanceName}` : `Sign in to ${instanceName}`;
   const recoverySubtitle = invitation ? 'Choose a password to finish signing in.' : 'Choose a new password to finish signing in.';
   const subtitle = flow ? flow.enrollment ? 'Set up your authenticator to finish signing in.' : 'Enter the code from your authenticator.'
-    : recovery ? recoverySubtitle : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.' : '';
+    : recovery ? recoverySubtitle : screen === 'recover' ? 'Enter your email and we’ll send you a link to reset your password.'
+    : joining && screen === 'login' ? 'Sign in with your existing account to accept the invitation.' : '';
   const newPassword = screen === 'setup' || !!recovery;
   const passwordHint = passwordPolicy
     ? passwordRequirements(passwordPolicy)
@@ -310,18 +361,19 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
   const textLink = 'relative h-auto border-0 p-0 after:absolute after:-inset-1';
   // The filled submit paints under its transparent border so its edges meet the bordered inputs above it.
   const submitButton = 'mt-2 bg-clip-border';
-  return <main className="flex min-h-dvh flex-col items-center justify-center bg-[var(--surface-page)] px-5 py-10">
+  return <main className="flex min-h-dvh flex-col items-center justify-center bg-surface-page px-5 py-10">
     <div className="mb-8" role="img" aria-label="Hamster"><HamsterLogo size={40} /></div>
-    <section className="grid w-full max-w-[400px] gap-6 rounded-2xl border border-border bg-[var(--surface-panel)] p-6 sm:p-8">
+    <section className="grid w-full max-w-100 gap-6 rounded-2xl border border-border bg-surface-panel p-6 sm:p-8">
     <header className="grid gap-1">
       <h1 tabIndex={-1} className="text-title-compact font-semibold tracking-tight text-balance">{title}</h1>
       {subtitle && <p className="text-sm text-muted-foreground text-pretty">{subtitle}</p>}
     </header>
-    {!passwordError && !codeError && (error || sessionError) &&
+    {!passwordError && !codeError && (error || sessionMessage) &&
       <AuthMessage id="signin-error" tone="error" icon={CircleAlert}>
-        {error || sessionError}
+        {error || sessionMessage}
       </AuthMessage>}
     {notice && <AuthMessage tone="notice" icon={CircleCheck}>{notice}</AuthMessage>}
+    {invalidJoin && !error && <AuthMessage tone="error" icon={CircleAlert}>{INVITATION_LINK_DEAD}</AuthMessage>}
     {invalidRecovery && <AuthMessage tone="error" icon={CircleAlert}>This recovery link is invalid. Request a new link to reset your password.</AuthMessage>}
     {loading && <LoadingPulse label="Loading sign-in options…" />}
     {!loading && !config && <Button variant="outline" size="lg" onClick={() => void reload()}>Try again</Button>}
@@ -335,7 +387,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
       {showForm && <form onSubmit={submit} aria-label={flow ? 'Verify sign-in' : recovery ? 'Reset password' : screen === 'setup' ? 'Sign up' : screen === 'recover' ? 'Recover password' : 'Sign in'}>
         <fieldset
           disabled={busy}
-          aria-describedby={!passwordError && !codeError && (error || sessionError)
+          aria-describedby={!passwordError && !codeError && (error || sessionMessage)
             ? 'signin-error' : undefined}
           className="grid min-w-0 gap-4">
           {flow ? <>
@@ -355,12 +407,11 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
               hint={codeError} hintError={!!codeError} />
             <Button type="submit" size="lg" className={submitButton} disabled={flow.enrollment && !flow.secret}>{busy ? 'Verifying…' : 'Verify'}</Button>
           </> : <>
-            {!recovery && <AuthField label="Email" icon={Mail} type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
+            {!recovery && <AuthField label="Email" type="email" name="email" inputMode="email" autoFocus={normalLogin} autoComplete={normalLogin ? 'username webauthn' : 'username'} autoCapitalize="none" spellCheck={false} value={loginName} onChange={e => setLoginName(e.target.value)} required />}
             {/* Keyed by screen so a password revealed on sign-in is masked again on sign-up. */}
             {screen !== 'recover' && <AuthField
               key={screen}
               label={recovery ? 'New password' : 'Password'}
-              icon={Lock}
               type="password"
               ref={passwordInput}
               name={newPassword ? 'new-password' : 'password'}
@@ -376,7 +427,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
               </> : newPassword && passwordHint}
               hintError={!!passwordError || policyFailed} />}
             {policyFailed && <Button type="button" variant="ghost" size="sm" className="justify-self-start" onClick={() => void readPasswordPolicy()}>Try again</Button>}
-            {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" icon={Ticket} type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
+            {screen === 'setup' && config.setupTokenRequired && <AuthField label="Setup token" type="password" name="setup-token" autoComplete="off" value={setupToken} onChange={e => setSetupToken(e.target.value)} required />}
             <Button type="submit" size="lg" className={submitButton} disabled={newPassword && !passwordPolicy}>{busy ? 'Working…' : recovery ? 'Set password and sign in' : screen === 'recover' ? 'Send recovery link' : screen === 'setup' ? 'Create account' : 'Sign in'}</Button>
           </>}
         </fieldset>
@@ -390,7 +441,7 @@ export function Login({ onAuthenticated, sessionError = '' }: { onAuthenticated:
           {passkeyPending && <Button variant="ghost" size="lg" onClick={() => passkeyAbort.current?.abort()}>Cancel passkey sign-in</Button>}
         </div>
       </>}
-      {config.configured && normalLogin && !accessDenied && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
+      {config.configured && normalLogin && !accessDenied && !joining && (config.setupAvailable || config.signupAvailable) && <p className="text-center text-sm text-muted-foreground">Don’t have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('setup')}>Create an account</Button></p>}
       {screen === 'setup' && !flow && !recovery && <p className="text-center text-sm text-muted-foreground">Already have an account? <Button variant="link" className={`${textLink} font-medium text-foreground`} disabled={busy} onClick={() => changeScreen('login')}>Sign in</Button></p>}
       {backToSignIn && <Button variant="ghost" size="sm" className="justify-self-center" disabled={busy}
         onClick={() => changeScreen('login')}>

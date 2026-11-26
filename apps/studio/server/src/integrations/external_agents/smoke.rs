@@ -151,7 +151,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let private = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,private) VALUES($1,$2,$3,$3,'thread',$4,true)").bind(private).bind(org).bind(project).bind(stranger).execute(&mut *tx).await?;
     sqlx::query(
-        "INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Private thread','Private brief')",
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Private thread','Private brief')",
     )
     .bind(private)
     .execute(&mut *tx)
@@ -187,24 +187,35 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let projects = ok(&state, &grant, "projects.list", json!({})).await?;
     assert_eq!(projects.as_array().unwrap().len(), 1);
     assert_eq!(projects[0]["id"], json!(project));
-    let create = json!({"operationId":"create-work","idea":"Build the shared prototype"});
-    let thread = ok(&state, &grant, "threads.create", create.clone()).await?;
+    // Threads start only from Chief: threads.create refuses and names chief.start, and
+    // opens no thread record.
+    let (status, refused) = call(
+        &state,
+        &grant,
+        "threads.create",
+        json!({"operationId":"create-work","idea":"Build the shared prototype"}),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused.to_string().contains("chief.start"), "{refused}");
+    assert_eq!(
+        ok(&state, &grant, "threads.list", json!({})).await?,
+        json!([])
+    );
+    // The thread this test works on is one Chief would open, through the same workspace path.
+    let thread = crate::workspace::create_thread_as(
+        &state,
+        actor,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Build the shared prototype".into(),
+            operation_id: "create-work".into(),
+            attachment_ids: vec![],
+        },
+    )
+    .await?;
     let thread_id = thread["id"].clone();
-    assert_eq!(
-        ok(&state, &grant, "threads.create", create).await?["id"],
-        thread_id
-    );
-    assert_eq!(
-        call(
-            &state,
-            &grant,
-            "threads.create",
-            json!({"operationId":"create-work","idea":"Changed request"})
-        )
-        .await?
-        .0,
-        StatusCode::CONFLICT
-    );
     assert_eq!(
         call(&state, &grant, "threads.get", json!({"threadId":private}))
             .await?
@@ -313,15 +324,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // Every publication names where a person reviews what it changed.
     assert_eq!(second["changed"].as_array().map(Vec::len), Some(1));
     assert_eq!(second["changed"][0]["id"], json!(file));
-    assert!(
-        second["changed"][0]["studioUrl"]
-            .as_str()
-            .unwrap()
-            .contains(&format!(
-                "&doc={file}&revision={}",
-                second["revision"].as_str().unwrap()
-            ))
-    );
+    // The link opens the document on its current version, so it pins no revision.
+    let url = second["changed"][0]["studioUrl"].as_str().unwrap();
+    assert!(url.ends_with(&format!("&doc={file}")), "{url}");
+    assert!(!url.contains("revision="), "{url}");
     // A whole new document from a person's agent: published from its exact bytes, keeping
     // every other file, replayed by its key, and never overwriting or deciding anything.
     let scope = "---\ntype: scope\ntitle: Saved carts\n---\nKeep carts.\n";

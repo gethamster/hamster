@@ -26,7 +26,8 @@ pub use delivery::{
     source_resource_ids,
 };
 pub(crate) use studio_core::project_bindings::{
-    repositories as configured_repositories, required as required_project_binding,
+    keep_telemetry_scope, repositories as configured_repositories,
+    required as required_project_binding, telemetry_scope,
 };
 pub fn validate_project_binding(
     org: uuid::Uuid,

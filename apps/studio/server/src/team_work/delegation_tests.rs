@@ -128,11 +128,18 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(editor)
         .execute(&mut *tx)
         .await?;
-    // Invited members read, edit, create and execute work; they cannot approve.
-    state
-        .authz
-        .grant_invited_member_in_tx(&mut tx, org, editor)
-        .await?;
+    // Contributors can approve, so this member holds a custom role that does everything a
+    // Contributor does except approve.
+    let no_approve = Uuid::new_v4();
+    let actions: Vec<&str> = crate::authz::ACTIONS
+        .iter()
+        .copied()
+        .filter(|a| !["approve", "manage_access", "manage_org", "delegate"].contains(a))
+        .collect();
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Contributor without approve',$3)")
+        .bind(no_approve).bind(org).bind(actions).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) VALUES($1,$2,$2,'user',$3,$4,'allow','tenant_identity')")
+        .bind(Uuid::new_v4()).bind(org).bind(editor).bind(no_approve).execute(&mut *tx).await?;
     let project = Uuid::new_v4();
     sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Product','product')")
         .bind(project)
@@ -179,6 +186,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .grant_invited_member_in_tx(&mut tx, org, visitor)
         .await?;
     tx.commit().await?;
+    // The incident hand-off's connection Studio holds for the visitor is not one to delegate under.
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,'Incident hand-off',md5($1::text),now()+interval '30 days')")
+        .bind(Uuid::new_v4()).bind(visitor).bind(org).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).execute(&state.pool).await?;
     let unconnected = browser_chief(&state, visitor, org, project).await?;
     let refused = delegate(&state, &unconnected, &request).await;
     let Err(AppError::Conflict(message)) = refused else {
@@ -495,6 +505,75 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .is_none_or(Vec::is_empty)
     );
 
+    // A Signals incident starts work in the thread it already recorded, with the same steps:
+    // a member without approve is refused before any scope is drafted, the hand-off member's
+    // approve accepts it as the system's acceptance, and a thread holds one piece of work.
+    let recorded = crate::workspace::create_thread_in_context(
+        &state,
+        owner,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Route errors\n\nSignals incident".into(),
+            operation_id: "signals-incident-thread".into(),
+            attachment_ids: vec![],
+        },
+        Some(project),
+    )
+    .await?;
+    let incident_thread: Uuid = serde_json::from_value(recorded["id"].clone())?;
+    let start = |grant: &Grant| {
+        let (state, grant) = (&state, grant.clone());
+        async move {
+            start_in_thread(
+                state,
+                &grant,
+                incident_thread,
+                "signals-incident:route",
+                "Fix the route errors",
+                "Route errors started after the last release.",
+            )
+            .await
+        }
+    };
+    let before_scopes = scopes(
+        &knowledge_files::load_unchecked(&state, project, None, &storage)
+            .await?
+            .files,
+    );
+    assert_eq!(
+        start(&author.grant).await?,
+        ThreadStart::MemberLacks("approve")
+    );
+    assert_eq!(
+        scopes(
+            &knowledge_files::load_unchecked(&state, project, None, &storage)
+                .await?
+                .files
+        ),
+        before_scopes,
+        "a refused start drafts nothing"
+    );
+    assert_eq!(start(&approver.grant).await?, ThreadStart::Started);
+    let bound: Value = sqlx::query_scalar("SELECT scope_binding FROM team_work WHERE thread_id=$1")
+        .bind(incident_thread)
+        .fetch_one(&pool)
+        .await?;
+    let incident_scope: Uuid = serde_json::from_value(bound["scope"]["fileId"].clone())?;
+    let receipts = knowledge_files::acceptance::receipts(&state, project, incident_scope).await?;
+    assert_eq!(receipts[0]["actorId"], json!(owner), "{receipts}");
+    assert_eq!(
+        receipts[0]["channel"],
+        knowledge_files::acceptance::Channel::System.as_str(),
+        "{receipts}"
+    );
+    assert_eq!(start(&approver.grant).await?, ThreadStart::AlreadyHasWork);
+    let work: i64 = sqlx::query_scalar("SELECT count(*) FROM team_work WHERE thread_id=$1")
+        .bind(incident_thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(work, 1);
+
     // Past the newest 20 delegations, Chief's list says it was cut.
     for n in 0..20 {
         sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id,created_at) VALUES($1,$2,'',$3,now()-interval '1 day')")
@@ -507,5 +586,23 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let capped = native(&state, &approver.context, "team.get", json!({})).await?;
     assert_eq!(capped["truncated"], json!(true), "{capped}");
     assert_eq!(capped["threads"].as_array().map(Vec::len), Some(20));
+
+    // followsFrom (studio-agent-api L14): new work for an earlier thread starts a thread linked
+    // back to it; a value that is not a thread id is refused before any thread starts.
+    let bad = delegate_as(&state, &approver, json!({"operationId":"follow-bad","title":"Follow up","message":"More work.","startDelivery":false,"followsFrom":"not-a-thread"})).await;
+    assert!(matches!(bad, Err(AppError::Invalid(_))), "{bad:?}");
+    let followed = delegate_as(&state, &approver, json!({"operationId":"follow-up","title":"Follow up on the README","message":"More README work.","startDelivery":false,"followsFrom":thread})).await?;
+    assert_eq!(followed["followsFrom"]["id"], json!(thread), "{followed}");
+    let linked: Option<Uuid> =
+        sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
+            .bind(serde_json::from_value::<Uuid>(
+                followed["threadId"].clone(),
+            )?)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(linked, Some(thread));
+    // A second new thread can follow from the same thread: each link is its own request.
+    let again = delegate_as(&state, &approver, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
+    assert_eq!(again["followsFrom"]["id"], json!(thread), "{again}");
     Ok(())
 }

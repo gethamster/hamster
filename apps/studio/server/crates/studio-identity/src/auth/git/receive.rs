@@ -13,7 +13,7 @@ pub(super) async fn receive(
     body: Body,
 ) -> Response {
     match Config::from_env() {
-        Ok(config) => match receive_request(&state, &headers, body, &config, None).await {
+        Ok(config) => match receive_request(&state, &headers, body, &config, None, None).await {
             Ok(response) => response,
             Err(status) => status.into_response(),
         },
@@ -27,12 +27,13 @@ pub(super) async fn receive_request(
     body: Body,
     config: &Config,
     identity: Option<&ZitadelClient>,
+    address: Option<&str>,
 ) -> Result<Response, StatusCode> {
     let headers = normalized_headers(headers)?;
     let target = receive_target(&headers)?;
     let client = transport()?;
-    let principal = authenticate(&client, config, &headers).await?;
-    if !principal.write {
+    let caller = caller(state, &client, config, &headers, &target, address).await?;
+    if !caller.write() {
         return Err(StatusCode::FORBIDDEN);
     }
     let prelude = tokio::time::timeout(Duration::from_secs(30), read_commands(body))
@@ -43,9 +44,8 @@ pub(super) async fn receive_request(
         target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
     )
     .await?;
-    // Merge Git advances the base branch; it never deletes it, for anyone. A
-    // repository Studio never enrolled records no base branch, so its default one,
-    // main, keeps that guard.
+    // Nobody deletes the base branch. A repository Studio never enrolled records no base
+    // branch, so its default one, main, keeps that guard.
     let deletes_base = if bases.is_empty() {
         prelude.deletes(DEFAULT_BASE)
     } else {
@@ -56,12 +56,21 @@ pub(super) async fn receive_request(
     }
     let base = bases.iter().any(|base| prelude.refs.contains(base));
     let actor =
-        authorize_verified(state, &headers, config, identity, &target, &principal, base).await?;
-    let delegated = if base && actor.is_some() {
-        Some(merger_authorization(&client, config).await?)
-    } else {
-        None
-    };
+        authorize_verified(state, &headers, config, identity, &target, &caller, base).await?;
+    let mut delegated = None;
+    if let Some(actor) = actor {
+        // A person pushes branches. Tags, other refs and `threads/*` are not theirs, and the
+        // base branch moves by approving a change, except for an Admin.
+        if let Some(reason) = person_refusal(&prelude) {
+            return refuse(prelude, reason).await;
+        }
+        if base {
+            if !may_push_base(state, config, actor, &target).await? {
+                return refuse(prelude, BASE_REFUSAL).await;
+            }
+            delegated = Some(merger_authorization(&client, config).await?);
+        }
+    }
     if let Some(actor) = actor.filter(|_| !prelude.updates.is_empty()) {
         audit_attempt(
             state,
@@ -70,17 +79,129 @@ pub(super) async fn receive_request(
             actor,
             &prelude.updates,
             delegated.is_some(),
+            caller.connection(),
         )
         .await?;
     }
-    forward(
-        &headers,
-        config,
-        target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?,
-        prelude,
-        delegated,
+    let forwarded = member::forwarded(&headers, config, &target, &caller)?;
+    let repository = target.repository.as_deref().ok_or(StatusCode::FORBIDDEN)?;
+    // Releases lists keep what they read from Our Git while this number stays. It moves when
+    // a push starts, so a push the client drops still counts, and again when the answer ends,
+    // so a list read between the push and its end cannot keep the old state.
+    let counted = !prelude.updates.is_empty();
+    if counted {
+        bump_refs(&state.pool, repository).await;
+    }
+    let response = forward(&forwarded, config, repository, prelude, delegated).await?;
+    if !counted {
+        return Ok(response);
+    }
+    let (parts, body) = response.into_parts();
+    let pool = state.pool.clone();
+    let repository = repository.to_owned();
+    let tail = stream::once(async move {
+        bump_refs(&pool, &repository).await;
+    })
+    .filter_map(|()| async { None::<Result<Bytes, axum::Error>> });
+    Ok(Response::from_parts(
+        parts,
+        Body::from_stream(body.into_data_stream().chain(tail)),
+    ))
+}
+
+/// Give `repository`'s refs a new version. A failure is logged only: a list then shows the
+/// push after its short safety-net age.
+pub async fn bump_refs(pool: &sqlx::PgPool, repository: &str) {
+    if let Err(error) = sqlx::query(
+        "INSERT INTO source_repository_refs(full_name,version) VALUES($1,nextval('source_repository_refs_version')) \
+         ON CONFLICT (full_name) DO UPDATE SET version=nextval('source_repository_refs_version')",
     )
+    .bind(repository)
+    .execute(pool)
     .await
+    {
+        tracing::warn!(%error, "Our Git refs version could not be moved");
+    }
+}
+
+const BASE_REFUSAL: &str = "The base branch changes only through a change. Push another branch, then raise it as a change on its thread.";
+const THREADS_REFUSAL: &str =
+    "Branches under threads/ are kept for delivery sandboxes. Push a branch with another name.";
+const REF_REFUSAL: &str =
+    "You can push branches only. Tags and other refs are managed by releases.";
+
+/// Why a person may not push these ref updates, apart from the base branch.
+fn person_refusal(prelude: &Prelude) -> Option<&'static str> {
+    prelude.updates.iter().find_map(|update| {
+        let name = update["ref"].as_str().unwrap_or_default();
+        match name.strip_prefix("refs/heads/") {
+            None => Some(REF_REFUSAL),
+            Some(branch) if branch.starts_with("threads/") => Some(THREADS_REFUSAL),
+            Some(_) => None,
+        }
+    })
+}
+
+/// Refuses the whole push in Git's own report, so Git shows the reason: every ref is
+/// rejected, and with side-band the reason also prints as a `remote:` line. The pack is read
+/// to its end first, because a proxy in front of Studio stops an upload once an answer
+/// starts. A client that asked for no report gets a plain 403.
+async fn refuse(prelude: Prelude, reason: &str) -> Result<Response, StatusCode> {
+    let report = report(&prelude, reason);
+    let mut stream = stream::iter([Ok::<_, axum::Error>(prelude.carry)]).chain(prelude.stream);
+    let drained = tokio::time::timeout(Duration::from_secs(3600), async {
+        while let Some(chunk) = stream.next().await {
+            if chunk.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+    let Some(report) = report.filter(|_| drained.is_ok()) else {
+        return Err(StatusCode::FORBIDDEN);
+    };
+    let mut response = Response::new(Body::from(report));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-git-receive-pack-result"),
+    );
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    Ok(response)
+}
+
+fn pkt(data: &[u8]) -> Vec<u8> {
+    let mut line = format!("{:04x}", data.len() + 4).into_bytes();
+    line.extend_from_slice(data);
+    line
+}
+
+/// The receive-pack report that rejects every ref with `reason`, or `None` when the client
+/// did not ask for a report.
+fn report(prelude: &Prelude, reason: &str) -> Option<Vec<u8>> {
+    let asked = |name: &str| prelude.capabilities.iter().any(|c| c == name);
+    if !asked("report-status") && !asked("report-status-v2") {
+        return None;
+    }
+    let mut status = pkt(b"unpack ok\n");
+    for update in &prelude.updates {
+        let name = update["ref"].as_str().unwrap_or_default();
+        status.extend(pkt(format!("ng {name} {reason}\n").as_bytes()));
+    }
+    status.extend_from_slice(b"0000");
+    if !asked("side-band-64k") && !asked("side-band") {
+        return Some(status);
+    }
+    let size = if asked("side-band-64k") { 65515 } else { 995 };
+    let mut out = pkt(format!("\u{2}{reason}\n").as_bytes());
+    for chunk in status.chunks(size) {
+        let mut band = vec![1u8];
+        band.extend_from_slice(chunk);
+        out.extend(pkt(&band));
+    }
+    out.extend_from_slice(b"0000");
+    Some(out)
 }
 
 /// The base branch of a repository no enrollment names.
@@ -136,6 +257,7 @@ async fn audit_attempt(
     actor: Uuid,
     updates: &[serde_json::Value],
     delegated: bool,
+    git_connection: Option<Uuid>,
 ) -> Result<(), StatusCode> {
     let mut connection = state
         .pool
@@ -146,7 +268,7 @@ async fn audit_attempt(
     for (org, project, _) in scope(&mut connection, config, target).await? {
         sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,$2,$3,'git.push.authorized',$4)")
             .bind(org).bind(actor).bind(project)
-            .bind(serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"outcome":"authorized_attempt"}))
+            .bind(serde_json::json!({"repository":target.repository,"updates":updates,"delegatedMerge":delegated,"gitConnectionId":git_connection,"outcome":"authorized_attempt"}))
             .execute(&mut *connection).await.map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     }
     Ok(())
@@ -184,6 +306,8 @@ struct Prelude {
     stream: BodyDataStream,
     refs: HashSet<String>,
     updates: Vec<serde_json::Value>,
+    /// What the client asked for on its first command, such as `report-status`.
+    capabilities: Vec<String>,
 }
 impl Prelude {
     /// Whether any command deletes `name`.
@@ -204,6 +328,7 @@ struct Commands {
     length: Option<usize>,
     refs: HashSet<String>,
     updates: Vec<serde_json::Value>,
+    capabilities: Vec<String>,
 }
 impl Commands {
     /// Returns the unconsumed pack bytes once the command flush packet arrives.
@@ -232,7 +357,15 @@ impl Commands {
                 self.length = Some(length);
             } else {
                 let payload = &self.bytes[self.cursor + 4..wanted];
-                let parsed = command(payload, self.refs.is_empty())?;
+                let first = self.refs.is_empty();
+                if first && let Some(index) = payload.iter().position(|&b| b == 0) {
+                    self.capabilities = String::from_utf8_lossy(&payload[index + 1..])
+                        .split_whitespace()
+                        .take(64)
+                        .map(str::to_owned)
+                        .collect();
+                }
+                let parsed = command(payload, first)?;
                 if let Some((old, new, name)) = parsed {
                     if self.refs.len() >= MAX_COMMANDS || !self.refs.insert(name.to_owned()) {
                         return Err(StatusCode::BAD_REQUEST);
@@ -313,6 +446,7 @@ async fn read_commands(body: Body) -> Result<Prelude, StatusCode> {
                 stream: input,
                 refs: commands.refs,
                 updates: commands.updates,
+                capabilities: commands.capabilities,
             });
         }
     }

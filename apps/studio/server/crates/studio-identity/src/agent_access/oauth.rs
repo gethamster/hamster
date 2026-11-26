@@ -18,6 +18,9 @@ pub(super) struct AuthorizationRequest {
     pub state: Option<String>,
     pub scope: Option<String>,
     pub resource: Option<String>,
+    /// Studio's extension for the Git helper: the machine it runs on, shown on the consent
+    /// page and kept as the Git connection's name.
+    pub label: Option<String>,
 }
 impl AuthorizationRequest {
     pub(super) async fn validate(&self, state: &AppState) -> AppResult<registration::Client> {
@@ -37,10 +40,8 @@ impl AuthorizationRequest {
             // `scope` is not checked: clients such as ChatGPT also ask for `openid email
             // offline_access`. RFC 6749 §3.3 lets the server grant less than requested, and
             // the token response reports the granted `system:access`.
-            || self
-                .resource
-                .as_ref()
-                .is_some_and(|r| *r != state.config.agent_mcp_url())
+            || self.label.as_ref().is_some_and(|l| l.len() > 200)
+            || !self.resource_fits(state, &client)
         {
             return Err(AppError::Invalid(
                 "Studio cannot accept this agent sign-in request. Start again from the agent."
@@ -49,9 +50,24 @@ impl AuthorizationRequest {
         }
         Ok(client)
     }
+    /// Whether this request asks for a member's Git credential rather than an MCP connection.
+    pub(super) fn is_git(&self, state: &AppState) -> bool {
+        self.resource.as_deref() == Some(git_oauth::resource(state).as_str())
+    }
+    /// The Git helper asks only for the Git resource with a Git scope, and only the Git
+    /// helper may ask for it. Every other client asks for the MCP resource or names none.
+    fn resource_fits(&self, state: &AppState, client: &registration::Client) -> bool {
+        if client.client_id == registration::GIT_CLIENT_ID {
+            return self.is_git(state)
+                && git_connections::Ceiling::from_scope(self.scope.as_deref()).is_some();
+        }
+        self.resource
+            .as_ref()
+            .is_none_or(|r| *r == state.config.agent_mcp_url())
+    }
     /// The client's redirect with this response, its `state`, and the RFC 9207 `iss`, so a
     /// client talking to several authorization servers can tell which one answered.
-    fn redirect(&self, issuer: &str, key: &str, value: &str) -> AppResult<String> {
+    pub(super) fn redirect(&self, issuer: &str, key: &str, value: &str) -> AppResult<String> {
         let mut url = url::Url::parse(&self.redirect_uri).map_err(|_| {
             AppError::Invalid(
                 "Studio does not allow this redirect address. Start again from the agent.".into(),
@@ -72,8 +88,9 @@ pub(super) async fn metadata(State(state): State<AppState>) -> AppResult<Respons
     let mut metadata = json!({
         "issuer":origin,"authorization_endpoint":format!("{origin}/oauth/authorize"),
         "token_endpoint":format!("{origin}/oauth/token"),"response_types_supported":["code"],
-        "grant_types_supported":["authorization_code"],"code_challenge_methods_supported":["S256"],
-        "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access"],
+        "grant_types_supported":["authorization_code",git_device::GRANT_TYPE],"code_challenge_methods_supported":["S256"],
+        "token_endpoint_auth_methods_supported":["none"],"scopes_supported":["system:access","git:read","git:write"],
+        "revocation_endpoint":format!("{origin}/oauth/revoke"),"device_authorization_endpoint":format!("{origin}/oauth/device_authorization"),"revocation_endpoint_auth_methods_supported":["none"],
         "authorization_response_iss_parameter_supported":true
     });
     if registration::open() {
@@ -102,6 +119,9 @@ pub(super) async fn authorize(
         return Ok(Json(
             json!({"redirectUrl":input.request.redirect(state.config.origin(),"error","access_denied")?}),
         ));
+    }
+    if input.request.is_git(&state) {
+        return git_oauth::authorize(&state, &user, &input.request, &client).await;
     }
     let project_id = input
         .project_id
@@ -142,22 +162,34 @@ pub(super) async fn authorize(
 /// Unrecognized parameters (such as an empty `client_secret`) are ignored, as RFC 6749 requires.
 #[derive(Deserialize)]
 pub(super) struct TokenRequest {
-    grant_type: String,
-    client_id: String,
-    redirect_uri: String,
-    code: String,
-    code_verifier: String,
-    resource: Option<String>,
+    pub(super) grant_type: String,
+    pub(super) client_id: String,
+    #[serde(default)]
+    pub(super) redirect_uri: String,
+    #[serde(default)]
+    pub(super) code: String,
+    #[serde(default)]
+    pub(super) code_verifier: String,
+    pub(super) resource: Option<String>,
+    /// The device grant's code (RFC 8628 §3.4).
+    #[serde(default)]
+    pub(super) device_code: String,
 }
-fn oauth_error(code: &str) -> Response {
+pub(super) fn oauth_error(code: &str) -> Response {
     (StatusCode::BAD_REQUEST, Json(json!({"error":code}))).into_response()
 }
 pub(super) async fn token(
     State(state): State<AppState>,
     Form(input): Form<TokenRequest>,
 ) -> AppResult<Response> {
+    if input.grant_type == git_device::GRANT_TYPE {
+        return git_device::token(&state, &input.client_id, &input.device_code).await;
+    }
     if input.grant_type != "authorization_code" {
         return Ok(oauth_error("unsupported_grant_type"));
+    }
+    if input.client_id == registration::GIT_CLIENT_ID {
+        return git_oauth::token(&state, &input).await;
     }
     let client = match registration::find(&state, &input.client_id).await {
         Err(AppError::Invalid(_)) => None,
@@ -223,6 +255,20 @@ pub(super) async fn token(
     Ok(Json(json!({"access_token":credential,"token_type":"Bearer","expires_in":remaining,"scope":"system:access"})).into_response())
 }
 
+/// RFC 7009 token revocation. Only Git tokens are revoked this way; the answer is the same
+/// for any token, so it tells a caller nothing.
+#[derive(Deserialize)]
+pub(super) struct RevocationRequest {
+    token: String,
+}
+pub(super) async fn revoke(
+    State(state): State<AppState>,
+    Form(input): Form<RevocationRequest>,
+) -> AppResult<StatusCode> {
+    git_connections::revoke_token(&state, &input.token).await?;
+    Ok(StatusCode::OK)
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -268,6 +314,7 @@ pub(super) mod tests {
             state: Some("s 1".into()),
             scope: None,
             resource: None,
+            label: None,
         };
         let iss = state.config.origin();
         assert_eq!(iss, "https://studio.example");

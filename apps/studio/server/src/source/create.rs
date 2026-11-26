@@ -99,7 +99,7 @@ impl Host {
             .map_err(|e| AppError::Internal(e.into()))?;
         Ok(Self {
             http,
-            base,
+            base: our_git::internal_url(&base),
             token: credential("STUDIO_OUR_GIT_MERGE_TOKEN")?,
         })
     }
@@ -190,8 +190,16 @@ fn literal_principal(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_:.@".contains(&b))
 }
 /// The base branch: only the Source principal creates or advances it, nobody deletes
-/// it, and no branch is force-pushed.
-fn rules(branch: &str, principal: &str) -> Vec<Value> {
+/// it, and no branch is force-pushed. `threads/*` is kept for delivery sandboxes: only the
+/// delivery and Source principals create, move or delete it, so a member's push (the
+/// `member` principal) is refused there by the Git service too.
+fn rules(branch: &str, principal: &str, delivery: &str) -> Vec<Value> {
+    let mut rules = rules_before_threads(branch, principal);
+    rules.push(json!({"name":"system-source-threads","match":{"refs":["refs/heads/threads/**"]},"effect":{"protect":{"restricts":["create","update","delete"],"bypass":[principal,delivery]}}}));
+    rules
+}
+/// The rules creation set before `system-source-threads` existed.
+fn rules_before_threads(branch: &str, principal: &str) -> Vec<Value> {
     let base = format!("refs/heads/{branch}");
     vec![
         json!({"name":"system-source-main","match":{"refs":[base]},"effect":{"protect":{"restricts":["create","update"],"bypass":[principal]}}}),
@@ -200,29 +208,40 @@ fn rules(branch: &str, principal: &str) -> Vec<Value> {
     ]
 }
 /// The Source principal of `policy` when it holds exactly the rules creation set before
-/// `system-source-no-delete` existed: the base-branch rule also restricted deleting it,
-/// with one literal principal's bypass, and no other rule or group. Studio records no
+/// `system-source-no-delete` existed (the base-branch rule also restricted deleting it), or
+/// before `system-source-threads` existed, with one literal principal's bypass, and no other
+/// rule or group. Studio records no
 /// principal, so that bypass names whichever Source principal creation then used,
 /// which may since have rotated.
 fn legacy(policy: &Value, branch: &str) -> Option<String> {
-    let principal = policy["rules"]
+    let principal = bypass_principal(policy)?;
+    let legacy = [
+        json!({"name":"system-source-main","match":{"refs":[format!("refs/heads/{branch}")]},"effect":{"protect":{"restricts":["create","update","delete"],"bypass":[principal]}}}),
+        json!({"name":"system-source-no-force","match":{"refs":["refs/heads/**"]},"effect":{"protect":{"restricts":["force-push"],"bypass":[]}}}),
+    ];
+    let earlier = rules_before_threads(branch, &principal);
+    [&legacy[..], &earlier[..]]
+        .into_iter()
+        .any(|rules| {
+            protected(policy, rules)
+                && policy["rules"]
+                    .as_array()
+                    .is_some_and(|found| found.len() == rules.len())
+                && policy["groups"].as_array().is_some_and(Vec::is_empty)
+        })
+        .then_some(principal)
+}
+/// The one literal principal the base-branch rule of `policy` lets through.
+fn bypass_principal(policy: &Value) -> Option<String> {
+    policy["rules"]
         .as_array()?
         .iter()
         .find(|rule| rule["name"] == "system-source-main")?["effect"]["protect"]["bypass"]
         .as_array()
         .filter(|bypass| bypass.len() == 1)?[0]
         .as_str()
-        .filter(|name| literal_principal(name))?;
-    let legacy = [
-        json!({"name":"system-source-main","match":{"refs":[format!("refs/heads/{branch}")]},"effect":{"protect":{"restricts":["create","update","delete"],"bypass":[principal]}}}),
-        json!({"name":"system-source-no-force","match":{"refs":["refs/heads/**"]},"effect":{"protect":{"restricts":["force-push"],"bypass":[]}}}),
-    ];
-    (protected(policy, &legacy)
-        && policy["rules"]
-            .as_array()
-            .is_some_and(|rules| rules.len() == legacy.len())
-        && policy["groups"].as_array().is_some_and(Vec::is_empty))
-    .then(|| principal.to_owned())
+        .filter(|name| literal_principal(name))
+        .map(str::to_owned)
 }
 fn protected(policy: &Value, expected: &[Value]) -> bool {
     policy["version"] == 1
@@ -258,9 +277,15 @@ enum Protection {
 /// Protects a Studio-created repository's base branch: a protected policy stays, and
 /// an empty one or the rules creation once set ([`legacy`]) get [`rules`]. Any other
 /// policy is preserved as a conflict.
-async fn protect(host: &Host, path: &str, branch: &str, principal: &str) -> AppResult<Protection> {
+async fn protect(
+    host: &Host,
+    path: &str,
+    branch: &str,
+    principal: &str,
+    delivery: &str,
+) -> AppResult<Protection> {
     let policy_path = format!("{path}/policy");
-    let required = rules(branch, principal);
+    let required = rules(branch, principal, delivery);
     let Some(policy) = host.policy(&policy_path).await? else {
         return Ok(Protection::Absent);
     };
@@ -400,7 +425,17 @@ async fn converge_one(
 ) -> AppResult<(String, Protection)> {
     let host = Host::for_remote(remote, full_name)?;
     let principal = host.principal(&host.token).await?;
-    let protection = protect(&host, &format!("/{full_name}/api"), branch, &principal).await?;
+    let delivery = host
+        .principal(&credential("STUDIO_OUR_GIT_DELIVERY_TOKEN")?)
+        .await?;
+    let protection = protect(
+        &host,
+        &format!("/{full_name}/api"),
+        branch,
+        &principal,
+        &delivery,
+    )
+    .await?;
     Ok((principal, protection))
 }
 
@@ -423,6 +458,12 @@ impl Creation {
             from: None,
         }
     }
+
+    /// The base branch the person named. Unset stays `main`.
+    pub(super) fn on_branch(mut self, branch: &str) -> Self {
+        self.base_branch = branch.to_owned();
+        self
+    }
 }
 
 /// What the HTTP handler runs; the System MCP runs it too, under the member's own authority.
@@ -435,7 +476,7 @@ pub(super) async fn create_in(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_merge")
         .await?;
     if input.operation_id.is_nil() {
         return Err(AppError::Invalid("Provide a creation operation ID.".into()));
@@ -483,7 +524,8 @@ pub(super) async fn create_in(
     let remote = prepared.public.get("remote").expect("validated remote");
     let host = Host::new()?;
     let principal = host.principal(&host.token).await?;
-    if principal.eq_ignore_ascii_case(&host.principal(&enrollment.token).await?) {
+    let delivery = host.principal(&enrollment.token).await?;
+    if principal.eq_ignore_ascii_case(&delivery) {
         return Err(AppError::Unavailable(
             "Delivery and Source need different Our Git accounts. Ask an administrator to change one of them.".into(),
         ));
@@ -549,7 +591,9 @@ pub(super) async fn create_in(
                 .into(),
         ));
     }
-    if protect(&host, &path, &enrollment.base_branch, &principal).await? == Protection::Absent {
+    if protect(&host, &path, &enrollment.base_branch, &principal, &delivery).await?
+        == Protection::Absent
+    {
         return Err(AppError::Unavailable(
             "Our Git could not create the repository. Retry this operation.".into(),
         ));
@@ -583,7 +627,7 @@ mod tests {
         for invalid in ["group:admins", "@administrators", "*", ""] {
             assert!(!literal_principal(invalid));
         }
-        let required = rules("release/main", "source-owner");
+        let required = rules("release/main", "source-owner", "delivery");
         let mut policy = json!({"version":1,"rules":required,"groups":[]});
         assert!(protected(&policy, &required));
         policy["rules"][0]["effect"]["protect"]["bypass"] = json!(["delivery"]);
@@ -595,8 +639,9 @@ mod tests {
         policy["rules"][0]["match"]["principals"] = json!(["delivery"]);
         assert!(!protected(&policy, &required));
         // The Source principal may not delete the base branch: the only rule that
-        // restricts deleting it has no bypass.
-        for rule in &required {
+        // restricts deleting it has no bypass. (`threads/*` lets delivery delete its own.)
+        let base = json!(["refs/heads/release/main"]);
+        for rule in required.iter().filter(|rule| rule["match"]["refs"] == base) {
             let deletes = rule["effect"]["protect"]["restricts"]
                 .as_array()
                 .unwrap()
@@ -607,8 +652,14 @@ mod tests {
             );
         }
         assert!(required.iter().any(|rule| {
-            rule["match"]["refs"] == json!(["refs/heads/release/main"])
+            rule["match"]["refs"] == base
                 && rule["effect"]["protect"]["restricts"] == json!(["delete"])
+        }));
+        // Only delivery and Source write `threads/*`; a member's push is refused there.
+        assert!(required.iter().any(|rule| {
+            rule["name"] == "system-source-threads"
+                && rule["match"]["refs"] == json!(["refs/heads/threads/**"])
+                && rule["effect"]["protect"]["bypass"] == json!(["source-owner", "delivery"])
         }));
     }
 
@@ -622,8 +673,12 @@ mod tests {
         let app = Router::new()
             .route(
                 "/api/v1/me",
-                get(|| async {
-                    Json(json!({"principal":"source-owner","anonymous":false,"write":true}))
+                get(|headers: axum::http::HeaderMap| async move {
+                    let delivery = headers
+                        .get(axum::http::header::AUTHORIZATION)
+                        .is_some_and(|value| value == "Bearer delivery-token");
+                    let principal = if delivery { "delivery" } else { "source-owner" };
+                    Json(json!({"principal":principal,"anonymous":false,"write":true}))
                 }),
             )
             .route(
@@ -662,7 +717,7 @@ mod tests {
     async fn the_legacy_base_branch_rule_converges_and_other_policies_are_preserved() {
         let (host, puts) = policy_host(legacy_policy("trunk", "source-owner")).await;
         assert_eq!(
-            protect(&host, "/team/app/api", "trunk", "source-owner")
+            protect(&host, "/team/app/api", "trunk", "source-owner", "delivery")
                 .await
                 .expect("the legacy rule is replaced"),
             Protection::Replaced {
@@ -671,10 +726,10 @@ mod tests {
         );
         assert_eq!(
             *puts.lock().unwrap(),
-            vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner")})]
+            vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner","delivery")})]
         );
         assert_eq!(
-            protect(&host, "/team/app/api", "trunk", "source-owner")
+            protect(&host, "/team/app/api", "trunk", "source-owner", "delivery")
                 .await
                 .unwrap(),
             Protection::Protected
@@ -685,7 +740,7 @@ mod tests {
             "a converged policy is only read"
         );
         assert_eq!(
-            protect(&host, "/team/gone/api", "trunk", "source-owner")
+            protect(&host, "/team/gone/api", "trunk", "source-owner", "delivery")
                 .await
                 .unwrap(),
             Protection::Absent,
@@ -696,7 +751,7 @@ mod tests {
         // from converges too, naming that principal.
         let (host, puts) = policy_host(legacy_policy("trunk", "previous-owner")).await;
         assert_eq!(
-            protect(&host, "/team/app/api", "trunk", "source-owner")
+            protect(&host, "/team/app/api", "trunk", "source-owner", "delivery")
                 .await
                 .unwrap(),
             Protection::Replaced {
@@ -705,7 +760,24 @@ mod tests {
         );
         assert_eq!(
             *puts.lock().unwrap(),
-            vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner")})]
+            vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner","delivery")})]
+        );
+
+        // The rules creation set before `system-source-threads` gain it.
+        let earlier =
+            json!({"version":1,"groups":[],"rules":rules_before_threads("trunk","source-owner")});
+        let (host, puts) = policy_host(earlier).await;
+        assert_eq!(
+            protect(&host, "/team/app/api", "trunk", "source-owner", "delivery")
+                .await
+                .unwrap(),
+            Protection::Replaced {
+                previous: Some("source-owner".into())
+            }
+        );
+        assert_eq!(
+            *puts.lock().unwrap(),
+            vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner","delivery")})]
         );
 
         // Anything other than exactly the legacy shape Studio wrote is an operator's,
@@ -725,7 +797,7 @@ mod tests {
             let (host, puts) = policy_host(policy.clone()).await;
             assert!(
                 matches!(
-                    protect(&host, "/team/app/api", "trunk", "source-owner").await,
+                    protect(&host, "/team/app/api", "trunk", "source-owner", "delivery").await,
                     Err(AppError::Conflict(_))
                 ),
                 "{policy}"
@@ -740,9 +812,10 @@ mod tests {
     -> anyhow::Result<()> {
         studio_db::test_util::isolated("our_git_policy", |pool| async move {
             let _environment = crate::integrations::conversations::fake_harness::Environment::keys(
-                &["STUDIO_OUR_GIT_MERGE_TOKEN"],
+                &["STUDIO_OUR_GIT_MERGE_TOKEN", "STUDIO_OUR_GIT_DELIVERY_TOKEN"],
             );
             unsafe { std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-token") };
+            unsafe { std::env::set_var("STUDIO_OUR_GIT_DELIVERY_TOKEN", "delivery-token") };
             let (host, puts) = policy_host(legacy_policy("trunk", "source-owner")).await;
             let (owner, org, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
             sqlx::query("INSERT INTO users(id,name) VALUES($1,'Owner')").bind(owner).execute(&pool).await?;
@@ -787,11 +860,11 @@ mod tests {
             assert!(changed_puts.lock().unwrap().is_empty());
             assert_eq!(
                 *puts.lock().unwrap(),
-                vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner")})]
+                vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner","delivery")})]
             );
             assert_eq!(
                 *rotated_puts.lock().unwrap(),
-                vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner")})]
+                vec![json!({"version":1,"groups":[],"rules":rules("trunk","source-owner","delivery")})]
             );
             assert_eq!(unchecked().await?, vec![unreachable], "an unreachable host is retried");
 

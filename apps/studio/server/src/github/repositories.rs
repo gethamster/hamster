@@ -317,10 +317,43 @@ pub(super) async fn overview(
     overview_with(&state, &user, org, configured.as_deref().ok(), unusable).await
 }
 
+/// `GET .../projects/{project}/github`: what a member who manages this project's
+/// repositories may choose from, and only this project's selection.
+pub(super) async fn project_overview(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Json<Value>> {
+    let configured = GitHubApp::current().await;
+    let unusable = super::app::unusable(&configured);
+    overview_scoped(
+        &state,
+        &user,
+        org,
+        Some(project),
+        configured.as_deref().ok(),
+        unusable,
+    )
+    .await
+}
+
 pub(crate) async fn overview_with(
     state: &AppState,
     user: &CurrentUser,
     org: Uuid,
+    app: Option<&GitHubApp>,
+    unusable: Option<String>,
+) -> AppResult<Json<Value>> {
+    overview_scoped(state, user, org, None, app, unusable).await
+}
+
+/// The organization overview (`manage_org`), or with `project` that project's
+/// (`git_merge` on it), which leaves out other projects.
+async fn overview_scoped(
+    state: &AppState,
+    user: &CurrentUser,
+    org: Uuid,
+    project: Option<Uuid>,
     app: Option<&GitHubApp>,
     unusable: Option<String>,
 ) -> AppResult<Json<Value>> {
@@ -329,14 +362,22 @@ pub(crate) async fn overview_with(
         .permissions(user.user_id, org, org, &["manage_org"])
         .await?
         .allows("manage_org");
-    if !admin {
+    let allowed = match project {
+        None => admin,
+        Some(project) => state
+            .authz
+            .permissions(user.user_id, org, project, &["git_merge"])
+            .await?
+            .allows("git_merge"),
+    };
+    if !allowed {
         return Err(AppError::Forbidden);
     }
     let connected = installations(state, org).await?;
     let SelectedRepositories {
         repositories: selected,
         mut unavailable,
-    } = selected(&state.pool, app, org, None).await?;
+    } = selected(&state.pool, app, org, project).await?;
     // The manager lists only what their own linked account reaches.
     let reached = match app {
         Some(app) => reachable(&state.pool, app, org, user.user_id).await?,
@@ -352,8 +393,24 @@ pub(crate) async fn overview_with(
         .collect();
     let link_to_list = reached.must_link;
     let mut progress = json!({});
-    crate::source::readiness::with_device_progress(&state.pool, org, user.user_id, &mut progress)
+    // An admin's steps offer the install while only a personal code waits, as `read source` does.
+    if admin {
+        crate::source::readiness::with_install_progress(
+            &state.pool,
+            org,
+            user.user_id,
+            &mut progress,
+        )
         .await?;
+    } else {
+        crate::source::readiness::with_device_progress(
+            &state.pool,
+            org,
+            user.user_id,
+            &mut progress,
+        )
+        .await?;
+    }
     let selected: Vec<Value> = selected
         .iter()
         .map(|row| {
@@ -361,6 +418,7 @@ pub(crate) async fn overview_with(
                 crate::source::readiness::github_repository_recovery(
                     why,
                     row.binder_id,
+                    row.binder.as_deref(),
                     user.user_id,
                     &progress,
                     admin,
@@ -381,8 +439,11 @@ pub(crate) async fn overview_with(
         })
         .collect();
     let projects: Vec<(Uuid, String)> =
-        sqlx::query_as("SELECT id,name FROM projects WHERE org_id=$1 ORDER BY name")
-            .bind(org)
+        sqlx::query_as(
+            "SELECT id,name FROM projects WHERE org_id=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY name",
+        )
+        .bind(org)
+        .bind(project)
             .fetch_all(&state.pool)
             .await?;
     Ok(Json(json!({
@@ -395,7 +456,7 @@ pub(crate) async fn overview_with(
         "repositories": repositories,
         "repositoriesUnavailable": unavailable,
         "linkToListRepositories": link_to_list,
-        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id).await?,
+        "githubWaitingAuthorizations": crate::source::readiness::github_waiting_authorizations(&state.pool, user.user_id, true).await?,
         "projectRepositories": selected,
     })))
 }

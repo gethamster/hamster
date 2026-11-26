@@ -53,6 +53,13 @@ export function chiefResponsePresentation(observation:ChiefResponseObservation,c
 /** Project only Adam's authoritative message events; ignore tool/control envelopes. */
 export type AgentModel = {provider?:string;modelId:string};
 export type AgentMessage = {id:string;role:string;author?:string;text:string;model?:AgentModel;at?:string};
+/** The open conversation's messages, kept for reload (`tab-cache.mjs`). Raise `version` when
+ * `AgentMessage` changes in a way an older kept copy cannot render. */
+export const CONVERSATION_SLOT = {
+  name: "conversation",
+  version: 1,
+  valid: (kept: AgentMessage[]) => Array.isArray(kept) && kept.every(message => typeof message?.id === "string" && typeof message.text === "string"),
+};
 
 export const eventKey=(event:any)=>event.meta?.id||JSON.stringify(event);
 /** History is ordered by the server; retain streamed events it has not copied yet. */

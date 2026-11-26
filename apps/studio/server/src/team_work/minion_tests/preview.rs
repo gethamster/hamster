@@ -200,6 +200,7 @@ pub(super) async fn declared(state: &AppState, pool: &PgPool, t: &Thread) -> any
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)")
         .bind(other_project).bind(t.org).bind(t.actor).execute(pool).await?;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, t.org).await?;
     let [runner, reader, thread_only, elsewhere, outsider, foreign] =
         std::array::from_fn(|_| Uuid::new_v4());
     for (user, grant) in [

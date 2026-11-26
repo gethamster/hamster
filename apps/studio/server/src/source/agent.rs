@@ -43,11 +43,17 @@ pub(crate) async fn create_repository(
     project: Uuid,
     operation: Uuid,
     name: &str,
+    branch: Option<&str>,
 ) -> AppResult<Value> {
-    require_admin(state, actor, org).await?;
+    state.authz.check(actor, org, project, "git_merge").await?;
     if !create::available() {
         return Err(AppError::NotConfigured(
-            "Our Git is not available on this installation, so Supabuild cannot create a repository there. Ask an installation administrator to set it up.".into(),
+            concat!(
+                "Our Git is not available on this installation, so ",
+                studio_core::product_name!(),
+                " cannot create a repository there. Ask an installation administrator to set it up."
+            )
+            .into(),
         ));
     }
     // Selecting an Our Git repository would switch a GitHub project off its repositories.
@@ -61,11 +67,25 @@ pub(crate) async fn create_repository(
     .await?;
     if uses_github {
         return Err(AppError::Conflict(
-            "This project uses GitHub. Switching it to Our Git is done in Supabuild Settings, not here.".into(),
+            concat!(
+                "This project uses GitHub. Switching it to Our Git is done in ",
+                studio_core::product_name!(),
+                " Settings, not here."
+            )
+            .into(),
         ));
     }
     let user = user(actor);
-    let created = create::create_in(state, user, org, project, Creation::named(operation, name))
+    let mut creation = Creation::named(operation, name);
+    if let Some(branch) = branch.map(str::trim).filter(|branch| !branch.is_empty()) {
+        if !super::config::valid_branch(branch) {
+            return Err(AppError::Invalid(
+                "Use a base branch of up to 255 letters, numbers, and . - _ /, or leave it unset for main.".into(),
+            ));
+        }
+        creation = creation.on_branch(branch);
+    }
+    let created = create::create_in(state, user, org, project, creation)
         .await?
         .0;
     let id: Uuid = serde_json::from_value(created["repositoryId"].clone())

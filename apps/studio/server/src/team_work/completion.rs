@@ -19,7 +19,7 @@ pub(super) async fn results(
     thread: Uuid,
 ) -> AppResult<Vec<Value>> {
     let rows = sqlx::query(concat!(
-        "SELECT d.id,d.data FROM resources d WHERE d.org_id=$1 AND d.parent_id=$2 AND ",
+        "SELECT d.id,d.data,d.created_at FROM resources d WHERE d.org_id=$1 AND d.parent_id=$2 AND ",
         delivery_results!(),
         " ORDER BY d.created_at,d.id"
     ))
@@ -33,6 +33,8 @@ pub(super) async fn results(
         if state.authz.check(actor, org, id, "read").await.is_ok() {
             let mut result: Value = row.get("data");
             result["fileId"] = json!(id);
+            // When the delivery reported it, for the thread page's timeline.
+            result["at"] = json!(row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
             results.push(result);
         }
     }
@@ -99,6 +101,7 @@ pub(super) async fn complete(
         ));
     }
     let new_terms = new_terms(args)?;
+    let delivered = delivered(args)?;
     let runs = validation::cited(tx, binding.thread, args).await?;
     recovery::reconcile(tx, binding.thread, &runs).await?;
     let cited: Vec<&Value> = runs.iter().map(|run| &run["operationId"]).collect();
@@ -164,7 +167,7 @@ pub(super) async fn complete(
     .await?;
     // The result inherits its delivery thread's team visibility. It is
     // never widened to everyone who can read the containing project.
-    let data = json!({"terminology":terminology,"newTerms":new_terms,"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs});
+    let data = json!({"terminology":terminology,"newTerms":new_terms,"format":"okf","fileId":file,"projectId":project,"title":"Delivery result","path":path,"revision":revision,"contentSha256":hex::encode(Sha256::digest(content.as_bytes())),"deleted":false,"deliveryOperationId":op,"deliveryRequestSha256":fingerprint,"deliveryPrincipal":principal,"deliveryGeneration":binding.generation,"scopeRevision":scope["revision"],"validationRuns":runs,"delivered":delivered});
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6) ON CONFLICT(id) DO NOTHING")
         .bind(file).bind(context.organization_id).bind(project).bind(binding.thread).bind(context.actor_id).bind(data).execute(&mut **tx).await?;
     // Storage I/O must not outlive the current principal, generation or grant.
@@ -215,10 +218,82 @@ pub(super) async fn complete(
     .bind(summary)
     .execute(&mut **tx)
     .await?;
+    // The delivery sandbox's open change is described by what the delivery reports, unless it
+    // already has a description.
+    if let Some(description) = change_description(delivered["details"].as_str(), Some(summary)) {
+        sqlx::query("UPDATE source_submissions SET description=$2 WHERE thread_id=$1 AND source_branch IS NULL AND description IS NULL AND state IN ('pending','held','approved')")
+            .bind(binding.thread)
+            .bind(description)
+            .execute(&mut **tx)
+            .await?;
+    }
+    crate::thread_conversation::record_outcome(tx, binding.thread, "completed", None, None).await?;
     Ok(())
 }
 
 /// `newTerms`: names the delivery invented, each with what it means.
+/// What the thread's status card shows for this result (level 8 of studio-agent-api): the
+/// agent's short `title`, its `details` (the session's own words, without the place lines the
+/// summary appends) and the `repositories` it changed, from the session's report. All are
+/// optional, so an agent that sends none completes as before; the summary still holds the
+/// same facts as text.
+fn delivered(args: &Value) -> AppResult<Value> {
+    fn bounded(value: &Value, max: usize) -> Option<&str> {
+        value
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().count() <= max && !s.contains(['\0', '\n']))
+    }
+    let title = match args.get("title").filter(|v| !v.is_null()) {
+        None => None,
+        Some(title) => Some(bounded(title, 120).ok_or_else(|| {
+            AppError::Invalid("title is one line of at most 120 characters.".into())
+        })?),
+    };
+    let details = match args.get("details").filter(|v| !v.is_null()) {
+        None => None,
+        Some(details) => Some(
+            details
+                .as_str()
+                .map(str::trim)
+                .filter(|d| !d.is_empty() && d.len() <= 4000 && !d.contains('\0'))
+                .ok_or_else(|| {
+                    AppError::Invalid("details is text of at most 4000 bytes.".into())
+                })?,
+        ),
+    };
+    let Some(items) = args.get("repositories").filter(|v| !v.is_null()) else {
+        return Ok(json!({"title": title, "details": details, "repositories": []}));
+    };
+    let items = items
+        .as_array()
+        .filter(|a| a.len() <= 20)
+        .ok_or_else(|| AppError::Invalid("repositories lists at most 20 repositories.".into()))?;
+    let repositories = items
+        .iter()
+        .map(|item| {
+            let name = bounded(&item["name"], 200);
+            let branch = bounded(&item["branch"], 255);
+            let commit = item["commit"]
+                .as_str()
+                .filter(|c| (7..=64).contains(&c.len()) && c.bytes().all(|b| b.is_ascii_hexdigit()));
+            let pull_request = match item.get("pullRequest").filter(|v| !v.is_null()) {
+                None => Some(None),
+                Some(url) => bounded(url, 500).filter(|u| u.starts_with("https://")).map(Some),
+            };
+            match (name, branch, commit, pull_request) {
+                (Some(name), Some(branch), Some(commit), Some(pull_request)) => Ok(
+                    json!({"name": name, "branch": branch, "commit": commit, "pullRequest": pull_request}),
+                ),
+                _ => Err(AppError::Invalid(
+                    "Each repository has a name, a branch, a hexadecimal commit and, optionally, an https pullRequest.".into(),
+                )),
+            }
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok(json!({"title": title, "details": details, "repositories": repositories}))
+}
+
 fn new_terms(args: &Value) -> AppResult<Vec<Value>> {
     let Some(items) = args.get("newTerms").filter(|v| !v.is_null()) else {
         return Ok(Vec::new());
@@ -274,4 +349,40 @@ fn vocabulary_markdown(terminology: Option<&Value>, new_terms: &[Value]) -> Stri
         }
     }
     out
+}
+
+/// A delivery sandbox's change description from its delivery's report: the session's own
+/// `details`, else its `summary`, cut at a line end to the length a change keeps.
+pub(crate) fn change_description(details: Option<&str>, summary: Option<&str>) -> Option<String> {
+    let max = crate::source::raise::DESCRIPTION_MAX;
+    let text = [details, summary]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|text| !text.is_empty())?
+        .replace('\0', "");
+    if text.chars().count() <= max {
+        return Some(text);
+    }
+    // Room for the ellipsis that says it was cut.
+    let cut: String = text.chars().take(max - 1).collect();
+    let kept = match cut.rfind('\n') {
+        Some(end) if end > max / 2 => &cut[..end],
+        _ => cut.as_str(),
+    };
+    Some(format!("{}…", kept.trim_end()))
+}
+
+/// The description a delivery sandbox's change takes when it is submitted after its delivery
+/// reported: the thread's newest delivery result. None before any result.
+pub(crate) async fn delivered_description(
+    conn: &mut sqlx::PgConnection,
+    thread: Uuid,
+) -> AppResult<Option<String>> {
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as("SELECT (SELECT d.data->'delivered'->>'details' FROM resources d WHERE d.parent_id=$1 AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1),(SELECT w.progress FROM team_work w WHERE w.thread_id=$1 AND w.state='completed')")
+        .bind(thread)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(row
+        .and_then(|(details, summary)| change_description(details.as_deref(), summary.as_deref())))
 }

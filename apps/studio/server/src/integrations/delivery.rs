@@ -193,7 +193,8 @@ async fn dispatch_as(
                 .as_str()
                 .or_else(|| payload["body"].as_str())
                 .unwrap_or_default();
-            let files = !attachments::payload_ids(payload)?.is_empty();
+            let files = !attachments::payload_ids(payload)?.is_empty()
+                || !crate::media::payload_ids(payload)?.is_empty();
             if crate::team_work::takes_composer_message(
                 state,
                 actor,
@@ -234,6 +235,11 @@ async fn dispatch_as(
             }
         }
         files.extend(attachments::agent_parts(state, id, &attachment_ids, &mut text_budget).await?);
+        // Media previews share the message's file budget with its files, so the request stays
+        // under the agent host's 2 MiB cap.
+        let mut file_budget = attachments::MAX_MESSAGE_BYTES.saturating_sub(binary_bytes(&files));
+        let media_ids = crate::media::payload_ids(payload)?;
+        files.extend(crate::media::agent_parts(state, actor, &media_ids, &mut file_budget).await?);
         let receipt = conversations::send_with_provenance(
             state,
             actor,
@@ -263,6 +269,18 @@ async fn dispatch_as(
                 .await?
     {
         crate::team_work::member_stop(state, actor, org, id).await?;
+        return Ok(json!({}));
+    }
+    // A native delivery's question is a `team_questions` row, answered by the member it asked.
+    if action == "answer_question"
+        && origin == AnswerOrigin::BrowserHuman
+        && let Some(org) =
+            sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM team_work WHERE thread_id=$1")
+                .bind(id)
+                .fetch_optional(&state.pool)
+                .await?
+        && crate::team_work::member_answer(state, actor, org, id, payload, operation_id).await?
+    {
         return Ok(json!({}));
     }
     let scope = scope(state, actor, id, permission).await?;
@@ -858,4 +876,15 @@ async fn protected_outcome(
     };
     // The caller commits the decision/proof and finishes this exact operation.
     result
+}
+
+/// The decoded bytes of the `file` parts among `parts`: what they take of a message's file
+/// budget.
+fn binary_bytes(parts: &[Value]) -> usize {
+    parts
+        .iter()
+        .filter(|part| part["type"] == "file")
+        .filter_map(|part| part["data"].as_str())
+        .map(|data| data.len() / 4 * 3)
+        .sum()
 }

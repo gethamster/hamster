@@ -16,6 +16,29 @@ const BUDGET: Budget = Budget {
     retained: 3,
 };
 
+/// The quota has room for one project workspace; each further one takes a thread's slot.
+#[test]
+fn each_project_workspace_after_the_first_takes_a_thread_slot() {
+    let left = |workspaces| {
+        let budget = BUDGET.beside(workspaces);
+        (budget.running, budget.retained)
+    };
+    assert_eq!(left((0, 0)), (2, 3));
+    assert_eq!(left((1, 1)), (2, 3));
+    assert_eq!(
+        left((2, 3)),
+        (1, 1),
+        "one stopped workspace still keeps its sandbox"
+    );
+    assert_eq!(left((3, 3)), (0, 1));
+    assert_eq!(left((9, 9)), (0, 0));
+    // With no slot left, a start is queued, not sent to a quota that would refuse it.
+    let slots = [slot("requested", "run", false, 5)];
+    let admission = admit_slots(BUDGET.beside((3, 3)), &slots);
+    assert_eq!(admission.queued, HashSet::from([slots[0].thread]));
+    assert!(!admission.evict);
+}
+
 #[test]
 fn a_full_running_budget_queues_every_start_without_evicting() {
     let slots = [
@@ -87,7 +110,10 @@ async fn thread(
     let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Capacity','Contract')").bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Capacity','Contract')")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7)")
@@ -343,6 +369,92 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "stop",
         "no wake means no restart loop"
     );
+
+    // Each project has a workspace the size of a thread sandbox, and the quota has room for
+    // one. Three running workspaces take both running slots, so the start waits. With one
+    // workspace left, the threads have their whole budget again.
+    for name in ["one", "two", "three"] {
+        sqlx::query("WITH p AS (INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$3) RETURNING id,org_id) INSERT INTO team_workspaces(project_id,org_id,phase,sandbox_id) SELECT id,org_id,'active',$3 FROM p")
+            .bind(Uuid::new_v4()).bind(org).bind(name).execute(&pool).await?;
+    }
+    assert_eq!(want(&state, second).await?, "stop");
+    assert!(queued(&mut *pool.acquire().await?).await?.contains(&second));
+    sqlx::query("UPDATE team_workspaces SET phase='suspended',sandbox_id=NULL WHERE sandbox_id IN ('two','three')")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "run");
+    // A sleeping workspace that was asked to wake holds its slot again.
+    sqlx::query("UPDATE team_workspaces SET wake_requested_at=now() WHERE phase='suspended'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "stop");
+    // The budget runs three threads and one workspace. With one workspace on, the two
+    // that wait to wake have room while at most one thread sandbox runs. With no room,
+    // the owner is not asked to wake them.
+    let waking = || async {
+        anyhow::Ok(
+            crate::team_work::workspace::desired(&state)
+                .await?
+                .iter()
+                .filter(|e| e["phase"] == "suspended" && e["want"] == "run")
+                .count(),
+        )
+    };
+    let free = room(&pool).await?.expect("budgeted");
+    assert_eq!(
+        waking().await?,
+        free.min(2),
+        "wakes fill the free slots only"
+    );
+    // A free slot goes to the workspace asked first, however often a later one asks again
+    // (each retried message sets `updated_at`).
+    unsafe { std::env::set_var(RUNNING_VAR, "1") };
+    let free = room(&pool).await?.expect("budgeted");
+    assert_eq!(free, 1, "this case needs exactly one free slot");
+    let named = |name: &'static str| {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM projects WHERE name=$1")
+            .bind(name)
+            .fetch_one(&pool)
+    };
+    let (two, three) = (named("two").await?, named("three").await?);
+    sqlx::query("UPDATE team_workspaces SET wake_requested_at=now()-CASE WHEN project_id=$1 THEN interval '2 minutes' ELSE interval '1 minute' END,updated_at=CASE WHEN project_id=$2 THEN now()+interval '1 minute' ELSE now()+interval '2 minutes' END WHERE project_id IN ($1,$2)")
+        .bind(two).bind(three).execute(&pool).await?;
+    let admitted: Vec<String> = crate::team_work::workspace::desired(&state)
+        .await?
+        .iter()
+        .filter(|e| e["phase"] == "suspended" && e["want"] == "run")
+        .map(|e| e["projectId"].as_str().unwrap().to_owned())
+        .collect();
+    let expected: Vec<String> = [two, three]
+        .iter()
+        .take(free)
+        .map(Uuid::to_string)
+        .collect();
+    assert_eq!(
+        admitted.iter().collect::<HashSet<_>>(),
+        expected.iter().collect::<HashSet<_>>(),
+        "earliest asked first"
+    );
+    unsafe { std::env::set_var(RUNNING_VAR, "2") };
+    let stopped: Vec<(Uuid, String)> = sqlx::query_as("SELECT thread_id,phase FROM team_delivery_environments WHERE phase IN ('requested','suspended')")
+        .fetch_all(&pool)
+        .await?;
+    sqlx::query("UPDATE team_delivery_environments SET phase='active' WHERE phase IN ('requested','suspended')")
+        .execute(&pool)
+        .await?;
+    assert_eq!(room(&pool).await?, Some(0));
+    assert_eq!(waking().await?, 0, "no room: every wake is held");
+    for (thread, phase) in stopped {
+        sqlx::query("UPDATE team_delivery_environments SET phase=$2 WHERE thread_id=$1")
+            .bind(thread)
+            .bind(phase)
+            .execute(&pool)
+            .await?;
+    }
+    sqlx::query("UPDATE team_workspaces SET wake_requested_at=NULL WHERE phase='suspended'")
+        .execute(&pool)
+        .await?;
+    assert_eq!(want(&state, second).await?, "run");
 
     // A deployment that declares no budget admits every start.
     unsafe {

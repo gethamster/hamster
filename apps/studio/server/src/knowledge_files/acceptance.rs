@@ -84,7 +84,8 @@ pub(crate) fn strip_lifecycle(metadata: &mut serde_yaml::Mapping, keep_status: b
 
 /// What a requested decision does to a document in its current standing. A request never
 /// fails for the standing: an accept promotes reference or historical text, a reject of
-/// accepted guidance retires it, and a request the document already satisfies changes nothing.
+/// accepted guidance retires it, a retire of reference text retires it, and a request the
+/// document already satisfies changes nothing.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
     status: Status,
@@ -102,7 +103,8 @@ impl Outcome {
             (Accepted, Some(_)) => (Accepted, Some("promoted from historical")),
             (Rejected | Retired, Some(Accepted)) => (Retired, None),
             (Rejected | Retired, Some(Proposed)) => (Rejected, None),
-            (Rejected | Retired, None) => (Rejected, Some("rejected reference text")),
+            (Retired, None) => (Retired, Some("retired reference text")),
+            (Rejected, None) => (Rejected, Some("rejected reference text")),
             (Rejected | Retired, Some(_)) => return None,
             (Proposed | Superseded, _) => return None,
         };
@@ -132,6 +134,15 @@ pub(crate) fn action_named(words: &str) -> Option<&'static str> {
 /// The longest decision rationale, in UTF-8 bytes.
 pub(crate) const RATIONALE_MAX_BYTES: usize = 4000;
 
+/// The authority a decision runs under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Right {
+    /// The person's approve permission: any decision.
+    Approve,
+    /// The person's edit permission: only a retire of reference text they wrote (`own`).
+    OwnReference,
+}
+
 /// Accept or reject one proposal at the reviewed head, inside the caller's transaction.
 /// Accepting supersedes every accepted record the proposal names in `supersedes`.
 #[allow(clippy::too_many_arguments)]
@@ -146,6 +157,43 @@ pub(crate) async fn decide_tx(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
+    let scope = Scope {
+        actor,
+        org,
+        project,
+        thread,
+    };
+    record_tx(state, tx, scope, operation, input, channel, Right::Approve).await
+}
+
+/// Who decides, where.
+#[derive(Clone, Copy)]
+struct Scope {
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    thread: Option<Uuid>,
+}
+
+async fn record_tx(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    scope: Scope,
+    operation: &str,
+    input: Decide,
+    channel: Channel,
+    right: Right,
+) -> AppResult<Value> {
+    let Scope {
+        actor,
+        org,
+        project,
+        thread,
+    } = scope;
+    let permission = match right {
+        Right::Approve => "approve",
+        Right::OwnReference => "edit",
+    };
     if state.authz.external_grant_id().is_some() {
         return Err(AppError::Forbidden);
     }
@@ -162,9 +210,12 @@ pub(crate) async fn decide_tx(
             "Keep the decision rationale under {RATIONALE_MAX_BYTES} bytes."
         )));
     }
+    if right == Right::OwnReference && status != Status::Retired {
+        return Err(AppError::Forbidden);
+    }
     state
         .authz
-        .check_in_tx(tx, actor, org, project, "approve")
+        .check_in_tx(tx, actor, org, project, permission)
         .await?;
     let authority = Authority {
         actor_id: actor,
@@ -173,7 +224,7 @@ pub(crate) async fn decide_tx(
         grant: None,
         native: None,
     };
-    authorize_file(state, &authority, input.file_id, "approve").await?;
+    authorize_file(state, &authority, input.file_id, permission).await?;
     // Serialize decisions with publications before checking receipts or standing. A stale
     // no-op is still stale, and simultaneous retries must observe the first receipt.
     let head: Option<Uuid> = sqlx::query_scalar(
@@ -193,12 +244,28 @@ pub(crate) async fn decide_tx(
         }
         return Ok(json!({"fileId":input.file_id,"action":prior.get::<String, _>("action"),"reviewedRevision":prior.get::<Uuid, _>("revision"),"revision":prior.get::<Option<Uuid>,_>("result_revision"),"replayed":true}));
     }
-    if head != Some(input.revision) {
-        return Err(AppError::Conflict(
-            "Published knowledge changed; review the current revision first.".into(),
-        ));
-    }
     let storage = Storage::configured()?;
+    // The head moves with every publication in the project. A decision on text that did not
+    // change since review applies at the head; one on text that changed names what did.
+    let input = match head {
+        Some(head) if head != input.revision => {
+            unchanged_since(
+                state,
+                project,
+                input.file_id,
+                input.revision,
+                head,
+                &storage,
+            )
+            .await?;
+            Decide {
+                revision: head,
+                ..input
+            }
+        }
+        Some(_) => input,
+        None => return Err(changed_since_review(input.file_id, None)),
+    };
     let snapshot = load_unchecked(state, project, Some(input.revision), &storage).await?;
     let graph = Graph::build(
         snapshot.revision,
@@ -210,6 +277,22 @@ pub(crate) async fn decide_tx(
     );
     let node = graph.nodes.get(&input.file_id).ok_or(AppError::NotFound)?;
     let current = node.concept.as_ref().and_then(|c| c.status);
+    if right == Right::OwnReference {
+        // Anything but reference text needs approve, which this person lacks.
+        if current.is_some() {
+            return Err(AppError::Forbidden);
+        }
+        super::own::require_own_reference(
+            state,
+            project,
+            actor,
+            node.id,
+            input.revision,
+            &node.content,
+            &storage,
+        )
+        .await?;
+    }
     // A decision adapts to the document's standing instead of refusing it.
     let Some(outcome) = Outcome::of(status, current) else {
         return Ok(
@@ -256,7 +339,41 @@ pub(crate) async fn decide_tx(
         .unwrap_or_default();
     let mut upserts = vec![(node.id, node.path.clone(), content)];
     let mut superseded = Vec::new();
-    if status == Status::Accepted {
+    // Accepting a pending version writes it into the accepted document it revises: same id,
+    // new version. The pending file itself ends superseded by that document.
+    let revised = (status == Status::Accepted)
+        .then(|| {
+            graph
+                .outgoing(node.id)
+                .find(|e| e.rel == okf::REVISES && graph.status(e.to) == Some(Status::Accepted))
+                .map(|e| e.to)
+        })
+        .flatten();
+    if let Some(target) = revised {
+        let target = &graph.nodes[&target];
+        authorize_file(state, &authority, target.id, "approve").await?;
+        let folded = okf::with_lifecycle(
+            &as_version_of(&original, target.id)?,
+            Status::Accepted,
+            &fields,
+        )
+        .map_err(invalid)?;
+        let pending = okf::with_lifecycle(
+            &node.content,
+            Status::Superseded,
+            &[
+                ("superseded_by", text(target.id.to_string())),
+                ("superseded_at", text(decided_at.clone())),
+            ],
+        )
+        .map_err(invalid)?;
+        upserts = vec![
+            (target.id, target.path.clone(), folded),
+            (node.id, node.path.clone(), pending),
+        ];
+        // Its receipt also shows on the document it changed (`receipts`).
+        superseded.push(target.id);
+    } else if status == Status::Accepted {
         for edge in graph.outgoing(node.id).filter(|e| e.rel == "supersedes") {
             let target = &graph.nodes[&edge.to];
             if graph.status(edge.to) != Some(Status::Accepted) {
@@ -299,13 +416,147 @@ pub(crate) async fn decide_tx(
             .execute(&mut **tx)
             .await?;
     }
+    // A decision on a document on a thread shows there, and its followers hear of it: this is
+    // how a participant without approve learns the outcome. The named deciders are addressed.
+    let on = match thread {
+        Some(thread) => Some(thread),
+        None => crate::thread_conversation::document_thread(tx, input.file_id).await?,
+    };
+    if let Some(on) = on {
+        let concept = node.concept.as_ref();
+        crate::thread_conversation::record(
+            tx,
+            crate::thread_conversation::Entry {
+                org,
+                project: Some(project),
+                thread: Some(on),
+                actor: Some(actor),
+                kind: "decision",
+                subject: Some(crate::thread_conversation::Subject::Document(input.file_id)),
+                addressed: concept
+                    .map(|c| c.deciders.iter().filter_map(|id| Uuid::parse_str(id).ok()).collect())
+                    .unwrap_or_default(),
+                body: Some(input.rationale.trim()).filter(|note| !note.is_empty()),
+                data: json!({"action": action, "title": concept.map(|c| c.title.clone()), "revision": result}),
+                operation: format!("decision:{project}:{actor}:{operation}"),
+            },
+        )
+        .await?;
+        // Deciding is taking part: the decider is among the thread's people and follows it.
+        crate::thread_conversation::take_part(
+            tx,
+            org,
+            on,
+            actor,
+            crate::thread_conversation::Reason::Decided,
+        )
+        .await?;
+    }
     Ok(
         json!({"fileId":input.file_id,"action":action,"reviewedRevision":input.revision,"revision":result,"superseded":superseded,"supersedes":previous,"replayed":false,"repaired":outcome.repair}),
     )
 }
 
+/// Refuses a decision when document `file` changed between the `reviewed` revision and the
+/// `head`, with a refusal that names its current state: who decided it, or that it changed.
+async fn unchanged_since(
+    state: &AppState,
+    project: Uuid,
+    file: Uuid,
+    reviewed: Uuid,
+    head: Uuid,
+    storage: &Storage,
+) -> AppResult<()> {
+    let before = file_unchecked(state, project, reviewed, file, storage).await?;
+    let now = file_unchecked(state, project, head, file, storage).await?;
+    let (Some((_, before, _)), Some((_, now, _))) = (before, now) else {
+        return Err(changed_since_review(file, None));
+    };
+    if before == now {
+        return Ok(());
+    }
+    let decided = match okf::parse(&now).ok().and_then(|c| c.status) {
+        Some(Status::Proposed) | None => None,
+        Some(standing) => latest_decision(state, project, file, standing).await?,
+    };
+    Err(changed_since_review(file, decided))
+}
+
+/// Who decided a document, what that left it as, and when.
+struct Decided {
+    name: String,
+    action: String,
+    standing: Status,
+    at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Who last decided `file`, now in `standing`: its newest receipt.
+async fn latest_decision(
+    state: &AppState,
+    project: Uuid,
+    file: Uuid,
+    standing: Status,
+) -> AppResult<Option<Decided>> {
+    let row = sqlx::query("SELECT a.action,a.accepted_at,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND (a.file_id=$2 OR a.superseded ? $2::text) ORDER BY a.accepted_at DESC LIMIT 1")
+        .bind(project)
+        .bind(file)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|r| Decided {
+        name: r.get("name"),
+        action: r.get("action"),
+        standing,
+        at: r.get("accepted_at"),
+    }))
+}
+
+/// The refusal for a decision on text that changed after review. With who decided it, it says
+/// that nothing more is needed; otherwise it asks for the current text first.
+fn changed_since_review(file: Uuid, decided: Option<Decided>) -> AppError {
+    let Some(Decided {
+        name,
+        action,
+        standing,
+        at,
+    }) = decided
+    else {
+        return AppError::ConflictWithRecovery {
+            message: "This document changed after you read it. Read the current version, then decide again.".into(),
+            recovery: format!("Nothing changed. Read knowledge/{file} for its current text and revision, tell the person what changed, and decide again with that revision and a new key only if they still want to."),
+        };
+    };
+    let did = match (standing, action.as_str()) {
+        (Status::Superseded, _) => "replaced",
+        (_, "accept") => "accepted",
+        (_, "retire") => "archived",
+        _ => "rejected",
+    };
+    let when = at.format("%-d %b %Y at %H:%M UTC");
+    AppError::ConflictWithRecovery {
+        message: format!("{name} already {did} this document on {when}. Nothing more is needed."),
+        recovery: format!(
+            "Nothing changed. Tell the person {name} already {did} this document on {when}, so no decision is needed. Only if they want to change that decision, read knowledge/{file} for its current revision and decide again with a new key."
+        ),
+    }
+}
+
+/// A pending version's text as the next version of `target`: without `revises`, and with
+/// `target`'s id where the frontmatter names one.
+fn as_version_of(content: &str, target: Uuid) -> AppResult<String> {
+    let (mut meta, body) = okf::split(content).map_err(invalid)?;
+    if meta.contains_key("id") {
+        meta.insert("id".into(), text(target.to_string()));
+    }
+    if let Some(Yaml::Mapping(ext)) = meta.get_mut(okf::EXTENSION) {
+        ext.remove(okf::REVISES);
+    }
+    okf::compose(&meta, &body).map_err(invalid)
+}
+
 /// The member's own human authority for `action` in the grant's project, never the grant's:
-/// their unscoped policy, when they hold the action and are present. Acceptance needs
+/// their unscoped policy, when they hold the action. They are present for every caller but
+/// a Signals incident's start (`team_work::start_in_thread`), which accepts its scope in the
+/// hand-off member's name as the system's acceptance. Acceptance needs
 /// `approve`; a capture needs `edit`, because Chief publishes its proposal as them
 /// (`super::publish`). Returns the member's state to act in.
 pub(crate) async fn member_may(
@@ -325,7 +576,8 @@ pub(crate) async fn member_may(
     }
 }
 
-/// A member decides one proposal from their agent host, with their own approve authority.
+/// A member decides one proposal from their agent host, with their own approve authority, or
+/// retires reference text they wrote with their own edit authority.
 pub(crate) async fn decide_as_member(
     state: &AppState,
     grant: &Grant,
@@ -333,10 +585,35 @@ pub(crate) async fn decide_as_member(
     input: Decide,
     channel: Channel,
 ) -> AppResult<Value> {
-    let member = member_may(state, grant, "approve")
+    if let Some(member) = member_may(state, grant, "approve").await? {
+        return decide_approved(&member, grant, operation, input, channel).await;
+    }
+    // Without approve, a person still retires reference text they wrote, under edit.
+    if input.action != "retire" {
+        return Err(AppError::Forbidden);
+    }
+    let member = member_may(state, grant, "edit")
         .await?
         .ok_or(AppError::Forbidden)?;
-    decide_approved(&member, grant, operation, input, channel).await
+    let mut tx = member.pool.begin().await?;
+    let scope = Scope {
+        actor: grant.actor_id,
+        org: grant.org_id,
+        project: grant.project_id,
+        thread: None,
+    };
+    let result = record_tx(
+        &member,
+        &mut tx,
+        scope,
+        operation,
+        input,
+        channel,
+        Right::OwnReference,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(result)
 }
 
 /// Discovery records an explicit decision by its requesting member, using the
@@ -599,6 +876,11 @@ struct Propose {
     revision: Uuid,
 }
 
+/// SQL over a `knowledge_file_proposals p` row: a person decided its file after it was
+/// proposed. A decision made away from the thread (the Knowledge page, an agent's MCP decision)
+/// keeps the row and is recorded at the revision the person read, which may be newer.
+pub(crate) const PROPOSAL_DECIDED: &str = "EXISTS(SELECT 1 FROM knowledge_file_acceptances a WHERE a.project_id=p.project_id AND a.file_id=p.file_id AND a.accepted_at>=(SELECT min(f.created_at) FROM knowledge_file_publications f WHERE f.project_id=p.project_id AND f.revision=p.revision))";
+
 /// An agent can bring an exact proposed file to a thread for human review.
 pub(crate) async fn propose(
     state: &AppState,
@@ -636,13 +918,87 @@ pub(crate) async fn propose(
         .find(|f| f.0 == input.file_id)
         .ok_or(AppError::NotFound)?;
     let concept = okf::parse(&file.2).map_err(invalid)?;
-    if concept.status.is_some_and(|s| s != Status::Proposed) {
-        return Err(AppError::Conflict(
+    match concept.status {
+        Some(Status::Proposed) => {
+            insert_proposal(
+                conn,
+                org,
+                actor,
+                thread,
+                input.file_id,
+                input.revision,
+                project,
+                &concept,
+            )
+            .await
+        }
+        // Reference knowledge (a lesson, a result, a note) has no decision to wait for: it goes
+        // on the thread as one of its artifacts, as a member's published lesson does.
+        None => {
+            let first = super::thread::first_publication(state, project, input.file_id).await?;
+            super::thread::put_on_thread(
+                conn,
+                &authority,
+                thread,
+                super::thread::Placed {
+                    file: input.file_id,
+                    path: &file.1,
+                    head: input.revision,
+                    concept: &concept,
+                    sha256: file.3.sha256(),
+                    first: first.as_ref(),
+                    announce: true,
+                },
+            )
+            .await
+            .map(|_| ())
+        }
+        Some(_) => Err(AppError::Conflict(
             "Only a proposed record can be brought for review.".into(),
-        ));
+        )),
     }
+}
+
+/// Brings proposed file `file` at `revision` to `thread` for its decision, as `actor` in `org`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn insert_proposal(
+    conn: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    actor: Uuid,
+    thread: Uuid,
+    file: Uuid,
+    revision: Uuid,
+    project: Uuid,
+    concept: &okf::Concept,
+) -> AppResult<()> {
     sqlx::query("INSERT INTO knowledge_file_proposals(thread_id,file_id,revision,project_id,expected_accepted_revision,applicability) VALUES($1,$2,$3,$4,NULL,$5) ON CONFLICT(thread_id,file_id) DO UPDATE SET revision=excluded.revision,applicability=excluded.applicability")
-        .bind(thread).bind(input.file_id).bind(input.revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
+        .bind(thread).bind(file).bind(revision).bind(project).bind(concept.applies_to.join(",")).execute(&mut **conn).await?;
+    // The proposal shows on the thread with who brought it and who it waits on; its named
+    // deciders hear of it and follow the thread, whether or not they may approve.
+    let deciders: Vec<Uuid> = concept
+        .deciders
+        .iter()
+        .filter_map(|id| Uuid::parse_str(id).ok())
+        .collect();
+    use crate::thread_conversation::{self as conversation, Reason, Subject};
+    conversation::record(
+        conn,
+        conversation::Entry {
+            org,
+            project: Some(project),
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "proposal",
+            subject: Some(Subject::Document(file)),
+            addressed: deciders.clone(),
+            body: None,
+            data: json!({"title": concept.title, "revision": revision}),
+            operation: format!("proposal:{thread}:{file}"),
+        },
+    )
+    .await?;
+    conversation::subscribe(conn, org, thread, &deciders, Reason::Decider).await?;
+    conversation::subscribe(conn, org, thread, &[actor], Reason::Posted).await?;
     Ok(())
 }
 
@@ -677,12 +1033,38 @@ pub(crate) async fn proposals(
             Err(error) => return Err(error),
         }
         let head = head(state, project).await?;
-        let snapshot =
-            load_unchecked(state, project, Some(revision), &Storage::configured()?).await?;
-        let Some(file) = snapshot.files.iter().find(|f| f.0 == file_id) else {
+        let storage = Storage::configured()?;
+        let Some((path, content, _)) =
+            file_unchecked(state, project, revision, file_id, &storage).await?
+        else {
             continue;
         };
-        proposals.push(json!({"fileId":file_id,"revision":revision,"current":head == Some(revision),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file.0,"path":file.1,"content":file.2}}));
+        // Reference knowledge brought here has no decision to wait for: it is the thread's
+        // artifact (`thread::place_reference_proposals` moves an older one there).
+        if okf::parse(&content).is_ok_and(|concept| concept.status.is_none()) {
+            continue;
+        }
+        // When it was published, and when and by whom it was accepted, for the thread page's timeline.
+        let times = sqlx::query("SELECT (SELECT created_at FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2 ORDER BY created_at LIMIT 1) AS proposed_at,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE project_id=$1 AND file_id=$3 AND action='accept' AND (revision=$2 OR accepted_at>=(SELECT min(created_at) FROM knowledge_file_publications WHERE project_id=$1 AND revision=$2)) ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
+            .bind(project)
+            .bind(revision)
+            .bind(file_id)
+            .fetch_one(&state.pool)
+            .await?;
+        // Knowledge published after the proposal moves the head without touching its file, as a
+        // local session's later lesson does: it is still decided here, at the head (a decision
+        // is taken at the current head), and `proposedRevision` keeps where it was brought.
+        let decidable = match head {
+            Some(head) if head == revision => Some(head),
+            Some(head) => file_unchecked(state, project, head, file_id, &storage)
+                .await?
+                .filter(|(_, at_head, _)| *at_head == content)
+                .map(|_| head),
+            None => None,
+        };
+        type At = Option<chrono::DateTime<chrono::Utc>>;
+        proposals.push(json!({"fileId":file_id,"revision":decidable.unwrap_or(revision),"proposedRevision":revision,"current":decidable.is_some(),"headRevision":head,"applicability":row.get::<String,_>("applicability"),"file":{"id":file_id,"path":path,"content":content},
+            "proposedAt":times.get::<At,_>("proposed_at"),"acceptedAt":times.get::<At,_>("accepted_at"),"acceptedBy":times.get::<Option<String>,_>("accepted_by")}));
     }
     Ok(json!(proposals))
 }
@@ -704,6 +1086,12 @@ mod outcome_tests {
         assert_eq!(of(Rejected, Some(Accepted)), Some((Retired, false)));
         assert_eq!(of(Retired, Some(Proposed)), Some((Rejected, false)));
         assert_eq!(of(Rejected, Some(Rejected)), None);
+        assert_eq!(of(Retired, None), Some((Retired, true)));
+        assert_eq!(of(Rejected, None), Some((Rejected, true)));
+        assert_eq!(
+            Outcome::of(Retired, None).unwrap().repair,
+            Some("retired reference text")
+        );
     }
 
     #[test]

@@ -106,8 +106,11 @@ pub(crate) struct ServerState {
     /// The gateway answers every sandbox lookup with this gRPC status code, as at its
     /// rate limit (8).
     pub(crate) lookup_status: Arc<std::sync::Mutex<Option<u32>>>,
+    /// How many of the next sandbox identity lookups the gateway does not decide.
+    lookups_undecided: Arc<AtomicUsize>,
+    lookups: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
-    jwk: jsonwebtoken::jwk::Jwk,
+    pub(crate) jwk: jsonwebtoken::jwk::Jwk,
     key: Arc<jsonwebtoken::EncodingKey>,
     issuer: String,
     input_closed: Arc<AtomicBool>,
@@ -324,6 +327,8 @@ pub(crate) async fn fixture() -> Fixture {
         studio_bodies: Default::default(),
         studio_legacy: Default::default(),
         lookup_status: Default::default(),
+        lookups_undecided: Default::default(),
+        lookups: Default::default(),
         calls: Arc::new(AtomicUsize::new(0)),
         jwk: serde_json::from_value(jwk).expect("test fixture succeeds"),
         sandboxes: Default::default(),
@@ -1633,6 +1638,18 @@ async fn upstream(
     assert_eq!(claims["sub"], "tenant:tenant-a");
     assert!(!claims["scope"].as_str().expect("scope").contains("config:"));
     assert_eq!(claims["realm_access"]["roles"], json!(["openshell-user"]));
+    if method == "GetSandbox" {
+        state.lookups.fetch_add(1, Ordering::SeqCst);
+        let undecided = state
+            .lookups_undecided
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if undecided {
+            return grpc(Vec::new(), 14);
+        }
+    }
     if method == "GetSandbox"
         && let Some(status) = *state.lookup_status.lock().expect("fixture lookup")
     {
@@ -2220,11 +2237,47 @@ async fn a_sandbox_lookup_the_gateway_declines_is_reported_as_the_gateways_refus
     assert_eq!(declined.headers()["content-type"], "application/grpc");
     let status = tonic::Status::from_header_map(declined.headers()).expect("gRPC refusal");
     assert_eq!(status.code(), tonic::Code::ResourceExhausted);
-    // An unavailable gateway is a gateway failure, which callers retry.
+    // A gateway that stays unavailable is a gateway failure, which callers retry.
+    let before = f.state.lookups.load(Ordering::SeqCst);
     assert_eq!(answered(Some(14)).await.status(), StatusCode::BAD_GATEWAY);
-    // An absent sandbox is still an answer about the sandbox.
+    assert!(
+        f.state.lookups.load(Ordering::SeqCst) - before > 1,
+        "the lookup is asked again before the refusal"
+    );
+    // An absent sandbox is an answer: it is not asked again.
+    let before = f.state.lookups.load(Ordering::SeqCst);
     assert_eq!(answered(Some(5)).await.status(), StatusCode::CONFLICT);
+    assert_eq!(f.state.lookups.load(Ordering::SeqCst) - before, 1);
     assert_eq!(answered(None).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_sandbox_lookup_the_gateway_did_not_decide_is_asked_again() {
+    // Foundry, 18 November 2026: about seven times an hour the gateway answered
+    // `Unavailable` to one lookup because its identity provider gave it no answer for
+    // that call. Access refused the call with 502. Three of those calls in two hours were
+    // the thread owner's forward of a model reply into a workspace sandbox, which cannot
+    // be made again, so each one ended a Chief turn.
+    let f = fixture().await;
+    let app = system_sandbox_access::router(f.app.clone());
+    let command = ExecSandboxRequest {
+        sandbox: "job".into(),
+        workspace_scope: scope("tenant-a"),
+        command: vec!["true".into()],
+        ..Default::default()
+    }
+    .encode_to_vec();
+    f.state.lookups_undecided.store(2, Ordering::SeqCst);
+    let admitted = app
+        .oneshot(request(&f, "ExecSandbox", command))
+        .await
+        .expect("test fixture succeeds");
+    assert_eq!(admitted.status(), StatusCode::OK);
+    assert_eq!(
+        f.state.lookups.load(Ordering::SeqCst),
+        3,
+        "two undecided lookups, then the one the gateway answered"
+    );
 }
 
 #[tokio::test]

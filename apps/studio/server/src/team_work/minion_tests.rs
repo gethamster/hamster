@@ -18,6 +18,8 @@ mod idle_disk;
 mod model;
 #[path = "minion_tests/preview.rs"]
 mod preview;
+#[path = "minion_tests/restarted.rs"]
+mod restarted;
 #[path = "minion_tests/resumed.rs"]
 mod resumed;
 #[path = "minion_tests/screenshot.rs"]
@@ -56,10 +58,23 @@ fn wants(want: &str, phase: &str) -> Option<(String, String)> {
     Some((want.to_owned(), phase.to_owned()))
 }
 
-#[tokio::test]
+#[test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
-async fn postgres_thread_minion_generations_suspension_and_code_checkpoints() -> anyhow::Result<()>
-{
+fn postgres_thread_minion_generations_suspension_and_code_checkpoints() -> anyhow::Result<()> {
+    // In a debug build this test's futures overflow the 2 MB test thread stack.
+    std::thread::Builder::new()
+        .stack_size(16 << 20)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?
+                .block_on(generations_suspension_and_code_checkpoints())
+        })?
+        .join()
+        .map_err(|_| anyhow::anyhow!("the minion contract test panicked"))?
+}
+
+async fn generations_suspension_and_code_checkpoints() -> anyhow::Result<()> {
     let url = std::env::var("TEST_DATABASE_URL")?;
     let _environment = crate::integrations::conversations::fake_harness::Environment::capture();
     // The idle pause this test turns on must not outlive it.
@@ -193,7 +208,10 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     for (thread, conversation) in [(thread, conversation), (unplaced, unplaced_conversation)] {
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Minion','Contract')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Minion','Contract')")
+            .bind(thread)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
             .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
@@ -421,8 +439,9 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         user_id: outsider,
         session_id: Uuid::new_v4(),
     };
+    // A real PNG, padded after its end to `len` bytes, so each fill is another file.
     let png = |fill: u8, len: usize| {
-        let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut bytes = crate::media::tests::png(64, 48);
         bytes.resize(len, fill);
         bytes
     };
@@ -497,6 +516,33 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
         [(0, "s-1"), (1, "s-5"), (2, "s-6")],
         "in index order, the retake in place of the first item at 2"
     );
+    // Each item is a media item on the thread; the retake detached the item it replaced.
+    let placed: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT a.walkthrough_index,m.state FROM media_attachments a JOIN media m ON m.id=a.media_id WHERE a.target_kind='thread' AND a.target_id=$1 AND a.source='walkthrough' AND a.generation=$2 ORDER BY a.walkthrough_index,a.attached_at",
+    )
+    .bind(thread.to_string())
+    .bind(gen1.generation)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(
+        placed,
+        [
+            (0, "ready".into()),
+            (1, "ready".into()),
+            (2, "deleted".into()),
+            (2, "ready".into())
+        ],
+        "the first item at 2 is deleted, the rest are ready"
+    );
+    let ids: Vec<Uuid> = shown["screenshots"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|shot| shot["id"].as_str().unwrap().parse().unwrap())
+        .collect();
+    for id in &ids {
+        crate::media::readable(&state, actor, *id).await?;
+    }
     let events = crate::workspace::events(
         axum::extract::State(state.clone()),
         owner,
@@ -2288,7 +2334,10 @@ async fn bare_thread(
     let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(actor).bind(conversation).execute(pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Bare','Contract')").bind(thread).execute(pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Bare','Contract')")
+        .bind(thread)
+        .execute(pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,'minion-session','system-agent')")
         .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture',$7)")
@@ -2725,7 +2774,7 @@ async fn stopped_thread(
     ] {
         let thread = bare_thread(pool, (org, project, actor, grant), "running").await?;
         let mut tx = pool.begin().await?;
-        super::super::stop_in_tx(&mut tx, stopper, thread).await?;
+        super::super::stop_in_tx(&mut tx, stopper, thread, None).await?;
         tx.commit().await?;
         let progress: String =
             sqlx::query_scalar("SELECT progress FROM team_work WHERE thread_id=$1")

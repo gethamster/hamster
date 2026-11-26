@@ -1,8 +1,8 @@
 import { useRef, useState } from "react";
-import { FileText, X } from "lucide-react";
-import { uploadAttachment, type AttachmentTarget } from "../api";
+import { FileText, Video, X } from "lucide-react";
+import { uploadAttachment, uploadMedia, type AttachmentTarget } from "../api";
 import type { MessageAttachment } from "./MessageAttachments";
-import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, limitCopy, typeLabel } from "../attachments.mjs";
+import { IMAGE_MIN_EDGE, IMAGE_TARGET_BYTES, MAX_FILES, MAX_MESSAGE_BYTES, budgetError, canSend, fitLongEdge, imagePlan, isImage, isMediaUpload, isVideo, limitCopy, mediaLimitError, readyFiles, typeLabel } from "../attachments.mjs";
 import "./composer-attachments.css";
 import { userMessage } from "../api-errors.mjs";
 
@@ -16,6 +16,8 @@ export type ComposerAttachment = {
   error?: string;
   /** A data URL of the uploaded image, for the chip. */
   preview?: string;
+  /** A media item of the thread rather than a message file: it shows on the timeline. */
+  media?: boolean;
 };
 
 const readDataUrl = (file: Blob) => new Promise<string>((resolve, reject) => {
@@ -73,17 +75,24 @@ async function prepare(file: File): Promise<File | string> {
   return new File([best], `${file.name.replace(/\.[^.]+$/, "") || "image"}.${extension}`, { type: best.type });
 }
 
-/** Pending files for one composer target (a thread, or the organization on the new-thread
- * page) and `scope` (the conversation being written in): each is prepared and uploaded as
- * soon as it is attached. Another target or scope shows its own (empty) set. */
-export function useComposerAttachments(target: AttachmentTarget | null, scope = "") {
+/** Pending files for one composer target (a thread) and `scope` (the conversation being
+ * written in): each is prepared and uploaded as soon as it is attached. Another target or
+ * scope shows its own (empty) set. `kept` are uploaded files the composer starts with: the
+ * ones a draft kept (`readyFiles`). */
+export function useComposerAttachments(target: AttachmentTarget | null, scope = "", kept: MessageAttachment[] = []) {
   const targetKey = target ? JSON.stringify([target, scope]) : "";
-  const [state, setState] = useState<{ key: string; items: ComposerAttachment[] }>({ key: targetKey, items: [] });
+  const [state, setState] = useState<{ key: string; items: ComposerAttachment[] }>(() => ({
+    key: targetKey,
+    items: kept.map((file): ComposerAttachment => ({
+      ...file, key: crypto.randomUUID(), status: "ready",
+      preview: file.media && isImage(file.mediaType) ? `/api/v1/media/${encodeURIComponent(file.id)}/preview` : undefined,
+    })),
+  }));
   const items = state.key === targetKey ? state.items : [];
   const latest = useRef(state); latest.current = state;
   // Bytes each accepted file adds to the message, kept outside render so files prepared
   // at the same time are checked against each other's final, resized size.
-  const budget = useRef({ key: targetKey, sizes: new Map<string, number>() });
+  const budget = useRef({ key: targetKey, sizes: new Map<string, number>(state.items.filter(item => !item.media).map(item => [item.key, item.size])) });
   const committed = (key: string) => {
     if (budget.current.key !== key) budget.current = { key, sizes: new Map() };
     return budget.current.sizes;
@@ -114,6 +123,7 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
     setState(current => ({ key, items: [...(current.key === key ? current.items : []), ...added] }));
     await Promise.all(files.slice(0, room).map(async (original, index) => {
       const chip = added[index].key;
+      if (isMediaUpload(original.type)) return attachMedia(key, chip, original);
       const prepared = await prepare(original).catch(() => original);
       if (typeof prepared === "string") return patch(key, chip, { status: "error", error: prepared });
       const over = admit(key, chip, prepared.name, prepared.size);
@@ -130,8 +140,24 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
     }));
   }
 
+  /** An image or video goes up whole as a media item of the thread (no resizing, outside the 1 MB budget); the chip
+   * shows the item's preview. */
+  async function attachMedia(key: string, chip: string, file: File) {
+    const over = mediaLimitError(file.name, file.type, file.size);
+    if (over || !target) return patch(key, chip, { status: "error", error: over ?? limitCopy.tooMany });
+    try {
+      const item = await uploadMedia(target.threadId, file);
+      patch(key, chip, {
+        status: "ready", id: item.id, name: file.name, size: item.size, mediaType: item.mediaType, media: true,
+        preview: isImage(item.mediaType) ? `/api/v1/media/${encodeURIComponent(item.id)}/preview` : undefined,
+      });
+    } catch (error) {
+      patch(key, chip, { status: "error", error: userMessage(error, "The upload failed. Try again.") });
+    }
+  }
+
   /** The uploaded files, in attach order. */
-  const uploaded: MessageAttachment[] = items.flatMap(({ status, id, name, mediaType, size }) => status === "ready" && id ? [{ id, name, mediaType, size }] : []);
+  const uploaded: MessageAttachment[] = readyFiles(items);
   return {
     items,
     attach,
@@ -142,10 +168,12 @@ export function useComposerAttachments(target: AttachmentTarget | null, scope = 
     restore: (files: MessageAttachment[]) => {
       const existing = latest.current.key === targetKey ? latest.current.items : [];
       const room = Math.max(0, MAX_FILES - existing.length);
-      const restored = files.map(({ id, name, mediaType, size }, index): ComposerAttachment => {
+      const restored = files.map(({ id, name, mediaType, size, media }, index): ComposerAttachment => {
         const key = crypto.randomUUID();
-        const error = index < room ? admit(targetKey, key, name, size) : limitCopy.tooMany;
-        return error ? { key, name, mediaType, size, status: "error", error } : { key, id, name, mediaType, size, status: "ready" };
+        const error = index >= room ? limitCopy.tooMany : media ? null : admit(targetKey, key, name, size);
+        if (error) return { key, name, mediaType, size, status: "error", error };
+        const preview = media && isImage(mediaType) ? `/api/v1/media/${encodeURIComponent(id)}/preview` : undefined;
+        return { key, id, name, mediaType, size, status: "ready", ...(media ? { media: true, preview } : {}) };
       });
       update(targetKey, list => [...list, ...restored]);
     },
@@ -171,7 +199,7 @@ export function ComposerAttachments({ items, onRemove }: { items: ComposerAttach
           data-status={item.status} aria-busy={item.status === "uploading" || undefined}
           title={item.name}>
           {image ? <img src={item.preview} alt={item.name} /> : <>
-            <span className="composer-attachment-icon" aria-hidden="true"><FileText size={16} /></span>
+            <span className="composer-attachment-icon" aria-hidden="true">{isVideo(item.mediaType) ? <Video size={16} /> : <FileText size={16} />}</span>
             <span className="composer-attachment-text">
               <span className="composer-attachment-name">{item.name}</span>
               <span className="composer-attachment-status">{status}</span>

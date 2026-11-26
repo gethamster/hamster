@@ -4,7 +4,7 @@ import { FROM_A_CARD, knowledgeHash, knowledgeRoute, standingLabel } from "./kno
 import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 import { changeLabels } from "./change-labels.mjs";
-import { walkthroughImage, walkthroughRows } from "./walkthrough-line.mjs";
+import { walkthroughImage } from "./walkthrough-line.mjs";
 
 export const INLINE_ROWS = 3;
 export const MORE_ROWS = 8;
@@ -58,14 +58,14 @@ export function refusal(result, kind) {
   };
 }
 
-/** A document's Studio URL, built from another URL in the same project. */
-export function documentUrl(studioUrl, id, revision) {
+/** A document's Studio URL, built from another URL in the same project. It opens the current version. */
+export function documentUrl(studioUrl, id) {
   if (!studioUrl) return "";
   try {
     const url = new URL(studioUrl);
     const { project } = knowledgeRoute(url.hash);
     if (!project) return "";
-    return `${url.origin}/#${knowledgeHash({ project, doc: id, revision })}`;
+    return `${url.origin}/#${knowledgeHash({ project, doc: id })}`;
   } catch {
     return "";
   }
@@ -175,7 +175,7 @@ export function decisionCard(data) {
     return {
       rel, direction, label, id: text(target.id), title: displayTitle(target),
       standing: text(target.standing) || "reference", status: text(target.status),
-      studioUrl: documentUrl(studioUrl, text(target.id), text(target.revision) || undefined),
+      studioUrl: documentUrl(studioUrl, text(target.id)),
     };
   };
   return {
@@ -200,9 +200,6 @@ export function decisionCard(data) {
   };
 }
 
-/** The lifecycle words a decided document's frontmatter records. A standing alone reads "Historical" for each. */
-const OUTCOME_LABELS = { rejected: "Rejected", retired: "Retired", superseded: "Superseded" };
-
 /** "Nov 5" (or "Nov 5, 2025" in another year) in the host's locale; "" for a missing or bad time. */
 export function shortDate(at, locale = undefined, now = new Date()) {
   const date = new Date(at);
@@ -215,7 +212,7 @@ export function shortDate(at, locale = undefined, now = new Date()) {
  * (`standingLabel`), Activity lines from Studio's `receiptSentence`, and relation labels from RELATION_LABELS. */
 export const CARD_WORDS = {
   /** Who stands behind the document: the fact block's label, and the verb a screen reader says before the person. */
-  standsBehind: { proposed: "Proposed", accept: "Accepted", reject: "Rejected", retire: "Retired" },
+  standsBehind: { proposed: "Proposed", accept: "Accepted", reject: "Rejected", retire: "Archived" },
   /** The person as a screen reader says it, in a list row and in the card's byline: "Proposed by Jordan Kim, Nov 5". */
   personName: (verb, actor, date) => `${verb} by ${actor}${date ? `, ${date}` : ""}`,
   /** Before a rejecting or retiring person's note, for a screen reader. */
@@ -272,7 +269,7 @@ export function personChip(card, locale = undefined, now = new Date()) {
 
 /** A decision's pill: what happened to it when its frontmatter says so, else its standing. */
 export function decisionLabel(document) {
-  return OUTCOME_LABELS[document.status] ?? standingLabel(document.standing);
+  return standingLabel(document.standing, document.status);
 }
 
 /** What superseded the document, once that holds (the newer one is accepted, or this one says it was superseded):
@@ -373,6 +370,9 @@ export function captureCard(data, input) {
     status,
     resultText: text(object(source.result).text),
     errorMessage: text(error.message),
+    // A failed turn's typed failure (Studio's `TurnFailure`): the message already says what
+    // failed and what to do, so the card adds no step of its own.
+    errorTyped: Boolean(text(object(error.failure).code)),
     requests,
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,
@@ -384,6 +384,11 @@ export function captureCard(data, input) {
         .map(item => ({ documentId: text(item.documentId), studioUrl: text(item.studioUrl) }))
       : null,
   };
+}
+
+/** The Studio page a capture card opens: the document its turn saved, else the project's Knowledge list. */
+export function captureStudioUrl(card) {
+  return card.proposed?.[0]?.studioUrl || card.studioUrl;
 }
 
 const MESSAGE_STATES = ["pending", "replied", "acknowledged"];
@@ -453,18 +458,75 @@ export function distinctStage(state, stage) {
 // A pull request link as Studio writes it.
 const PULL_REQUEST = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/;
 
-/** The widget-only walkthrough Studio puts beside a delivered thread's card (`_meta["supabuild/walkthrough"]`): rows
- * of images in order, a Before / After pair side by side, each named by its caption. Only inline image data is drawn,
- * never a URL. */
-export function walkthroughFromMeta(meta) {
-  const items = list(object(meta)["supabuild/walkthrough"]).map(object)
-    // Studio sends each caption as shown ("Before · …"), so `side` only pairs the images.
+const SIDE_LABELS = { before: "Before", after: "After" };
+const IMAGE_DATA = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+/** A video's member-scoped link (`/m/<mediaId>/original/<expires>/<signature>`), only on Studio's own origin. */
+export function memberVideoUrl(value, studioOrigin) {
+  const url = text(value);
+  if (!studioOrigin || !isStudioUrl(url, studioOrigin)) return "";
+  try {
+    return /^\/m\/[0-9a-f-]{36}\/original\/\d+\/[A-Za-z0-9_-]+$/.test(new URL(url).pathname) ? url : "";
+  } catch {
+    return "";
+  }
+}
+
+/** In order, a Before and an After with the same pair key are one row, Before first (a walkthrough's Before directly
+ * followed by its After pairs without a key); every other item is a row of its own. */
+export function mediaRows(items) {
+  const rows = [];
+  const used = new Set();
+  items.forEach((item, at) => {
+    if (used.has(at)) return;
+    const next = items[at + 1];
+    const partner = item.pair && item.side
+      ? items.findIndex((other, index) => !used.has(index) && index !== at && other.pair === item.pair && other.side && other.side !== item.side)
+      : item.side === "Before" && next?.side === "After" && !next.pair ? at + 1 : -1;
+    used.add(at);
+    if (partner < 0) {
+      rows.push([item.image]);
+      return;
+    }
+    used.add(partner);
+    const pair = [item, items[partner]].sort((a, b) => (a.side === "Before" ? 0 : 1) - (b.side === "Before" ? 0 : 1));
+    rows.push(pair.map(entry => entry.image));
+  });
+  return rows;
+}
+
+/** The widget-only media Studio puts beside a thread's card (`_meta["supabuild/media"]`): rows in Studio's order, a
+ * Before / After pair side by side, each named by its caption. An image is drawn only from inline data, never a URL; a
+ * video plays from its member-scoped link on Studio's origin, with its poster when it has one. `changes` names the
+ * changes an item is evidence on, each with the head it was taken at. */
+export function mediaFromMeta(meta, studioOrigin = "") {
+  const items = list(object(meta)["supabuild/media"]).map(object)
+    // Studio sends each caption as shown ("Before · …"), so `side` only pairs the items.
     .map((item, index) => {
-      const shown = /^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(text(item.src)) && walkthroughImage(index, item.caption, undefined, text(item.src));
-      return shown ? { ...shown, side: { before: "Before", after: "After" }[text(item.side)] } : null;
+      const src = IMAGE_DATA.test(text(item.src)) ? text(item.src) : "";
+      const video = text(item.kind) === "video" ? memberVideoUrl(item.video, studioOrigin) : "";
+      if (!src && !video) return null;
+      const shown = walkthroughImage(index, item.caption, undefined, src);
+      if (!shown) return null;
+      const changes = list(item.changes).map(object).map(change => ({ changeId: text(change.changeId), headSha: text(change.headSha) }))
+        .filter(change => change.changeId);
+      return { side: SIDE_LABELS[text(item.side)], pair: text(item.pair), image: { ...shown.image, video, changes } };
     })
     .filter(Boolean);
-  return { rows: walkthroughRows(items), images: items.map(item => item.image) };
+  return { rows: mediaRows(items), images: items.map(item => item.image) };
+}
+
+/** The media that is evidence on `change`, as rows, each image with `takenAt`, the head it was taken at when that is
+ * not the change's head now. */
+export function changeEvidence(media, change) {
+  if (!change) return [];
+  const taken = image => image.changes.find(entry => entry.changeId === change.id);
+  return media.rows
+    .filter(row => row.some(taken))
+    .map(row => row.map(image => {
+      const head = taken(image)?.headSha ?? "";
+      return { ...image, takenAt: head && change.headSha && head !== change.headSha ? head : "" };
+    }));
 }
 
 const CHANGE_STATES = new Set(Object.keys(changeLabels));
@@ -549,14 +611,19 @@ export function threadCard(data, meta) {
     change,
     changes,
     approvals: { submit: text(approval.submit_change), approve: text(approval.approve_change), ask: text(approval.ask_for_changes) },
-    walkthrough: walkthroughFromMeta(meta),
+    media: mediaFromMeta(meta, studioOrigin),
+    // Every item the thread holds, which the card shows only some of (Studio sends at most eight in `_meta`).
+    mediaCount: {
+      images: list(source.media).filter(item => object(item).kind === "image").length,
+      videos: list(source.media).filter(item => object(item).kind === "video").length,
+    },
   };
 }
 
 /** The thread card's words for the change review and the composer, in one place. */
 export const THREAD_WORDS = {
   delivered: "Delivered",
-  screenshots: count => `${count} ${count === 1 ? "screenshot" : "screenshots"}`,
+  media: (images, videos) => [images > 0 && `${images} ${images === 1 ? "image" : "images"}`, videos > 0 && `${videos} ${videos === 1 ? "video" : "videos"}`].filter(Boolean).join(" · "),
   files: (count, additions, deletions) => `${count} ${count === 1 ? "file" : "files"} +${additions} \u2212${deletions}`,
   mergingInto: base => base ? `Merging into ${base}` : "Merging",
   mergedInto: base => base ? `Merged into ${base}` : "Merged",
@@ -571,13 +638,16 @@ export const THREAD_WORDS = {
   openPullRequest: "Open pull request",
   openInStudio: "Open in Studio",
   reviewInStudio: "Review in Studio",
-  openInReleases: "Open in Releases",
-  reviewInReleases: "Review in Releases",
+  openChangeInStudio: "Open the change in Studio",
+  reviewChangeInStudio: "Review the change in Studio",
   needsWrite: project => `Submitting for review needs write access to Git${project ? ` on ${project}` : ""}.`,
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
   needsAdmin: "Approving a pull request here needs organization admin access in Studio.",
   held: "This change needs attention in Studio.",
-  walkthrough: "Walkthrough",
+  mediaSection: "Media",
+  evidence: "Evidence",
+  takenAt: sha => `Taken at ${sha.slice(0, 7)}`,
+  showMedia: "Show the media",
   changes: "Changes",
   moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Studio`,
   message: "Message the thread",
@@ -624,7 +694,7 @@ export function changeAct(card) {
 }
 
 /** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
- * preview, change: the change in Studio's Releases, studio: the thread in Studio). A change offers its next step and
+ * preview, change: the change's review page in Studio, studio: the thread in Studio). A change offers its next step and
  * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
  * delivered thread offers its pull request and preview, any other thread Studio, then its pull request or preview.
  * Never a button its person can't use: Submit and Approve need their approval (`changeAct`). */
@@ -638,19 +708,19 @@ export function threadActionPlan(card) {
       if (card.work !== "completed") return [studio, ...delivered];
       return delivered.length ? delivered : [studio];
     }
-    // The change's page in Studio's Releases, named apart from the thread's own "Open in Studio"; the thread's page
+    // The change's review page in Studio, named apart from the thread's own "Open in Studio"; the thread's page
     // when the change has no link.
-    const releases = review => change.studioUrl
-      ? [{ key: "change", label: review ? THREAD_WORDS.reviewInReleases : THREAD_WORDS.openInReleases }]
+    const changePage = review => change.studioUrl
+      ? [{ key: "change", label: review ? THREAD_WORDS.reviewChangeInStudio : THREAD_WORDS.openChangeInStudio }]
       : [{ key: "studio", label: review ? THREAD_WORDS.reviewInStudio : THREAD_WORDS.openInStudio }];
     const act = changeAct(card);
     if (act === "submit") return [{ key: "submit", label: THREAD_WORDS.submit }, ...preview];
     if (act === "approve") return [{ key: "approve", label: THREAD_WORDS.approve }, ...preview];
     switch (change.state) {
-      case "merged": return [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : releases(false)), ...preview];
-      case "held": return releases(false);
-      case "approved": case "merging": return preview.length ? preview : releases(false);
-      default: return [...preview, ...releases(true)];
+      case "merged": return [...(card.pullRequestUrl ? [{ key: "pullRequest", label: THREAD_WORDS.openPullRequest }] : changePage(false)), ...preview];
+      case "held": return changePage(false);
+      case "approved": case "merging": return preview.length ? preview : changePage(false);
+      default: return [...preview, ...changePage(true)];
     }
   })();
   return plan.slice(0, 2).map((action, index) => ({ ...action, primary: index === 0 }));
@@ -662,23 +732,25 @@ export function threadProgress(card) {
   return card.progressBeforeMerge && card.progress ? `Last progress: ${card.progress}` : card.progress;
 }
 
-/** The muted line under the title: what the pill doesn't say. With a change: Delivered, the screenshots, then the
+/** The muted line under the title: what the pill doesn't say. With a change: Delivered, the media, then the
  * files (or where it merged); otherwise the stage when it says more than the pill, open questions and a delivery that
  * hasn't landed. */
 export function threadMeta(card) {
-  const shots = card.walkthrough.images.length;
+  const listed = card.mediaCount.images + card.mediaCount.videos > 0;
+  const videos = listed ? card.mediaCount.videos : card.media.images.filter(image => image.video).length;
+  const shown = THREAD_WORDS.media(listed ? card.mediaCount.images : card.media.images.length - videos, videos);
   const change = card.change;
   if (change) {
     const where = change.state === "merged" ? THREAD_WORDS.mergedInto(change.baseBranch)
       : change.state === "approved" || change.state === "merging" ? THREAD_WORDS.mergingInto(change.baseBranch)
       : change.fileCount ? THREAD_WORDS.files(change.fileCount, change.additions, change.deletions) : "";
-    return [card.work === "completed" && THREAD_WORDS.delivered, shots > 0 && THREAD_WORDS.screenshots(shots), where].filter(Boolean).join(" · ");
+    return [card.work === "completed" && THREAD_WORDS.delivered, shown, where].filter(Boolean).join(" · ");
   }
   const questions = card.openQuestions.length;
   const delivery = card.latestDelivery && card.latestDelivery.state !== "delivered" ? card.latestDelivery : null;
   return [
     card.stage,
-    shots > 0 && THREAD_WORDS.screenshots(shots),
+    shown,
     questions > 0 && `${questions} open ${questions === 1 ? "question" : "questions"}`,
     delivery && `${delivery.sequence === null ? "Delivery" : `Delivery ${delivery.sequence}`}: ${(DELIVERY_LABELS[delivery.state] ?? "Pending").toLowerCase()}`,
   ].filter(Boolean).join(" · ");
@@ -697,12 +769,12 @@ export function changesMerged(card) {
  * composer sends it; Chief may decline the follow-up), `closed` (blocked, failed or stopped: no message here, with
  * `note`), or none while a question waits for its answer or the thread hasn't started. A stopped or failed thread's open
  * question waits for nobody: Studio refuses its answer (`team_work.rs` team.answer), for good once stopped and until a
- * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). A failed thread whose change is
- * merged says so and asks for no retry: a member may approve a change whose session failed. Studio has no retry
+ * retry once failed, and no longer asks for one (`team_work/attention.rs` `derive`). A failed or stopped thread whose
+ * change is merged says so and asks for no retry: a member may approve a change whose session failed, and a merge ends
+ * the work of the thread that made it (`team_work.rs` `end_merged_in_tx`, which stops it). Studio has no retry
  * control for a failed thread; the chat's agent retries it (`create threads/<id>/deliveries/<id>/retries`). */
 export function threadComposer(card) {
-  if (card.work === "failed") return { mode: "closed", note: changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed.failed };
-  if (card.work === "stopped") return { mode: "closed", note: THREAD_WORDS.closed.stopped };
+  if (card.work === "failed" || card.work === "stopped") return { mode: "closed", note: changesMerged(card) ? THREAD_WORDS.closed.merged : THREAD_WORDS.closed[card.work] };
   if (card.openQuestions.length) return { mode: "", note: THREAD_WORDS.answerFirst };
   if (["queued", "running", "waiting", "ready"].includes(card.work)) return { mode: "message", note: "" };
   if (card.work === "completed") return { mode: "ask", note: "" };
@@ -750,7 +822,7 @@ export function guidanceCard(data) {
       id: text(value.id),
       title: displayTitle(value),
       why: whyText(value),
-      studioUrl: text(value.studioUrl) || documentUrl(studioUrl, text(value.id), text(value.revision) || undefined),
+      studioUrl: text(value.studioUrl) || documentUrl(studioUrl, text(value.id)),
     };
   };
   const selection = object(source.selection);
@@ -926,6 +998,30 @@ export function rereadOutcome(outcome, card) {
     : { done: false, message: CARD_WORDS.changed, retry: true, refresh: false, calm: true };
 }
 
+/** The states a change reaches by passing the step the person clicked: Submit sends it for approval, Approve merges it. */
+const PAST_STEP = { submit: ["pending", "approved", "merging", "merged"], approve: ["approved", "merging", "merged"] };
+
+/** A refused Submit or Approve after the card re-read the thread (`read`, null when it couldn't be read). Studio refuses
+ * a click made at an earlier head, so a change still at the clicked step is offered again under a new operation. One
+ * past it (an earlier attempt of this click landed, or someone else acted) is done. Any other re-read (a blocker
+ * appeared, the person lost access, the change is held or gone) means the step did not happen: the refusal stands, and
+ * the card says what Studio said. */
+export function settleChangeOutcome(outcome, read, action) {
+  if (outcome.done || !read) return outcome;
+  if (changeStep(read.change).act === action) return { ...outcome, retry: true, calm: true, studioUrl: undefined };
+  return PAST_STEP[action].includes(read.change?.state) ? { done: true, message: "", retry: false, refresh: false } : outcome;
+}
+
+/** The start of Studio's refusal of `ask_for_changes` when the message was already posted as the person's comment
+ * (`system_mcp/mcp_apps.rs` `ChangeAction::outcome`). The refusal carries no flag for it, so its sentence tells. The
+ * thread page gets the same fact as `stored` on its command answer, and takes the message as sent. */
+const COMMENT_POSTED = "Your message was posted on the thread as your comment.";
+
+/** Whether a refused ask says its message was posted anyway: sending it again would post it twice. */
+export function commentPosted(outcome) {
+  return !outcome.done && outcome.message.startsWith(COMMENT_POSTED);
+}
+
 /** The decide_proposal operation for an Accept or Reject click. A retry of the same intent reuses the pending one, so
  * a decision that landed but whose answer was lost replays instead of conflicting; the other action starts a new one. */
 export function operationFor(pending, action, mint) {
@@ -1003,8 +1099,8 @@ export function fence(value) {
  * empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found one already. */
 export const CAPTURE_WORDS = {
   savedTitle: "Saved to the project's knowledge",
-  saved: "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.",
-  savedThenFailed: "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.",
+  saved: "Chief saved this. Every agent on the team follows it once it's accepted.",
+  savedThenFailed: "Chief saved this, then stopped with an error, so don't capture it again. Every agent on the team follows it once it's accepted.",
   savedNothing: "Chief saved nothing to the project's knowledge this time. Here is what Chief said:",
   savedNothingSilent: "Chief saved nothing to the project's knowledge this time.",
 };

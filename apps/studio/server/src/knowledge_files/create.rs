@@ -14,6 +14,9 @@ pub(super) struct Create {
     operation_id: String,
     path: String,
     content: String,
+    /// A thread the member can read, which the new document goes on (`thread.rs`).
+    #[serde(default)]
+    thread_id: Option<Uuid>,
 }
 
 /// The document's stable ID: its frontmatter `id` when that is a UUID, so a document that
@@ -40,6 +43,24 @@ fn receipt(id: Uuid, path: &str, revision: Uuid) -> Value {
 }
 
 pub(super) async fn create(
+    state: &AppState,
+    grant: &Authority<'_>,
+    input: Create,
+    storage: &Storage,
+) -> AppResult<Value> {
+    let Some(thread) = input.thread_id else {
+        return publish_new(state, grant, input, storage).await;
+    };
+    // Refused before anything is published when the thread can't be read. A retry with the
+    // same key finds its document and puts it on the thread then.
+    super::thread::readable_thread(state, grant, thread).await?;
+    let mut receipt = publish_new(state, grant, input, storage).await?;
+    let id = serde_json::from_value(receipt["documentId"].clone()).map_err(anyhow::Error::from)?;
+    receipt["thread"] = super::thread::attach(state, grant, thread, id).await?;
+    Ok(receipt)
+}
+
+async fn publish_new(
     state: &AppState,
     grant: &Authority<'_>,
     input: Create,
@@ -75,7 +96,7 @@ pub(super) async fn create(
                 return Ok(receipt(*existing, path, head));
             }
             return Err(AppError::Conflict(format!(
-                "{path} already exists. Read it and change it through Chief, or create the document at a new path."
+                "{path} already exists as document {existing}. Revise it instead of publishing a copy: read knowledge/{existing}, then fix wording or the title with create knowledge/{existing}/amendments?key=<key>&revision=<revision>, or make a real change with create knowledge/{existing}/revisions?key=<key>&revision=<revision> and its full new text. Nothing changed."
             )));
         }
         if base.iter().any(|f| f.0 == id) {

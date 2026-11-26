@@ -12,6 +12,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use uuid::Uuid;
 
 mod accepted;
@@ -19,7 +20,11 @@ mod github;
 pub(crate) use github::thread_merge as github_thread_merge;
 #[cfg(test)]
 mod merge_fixtures;
-mod our_git;
+pub(super) mod our_git;
+pub(crate) use our_git::backfill::keep_change_counts;
+#[cfg(test)]
+pub(crate) use our_git::heads::keep as keep_branch_head;
+pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -29,12 +34,53 @@ pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {
     our_git::reconcile::pass(state).await
 }
 
+/// What merging a change's head into its base branch as it is now would do.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct MergeCheck {
+    /// The base branch's commit the check read.
+    base_sha: String,
+    /// The head merges with no conflict.
+    clean: bool,
+    /// The files the head and the base both changed, when it does not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    conflicts: Vec<String>,
+}
+
+impl MergeCheck {
+    /// The check for a landing read at `base_sha`. A base that already holds the head has
+    /// nothing to merge, which is clean.
+    pub(super) fn read(base_sha: String, landing: crate::source::landing::Landing) -> Self {
+        use crate::source::landing::Landing;
+        match landing {
+            Landing::Tree(_) | Landing::Merged => Self {
+                base_sha,
+                clean: true,
+                conflicts: Vec::new(),
+            },
+            Landing::Conflict(conflicts) => Self {
+                base_sha,
+                clean: false,
+                conflicts,
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Change {
     id: String,
     provider: String,
+    /// The change's own title: the title it was raised with, else its first own commit's
+    /// subject. A change with neither is named by its delivery or thread.
     title: String,
+    /// The name of the thread the change is on, shown as context beside its own title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread_title: Option<String>,
+    /// The change's short Markdown description: what changed, why and how it was checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
     repository_id: String,
     repository: String,
     branch: String,
@@ -55,10 +101,16 @@ pub(super) struct Change {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     latest_change_id: Option<String>,
     /// Why a held change is still held after Studio tried to bring it up to date:
-    /// `conflict` (the thread and its base conflict), `working` (the thread's turn is still
+    /// `conflict` (the thread and its base conflict, and nobody accepted the change yet),
+    /// `resolving` (Studio asked the thread to resolve that conflict), `unresolved` (the
+    /// thread did not resolve it, or can't be asked), `working` (the thread's turn is still
     /// running) or `unavailable` (the update could not run). Absent when it was not tried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_reason: Option<String>,
+    /// Whether the change's head merges with its base branch as the base is now: read with
+    /// the change's detail while it can still merge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    merge: Option<MergeCheck>,
     blockers: Vec<String>,
     can_review: bool,
     can_approve: bool,
@@ -330,12 +382,27 @@ async fn list_as(
     if (permissions.read && !current.read) || (permissions.github && !current.github) {
         return Err(AppError::Forbidden);
     }
+    // What a member may do to a change depends on its repository alone, so each repository
+    // is checked once per list: each check is a database transaction.
+    let mut by_repository: HashMap<(String, String), Option<Permissions>> = HashMap::new();
     let mut visible = Vec::new();
     for change in changes {
-        match visible_change(state, actor, org, project, &change, current).await {
-            Ok(access) => visible.push(access.apply(change)),
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
+        let key = (change.provider.clone(), change.repository_id.clone());
+        let access = match by_repository.get(&key) {
+            Some(access) => *access,
+            None => {
+                let access =
+                    match visible_change(state, actor, org, project, &change, current).await {
+                        Ok(access) => Some(access),
+                        Err(AppError::Forbidden | AppError::NotFound) => None,
+                        Err(error) => return Err(error),
+                    };
+                by_repository.insert(key, access);
+                access
+            }
+        };
+        if let Some(access) = access {
+            visible.push(access.apply(change));
         }
     }
     Ok((visible, errors))
@@ -371,10 +438,102 @@ async fn detail_as(
 ) -> AppResult<Change> {
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
-    let value = load(state, org, project, id, true).await?;
+    let mut value = load(state, org, project, id, true).await?;
+    attach_verdict(state, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     Ok(access.apply(value))
+}
+
+/// The dependency's project setting is not available yet. Keep this in one place so
+/// its eventual setting can replace the report default without changing presentation.
+fn effective_verdict_mode() -> &'static str {
+    "report"
+}
+
+/// Project a recorded verdict only when it ran in this checkout at this exact clean head.
+/// Validation records hold an output tail, not a complete transcript.
+fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
+    let run = runs.iter().find(|run| {
+        let command = run["command"].as_array();
+        let matches_command = command.is_some_and(|args| {
+            args.len() == 3
+                && args[1] == "run"
+                && args[2] == "--all"
+                && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
+        });
+        let directory = run["environment"]["workingDirectory"]
+            .as_str()
+            .unwrap_or("");
+        let revision = &run["revisions"][directory];
+        matches_command
+            && directory.rsplit('/').next() == Some(checkout)
+            && revision["commit"] == head
+            && revision["dirty"] == false
+    });
+    let mut check = json!({"name":"oss-verdict", "state":"pending", "reportOnly":true});
+    if let Some(run) = run {
+        check["state"] = match run["exitCode"].as_i64() {
+            Some(0) => json!("passed"),
+            Some(_) => json!("failed"),
+            None => json!("pending"),
+        };
+        check["output"] = run["outputTail"].clone();
+    }
+    check
+}
+
+async fn attach_verdict(state: &AppState, change: &mut Change) -> AppResult<()> {
+    if change.provider != "our_git" || effective_verdict_mode() != "report" {
+        return Ok(());
+    }
+    let Some(thread) = change.thread_id else {
+        return Ok(());
+    };
+    let binding: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT repositories,checkout_paths FROM thread_source_bindings WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?;
+    let checkout = binding.as_ref().and_then(|(repositories, paths)| {
+        paths
+            .get(&change.repository_id)
+            .and_then(Value::as_str)
+            .or_else(|| {
+                // Older single-repository bindings predate recorded checkout paths.
+                (repositories.as_array()?.len() == 1)
+                    .then(|| change.repository.rsplit('/').next())
+                    .flatten()
+            })
+    });
+    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'revisions',revisions,'environment',environment,'outputTail',output_tail) FROM team_validation_runs WHERE thread_id=$1 ORDER BY recorded_at DESC,operation_id DESC")
+        .bind(thread).fetch_all(&state.pool).await?;
+    change.checks.push(verdict_check(
+        &runs,
+        checkout.unwrap_or(""),
+        &change.head_sha,
+    ));
+    Ok(())
+}
+
+/// Whether `actor` may see change `id` of `project`, as its detail requires. Media attached
+/// to a change is served on this answer. An unknown or malformed id is not readable.
+pub(crate) async fn readable(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    project: Uuid,
+    id: &str,
+) -> AppResult<bool> {
+    let Ok(id) = ChangeId::parse(id) else {
+        return Ok(false);
+    };
+    match require_change(state, actor, org, project, &id).await {
+        Ok(_) => Ok(true),
+        Err(AppError::Forbidden | AppError::NotFound) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 async fn require_change(
@@ -440,6 +599,11 @@ async fn load(
 pub(super) struct ReviewInput {
     operation_id: Uuid,
     head_sha: String,
+    /// What a thread change is raised with, as the member worded it (`submissions::Input`).
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 pub(super) async fn review(
@@ -454,7 +618,9 @@ pub(super) async fn review(
 }
 
 /// Review one change at its exact revision as `actor`. A live thread change is submitted
-/// (frozen) for approval; any other change is only checked against its current head.
+/// (frozen) for approval; any other change is only checked against its current head. A
+/// thread its base branch has moved past is accepted as it is: Studio brings it up to date
+/// (it merges the base, or asks the thread to resolve conflicts) before it can be approved.
 async fn review_as(
     state: &AppState,
     actor: Uuid,
@@ -480,6 +646,8 @@ async fn review_as(
                     thread_id: thread,
                     repository_id,
                     head_sha: input.head_sha,
+                    title: input.title,
+                    description: input.description,
                 },
             )
             .await?;
@@ -544,6 +712,15 @@ async fn approve_as(
     match id {
         ChangeId::Submission(id) => {
             let current = our_git::submission(state, org, project, id, true).await?;
+            // A member's raised branch whose base moved is held, not refused: Studio records
+            // the hold and never writes to the branch (decision ee25dd77, rule 3.5).
+            if current.state == "held" && our_git::raised(&current) {
+                submissions::hold_raised(state, org, project, id, &[]).await?;
+                let change = our_git::submission(state, org, project, id, true).await?;
+                let current =
+                    require_change(state, actor, org, project, &ChangeId::Submission(id)).await?;
+                return Ok(current.apply(change));
+            }
             if current.state == "pending" && !current.can_approve {
                 return Err(stale());
             }
@@ -676,6 +853,26 @@ async fn read_changes(
                 .collect::<Vec<_>>()
                 .await,
         );
+        // Changes members raised on this thread from their own branches: the latest of each.
+        let raised: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT DISTINCT ON (repository_id,source_branch) id,repository_id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND source_branch IS NOT NULL ORDER BY repository_id,source_branch,created_at DESC,id DESC")
+            .bind(thread).bind(project).fetch_all(&member.pool).await?;
+        results.extend(
+            stream::iter(raised)
+                .map(|(id, repository)| async move {
+                    if !permissions.archived {
+                        super::require_our_git_access(
+                            member, actor, org, project, repository, "git_read",
+                        )
+                        .await?;
+                    }
+                    our_git::status::submission_status(member, org, project, id)
+                        .await
+                        .map(Some)
+                })
+                .buffered(4)
+                .collect::<Vec<_>>()
+                .await,
+        );
     }
     if permissions.github {
         results.extend(
@@ -755,8 +952,8 @@ pub(crate) async fn thread_change(
 }
 
 /// An Our Git thread's change: its latest submission while that is current (pending at the
-/// branch's head, or approved), otherwise the live branch unless a merged or held submission
-/// says more.
+/// branch's head, approved, or held while Studio brings its thread up to date), otherwise
+/// the live branch unless a merged submission says more.
 async fn our_git_change(
     member: &AppState,
     org: Uuid,
@@ -764,31 +961,52 @@ async fn our_git_change(
     thread: Uuid,
     repository: Uuid,
 ) -> AppResult<Option<Change>> {
-    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 ORDER BY created_at DESC,id DESC LIMIT 1)")
+    let (work, latest): (Option<String>, Option<Uuid>) = sqlx::query_as("SELECT (SELECT state FROM team_work WHERE thread_id=$1),(SELECT id FROM source_submissions WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL ORDER BY created_at DESC,id DESC LIMIT 1)")
         .bind(thread).bind(project).bind(repository).fetch_one(&member.pool).await?;
     // Still working with nothing submitted in this repository: its branch is mid-turn, so Git isn't read.
     if latest.is_none() && matches!(work.as_deref(), Some("queued" | "running" | "waiting")) {
         return Ok(None);
     }
+    // The status reads skip the patch and download a branch only for counts not read before
+    // (`our_git_status.rs`); the thread view polls this.
     let submission = match latest {
-        Some(id) => Some(our_git::submission(member, org, project, id, true).await?),
+        Some(id) => Some(our_git::status::submission_status(member, org, project, id).await?),
         None => None,
     };
     Ok(match submission {
         Some(submission)
-            if submission.state == "approved"
+            if matches!(submission.state.as_str(), "approved" | "held")
                 || (submission.state == "pending" && submission.blockers.is_empty()) =>
+        {
+            Some(submission)
+        }
+        // A merged submission whose thread branch has not moved since stands for the thread:
+        // its live branch would read as merged too.
+        Some(submission)
+            if submission.state == "merged"
+                && !our_git::status::moved_past(
+                    member,
+                    org,
+                    project,
+                    thread,
+                    repository,
+                    &submission.head_sha,
+                )
+                .await? =>
         {
             Some(submission)
         }
         // A pending submission here is stale: the live branch moved past it.
         submission => {
-            let live =
-                match our_git::thread(member, org, project, thread, Some(repository), true).await {
-                    Ok(live) => Some(live),
-                    Err(AppError::NotFound | AppError::Forbidden) => None,
-                    Err(error) => return Err(error),
-                };
+            let live = match our_git::status::thread_status(
+                member, org, project, thread, repository,
+            )
+            .await
+            {
+                Ok(live) => Some(live),
+                Err(AppError::NotFound | AppError::Forbidden) => None,
+                Err(error) => return Err(error),
+            };
             match (live, submission) {
                 (Some(live), None) => Some(live),
                 (Some(live), Some(submission))
@@ -827,7 +1045,8 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
     };
     json!({
         "id": change.id, "provider": change.provider, "state": change.state,
-        "title": change.title, "repositoryId": change.repository_id,
+        "title": change.title, "threadTitle": change.thread_title,
+        "description": change.description, "repositoryId": change.repository_id,
         "repository": change.repository, "branch": change.branch,
         "baseBranch": change.base_branch, "headSha": change.head_sha,
         "baseSha": change.base_sha, "mergeSha": change.merge_sha, "blockers": change.blockers,
@@ -841,8 +1060,14 @@ fn summary(change: Change, permissions: Permissions, project: &str) -> Value {
 
 /// The project's changes as the grant's member sees them from their agent, on their own
 /// policy: open and recent changes with what the member may do to each, without files or
-/// patches.
-pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppResult<Value> {
+/// patches. A non-empty `states` keeps only changes in one of those states, and `limit`
+/// keeps the first that many.
+pub(crate) async fn changes_as_member(
+    state: &AppState,
+    grant: &Grant,
+    states: &[String],
+    limit: Option<usize>,
+) -> AppResult<Value> {
     let member = crate::member_state(state).await?;
     let (changes, errors) = list_as(
         &member,
@@ -854,6 +1079,8 @@ pub(crate) async fn changes_as_member(state: &AppState, grant: &Grant) -> AppRes
     .await?;
     let changes: Vec<Change> = changes
         .into_iter()
+        .filter(|change| states.is_empty() || states.contains(&change.state))
+        .take(limit.unwrap_or(usize::MAX))
         .map(|change| Change {
             files: None,
             diff: None,
@@ -882,6 +1109,78 @@ pub(crate) async fn change_as_member(
     serde_json::to_value(change).map_err(|error| anyhow::anyhow!(error).into())
 }
 
+/// The submission a thread's head names: the same thread, repository and head always give
+/// the same operation, and a head pushed since gives another.
+fn head_operation(thread: Uuid, repository: Option<Uuid>, head_sha: &str) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    for part in [
+        "thread-head-submission",
+        &thread.to_string(),
+        &repository.map(|id| id.to_string()).unwrap_or_default(),
+        &head_sha.to_ascii_lowercase(),
+    ] {
+        hash.update(part.as_bytes());
+        hash.update([0]);
+    }
+    let mut bytes = [0_u8; 16];
+    bytes.copy_from_slice(&hash.finalize()[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ThreadSubmission {
+    head_sha: String,
+    repository_id: Option<Uuid>,
+    operation_id: Option<Uuid>,
+    // The intelligence relay inserts this field; team_work verifies it before dispatch.
+    #[serde(rename = "_minionBinding")]
+    _minion_binding: Option<Uuid>,
+}
+
+/// A delivery thread's own pushed head, submitted for review from its sandbox. The change is
+/// always the calling thread's (it names no other), the actor is the thread's own owner
+/// with their `git_write` check, and only the thread's running generation may ask. Without
+/// an `operationId` the submission is named by the thread, repository and head, so a retry
+/// replays it and a new head, such as one that merged the base branch, is a new submission.
+pub(crate) async fn submit_thread_head(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    generation: i64,
+    thread: Uuid,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: ThreadSubmission = serde_json::from_value(args.clone())
+        .map_err(|_| AppError::Invalid("Provide the exact thread commit.".into()))?;
+    let project = context.project_id.ok_or(AppError::Forbidden)?;
+    let mut tx = state.pool.begin().await?;
+    super::bindings::require_live_generation(&mut tx, thread, generation, project).await?;
+    tx.commit().await?;
+    let operation = input
+        .operation_id
+        .unwrap_or_else(|| head_operation(thread, input.repository_id, &input.head_sha));
+    let id = match input.repository_id {
+        Some(repository) => format!("thread:{thread}:{repository}"),
+        None => format!("thread:{thread}"),
+    };
+    let change = review_as(
+        state,
+        context.actor_id,
+        context.organization_id,
+        project,
+        &id,
+        ReviewInput {
+            operation_id: operation,
+            head_sha: input.head_sha,
+            title: None,
+            description: None,
+        },
+    )
+    .await?;
+    Ok(receipt(&change))
+}
+
 /// A member's review from their agent host, on their own policy: the change's exact commit
 /// submitted for approval as `operation`, which names the submission.
 pub(crate) async fn submit_as_member(
@@ -895,6 +1194,8 @@ pub(crate) async fn submit_as_member(
     let input = ReviewInput {
         operation_id: operation,
         head_sha,
+        title: None,
+        description: None,
     };
     let change = review_as(
         &member,
@@ -909,6 +1210,55 @@ pub(crate) async fn submit_as_member(
     let mut receipt = receipt(&change);
     receipt["provider"] = json!(change.provider);
     receipt["repositoryId"] = json!(change.repository_id);
+    Ok(receipt)
+}
+
+/// A member's raise of a branch they pushed to Our Git as a change on `thread`, from their
+/// agent host, on their own policy, at its exact head (`raise.rs`). `operation` names the
+/// raise. The receipt also names the branch the change came from.
+pub(crate) async fn raise_as_member(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    repository: Uuid,
+    branch: String,
+    head_sha: String,
+    title: Option<String>,
+    description: Option<String>,
+    operation: Uuid,
+) -> AppResult<Value> {
+    let member = crate::member_state(state).await?;
+    let (org, project) = (grant.org_id, grant.project_id);
+    let id = super::raise::raise_as(
+        &member,
+        grant.actor_id,
+        org,
+        project,
+        super::raise::Raise {
+            operation_id: operation,
+            thread_id: thread,
+            repository_id: repository,
+            branch,
+            head_sha,
+            title,
+            description,
+        },
+    )
+    .await?;
+    let change = our_git::submission(&member, org, project, id, false).await?;
+    let access = require_change(
+        &member,
+        grant.actor_id,
+        org,
+        project,
+        &ChangeId::Submission(id),
+    )
+    .await?;
+    let change = access.apply(change);
+    let mut receipt = receipt(&change);
+    receipt["branch"] = json!(change.branch);
+    receipt["threadId"] = json!(thread);
+    receipt["blockers"] = json!(change.blockers);
     Ok(receipt)
 }
 
@@ -982,6 +1332,37 @@ fn receipt(change: &Change) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_submission_accepts_verified_relay_metadata() {
+        let head = "d1705b233cc16578a39da53e0598871c66c5931b";
+        let mut args = json!({"headSha": head, "_minionBinding": Uuid::new_v4()});
+        let input: ThreadSubmission = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(input.head_sha, head);
+        assert!(input.repository_id.is_none());
+        assert!(input.operation_id.is_none());
+
+        // Transport metadata must not turn off strict validation of model arguments.
+        args["threadId"] = json!(Uuid::new_v4());
+        assert!(serde_json::from_value::<ThreadSubmission>(args).is_err());
+    }
+
+    /// A thread that pushed again (it merged the base branch to resolve conflicts) resubmits
+    /// the new head as its own submission; a retry of one head is the same submission.
+    #[test]
+    fn a_thread_resubmits_a_head_pushed_after_its_first_submission() {
+        let (thread, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = "1".repeat(40);
+        let merged = "2".repeat(40);
+        let id = |thread, head: &str| head_operation(thread, None, head);
+        assert_eq!(id(thread, &first), id(thread, &first.to_uppercase()));
+        assert_ne!(id(thread, &first), id(thread, &merged));
+        assert_ne!(id(thread, &merged), id(other, &merged));
+        assert_ne!(
+            id(thread, &merged),
+            head_operation(thread, Some(Uuid::new_v4()), &merged)
+        );
+    }
     /// Grok Run, 13 November 2026: a bot approved and merged a thread's pull request, got
     /// back its id, state and commits with no address, and told the person there was no pull
     /// request. An approval of a GitHub change names the pull request it merged.
@@ -990,6 +1371,8 @@ mod tests {
         let change = |provider: &str, url: Option<&str>| Change {
             id: "github:9:109".into(),
             provider: provider.into(),
+            thread_title: None,
+            description: None,
             title: "Add a line to the README".into(),
             repository_id: "9".into(),
             repository: "owner/repo".into(),
@@ -1004,6 +1387,7 @@ mod tests {
             merge_sha: Some("c".repeat(40)),
             latest_change_id: None,
             held_reason: None,
+            merge: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: false,
@@ -1057,6 +1441,8 @@ mod tests {
         let change = |provider: &str| Change {
             id: "github:9:7".into(),
             provider: provider.into(),
+            thread_title: None,
+            description: None,
             title: "Fix login".into(),
             repository_id: "9".into(),
             repository: "owner/repo".into(),
@@ -1071,6 +1457,7 @@ mod tests {
             merge_sha: None,
             latest_change_id: None,
             held_reason: None,
+            merge: None,
             blockers: Vec::new(),
             can_review: true,
             can_approve: true,
@@ -1116,3 +1503,34 @@ mod tests {
 #[cfg(test)]
 #[path = "permissions_tests.rs"]
 mod permissions_tests;
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+
+    #[test]
+    fn verdict_matches_only_the_clean_head_and_checkout() {
+        let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--all"],
+            "exitCode":1,"environment":{"workingDirectory":"/sandbox/repos/repo"},
+            "revisions":{"/sandbox/repos/repo":{"commit":"abc","dirty":false}},
+            "outputTail":"first line\n  failure\n"});
+        let check = verdict_check(std::slice::from_ref(&run), "repo", "abc");
+        assert_eq!(check["state"], "failed");
+        assert_eq!(check["output"], "first line\n  failure\n");
+        assert_eq!(check["reportOnly"], true);
+        assert_eq!(
+            verdict_check(std::slice::from_ref(&run), "other", "abc")["state"],
+            "pending"
+        );
+        assert_eq!(
+            verdict_check(std::slice::from_ref(&run), "repo", "new")["state"],
+            "pending"
+        );
+        let mut dirty = run.clone();
+        dirty["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
+        assert_eq!(verdict_check(&[dirty], "repo", "abc")["state"], "pending");
+        let mut passed = run;
+        passed["exitCode"] = json!(0);
+        assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+    }
+}

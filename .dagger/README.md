@@ -195,6 +195,14 @@ content instead of reusing the earlier one.
   the root workspace when `cargo fetch` runs at the checkout root. The root
   `Cargo.lock` and `.cargo` are not inputs: the package compiles in a staged copy
   of `apps/agent` with its own lock, outside the root configuration.
+  It also declares `artifact_inputs_argument`. An `oss-verdict` artifact input is
+  an ordinary successful Releases application build of oss-verdict, with its
+  `release.json`, `required_checks: ["test"]` and the Agent project's platform,
+  selecting the `oss-verdict` executable and `LICENSE`. `managed-agent.py` checks
+  the receipt, the required checks, the bytes and the executable's architecture,
+  and the sandbox agent then delivers `bin/oss-verdict` with its license. The
+  input is part of the retained build's identity. An Agent project configured
+  without it builds exactly as before, with no `oss-verdict` in the sandbox.
 - `model-broker.json`: the broker, its `model-federation` path dependency and
   the root `.cargo` configuration Cargo reads from the mounted source.
 - `tenant-service-studio.json`, `tenant-service-sandbox-access.json` and
@@ -222,7 +230,7 @@ its context. `agent.json` and `environments.json` name their recipe JSON,
 (`main.py` imports every module in it) instead of all of `.dagger`, so edits to
 other recipes' JSON no longer rebuild them.
 
-## Delivery thread environment images
+## Delivery sandbox images
 
 `environments.json` builds `thread-minion` and `team-workspace` from
 `sandboxes/environments/Dockerfile` with the verified `source` bundle. The images

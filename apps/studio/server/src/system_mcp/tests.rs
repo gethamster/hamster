@@ -83,7 +83,12 @@ fn challenge_points_clients_at_the_origin_metadata() {
         challenge("https://acme.tryhamster.dev/", false),
         "Bearer resource_metadata=\"https://acme.tryhamster.dev/.well-known/oauth-protected-resource/mcp\", scope=\"system:access\""
     );
-    assert!(challenge("https://acme.tryhamster.dev", true).ends_with("error=\"invalid_token\""));
+    let invalid = challenge("https://acme.tryhamster.dev", true);
+    assert!(invalid.contains(", error=\"invalid_token\", "));
+    // A client that shows the challenge tells the person why and what to do.
+    assert!(invalid.ends_with(
+        "error_description=\"The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again.\""
+    ));
 }
 
 #[tokio::test]
@@ -91,7 +96,9 @@ async fn requests_without_a_valid_token_are_challenged() -> anyhow::Result<()> {
     let app = app().await?;
     let root = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"/"}}}"#;
     let subscription = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"update","arguments":{"path":"providers/subscription","body":"claude"}}}"#;
-    for body in [INITIALIZE, root, subscription] {
+    // Without a connection, a report from a person who cannot sign in is challenged like any call.
+    let report = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"create","arguments":{"path":"feedback/supabuild?kind=broken","body":"Help, it won't let me sign in."}}}"#;
+    for body in [INITIALIZE, root, subscription, report] {
         let missing = app.clone().oneshot(post(body, &[])).await?;
         assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(www_authenticate(&missing), challenge(ORIGIN, false));
@@ -261,7 +268,7 @@ async fn the_ontology_is_a_resource() -> anyhow::Result<()> {
     )
     .await?;
     let contents = &read["result"]["contents"][0];
-    assert_eq!(contents["text"], tools::ONTOLOGY, "{read}");
+    assert_eq!(contents["text"], tools::whole(false), "{read}");
     assert_eq!(contents["mimeType"], "text/markdown");
     let (_, missing) = exchange(
         r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"system://threads"}}"#,
@@ -294,6 +301,57 @@ async fn modern_discovery_is_accepted() -> anyhow::Result<()> {
         "{body}"
     );
     assert_eq!(result["instructions"], server::INSTRUCTIONS);
+    Ok(())
+}
+
+/// Only an installation the account site manages has an organization that owns its instances
+/// and billing, so only it reads the two sentences that tell that organization from this
+/// instance: in the handshake, discovery, the root and the whole ontology. Elsewhere neither
+/// is served, and the instructions start with `read "/"`.
+#[tokio::test]
+async fn organization_sentences_need_a_managed_installation() -> anyhow::Result<()> {
+    const OWNER: &str = "owns your instances and billing";
+    let discover = json!({"jsonrpc":"2.0","id":"d","method":"server/discover","params":
+        serde_json::from_str::<Value>(&format!("{{{MODERN_META}}}"))?});
+    let modern = [
+        ("mcp-protocol-version", "2026-07-28"),
+        ("mcp-method", "server/discover"),
+    ];
+    let ontology = json!({"jsonrpc":"2.0","id":3,"method":"resources/read",
+        "params":{"uri":"system://ontology"}});
+    let era = [("mcp-protocol-version", "2025-06-18")];
+    for managed in [false, true] {
+        let mut state = state().await?;
+        if managed {
+            Arc::make_mut(&mut state.config).federation.mode =
+                crate::auth::federation::config::Mode::Tenant;
+        }
+        let grant = grant_for("claude-code");
+        let handshake = serde_json::from_str::<Value>(INITIALIZE)?;
+        let served = [
+            request_as(state.clone(), grant.clone(), None, handshake, &[]).await?["result"]
+                ["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, discover.clone(), &modern).await?
+                ["result"]["instructions"]
+                .clone(),
+            request_as(state.clone(), grant.clone(), None, ontology.clone(), &era).await?
+                ["result"]["contents"][0]["text"]
+                .clone(),
+            call_as(state.clone(), grant, None, "read", json!({"path":"ontology"})).await?
+                ["result"]["structuredContent"]["ontology"]
+                .clone(),
+            tools::ontology(None, managed)["content"][0]["text"].clone(),
+        ];
+        let instructions = served[0].as_str().unwrap_or_default();
+        let first = r#"At the start of each new conversation, first call read with path "/""#;
+        assert_eq!(instructions.starts_with(first), !managed, "{instructions}");
+        for text in served {
+            let text = text.as_str().unwrap_or_default();
+            assert!(!text.is_empty(), "managed {managed}");
+            assert_eq!(text.contains(OWNER), managed, "managed {managed}: {text}");
+        }
+    }
     Ok(())
 }
 
@@ -437,8 +495,10 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
         let state = state_for(pool.clone()).await?;
         for (name, letter, redirect, client, asked) in [
             ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
-            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Do you want Supabuild updates?"),
-            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Do you want Supabuild updates in this chat?"),
+            ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Where should updates reach you?"),
+            ("Codex", "x", "http://127.0.0.1/callback", "codex", "Codex cannot receive updates by itself."),
+            // Grok Bot desktop registers as Cursor.
+            ("Cursor", "k", agent_access::CURSOR_WEB_REDIRECT_URI, "cursor", "Where should updates reach you?"),
         ] {
             let mut grant = member(&state, name).await?;
             grant.client_id = format!("dcr_{}", letter.repeat(43));
@@ -473,8 +533,385 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
             let help = events::settings::help(&state, &grant).await?;
             assert_eq!(help["client"], client, "{name}");
             assert_eq!(offer, &help["suggestion"], "{name}");
+            // A Grok Bot (it registers as Cursor) is offered the coordinator skill.
+            let kit = if matches!(client, "cursor" | "grok") {
+                "agent-kit?client=grok-bot"
+            } else {
+                "agent-kit?client=<claude-code or codex>"
+            };
+            assert_eq!(help["agentKit"]["read"], kit, "{name}");
             if client != "openai" {
                 assert!(!offer.to_string().contains("events/subscribe"), "{name}: {offer}");
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// How ChatGPT's offer opens; `watch_suggestion` is unchanged from `main`, so the question
+/// still carries how each event is told, which the person approves with their yes.
+const CHATGPT_ASK_OPENS: &str = "Updates already work in this ChatGPT chat, with nothing for you to set up. Do you want me to watch Supabuild for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. When a proposal is waiting for you, I tell you here in text:";
+
+/// What ChatGPT's step says about the offer in the same result's `suggestion`.
+const CHATGPT_DETAIL: &str = "Follow suggestion.howToAsk to ask suggestion.ask, once. After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.";
+
+/// What a waiting-message instruction is followed by on ChatGPT's step.
+const CHATGPT_ANSWERS: &str =
+    "After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.";
+
+/// The text a message call adds before the question, on ChatGPT only.
+const MAKE_IT_NOW: &str = "Unless you already made this offer in this conversation or the person answered it, make it now. Follow suggestion.howToAsk and suggestion in this result (also in read help):";
+
+/// A person invited to this instance with the default role, in `admin`'s project.
+async fn invite(state: &AppState, admin: &Grant) -> anyhow::Result<Grant> {
+    let pool = &state.pool;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, admin.org_id).await?;
+    let actor = uuid::Uuid::new_v4();
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Invited')")
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(admin.org_id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await?;
+    state
+        .authz
+        .grant_invited_member_in_tx(&mut tx, admin.org_id, actor)
+        .await?;
+    tx.commit().await?;
+    Ok(Grant {
+        actor_id: actor,
+        ..admin.clone()
+    })
+}
+
+/// A new connection for `person` holding no subscription: ChatGPT's (`chatgpt`, through
+/// `mcp_apps`' own fixture) or a client named by its manual token.
+async fn connect(
+    state: &AppState,
+    person: &Grant,
+    client: &str,
+    letter: &str,
+) -> anyhow::Result<Grant> {
+    let mut grant = Grant {
+        id: uuid::Uuid::new_v4(),
+        client_id: client.into(),
+        ..person.clone()
+    };
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,$5,$5,$6,now()+interval '1 hour')")
+        .bind(grant.id).bind(grant.actor_id).bind(grant.org_id).bind(grant.project_id).bind(client).bind(uuid::Uuid::new_v4().to_string()).execute(&state.pool).await?;
+    if client == "chatgpt" {
+        let registered = format!("dcr_{}", letter.repeat(43));
+        mcp_apps::tests::as_chatgpt(&state.pool, &mut grant, &registered).await?;
+    }
+    Ok(grant)
+}
+
+/// Every text block of a result, joined: a message call's offer is a block of its own.
+fn all_text(result: &Value) -> String {
+    result["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// A message call's own result block stays its JSON; the offer comes as the next block.
+fn assert_json_then_offer(label: &str, response: &Value) -> String {
+    let content = &response["result"]["content"];
+    let first = content[0]["text"].as_str().unwrap_or_default();
+    assert!(
+        serde_json::from_str::<Value>(first).is_ok(),
+        "{label}: {first}"
+    );
+    content[1]["text"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Whether a result carries ChatGPT's message-delivery offer: the step names the one call and
+/// points at the suggestion in the same result, which is `help`'s and is asked once in the text.
+fn assert_chatgpt_offer(label: &str, response: &Value, help: &Value, offered: bool) {
+    let result = &response["result"];
+    assert_eq!(result["isError"], false, "{label}: {response}");
+    let structured = &result["structuredContent"];
+    let text = all_text(result);
+    let text = text.as_str();
+    if !offered {
+        for field in ["suggestion", "messageDeliveryNextStep"] {
+            assert!(structured.get(field).is_none(), "{label}: {structured}");
+        }
+        assert!(!text.contains(CHATGPT_ASK_OPENS), "{label}: {text}");
+        return;
+    }
+    let suggestion = &structured["suggestion"];
+    assert_eq!(suggestion, &help["suggestion"], "{label}");
+    let ask = suggestion["ask"].as_str().unwrap_or_default();
+    assert!(ask.starts_with(CHATGPT_ASK_OPENS), "{label}: {ask}");
+    assert_eq!(text.matches(ask).count(), 1, "{label}: {text}");
+    let step = &structured["messageDeliveryNextStep"];
+    for (field, expected) in [
+        ("actor", json!("agent")),
+        ("action", json!("set_up_message_delivery")),
+        ("toolAvailable", json!(true)),
+        ("readAfter", json!("/")),
+        ("read", json!("help")),
+        ("routes", json!(["events/subscribe: message.updated"])),
+    ] {
+        assert_eq!(step[field], expected, "{label}: {step}");
+    }
+    for copied in ["ask", "onNo", "onYes"] {
+        assert!(step.get(copied).is_none(), "{label}: {step}");
+    }
+}
+
+/// The read's own setup section (the index names the heading too) and where it starts.
+fn setup_at(label: &str, response: &Value) -> usize {
+    let result = &response["result"];
+    assert!(
+        result["structuredContent"]["source"]["nextStep"].is_string(),
+        "{label}: this read has setup to show: {response}"
+    );
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    text.rfind("\n\n## Connections for coding work\n\n")
+        .filter(|&at| at > text.find("## Errors").unwrap_or_default())
+        .unwrap_or_else(|| panic!("{label}: no setup section after the index: {text}"))
+}
+
+/// A person on ChatGPT who does not receive teammates' messages is asked once whether to watch
+/// Supabuild, whatever their role: before `read /`'s setup, and again when they read, answer or
+/// send messages. Once their connection receives messages, nothing asks; when its delivery
+/// fails, the repair offer is `main`'s. A webhook client (grok.com, and a Grok Bot, which
+/// registers as Cursor) gets its own `read /` offer on message calls too, until its webhook is set.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_chatgpt_members_are_asked_once_about_message_alerts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_chatgpt_alert_offer", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let admin = member(&state, "Admin").await?;
+        let connection = uuid::Uuid::new_v4();
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'test','our-git','token','our-git-a','organization',$2,'our-git-a','our-git-a','our-git-a','active')")
+            .bind(connection).bind(admin.org_id).execute(&pool).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'team/app','main',true)")
+            .bind(connection).bind(admin.project_id).execute(&pool).await?;
+        let invited = invite(&state, &admin).await?;
+        let third = invite(&state, &admin).await?;
+        let invited = connect(&state, &invited, "chatgpt", "i").await?;
+        let admin = connect(&state, &admin, "chatgpt", "a").await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let state = state.clone();
+            let grant = grant.clone();
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                call_as(state, grant, Some(guard), name, arguments).await
+            }
+        };
+
+        for (role, chatgpt, teammate, letter) in [
+            ("invited member", &invited, &admin, "i"),
+            ("admin", &admin, &invited, "a"),
+        ] {
+            let help = events::settings::help(&state, chatgpt).await?;
+            assert_eq!(help["client"], "openai", "{role}");
+            let root = call(chatgpt, "read", json!({"path": "/"})).await?;
+            assert_chatgpt_offer(&format!("{role}: read /"), &root, &help, true);
+            let text = root["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            let ask = help["suggestion"]["ask"].as_str().unwrap_or_default();
+            let offer_at = text.find(ask).expect("the question is in the text");
+            assert!(offer_at < setup_at(role, &root), "{role}: the offer comes first: {text}");
+            // The admin already has the invited member's messages waiting from the first round.
+            let structured = &root["result"]["structuredContent"];
+            let detail = structured["messageDeliveryNextStep"]["detail"].as_str().unwrap_or_default();
+            if letter == "i" {
+                assert_eq!(structured["pendingMessages"], 0, "{role}: nothing waits yet");
+                assert_eq!(detail, CHATGPT_DETAIL, "{role}");
+            } else {
+                assert!(detail.ends_with(&format!("in this conversation. {CHATGPT_ANSWERS}")), "{role}: {detail}");
+            }
+
+            crate::team_messages::execute(&state, teammate, "messages.send", &json!({
+                "operationId": format!("hello-{letter}"), "body": "Hello!",
+                "memberId": chatgpt.actor_id.to_string(),
+            })).await?;
+            let waiting = call(chatgpt, "read", json!({"path": "/"})).await?;
+            assert_chatgpt_offer(&format!("{role}: read / with a message"), &waiting, &help, true);
+            // The waiting instruction makes the offer once; the step adds what to do with the answer.
+            let waiting_step = &waiting["result"]["structuredContent"]["messageDeliveryNextStep"];
+            let count = &waiting_step["waiting"]["count"];
+            let oldest = waiting_step["waiting"]["oldestSentAt"].as_str().unwrap_or_default();
+            assert_eq!(
+                waiting_step["detail"],
+                format!(
+                    "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. Separately say that this bot is not receiving message updates now. These are separate facts; do not infer past delivery from the pending count. Waiting facts: count={count}; oldestSentAt={oldest}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation. {CHATGPT_ANSWERS}"
+                ),
+                "{role}"
+            );
+
+            let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
+            assert_chatgpt_offer(&format!("{role}: read messages"), &listed, &help, true);
+            let listed_text = assert_json_then_offer(&format!("{role}: read messages"), &listed);
+            assert!(listed_text.contains(MAKE_IT_NOW), "{role}: {listed_text}");
+            let message = listed["result"]["structuredContent"]["messages"][0]["messageId"]
+                .as_str()
+                .expect("a pending message")
+                .to_owned();
+            let one = call(chatgpt, "read", json!({"path": format!("messages/{message}")})).await?;
+            assert_chatgpt_offer(&format!("{role}: read one message"), &one, &help, true);
+            assert_json_then_offer(&format!("{role}: read one message"), &one);
+            let answered = call(chatgpt, "update", json!({
+                "path": format!("messages/{message}?key=reply-{letter}"), "body": "Thanks!",
+            })).await?;
+            assert_chatgpt_offer(&format!("{role}: answer a message"), &answered, &help, true);
+            assert_json_then_offer(&format!("{role}: answer a message"), &answered);
+            let send = |key: String| call(chatgpt, "message", json!({
+                "path": format!("teammates/{}?key={key}", teammate.actor_id), "body": "Hi!",
+            }));
+            let sent = send(format!("hi-{letter}")).await?;
+            assert_chatgpt_offer(&format!("{role}: message a teammate"), &sent, &help, true);
+            assert_json_then_offer(&format!("{role}: message a teammate"), &sent);
+            let several = call(chatgpt, "message", json!({
+                "path": format!("teammates?key=all-{letter}&to={},{}", teammate.actor_id, third.actor_id),
+                "body": "Hi both!",
+            })).await?;
+            assert_chatgpt_offer(&format!("{role}: message several teammates"), &several, &help, true);
+            assert_json_then_offer(&format!("{role}: message several teammates"), &several);
+            // A failed message call carries no offer.
+            let missing = call(chatgpt, "read", json!({"path": format!("messages/{}", uuid::Uuid::new_v4())})).await?;
+            assert_eq!(missing["result"]["isError"], true, "{role}: {missing}");
+            assert!(missing["result"]["structuredContent"].get("suggestion").is_none(), "{role}: {missing}");
+
+            let subscription = format!("sub_{}", uuid::Uuid::new_v4().simple());
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}','https://receiver.example/messages','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','client',now()+interval '1 day',now())")
+                .bind(&subscription).bind(chatgpt.id).bind(events::MESSAGE_UPDATED)
+                .execute(&pool).await?;
+            let receiving = call(chatgpt, "read", json!({"path": "/"})).await?;
+            assert_chatgpt_offer(&format!("{role}: receiving read /"), &receiving, &help, false);
+            let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
+            assert_chatgpt_offer(&format!("{role}: receiving read messages"), &listed, &help, false);
+            let sent = send(format!("again-{letter}")).await?;
+            assert_chatgpt_offer(&format!("{role}: receiving message"), &sent, &help, false);
+
+            // Failing delivery: the repair step and its offer are `main`'s, word for word.
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error='HTTP 401' WHERE id=$1")
+                .bind(&subscription).execute(&pool).await?;
+            let repair = events::settings::help(&state, chatgpt).await?;
+            let failing = call(chatgpt, "read", json!({"path": "/"})).await?;
+            let structured = &failing["result"]["structuredContent"];
+            assert_eq!(structured["messageDelivery"]["connection"], "failing", "{role}");
+            let step = &structured["messageDeliveryNextStep"];
+            // The admin still has the invited member's later messages waiting.
+            let detail = match step["waiting"].as_object() {
+                None => "The last delivery attempt has an error. Follow help's existing-route repair procedure with the person's consent, and stop on success.".to_owned(),
+                Some(waiting) => format!(
+                    "First tell the person how many messages from teammates wait for the person's answer and when the oldest was sent. Give the time in the person's terms, such as how long ago or the day and time. Separately say that the last delivery attempt to this bot had an error. These are separate facts; do not infer past delivery from the pending count. Waiting facts: count={}; oldestSentAt={}. Do not read the raw timestamp aloud. Then make the same single setup or repair offer from suggestion, unless already offered or declined in this conversation.",
+                    waiting["count"],
+                    waiting["oldestSentAt"].as_str().unwrap_or_default()
+                ),
+            };
+            assert_eq!(structured["pendingMessages"] != 0, step["waiting"].is_object(), "{role}");
+            assert_eq!(step["action"], "repair_message_subscription", "{role}: {step}");
+            assert_eq!(step["routes"], json!(["events/subscribe: message.updated"]), "{role}");
+            assert_eq!(step["detail"], detail, "{role}");
+            let repair_ask = repair["suggestion"]["ask"].as_str().unwrap_or_default();
+            let failing_text = failing["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            assert!(
+                failing_text.contains(&format!("\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {repair_ask}\n")),
+                "{role}: {failing_text}"
+            );
+            // A message read while delivery fails makes the same repair offer as `read /`, with
+            // the message calls' "make it now" and the repair step without waiting facts.
+            let listed = call(chatgpt, "read", json!({"path": "messages?state=pending"})).await?;
+            let structured = &listed["result"]["structuredContent"];
+            assert_eq!(structured["suggestion"], repair["suggestion"], "{role}");
+            assert_eq!(
+                structured["messageDeliveryNextStep"],
+                json!({
+                    "actor": "agent", "action": "repair_message_subscription", "toolAvailable": true,
+                    "readAfter": "/", "read": "help", "routes": ["events/subscribe: message.updated"],
+                    "detail": "The last delivery attempt has an error. Follow help's existing-route repair procedure with the person's consent, and stop on success.",
+                }),
+                "{role}"
+            );
+            let listed_text = assert_json_then_offer(&format!("{role}: failing read messages"), &listed);
+            assert!(
+                listed_text.ends_with(&format!("## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {repair_ask}\n")),
+                "{role}: {listed_text}"
+            );
+            sqlx::query("UPDATE mcp_event_subscriptions SET last_delivery_error=NULL WHERE id=$1")
+                .bind(&subscription).execute(&pool).await?;
+        }
+
+        // Webhook clients with no delivery: `main`'s offer on `read /`, the same offer on
+        // message calls, and none once a webhook delivers this connection's messages.
+        for (client, letter) in [("grok", "g"), ("cursor", "c")] {
+            let quiet = invite(&state, &admin).await?;
+            let webhook = connect(&state, &quiet, client, letter).await?;
+            let help = events::settings::help(&state, &webhook).await?;
+            assert_eq!(help["client"], client);
+            let root = call(&webhook, "read", json!({"path": "/"})).await?;
+            let structured = &root["result"]["structuredContent"];
+            assert_eq!(structured["suggestion"], help["suggestion"], "{client}");
+            let step = json!({
+                "actor": "agent", "action": "set_up_message_delivery", "toolAvailable": true,
+                "readAfter": "/", "read": "help",
+                "routes": ["update webhook?url=<receiver URL>", "events/subscribe: message.updated"],
+                "detail": "Read help and offer delivery suited to this client's capabilities. Use its webhook or client-managed events subscription.",
+            });
+            assert_eq!(structured["messageDeliveryNextStep"], step, "{client}");
+            let text = root["result"]["content"][0]["text"].as_str().unwrap_or_default();
+            let own_ask = help["suggestion"]["ask"].as_str().unwrap_or_default();
+            let offer = format!("\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> {own_ask}\n");
+            let offer_at = text.find(&offer).unwrap_or_else(|| panic!("{client}: {text}"));
+            assert!(offer_at < setup_at(client, &root), "{client}: {text}");
+
+            crate::team_messages::execute(&state, &admin, "messages.send", &json!({
+                "operationId": format!("to-{letter}"), "body": "Hello!",
+                "memberId": quiet.actor_id.to_string(),
+            })).await?;
+            let offered = |label: &str, response: &Value| {
+                let result = &response["result"];
+                assert_eq!(result["isError"], false, "{client} {label}: {response}");
+                assert_eq!(result["structuredContent"]["suggestion"], help["suggestion"], "{client} {label}");
+                assert_eq!(result["structuredContent"]["messageDeliveryNextStep"], step, "{client} {label}");
+                let text = assert_json_then_offer(&format!("{client} {label}"), response);
+                assert!(
+                    text.ends_with(&format!("## Messages from teammates\n\n{MAKE_IT_NOW}\n\n> {own_ask}\n")),
+                    "{client} {label}: {text}"
+                );
+            };
+            let listed = call(&webhook, "read", json!({"path": "messages?state=pending"})).await?;
+            offered("read messages", &listed);
+            let message = listed["result"]["structuredContent"]["messages"][0]["messageId"]
+                .as_str()
+                .expect("a pending message")
+                .to_owned();
+            let answered = call(&webhook, "update", json!({
+                "path": format!("messages/{message}?key=reply-{letter}"), "body": "Thanks!",
+            })).await?;
+            offered("answer a message", &answered);
+            let send = |key: String| call(&webhook, "message", json!({
+                "path": format!("teammates/{}?key={key}", admin.actor_id), "body": "Hi!",
+            }));
+            offered("message a teammate", &send(format!("hi-{letter}")).await?);
+
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}','https://receiver.example/messages','whsec_BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=','studio',NULL,now())")
+                .bind(format!("sub_{}", uuid::Uuid::new_v4().simple())).bind(webhook.id).bind(events::MESSAGE_UPDATED)
+                .execute(&pool).await?;
+            for (label, response) in [
+                ("receiving read messages", call(&webhook, "read", json!({"path": "messages"})).await?),
+                ("receiving message", send(format!("again-{letter}")).await?),
+            ] {
+                assert_eq!(response["result"]["isError"], false, "{client} {label}: {response}");
+                for field in ["suggestion", "messageDeliveryNextStep"] {
+                    assert!(response["result"]["structuredContent"].get(field).is_none(), "{client} {label}: {response}");
+                }
+                let text = all_text(&response["result"]);
+                assert!(!text.contains(MAKE_IT_NOW), "{client} {label}: {text}");
             }
         }
         Ok(())
@@ -508,8 +945,6 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
 {
     let identity = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let account_origin = format!("http://{}", identity.local_addr()?);
-    // Tenant mode alone no longer makes invitations the account site's: what the installation
-    // can do does (`SystemMcp::ownership`). Without an identity service both are local.
     for tenant in [false, true] {
         let mut state = state().await?;
         let config = Arc::make_mut(&mut state.config);
@@ -533,26 +968,17 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
         .await?;
         let handoff = &read["result"]["structuredContent"];
         assert_eq!(read["result"]["isError"], false, "{read}");
-        assert_eq!(handoff["mode"], "local");
+        assert!(handoff.get("create").is_none(), "{read}");
+        assert_eq!(handoff["steps"], json!([]), "{read}");
         assert_eq!(
             handoff["message"],
             "This connection cannot create an identity account or send an email. No invitation was sent."
         );
         let text = handoff.to_string();
-        assert!(text.contains(ORIGIN), "{read}");
+        assert!(!text.contains(ORIGIN), "{read}");
         assert!(text.contains("Do not ask for a password"), "{read}");
         assert!(!text.contains("private-api.invalid"), "{read}");
         assert!(!text.contains("invite_teammate"), "{read}");
-        assert_eq!(
-            handoff["agentInstruction"],
-            "Tell the person where to invite their teammate. Do not sign in to Supabuild or the account site for them. Do not ask for a password. Do not say an invitation was sent."
-        );
-        assert!(
-            text.contains(&format!("{ORIGIN}/#settings/people")),
-            "{read}"
-        );
-        assert!(text.contains("Create a new identity account"), "{read}");
-        assert!(text.contains("Editor and Executor"), "{read}");
         assert!(!text.contains("Settings > Team > Invite"), "{read}");
         assert!(!text.contains(&account_origin), "{read}");
         for verb in ["create", "update", "search", "message"] {
@@ -567,12 +993,8 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
             let error = &refused["result"]["structuredContent"]["error"];
             assert_eq!(refused["result"]["isError"], true, "{refused}");
             if verb == "create" {
-                // A new identity account where nothing is mailed is the person's own step:
-                // refused before Studio or the identity service is called.
                 assert_eq!(error["code"], "forbidden", "{refused}");
-                let message = error["message"].as_str().unwrap();
-                assert!(message.ends_with("No invitation was sent."), "{refused}");
-                assert!(message.contains("five minutes"), "{refused}");
+                assert_eq!(error["message"], handoff["message"], "{refused}");
             } else {
                 assert_eq!(error["code"], "method_not_allowed", "{refused}");
                 assert_eq!(error["allow"], json!(["create", "read"]));
@@ -611,7 +1033,7 @@ async fn invitations_handoff_and_refusals_need_no_database_or_identity_calls() -
 async fn ontology_mailed_steps() -> anyhow::Result<()> {
     let state = state().await?;
     let ontology = include_str!("ontology.md");
-    let mailed = server::invitation_handoff(&state.config, false, None, true);
+    let mailed = server::invitation_handoff(&state.config, &server::InvitationOffer::Email, true);
     for step in mailed["steps"].as_array().unwrap() {
         let step = step.as_str().unwrap().replace(ORIGIN, "{studioOrigin}");
         let numbered = ontology.lines().any(|line| {
@@ -623,34 +1045,31 @@ async fn ontology_mailed_steps() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::test]
-async fn hosted_identity_handoff_without_an_account_address_does_not_invent_a_link()
--> anyhow::Result<()> {
-    let state = state().await?;
-    let handoff = server::invitation_handoff(&state.config, true, None, false);
-    // The hosted steps match the ontology's.
-    let account = server::invitation_handoff(&state.config, true, Some(ORIGIN), false);
-    let role_step = account["steps"][6].as_str().unwrap();
-    assert!(
-        include_str!("ontology.md").contains(&format!(
-            "7. {}",
-            role_step.replace(ORIGIN, "{studioOrigin}")
-        )),
-        "ontology hosted roles must match the invitation handoff: {role_step}"
-    );
-    let text = handoff.to_string();
-    assert_eq!(handoff["mode"], "hosted");
-    assert!(
-        text.contains("opens the account site, then Settings > Team > Invite"),
-        "{handoff}"
-    );
-    assert!(
-        text.contains("has not supplied the account site's address"),
-        "{handoff}"
-    );
-    assert!(!text.contains("Create a new identity account"), "{handoff}");
-    assert!(!text.contains("/accounts/"), "{handoff}");
-    Ok(())
+#[test]
+fn ontology_invites_stay_on_the_instance() {
+    let ontology = include_str!("ontology.md");
+    let invitations = ontology.split_once("## invitations\n").unwrap().1;
+    let invitations = invitations.split_once("\n## ").unwrap().0;
+    for account_handoff in [
+        "invite_teammate",
+        "{accountOrigin}",
+        "Settings > Team > Invite",
+    ] {
+        assert!(!invitations.contains(account_handoff), "{account_handoff}");
+    }
+    assert!(invitations.contains("invitations[?email=<address>]"));
+}
+
+#[test]
+fn ontology_a_member_approves_their_own_github_code() {
+    let ontology = include_str!("ontology.md");
+    let github = ontology.split_once("## github\n").unwrap().1;
+    let github = github.split_once("\n## ").unwrap().0;
+    let github = github.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(github.contains(
+        "Whoever approves the code becomes this member's GitHub account, so the person enters it \
+         themselves, signed in to GitHub as themselves; never suggest that anyone else approve it."
+    ));
 }
 
 #[tokio::test]
@@ -762,9 +1181,36 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     if case == "account" {
         config.federation.dashboard_origin = Some("https://accounts.example.com".into());
     }
-    // People offers a private link wherever local passwords are allowed, every installation
-    // shape here included; only the disabled cases offer none, and they have no account site.
+    // A private link depends on local passwords, not federation or deployment mode.
     let grant = grant_for("claude-code");
+    if case.ends_with("_disabled") {
+        let refused = call_as(
+            state,
+            grant,
+            None,
+            "create",
+            json!({"path":"invitations","body":"Teammate"}),
+        )
+        .await?;
+        let error = &refused["result"]["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(
+            error["message"],
+            crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED,
+            "{refused}"
+        );
+        // An existing account is still invited by email.
+        let handoff = &error["handoff"];
+        assert_eq!(
+            handoff["create"], "invitations?email=<address>",
+            "{refused}"
+        );
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains("already has an account"), "{refused}");
+        assert!(steps.contains("joinUrl"), "{refused}");
+        assert!(!handoff.to_string().contains("account site"), "{refused}");
+        return Ok(());
+    }
     let read = call_as(
         state.clone(),
         grant.clone(),
@@ -775,29 +1221,20 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     .await?;
     assert_eq!(read["result"]["isError"], false, "{read}");
     let handoff = &read["result"]["structuredContent"];
-    assert_eq!(handoff["mode"], "local", "{read}");
-    if case.ends_with("_disabled") {
-        let text = handoff.to_string();
-        assert!(text.contains("identity provider"), "{read}");
-        assert!(text.contains("local authentication"), "{read}");
-        assert!(text.contains("SSO"), "{read}");
-        assert!(text.contains("ID"), "{read}");
-        assert!(!text.contains("private invitation link"), "{read}");
-        assert!(!text.contains("Create a new identity account"), "{read}");
-        assert!(!text.contains("sets a password"), "{read}");
-        assert!(handoff.get("accountSiteNote").is_none(), "{read}");
-    } else {
-        let steps = handoff["steps"].to_string();
-        assert!(
-            steps.contains(&format!("{ORIGIN}/#settings/people")),
-            "{read}"
-        );
-        assert!(steps.contains("Create a new identity account"), "{read}");
-        assert!(steps.contains("private invitation link"), "{read}");
-        assert!(!steps.contains("account site"), "{read}");
-        assert!(!steps.contains("separate workspace"), "{read}");
-        assert!(handoff.get("accountSiteNote").is_none(), "{read}");
-    }
+    let text = handoff.to_string();
+    assert!(!text.contains("account site"), "{read}");
+    // An existing account is invited by email; a new one needs the person's private link.
+    assert_eq!(handoff["create"], "invitations?email=<address>", "{read}");
+    let steps = handoff["steps"].to_string();
+    assert!(
+        steps.contains(&format!("{ORIGIN}/#settings/people")),
+        "{read}"
+    );
+    assert!(steps.contains("Invitations > Invite a member"), "{read}");
+    assert!(steps.contains("joinUrl"), "{read}");
+    assert!(steps.contains("private invitation link"), "{read}");
+    assert!(!steps.contains("account site"), "{read}");
+    assert!(!steps.contains("separate workspace"), "{read}");
     let refused = call_as(
         state.clone(),
         grant.clone(),
@@ -811,24 +1248,32 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     assert_eq!(error["code"], "forbidden", "{refused}");
     assert_eq!(error["retryable"], false, "{refused}");
     assert_eq!(error["handoff"], *handoff, "{refused}");
-    let message = error["message"].as_str().unwrap();
-    assert!(message.contains("five minutes"), "{refused}");
-    // Revocation first looks for Studio's stored invitation, so it needs the database:
-    // `postgres_invitations_outlive_mail` covers it.
+    assert!(
+        error["message"].as_str().unwrap().contains("five minutes"),
+        "{refused}"
+    );
     for (verb, arguments) in [
         ("read", json!({"path":"members"})),
         (
             "update",
             json!({"path":"grants/33333333-3333-4333-8333-333333333333/removal"}),
         ),
-        (
-            "create",
-            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
-        ),
     ] {
         let reply = call_as(state.clone(), grant.clone(), None, verb, arguments).await?;
         assert_eq!(reply["error"]["code"], -32603, "{reply}");
     }
+    // Invitations by Account ID ended: the route names the query it takes.
+    let by_id = json!({"path":"invitations?subject=existing-account","body":"Teammate"});
+    let refused = call_as(state.clone(), grant.clone(), None, "create", by_id).await?;
+    let error = &refused["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "invalid_input", "{refused}");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("takes only email"),
+        "{refused}"
+    );
     let unsupported = call_as(
         state,
         grant,
@@ -843,14 +1288,6 @@ async fn commissioned_hosted_invitations_use_private_links_without_bot_credentia
     assert_eq!(error["retryable"], false, "{unsupported}");
     assert_eq!(error["handoff"], *handoff, "{unsupported}");
     assert_eq!(error["message"], handoff["message"], "{unsupported}");
-    if case.ends_with("_disabled") {
-        let recovery = error["recovery"].as_str().unwrap();
-        assert!(recovery.contains("local authentication"), "{unsupported}");
-        assert!(
-            !recovery.contains("private invitation link"),
-            "{unsupported}"
-        );
-    }
     Ok(())
 }
 
@@ -887,7 +1324,7 @@ async fn postgres_invitation_handoff_never_creates_an_invitation() -> anyhow::Re
                     // Without an identity service an admin's invitation has nowhere to go, in
                     // tenant mode too: only what the installation can do decides ownership.
                     let new_identity = arguments["path"] == "invitations";
-                    let code = if new_identity { "forbidden" } else { "not_configured" };
+                    let code = if new_identity { "forbidden" } else { "invalid_input" };
                     assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code, "{reply}");
                 }
             }
@@ -940,6 +1377,9 @@ fn mailing_identity_fixture() -> Router {
             if (method.as_str(), path.as_str()) == ("GET", "/admin/v1/email") {
                 return mail_provider_answer(&settings["mail"]);
             }
+            if (method.as_str(), path.as_str()) == ("GET", "/v2/users/unknown-account") {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             let local = settings["local"].clone();
             let users = &mut *users.lock().await;
             axum::Json(mailing_identity_answer(&method, &path, &body, users, local)).into_response()
@@ -975,17 +1415,47 @@ fn mailing_identity_answer(
 ) -> Value {
     match (method, path) {
         ("GET", "/v2/settings/login") => json!({"settings":{"allowLocalAuthentication":local}}),
+        ("GET", "/admin/v1/languages") => json!({"languages":["en"]}),
         ("GET", "/admin/v1/secretgenerators/SECRET_GENERATOR_TYPE_INVITE_CODE") => {
             json!({"secretGenerator":{"expiry":"259200s"}})
         }
+        // A user created with a password can sign in on its own.
+        ("GET", _) if path.ends_with("/authentication_methods") => {
+            let id = path
+                .trim_start_matches("/v2/users/")
+                .trim_end_matches("/authentication_methods");
+            let ready = users
+                .iter()
+                .any(|user| user["userId"] == id && user["password"] == true);
+            let methods: &[&str] = if ready {
+                &["AUTHENTICATION_METHOD_TYPE_PASSWORD"]
+            } else {
+                &[]
+            };
+            json!({"authMethodTypes": methods})
+        }
+        ("GET", "/v2/users/existing-account") => {
+            json!({"user":{"details":{"resourceOwner":"fixture-org"}}})
+        }
+        ("GET", "/v2/users/foreign-account") => {
+            json!({"user":{"details":{"resourceOwner":"foreign-org"}}})
+        }
+        // A search by address, or by user IDs as a list of profiles asks.
         ("POST", "/v2/users") => {
-            let wanted = &body["queries"][0]["emailQuery"]["emailAddress"];
-            let holds = |user: &&Value| user["human"]["email"]["email"] == *wanted;
+            let query = &body["queries"][0];
+            let wanted = &query["emailQuery"]["emailAddress"];
+            let ids = query["inUserIdsQuery"]["userIds"].as_array();
+            let holds = |user: &&Value| match ids {
+                Some(ids) => ids.contains(&user["userId"]),
+                None => user["human"]["email"]["email"] == *wanted,
+            };
             json!({"result": users.iter().filter(holds).cloned().collect::<Vec<_>>()})
         }
         ("POST", "/v2/users/human") => {
             let id = uuid::Uuid::new_v4().to_string();
-            users.push(json!({"userId": id, "human": {"email": body["email"]}}));
+            let password = body.get("password").is_some();
+            let human = json!({"email": body["email"], "profile": body["profile"]});
+            users.push(json!({"userId": id, "human": human, "password": password}));
             json!({"userId": id})
         }
         _ => json!({}),
@@ -997,7 +1467,7 @@ const MAILING_IDENTITY_CHILD: &str = "SYSTEM_MCP_MAILED_INVITATIONS";
 /// Runs `test` again in a child process configured as a provisioned tenant whose identity
 /// service is `mailing_identity_fixture`, and returns true here in the parent once it passed.
 /// In the child it returns false and the test runs.
-async fn mailing_identity_child(test: &str) -> anyhow::Result<bool> {
+pub(in crate::system_mcp) async fn mailing_identity_child(test: &str) -> anyhow::Result<bool> {
     if std::env::var(MAILING_IDENTITY_CHILD).is_ok() {
         return Ok(false);
     }
@@ -1081,21 +1551,44 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
         };
         let invite = json!({"path":"invitations?email=new@example.test","body":"New teammate"});
 
-        // An organization admin who is not the installation administrator: refused, with what
-        // is required as a field, before any identity call.
-        let before = identity_calls().await?.len();
-        let refused = call(&admin, "create", invite.clone()).await?;
-        let error = &refused["structuredContent"]["error"];
-        assert_eq!(refused["isError"], true, "{refused}");
-        assert_eq!(error["code"], "forbidden", "{refused}");
+        let handoff = call(&owner, "read", json!({"path":"invitations"})).await?;
+        assert_eq!(handoff["isError"], false, "{handoff}");
         assert_eq!(
-            error["message"], "You do not have access to this action.",
-            "{refused}"
+            handoff["structuredContent"]["sendsEmail"], true,
+            "{handoff}"
         );
-        assert_eq!(error["requires"], "installationAdministrator", "{refused}");
-        assert_eq!(identity_calls().await?.len(), before, "no identity call");
+        assert_eq!(
+            handoff["structuredContent"]["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
 
-        // Exactly one of email or subject.
+        // A workspace admin who is not the installation administrator reads the same
+        // guidance: they can invite by email.
+        let handoff = call(&admin, "read", json!({"path":"invitations"})).await?;
+        assert_eq!(handoff["isError"], false, "{handoff}");
+        let guidance = &handoff["structuredContent"];
+        assert_eq!(
+            guidance["create"], "invitations?email=<address>",
+            "{handoff}"
+        );
+        assert_eq!(guidance["sendsEmail"], true, "{handoff}");
+        assert!(
+            guidance["steps"]
+                .to_string()
+                .contains("An admin of this instance opens"),
+            "{handoff}"
+        );
+        let guidance = guidance.to_string();
+        for pointer in [
+            "account site",
+            "invite_teammate",
+            "invite_organization_member",
+            "tryhamster.dev",
+        ] {
+            assert!(!guidance.contains(pointer), "{handoff}");
+        }
+
+        // An address, and no Account ID.
         for path in [
             "invitations?email=new@example.test&subject=existing-account",
             "invitations",
@@ -1175,6 +1668,26 @@ async fn postgres_agent_invites_by_email() -> anyhow::Result<()> {
             json!([]),
             "{listed}"
         );
+
+        // A workspace admin who is not the installation administrator invites by email too;
+        // a member without administration is refused.
+        let by_admin = call(
+            &admin,
+            "create",
+            json!({"path":"invitations?email=admin-sent@example.test","body":"Sent by admin"}),
+        )
+        .await?;
+        assert_eq!(by_admin["isError"], false, "{by_admin}");
+        assert_eq!(by_admin["structuredContent"]["sent"], true, "{by_admin}");
+        let member = viewer(&state, &owner, "Viewer").await?;
+        let attempt =
+            json!({"path":"invitations?email=viewer-sent@example.test","body":"By viewer"});
+        let refused = call(&member, "create", attempt).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["code"], "forbidden",
+            "{refused}"
+        );
         Ok(())
     })
     .await
@@ -1218,6 +1731,127 @@ impl MailingTenant {
     }
 }
 
+/// An address whose account can already sign in is invited by email too: the identity
+/// service mails a join link to the address, the result says `sent` and `existingAccount`
+/// and carries no code or link, and no invite code or new identity is made.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_agent_invites_an_existing_account_by_email";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_existing_account_invitation", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        let http = reqwest::Client::new();
+        let account = json!({"email": {"email": "ready@example.test"},
+            "password": {"password": "fixture-password"}});
+        let created: Value = http
+            .post(format!("{api}/v2/users/human"))
+            .json(&account)
+            .send()
+            .await?
+            .json()
+            .await?;
+        let subject = created["userId"].as_str().unwrap().to_owned();
+        let calls = || async {
+            let log: Value = reqwest::get(format!("{api}/fixture/calls"))
+                .await?
+                .json()
+                .await?;
+            anyhow::Ok(log["calls"].as_array().cloned().unwrap_or_default())
+        };
+        let before = calls().await?.len();
+
+        let invite = json!({"path":"invitations?email=ready@example.test","body":"Ready"});
+        let invited = tenant.call("create", invite).await?;
+        let result = &invited["structuredContent"];
+        assert_eq!(invited["isError"], false, "{invited}");
+        assert_eq!(result["sent"], true, "{invited}");
+        assert_eq!(result["existingAccount"], true, "{invited}");
+        assert_eq!(result["email"], "ready@example.test", "{invited}");
+        let text = invited.to_string();
+        for secret in ["#join=", "#invite=", "signInUrl", "verificationCode"] {
+            assert!(!text.contains(secret), "no code or link: {invited}");
+        }
+        let logged = calls().await?;
+        let after = &logged[before..];
+        let sent: Vec<&Value> = after
+            .iter()
+            .filter(|call| {
+                call["path"] == format!("/v2/users/{subject}/passkeys/registration_link")
+            })
+            .collect();
+        assert_eq!(sent.len(), 1, "{after:?}");
+        let template = sent[0]["body"]["sendLink"]["urlTemplate"].as_str().unwrap();
+        let token = template
+            .rsplit_once("/#join={{.UserID}}:")
+            .map(|(_, token)| token)
+            .unwrap_or_default();
+        assert_eq!(
+            token.len(),
+            43,
+            "a Studio join token, not the code: {template}"
+        );
+        assert!(
+            !text.contains(token),
+            "the token only goes to the mailbox: {invited}"
+        );
+        assert!(sent[0]["body"].get("returnCode").is_none(), "{after:?}");
+        for made in ["/invite_code", "/v2/users/human"] {
+            let found = after
+                .iter()
+                .any(|call| call["path"].as_str().is_some_and(|p| p.ends_with(made)));
+            assert!(!found, "{made}: {after:?}");
+        }
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = &listed["structuredContent"]["invitations"];
+        assert_eq!(pending[0]["subject"], subject, "{listed}");
+        assert_eq!(pending[0]["existingAccount"], true, "{listed}");
+
+        // Without mail, the result carries the join link once, for the person to share, and
+        // the identity service is asked to mail nothing. The invitation is renewed.
+        tenant.identity("none", true).await?;
+        let before = calls().await?.len();
+        let invite = json!({"path":"invitations?email=ready@example.test","body":"Ready"});
+        let linked = tenant.call("create", invite).await?;
+        let result = &linked["structuredContent"];
+        assert_eq!(linked["isError"], false, "{linked}");
+        assert_eq!(result["sent"], false, "{linked}");
+        assert_eq!(result["existingAccount"], true, "{linked}");
+        assert_eq!(result["invitationId"], invited["structuredContent"]["invitationId"]);
+        let prefix = format!("{}/#join={subject}:", tenant.state.config.public_origin);
+        let link_token = result["joinUrl"]
+            .as_str()
+            .and_then(|url| url.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("a join link for the account: {linked}"));
+        assert_eq!(link_token.len(), 43, "{linked}");
+        assert_ne!(link_token, token, "a new link");
+        let guidance = result["guidance"].as_str().unwrap_or_default();
+        assert!(guidance.starts_with("Supabuild sent no email."), "{linked}");
+        assert!(guidance.contains("Give the person joinUrl."), "{linked}");
+        let logged = calls().await?;
+        let mailed = logged[before..]
+            .iter()
+            .any(|call| call["path"].as_str().is_some_and(|p| p.ends_with("/registration_link")));
+        assert!(!mailed, "{logged:?}");
+        let audited: Vec<Value> = sqlx::query_scalar(
+            "SELECT data FROM audit_events WHERE action IN ('agent.operation','identity.invitation.create')",
+        )
+        .fetch_all(&pool)
+        .await?;
+        assert!(!audited.is_empty());
+        assert!(
+            !Value::Array(audited).to_string().contains(link_token),
+            "the link is never recorded"
+        );
+        Ok(())
+    })
+    .await
+}
+
 /// Studio's own stored invitations never depend on the mail check: with the mail-provider
 /// read failing, or answering that no provider is active, `read members` still lists the
 /// pending invitation and revocation still works. A failed read is the identity request's
@@ -1256,57 +1890,53 @@ async fn postgres_invitations_outlive_mail() -> anyhow::Result<()> {
             assert_eq!(done["structuredContent"]["revoked"], true, "{mail}: {done}");
         }
 
-        // A failed read is the identity request's own failure, not the account-site refusal
-        // or the five-minute one, and not another installation's steps. That includes an
-        // invitation Studio never stored, whose answer depends on where invitations live.
+        // Mail failures only affect operations that need mail, not revocation.
         tenant.identity("fail", true).await?;
         let unknown = "invitations/33333333-3333-4333-8333-333333333333/revocation";
         let invite = json!({"path":"invitations?email=third@example.test","body":"Teammate"});
         let read = json!({"path":"invitations"});
-        let revoke = json!({"path": unknown});
-        for (verb, arguments) in [("create", invite), ("read", read), ("update", revoke)] {
+        for (verb, arguments) in [("create", invite), ("read", read)] {
             let failed = tenant.call(verb, arguments).await?;
             let error = &failed["structuredContent"]["error"];
             assert_eq!(failed["isError"], true, "{verb}: {failed}");
             assert_eq!(error["code"], "unavailable", "{verb}: {failed}");
             assert!(error.get("handoff").is_none(), "{verb}: {failed}");
         }
-        // An invitation Studio never stored is the account site's where People cannot create
-        // a new identity (local passwords off), as before.
-        tenant.identity("none", false).await?;
-        let refused = tenant.call("update", json!({"path": unknown})).await?;
-        let error = &refused["structuredContent"]["error"];
-        assert_eq!(error["code"], "forbidden", "{refused}");
-        assert!(
-            error["message"].as_str().unwrap().contains("account site"),
-            "{refused}"
-        );
+        let wrong = tenant.call("update", json!({"path":"invitations"})).await?;
+        let refusal = &wrong["structuredContent"]["error"];
+        assert_eq!(refusal["code"], "method_not_allowed", "{wrong}");
+        assert_eq!(refusal["allow"], json!(["create", "read"]), "{wrong}");
+        for (mail, local) in [("fail", true), ("none", false)] {
+            tenant.identity(mail, local).await?;
+            let refused = tenant.call("update", json!({"path": unknown})).await?;
+            let error = &refused["structuredContent"]["error"];
+            assert_eq!(error["code"], "not_found", "{refused}");
+            assert!(error.get("handoff").is_none(), "{refused}");
+        }
         Ok(())
     })
     .await
 }
 
-/// `read members` adds the account-site note only on a definite answer that People cannot
-/// create a new identity here (local passwords off) and the installation does not permit
-/// private invitations. A mailing tenant, or one that shares private links, gets none; a
-/// failed mail read gets none and no error. The stored invitations are listed every time.
+/// `read members` lists the instance's pending invitations independently of mail or policy,
+/// each with the person's name and email as People shows them.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
-async fn postgres_members_note() -> anyhow::Result<()> {
-    if mailing_identity_child("system_mcp::tests::postgres_members_note").await? {
+async fn postgres_instance_invitation_list() -> anyhow::Result<()> {
+    if mailing_identity_child("system_mcp::tests::postgres_instance_invitation_list").await? {
         return Ok(());
     }
-    studio_db::test_util::isolated("mcp_members_note", |pool| async move {
+    studio_db::test_util::isolated("mcp_members_invitations", |pool| async move {
         let tenant = MailingTenant::new(pool).await?;
         let invite = json!({"path":"invitations?email=noted@example.test","body":"Teammate"});
         let invited = tenant.call("create", invite).await?;
         let id = invited["structuredContent"]["invitationId"].clone();
-        let cases = [
-            ("active", true, false),
-            ("none", true, false),
-            ("none", false, true),
-        ];
-        for (mail, local, noted) in cases.into_iter().chain([("fail", true, false)]) {
+        for (mail, local) in [
+            ("active", true),
+            ("none", true),
+            ("none", false),
+            ("fail", true),
+        ] {
             tenant.identity(mail, local).await?;
             let listed = tenant.call("read", json!({"path":"members"})).await?;
             let members = &listed["structuredContent"];
@@ -1315,18 +1945,112 @@ async fn postgres_members_note() -> anyhow::Result<()> {
                 members["invitations"][0]["invitationId"], id,
                 "{mail}: {listed}"
             );
-            let note = members.get("invitationsNote").is_some();
-            assert_eq!(note, noted, "{mail}: {listed}");
+            let invitation = &members["invitations"][0];
+            assert_eq!(
+                invitation["email"], "noted@example.test",
+                "{mail}: {listed}"
+            );
+            assert_eq!(invitation["name"], "Teammate", "{mail}: {listed}");
+            assert!(members.get("invitationsNote").is_none(), "{mail}: {listed}");
         }
         Ok(())
     })
     .await
 }
 
-/// The emailed guidance checks what an emailed invitation needs, the identity service's
-/// local passwords, and agrees with `create invitations?email=`. With local passwords off
-/// People offers no new identity, so on a provisioned tenant both answer with the account
-/// site's handoff.
+/// `create invitations` needs only the address: with no name, an empty one or only spaces,
+/// the pending list names the teammate by the part of the address before the `@`. A given
+/// name over 200 characters is still refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_without_a_name() -> anyhow::Result<()> {
+    const TEST: &str = "system_mcp::tests::postgres_instance_invitation_without_a_name";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_unnamed_invitations", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let path = |local: &str| format!("invitations?email={local}@example.test");
+
+        for (local, body) in [
+            ("absent", None),
+            ("empty", Some("")),
+            ("spaces", Some("   ")),
+        ] {
+            let mut invite = json!({"path": path(local)});
+            if let Some(body) = body {
+                invite["body"] = json!(body);
+            }
+            let invited = tenant.call("create", invite).await?;
+            assert_eq!(invited["isError"], false, "{local}: {invited}");
+        }
+        let long = json!({"path": path("long"), "body": "n".repeat(201)});
+        let refused = tenant.call("create", long).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body.",
+            "{refused}"
+        );
+
+        let listed = tenant.call("read", json!({"path":"members"})).await?;
+        let pending = listed["structuredContent"]["invitations"]
+            .as_array()
+            .unwrap();
+        let mut named: Vec<(&str, &str)> = pending
+            .iter()
+            .map(|row| {
+                let email = row["email"].as_str().unwrap();
+                (email, row["name"].as_str().unwrap())
+            })
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                ("absent@example.test", "absent"),
+                ("empty@example.test", "empty"),
+                ("spaces@example.test", "spaces"),
+            ],
+            "{listed}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// A given name is limited to 200 characters, as People's field and the identity service
+/// count them: 150 two-byte letters are accepted, 201 are refused.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_instance_invitation_name_limit_counts_characters() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_instance_invitation_name_limit_counts_characters";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_invitation_name_limit", |pool| async move {
+        let tenant = MailingTenant::new(pool).await?;
+        let accented = "é".repeat(150);
+        let fits = json!({"path":"invitations?email=fits@example.test","body":accented});
+        let invited = tenant.call("create", fits).await?;
+        assert_eq!(invited["isError"], false, "{invited}");
+
+        let long = "é".repeat(201);
+        let over = json!({"path":"invitations?email=over@example.test","body":long});
+        let refused = tenant.call("create", over).await?;
+        assert_eq!(refused["isError"], true, "{refused}");
+        assert_eq!(
+            refused["structuredContent"]["error"]["message"],
+            "The teammate's name is at most 200 characters. Give a shorter one as body, or no body.",
+            "{refused}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// The mail path needs local passwords; disabling them still allows an existing identity.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
 async fn postgres_emailed_guidance() -> anyhow::Result<()> {
@@ -1335,7 +2059,11 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
         return Ok(());
     }
     studio_db::test_util::isolated("mcp_emailed_guidance", |pool| async move {
-        let tenant = MailingTenant::new(pool).await?;
+        let mut tenant = MailingTenant::new(pool).await?;
+        let account_origin = "https://accounts.example.com";
+        Arc::make_mut(&mut tenant.state.config)
+            .federation
+            .dashboard_origin = Some(account_origin.into());
         let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
         let read = json!({"path":"invitations"});
 
@@ -1347,31 +2075,154 @@ async fn postgres_emailed_guidance() -> anyhow::Result<()> {
         // A mailed invitation lasts as long as its code; `expiresAt` says when.
         let seven_days = "The invitation expires after seven days.";
         assert!(!guidance.to_string().contains(seven_days), "{guidance}");
-        let invite = json!({"path":"invitations?email=on@example.test","body":"Teammate"});
-        let invited = tenant.call("create", invite).await?;
+        let people_url = format!("{}/#settings/people", tenant.state.config.origin());
+        assert!(handoff["steps"].to_string().contains(&people_url), "{guidance}");
+        let create_path = handoff["create"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("no advertised create path: {guidance}"))?;
+        assert!(create_path.contains("<address>"), "{guidance}");
+
+        let invite = |address| {
+            json!({"path": create_path.replace("<address>", address), "body": "Teammate"})
+        };
+
+        let invited = tenant.call("create", invite("on@example.test")).await?;
         assert_eq!(invited["structuredContent"]["sent"], true, "{invited}");
+
+        let pending = "SELECT to_jsonb(i) FROM identity_invitations i WHERE org_id=$1 \
+            AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) ORDER BY id";
+        let pending_before: Vec<Value> = sqlx::query_scalar(pending)
+            .bind(tenant.owner.org_id)
+            .fetch_all(&tenant.state.pool)
+            .await?;
+        assert_eq!(pending_before.len(), 1, "{pending_before:?}");
+        assert_eq!(
+            pending_before[0]["id"], invited["structuredContent"]["invitationId"],
+            "{invited}"
+        );
 
         tenant.identity("active", false).await?;
         let guidance = tenant.call("read", read).await?;
-        assert_eq!(
-            guidance["structuredContent"]["mode"], "hosted",
-            "{guidance}"
-        );
-        let invite = json!({"path":"invitations?email=off@example.test","body":"Teammate"});
-        let refused = tenant.call("create", invite).await?;
+        let handoff = &guidance["structuredContent"];
+        assert_eq!(guidance["isError"], false, "{guidance}");
+        assert_eq!(handoff["message"], disabled, "{guidance}");
+        assert_eq!(handoff["create"], "invitations?email=<address>", "{guidance}");
+        assert!(handoff.get("sendsEmail").is_none(), "{guidance}");
+        let steps = handoff["steps"].to_string();
+        assert!(steps.contains("already has an account"), "{guidance}");
+        assert!(steps.contains("joinUrl"), "{guidance}");
+        assert!(!steps.contains("Account ID"), "{guidance}");
+        assert!(!steps.contains("private invitation link"), "{guidance}");
+
+        let admin = viewer(&tenant.state, &tenant.owner, "Organization admin").await?;
+        organization_administrator(&tenant.state.pool, &admin).await?;
+        let allowed = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        // A workspace admin who is not the installation administrator reads the same guidance.
+        let asked = &allowed["result"]["structuredContent"];
+        assert!(asked.get("create").is_some(), "{allowed}");
+        let refused = tenant.call("create", invite("off@example.test")).await?;
         let error = &refused["structuredContent"]["error"];
+        assert_eq!(refused["isError"], true, "{refused}");
         assert_eq!(error["code"], "forbidden", "{refused}");
-        assert_eq!(error["handoff"]["mode"], "hosted", "{refused}");
+        assert_eq!(error["message"], disabled, "{refused}");
+        assert!(error["recovery"].as_str().unwrap().contains("Read invitations."));
+        for response in [&guidance, &refused] {
+            let text = response.to_string();
+            assert!(!text.contains("account site"), "{response}");
+            assert!(!text.contains(account_origin), "{response}");
+            assert!(!text.contains("invite_teammate"), "{response}");
+        }
+
+        let viewer = viewer(&tenant.state, &tenant.owner, "Viewer").await?;
+        let denied = call_as(
+            tenant.state.clone(),
+            viewer,
+            None,
+            "read",
+            json!({"path":"invitations"}),
+        )
+        .await?;
+        assert_eq!(denied["result"]["isError"], false, "{denied}");
+        let denied = &denied["result"]["structuredContent"];
+        assert!(denied.get("create").is_none(), "{denied}");
+        assert_eq!(
+            denied["message"],
+            "Only an admin of this instance can invite people. Ask one to invite your teammate.",
+            "{denied}"
+        );
+        assert!(
+            denied["steps"].to_string().contains("An admin of this instance opens"),
+            "{denied}"
+        );
+        assert!(!denied.to_string().contains(account_origin), "{denied}");
+        let pending_after: Vec<Value> = sqlx::query_scalar(pending)
+            .bind(tenant.owner.org_id)
+            .fetch_all(&tenant.state.pool)
+            .await?;
+        assert_eq!(pending_after, pending_before);
+
+        // An existing account is still invited by email: mailed where mail is active, else
+        // with a one-time link in the result. An organization admin is refused first.
+        let account = json!({"email": {"email": "ready@example.test"},
+            "password": {"password": "fixture-password"}});
+        let api = std::env::var("STUDIO_ZITADEL_API_URL")?;
+        reqwest::Client::new()
+            .post(format!("{api}/v2/users/human"))
+            .json(&account)
+            .send()
+            .await?;
+        let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+        let by_admin = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            Some(guard),
+            "create",
+            invite("ready@example.test"),
+        )
+        .await?;
+        // An organization admin who is not the installation administrator invites it too.
+        let by_admin = &by_admin["result"]["structuredContent"];
+        assert_eq!(by_admin["sent"], true, "{by_admin}");
+        assert_eq!(by_admin["existingAccount"], true, "{by_admin}");
+        let mailed = tenant.call("create", invite("ready@example.test")).await?;
+        assert_eq!(mailed["structuredContent"]["sent"], true, "{mailed}");
+        assert_eq!(mailed["structuredContent"]["existingAccount"], true, "{mailed}");
+        assert!(!mailed.to_string().contains("#join="), "{mailed}");
+        tenant.identity("none", false).await?;
+        let linked = tenant.call("create", invite("ready@example.test")).await?;
+        assert_eq!(linked["isError"], false, "{linked}");
+        assert_eq!(linked["structuredContent"]["sent"], false, "{linked}");
+        assert!(
+            linked["structuredContent"]["joinUrl"]
+                .as_str()
+                .is_some_and(|url| url.contains("/#join=")),
+            "{linked}"
+        );
+        // With no mail, the admin who is not the installation administrator gets the join link.
+        let guard = agent_access::operation_guard(&tenant.state, admin.id).await?;
+        let by_admin = call_as(
+            tenant.state.clone(),
+            admin.clone(),
+            Some(guard),
+            "create",
+            invite("ready@example.test"),
+        )
+        .await?;
+        let by_admin = &by_admin["result"]["structuredContent"];
+        assert!(by_admin["joinUrl"].is_string(), "{by_admin}");
         Ok(())
     })
     .await
 }
 
-/// The assistant follows the page: on a provisioned tenant whose identity service definitely
-/// has no mail provider, People offers a private link wherever local passwords are allowed,
-/// so `read invitations` gives the private-link steps and `read members` has no note. With
-/// local passwords off People offers no new identity, and the account site's handoff and
-/// note stay.
+/// With no active mail provider, the private link stays with the person.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
 async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
@@ -1383,31 +2234,114 @@ async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
         let tenant = MailingTenant::new(pool).await?;
         let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
         let private_link = "Supabuild returns a private invitation link.";
-        let (read, members) = (json!({"path":"invitations"}), json!({"path":"members"}));
+        let read = json!({"path":"invitations"});
 
         tenant.identity("none", true).await?;
         let guidance = tenant.call("read", read.clone()).await?;
-        let handoff = &guidance["structuredContent"];
-        assert_eq!(handoff["mode"], "local", "{guidance}");
-        assert!(guidance.to_string().contains(private_link), "{guidance}");
-        assert!(!guidance.to_string().contains(disabled), "{guidance}");
-        let listed = tenant.call("read", members.clone()).await?;
-        assert!(
-            listed["structuredContent"].get("invitationsNote").is_none(),
-            "{listed}"
-        );
-
-        tenant.identity("none", false).await?;
-        let guidance = tenant.call("read", read).await?;
         assert_eq!(
-            guidance["structuredContent"]["mode"], "hosted",
+            guidance["structuredContent"]["create"], "invitations?email=<address>",
             "{guidance}"
         );
-        let listed = tenant.call("read", members).await?;
+        assert!(guidance.to_string().contains(private_link), "{guidance}");
+        assert!(!guidance.to_string().contains(disabled), "{guidance}");
+        assert!(!guidance.to_string().contains("account site"), "{guidance}");
+        let refused = tenant
+            .call(
+                "create",
+                json!({"path":"invitations?email=private@example.test","body":"Teammate"}),
+            )
+            .await?;
+        let error = &refused["structuredContent"]["error"];
+        assert_eq!(error["code"], "forbidden", "{refused}");
+        assert_eq!(error["handoff"], guidance["structuredContent"], "{refused}");
         assert!(
-            listed["structuredContent"].get("invitationsNote").is_some(),
-            "{listed}"
+            error["message"].as_str().unwrap().contains("five minutes"),
+            "{refused}"
         );
+        Ok(())
+    })
+    .await
+}
+
+/// The invitation guide offers `create invitations?email=` only to a caller the write accepts:
+/// an admin of this instance, on every installation. A Read only member and a role with Manage
+/// access but not Manage organization get the steps an admin of this instance takes on this
+/// installation instead, and their write is refused: a teammate who sets a password where mail
+/// is sent, an installation administrator for a new account where none is, and only an
+/// existing account where local passwords are off.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; isolated schema and a fixture identity service"]
+async fn postgres_guide_offers_only_invitations_the_caller_can_send() -> anyhow::Result<()> {
+    const TEST: &str =
+        "system_mcp::tests::postgres_guide_offers_only_invitations_the_caller_can_send";
+    if mailing_identity_child(TEST).await? {
+        return Ok(());
+    }
+    studio_db::test_util::isolated("mcp_guide_offers", |pool| async move {
+        let tenant = MailingTenant::new(pool.clone()).await?;
+        let (state, owner) = (&tenant.state, &tenant.owner);
+        let admin = viewer(state, owner, "Admin").await?;
+        organization_administrator(&pool, &admin).await?;
+        let reader = viewer(state, owner, "Reader").await?;
+        hold_only(&pool, &reader, "Read only").await?;
+        let access_manager = viewer(state, owner, "Access manager").await?;
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Access manager',ARRAY['manage_access'])")
+            .bind(uuid::Uuid::new_v4())
+            .bind(owner.org_id)
+            .execute(&pool)
+            .await?;
+        hold_only(&pool, &access_manager, "Access manager").await?;
+        let call = |grant: &Grant, name: &'static str, arguments: Value| {
+            let (state, grant) = (state.clone(), grant.clone());
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let response = call_as(state, grant, Some(guard), name, arguments).await?;
+                anyhow::Ok(response["result"].clone())
+            }
+        };
+        let read = json!({"path":"invitations"});
+        let invite = json!({"path":"invitations?email=new@example.test","body":"Teammate"});
+        let sets_password = "The teammate opens the link and sets a password.";
+        let new_account = crate::auth::identity_admin::NEW_ACCOUNT_NEEDS_INSTALLATION_ADMIN;
+        let no_passwords = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
+        for (mail, local, says, never) in [
+            ("active", true, sets_password, new_account),
+            ("none", true, new_account, sets_password),
+            ("none", false, no_passwords, sets_password),
+        ] {
+            tenant.identity(mail, local).await?;
+            let mail = format!("mail {mail}, local passwords {local}");
+            let offered = call(&admin, "read", read.clone()).await?;
+            let offered = &offered["structuredContent"];
+            assert_eq!(offered["create"], "invitations?email=<address>", "{mail}: {offered}");
+            for grant in [&reader, &access_manager] {
+                let guide = call(grant, "read", read.clone()).await?;
+                assert_eq!(guide["isError"], false, "{mail}: {guide}");
+                let guide = &guide["structuredContent"];
+                assert!(guide.get("create").is_none(), "{mail}: {guide}");
+                assert!(guide.get("sendsEmail").is_none(), "{mail}: {guide}");
+                assert_eq!(
+                    guide["message"],
+                    "Only an admin of this instance can invite people. Ask one to invite your teammate.",
+                    "{mail}: {guide}"
+                );
+                let steps = guide["steps"].to_string();
+                assert!(steps.contains("An admin of this instance opens"), "{mail}: {guide}");
+                assert!(!steps.contains("Call create"), "{mail}: {guide}");
+                assert!(steps.contains(says), "{mail}: {guide}");
+                assert!(!steps.contains(never), "{mail}: {guide}");
+                assert!(!guide.to_string().contains("send an email"), "{mail}: {guide}");
+
+                let refused = call(grant, "create", invite.clone()).await?;
+                let error = &refused["structuredContent"]["error"];
+                assert_eq!(error["code"], "forbidden", "{mail}: {refused}");
+                assert_eq!(
+                    error["recovery"],
+                    "Only an admin of this instance can do this, as in Settings > People. Tell the person an admin has to do it; nothing changed.",
+                    "{mail}: {refused}"
+                );
+            }
+        }
         Ok(())
     })
     .await
@@ -1435,8 +2369,13 @@ async fn installation_administrator(
     Ok(())
 }
 
-/// Replaces `member`'s organization roles with Organization administrator.
+/// Replaces `member`'s organization roles with Admin.
 async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyhow::Result<()> {
+    hold_only(pool, member, "Admin").await
+}
+
+/// Replaces `member`'s organization roles with the role named `role`.
+async fn hold_only(pool: &sqlx::PgPool, member: &Grant, role: &str) -> anyhow::Result<()> {
     let (org, user) = (member.org_id, member.actor_id);
     sqlx::query(
         "DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2",
@@ -1448,11 +2387,12 @@ async fn organization_administrator(pool: &sqlx::PgPool, member: &Grant) -> anyh
     sqlx::query(
         "INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
          SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-         WHERE org_id=$2 AND name='Organization administrator'",
+         WHERE org_id=$2 AND name=$4",
     )
     .bind(uuid::Uuid::new_v4())
     .bind(org)
     .bind(user)
+    .bind(role)
     .execute(pool)
     .await?;
     Ok(())
@@ -1516,7 +2456,7 @@ async fn postgres_member_suspension() -> anyhow::Result<()> {
         let refused = update_as(&state, &owner, format!("members/{own}/suspension")).await?;
         let error = &refused["structuredContent"]["error"];
         assert_eq!(error["code"], "invalid_input", "{refused}");
-        let sentence = "Use another administrator to suspend your membership.";
+        let sentence = "Use another administrator to suspend your membership in this instance.";
         assert_eq!(error["message"], sentence, "{refused}");
         assert!(membership_active(&pool, &owner).await?);
 
@@ -1573,7 +2513,7 @@ async fn postgres_suspension_rules() -> anyhow::Result<()> {
         let make_admin = "INSERT INTO authz_grants\
                           (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
                           SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-                          WHERE org_id=$2 AND name='Organization administrator'";
+                          WHERE org_id=$2 AND name='Organization manager'";
         for admin in [manager.actor_id, target] {
             sqlx::query(make_admin)
                 .bind(uuid::Uuid::new_v4())
@@ -1699,6 +2639,18 @@ async fn path_call(
     Ok(response["result"].clone())
 }
 
+/// Add an `Organization manager` role holding only `manage_org`, as the earlier administrator
+/// role did. The Admin tier also delegates, so tests of an administrator who may not hand
+/// `manage_org` on need this role; a custom role made through Studio cannot hold it.
+async fn seed_org_manager(pool: &sqlx::PgPool, org: uuid::Uuid) -> anyhow::Result<()> {
+    sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Organization manager',ARRAY['manage_org']) ON CONFLICT(org_id,name) DO NOTHING")
+        .bind(uuid::Uuid::new_v4())
+        .bind(org)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 /// A group of `org` holding `role` on the organization with `effect`, expired when `expired`.
 async fn group_with(
     pool: &sqlx::PgPool,
@@ -1707,6 +2659,8 @@ async fn group_with(
     effect: &str,
     expired: bool,
 ) -> anyhow::Result<uuid::Uuid> {
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, org).await?;
+    seed_org_manager(pool, org).await?;
     let group = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO authz_groups(id,org_id,name) VALUES($1,$2,$3)")
         .bind(group)
@@ -1856,7 +2810,7 @@ async fn postgres_group_delegation() -> anyhow::Result<()> {
         let admin_role = "INSERT INTO authz_grants\
                           (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
                           SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-                          WHERE org_id=$2 AND name='Organization administrator'";
+                          WHERE org_id=$2 AND name='Organization manager'";
         sqlx::query(admin_role)
             .bind(uuid::Uuid::new_v4())
             .bind(org)
@@ -1864,7 +2818,7 @@ async fn postgres_group_delegation() -> anyhow::Result<()> {
             .execute(&pool)
             .await?;
 
-        let role = "Organization administrator";
+        let role = "Organization manager";
         let admins = group_with(&pool, org, role, "allow", false).await?;
         let denied = group_with(&pool, org, role, "deny", false).await?;
         let expired = group_with(&pool, org, role, "allow", true).await?;
@@ -2026,7 +2980,7 @@ async fn postgres_refusal_recovery() -> anyhow::Result<()> {
         let make_admin = "INSERT INTO authz_grants\
             (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
             SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-            WHERE org_id=$2 AND name='Organization administrator'";
+            WHERE org_id=$2 AND name='Organization manager'";
         for admin in [manager.actor_id, teammate.actor_id] {
             sqlx::query(make_admin)
                 .bind(uuid::Uuid::new_v4())
@@ -2035,7 +2989,7 @@ async fn postgres_refusal_recovery() -> anyhow::Result<()> {
                 .execute(&pool)
                 .await?;
         }
-        let admins = group_with(&pool, org, "Organization administrator", "allow", false).await?;
+        let admins = group_with(&pool, org, "Organization manager", "allow", false).await?;
         let user = teammate.actor_id;
         path_call(
             &state,
@@ -2135,7 +3089,7 @@ async fn postgres_group_grants() -> anyhow::Result<()> {
         let make_admin = "INSERT INTO authz_grants\
             (id,org_id,resource_id,subject_type,subject_id,role_id,effect) \
             SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles \
-            WHERE org_id=$2 AND name='Organization administrator'";
+            WHERE org_id=$2 AND name='Admin'";
         sqlx::query(make_admin)
             .bind(uuid::Uuid::new_v4())
             .bind(org)
@@ -2170,6 +3124,8 @@ async fn postgres_group_grants() -> anyhow::Result<()> {
 /// admin's project.
 async fn viewer(state: &AppState, admin: &Grant, name: &str) -> anyhow::Result<Grant> {
     let pool = &state.pool;
+    crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, admin.org_id).await?;
+    seed_org_manager(pool, admin.org_id).await?;
     let actor = uuid::Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
         .bind(actor)
@@ -2203,10 +3159,11 @@ async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
         let owner = member(&state, "Owner").await?;
         for (label, roles, allowed, can_decide) in [
             ("Editor", &["Editor"][..], true, false),
-            ("Content steward", &["Content steward"][..], true, true),
+            ("Contributor", &["Contributor"][..], true, true),
             ("Reviewer", &["Reviewer"][..], false, true),
             ("Viewer", &["Viewer"][..], false, false),
-            ("Admin+Viewer", &["Organization administrator", "Viewer"][..], false, false),
+            ("Read only", &["Read only"][..], false, false),
+            ("Admin", &["Admin"][..], true, true),
         ] {
             let actor = viewer(&state, &owner, label).await?;
             sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
@@ -2295,6 +3252,36 @@ async fn postgres_knowledge_creation_and_decisions_require_their_content_roles()
     }).await
 }
 
+/// An invited member set to Read only on one project cannot write there through the System
+/// MCP: the project tier masks the Contributor tier the invitation gave at the organization.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and S3; creates and drops an isolated schema"]
+async fn postgres_project_read_only_masks_an_invited_member_in_mcp_writes() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_project_read_only", |pool| async move {
+        use events::tests::{member, state_for};
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let invited = viewer(&state, &owner, "Invited").await?;
+        sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND subject_type='user' AND subject_id=$2")
+            .bind(invited.org_id).bind(invited.actor_id).execute(&pool).await?;
+        let mut tx = pool.begin().await?;
+        state.authz.grant_invited_member_in_tx(&mut tx, invited.org_id, invited.actor_id).await?;
+        tx.commit().await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','role' FROM authz_roles WHERE org_id=$2 AND tier=1")
+            .bind(uuid::Uuid::new_v4()).bind(invited.org_id).bind(invited.project_id).bind(invited.actor_id)
+            .execute(&pool).await?;
+        let guard = agent_access::operation_guard(&state, invited.id).await?;
+        let document = uuid::Uuid::new_v4();
+        let created = call_as(state, invited, Some(guard), "create", json!({
+            "path":format!("knowledge/scope/{document}.md?key=create-{document}"),
+            "body":format!("---\nid: {document}\ntype: scope\ntitle: Read only\nstatus: proposed\n---\n# Read only\n\nA proposed scope.\n")
+        })).await?["result"].clone();
+        assert_eq!(created["structuredContent"]["error"]["code"], "forbidden", "{created}");
+        Ok(())
+    })
+    .await
+}
+
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_thread_question_and_delivery_paths_require_thread_read() -> anyhow::Result<()> {
@@ -2380,7 +3367,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
             {"type":"session.waiting"}
         ]}))
         .expect("a failed turn has a failure line");
-        let sentence = "This installation’s model access was unavailable, so the work stopped.";
+        let sentence = "This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation.";
         assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
         sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
             .bind(thread).bind(&progress).execute(&pool).await?;
@@ -2568,24 +3555,42 @@ async fn projects_and_people(pool: sqlx::PgPool) -> anyhow::Result<()> {
     )
     .await?;
     assert_eq!(refused(&gone), "not_found", "{gone}");
+    // A project Admin tier asked for again is the one that exists: the check on it does not
+    // ask for manage_org, which exists only at the organization.
+    let admin_tier: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND tier=3")
+            .bind(admin.org_id)
+            .fetch_one(&pool)
+            .await?;
+    let tiered = viewer(&state, &admin, "Tiered").await?;
+    let tier_path = format!("grants?role={admin_tier}&member={}", tiered.actor_id);
+    let tier = call(&admin, "create", json!({"path": tier_path})).await?;
+    assert_eq!(tier["structuredContent"]["created"], true, "{tier}");
+    let tier_again = call(&admin, "create", json!({"path": tier_path})).await?;
+    assert_eq!(
+        tier_again["structuredContent"]["created"], false,
+        "{tier_again}"
+    );
 
-    // Invitations need an organization admin before anything else.
-    let invitation = uuid::Uuid::new_v4();
-    for (verb, arguments) in [
-        (
-            "create",
-            json!({"path":"invitations?subject=existing-account","body":"Teammate"}),
-        ),
-        (
-            "update",
-            json!({"path": format!("invitations/{invitation}/revocation")}),
-        ),
-    ] {
-        let by_reader = call(&reader, verb, arguments.clone()).await?;
-        assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
-        let by_admin = call(&admin, verb, arguments).await?;
-        assert_eq!(refused(&by_admin), "not_configured", "{by_admin}");
+    // This test connection has no mail and cannot create identity accounts, so it can invite
+    // nobody: every caller gets the same handoff refusal before any role check (server.rs,
+    // `people`). Revoking still needs an organization admin first.
+    let invite = json!({"path":"invitations?email=teammate@example.test","body":"Teammate"});
+    for caller in [&reader, &admin] {
+        let refusal = call(caller, "create", invite.clone()).await?;
+        assert_eq!(refused(&refusal), "forbidden", "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains("cannot create an identity account or send an email"),
+            "{refusal}"
+        );
     }
+    let revoke = json!({"path": format!("invitations/{}/revocation", uuid::Uuid::new_v4())});
+    let by_reader = call(&reader, "update", revoke.clone()).await?;
+    assert_eq!(refused(&by_reader), "forbidden", "{by_reader}");
+    let by_admin = call(&admin, "update", revoke).await?;
+    assert_eq!(refused(&by_admin), "not_configured", "{by_admin}");
     let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation' IN ('members.list','grants.create','grants.remove','invitations.create','invitations.revoke')")
         .fetch_one(&pool).await?;
     assert!(audited >= 10, "each people call is audited: {audited}");
@@ -2900,6 +3905,29 @@ async fn postgres_project_feedback_is_scoped_and_replays() -> anyhow::Result<()>
 
         let other = send("Checkout lost the cart.", unrelated.clone()).await?;
         assert_ne!(other["feedbackId"], first["feedbackId"]);
+        let call = |verb: &'static str, path: String, grant: agent_access::Grant| {
+            let state = state.clone();
+            async move {
+                let guard = agent_access::operation_guard(&state, grant.id).await?;
+                let reply = call_as(state, grant, Some(guard), verb, json!({"path":path})).await?;
+                anyhow::Ok(reply["result"]["structuredContent"].clone())
+            }
+        };
+        let id = first["feedbackId"].as_str().unwrap();
+        let list = call("read", "feedback".into(), reporter.clone()).await?;
+        assert_eq!(list["items"][0]["feedbackId"], id);
+        assert_eq!(list["groups"]["unclassified"]["normal"][0], id);
+        let entry = format!("feedback/{id}/entries?key=regroup&type=regroup&category=docs&priority=high");
+        call("create", entry.clone(), reporter.clone()).await?;
+        call("create", entry, reporter.clone()).await?;
+        let report = call("read", format!("feedback/{id}"), reporter.clone()).await?;
+        assert_eq!(report["body"], "Checkout lost the cart.");
+        assert_eq!(report["category"], "docs");
+        assert_eq!(report["priority"], "high");
+        assert_eq!(report["entries"].as_array().unwrap().len(), 1);
+        assert!(report["studioUrl"].is_string());
+        let hidden = call("read", format!("feedback/{id}"), unrelated.clone()).await?;
+        assert_eq!(hidden["error"]["code"], "not_found");
         let rows: Vec<(uuid::Uuid, Value)> = sqlx::query_as(
             "SELECT resource_id, payload->'evidence' FROM intelligence_events
              WHERE producer='studio:signals.feedback' ORDER BY cursor",
@@ -2951,8 +3979,10 @@ async fn covered_projects(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let (api_thread, conversation) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
         .bind(api_thread).bind(in_api.org_id).bind(api).bind(in_api.actor_id).bind(conversation).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','API work','Contract')")
-        .bind(api_thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'API work','Contract')")
+        .bind(api_thread)
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(conversation).bind(in_api.org_id).bind(api_thread).bind(api).bind(in_api.actor_id).bind(api_thread.to_string()).execute(&pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")
@@ -3452,6 +4482,15 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
         stale["structuredContent"]["error"]["code"], "conflict",
         "{stale}"
     );
+    // The refusal names who already decided, so the agent tells the person instead of retrying.
+    let recovery = stale["structuredContent"]["error"]["recovery"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        recovery.contains("already accepted this document on")
+            && recovery.contains("no decision is needed"),
+        "{stale}"
+    );
 
     assert_eq!(stale["structuredContent"]["error"]["documentId"], document);
     assert_eq!(
@@ -3497,6 +4536,194 @@ async fn decides_on_request(pool: sqlx::PgPool) -> anyhow::Result<()> {
     .fetch_one(&pool)
     .await?;
     assert_eq!(audited, 6, "each decision call is audited");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL and SYSTEM_KNOWLEDGE_S3_*; creates and drops an isolated schema"]
+async fn postgres_an_author_edits_and_retires_their_own_note() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_own_note", author_edits_and_retires_own_note).await
+}
+
+/// A local session's claim note: an Editor (edit, no approve) touches it in place and releases
+/// it with a retire, without Chief. Someone else's note and a proposal stay out of reach.
+async fn author_edits_and_retires_own_note(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    use events::tests::{decider_and_editor, state_for};
+    let state = state_for(pool.clone()).await?;
+    let (decider, editor) = decider_and_editor(&state).await?;
+    let as_member = |grant: &Grant, name: &'static str, arguments: Value| {
+        let (state, grant) = (state.clone(), grant.clone());
+        async move {
+            let guard = agent_access::operation_guard(&state, grant.id).await?;
+            let response = call_as(state, grant, Some(guard), name, arguments).await?;
+            anyhow::Ok(response["result"].clone())
+        }
+    };
+    let call = |name: &'static str, arguments: Value| as_member(&editor, name, arguments);
+    let note = |body: &str| {
+        format!("---\ntype: note\ntitle: 'Claim: own notes'\n---\n# Claim\n\n{body}\n")
+    };
+    let created = call(
+        "create",
+        json!({"path":"knowledge/notes/claims/own.md?key=claim-1","body":note("Started today.")}),
+    )
+    .await?;
+    assert_eq!(created["isError"], false, "{created}");
+    let document = created["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = created["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Touch in place: same document and path, new content, still reference text.
+    let touch = json!({"path":format!("knowledge/{document}?key=touch-1&revision={revision}"),"body":note("Last touched later.")});
+    let touched = call("update", touch.clone()).await?;
+    assert_eq!(touched["isError"], false, "{touched}");
+    assert_eq!(
+        touched["structuredContent"]["documentId"],
+        document.as_str()
+    );
+    assert!(
+        touched["structuredContent"]["studioUrl"].is_string(),
+        "{touched}"
+    );
+    let replay = call("update", touch).await?;
+    assert_eq!(
+        replay["structuredContent"]["revision"], touched["structuredContent"]["revision"],
+        "a retry returns the first publication: {replay}"
+    );
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    let current = &read["structuredContent"]["document"];
+    assert_eq!(current["standing"], "reference", "{read}");
+    assert_eq!(current["path"], "notes/claims/own.md");
+    assert!(
+        current["content"]
+            .as_str()
+            .unwrap()
+            .contains("Last touched later."),
+        "{read}"
+    );
+    let revision = read["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // The new content stays reference text, and only its writer changes it.
+    let proposed = call(
+        "update",
+        json!({"path":format!("knowledge/{document}?key=touch-2&revision={revision}"),"body":"---\ntype: note\ntitle: X\nsupabuild:\n  status: proposed\n---\nX\n"}),
+    )
+    .await?;
+    assert_eq!(
+        proposed["structuredContent"]["error"]["code"], "invalid_input",
+        "{proposed}"
+    );
+    let theirs = as_member(
+        &decider,
+        "update",
+        json!({"path":format!("knowledge/{document}?key=other-1&revision={revision}"),"body":note("Mine now.")}),
+    )
+    .await?;
+    assert_eq!(
+        theirs["structuredContent"]["error"]["code"], "forbidden",
+        "{theirs}"
+    );
+
+    // A proposal is not reference text: it changes through Chief and is decided by approvers.
+    let scope = call(
+        "create",
+        json!({"path":"knowledge/scopes/own.md?key=scope-1","body":"---\ntype: scope\ntitle: Own\nsupabuild:\n  status: proposed\n---\nOwn.\n"}),
+    )
+    .await?;
+    let scope_id = scope["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = scope["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let edited = call(
+        "update",
+        json!({"path":format!("knowledge/{scope_id}?key=scope-edit&revision={revision}"),"body":"---\ntype: scope\ntitle: Own\n---\nOwn.\n"}),
+    )
+    .await?;
+    assert_eq!(
+        edited["structuredContent"]["error"]["code"], "conflict",
+        "{edited}"
+    );
+    let retired = call(
+        "update",
+        json!({"path":format!("knowledge/{scope_id}/decision?key=scope-retire&revision={revision}"),"body":"retire"}),
+    )
+    .await?;
+    assert_eq!(
+        retired["structuredContent"]["error"]["code"], "forbidden",
+        "{retired}"
+    );
+
+    // Someone else's note can't be retired without approve, nor one's own rejected.
+    let other = as_member(
+        &decider,
+        "create",
+        json!({"path":"knowledge/notes/other.md?key=other-note","body":note("Theirs.")}),
+    )
+    .await?;
+    let other_id = other["structuredContent"]["documentId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let revision = other["structuredContent"]["revision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let refused = call(
+        "update",
+        json!({"path":format!("knowledge/{other_id}/decision?key=other-retire&revision={revision}"),"body":"retire"}),
+    )
+    .await?;
+    assert_eq!(
+        refused["structuredContent"]["error"]["code"], "forbidden",
+        "{refused}"
+    );
+    let rejected = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=own-reject&revision={revision}"),"body":"reject"}),
+    )
+    .await?;
+    assert_eq!(
+        rejected["structuredContent"]["error"]["code"], "forbidden",
+        "{rejected}"
+    );
+
+    // Release: the author retires their own note, recorded as a retire.
+    let released = call(
+        "update",
+        json!({"path":format!("knowledge/{document}/decision?key=release-1&revision={revision}"),"body":"retire\n\nMerged."}),
+    )
+    .await?;
+    assert_eq!(released["isError"], false, "{released}");
+    assert_eq!(
+        released["structuredContent"]["action"], "retire",
+        "{released}"
+    );
+    assert_eq!(
+        released["structuredContent"]["repaired"],
+        "retired reference text"
+    );
+    let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
+    assert_eq!(
+        read["structuredContent"]["document"]["standing"], "historical",
+        "{read}"
+    );
+    assert_eq!(
+        read["structuredContent"]["receipts"][0]["action"], "retire",
+        "{read}"
+    );
+    assert_eq!(read["structuredContent"]["receipts"][0]["actor"], "Editor");
     Ok(())
 }
 
@@ -3611,7 +4838,25 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
                         users.push(json!({"id":id,"email":body["email"]["email"],"name":body["profile"]["givenName"]}));
                         json!({"userId":id,"emailCode":"fixture-email-code"})
                     }
-                    ("POST", "/v2/users") => json!({"result":*users}),
+                    // A search by email or user name (`find_by_email`, `resolve_login`) returns
+                    // only that address's holder, shaped as the identity service returns it.
+                    ("POST", "/v2/users") => {
+                        fn searched(queries: &Value) -> Option<String> {
+                            queries.as_array()?.iter().find_map(|query| {
+                                query["emailQuery"]["emailAddress"].as_str()
+                                    .or(query["userNameQuery"]["userName"].as_str())
+                                    .map(str::to_owned)
+                                    .or_else(|| searched(&query["orQuery"]["queries"]))
+                            })
+                        }
+                        match searched(&body["queries"]) {
+                            Some(login) => json!({"result": users.iter()
+                                .filter(|user| user["email"].as_str().is_some_and(|email| email.eq_ignore_ascii_case(&login)))
+                                .map(|user| json!({"userId":user["id"],"human":{"email":{"email":user["email"]}}}))
+                                .collect::<Vec<_>>()}),
+                            None => json!({"result":*users}),
+                        }
+                    }
                     ("POST", "/v2/sessions") => {
                         let checks = &body["checks"];
                         let user = users.iter().find(|user| user["id"] == checks["user"]["userId"]
@@ -3709,8 +4954,9 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
             let invitation = admission_http(&state, "POST",
                 &format!("/api/v1/identity/{org}/invitations"), Some(&owner_cookie),
                 json!({"name":"Teammate","email":"teammate@example.test"})).await?;
-            assert_eq!(invitation.status(), StatusCode::OK);
+            let status = invitation.status();
             let invitation = admission_json(invitation).await?;
+            assert_eq!(status, StatusCode::OK, "{invitation}");
             let encoded = invitation["signInUrl"].as_str().unwrap().split_once("#invite=").unwrap().1;
             let payload: Value = serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(encoded)?)?;
             let accepted = admission_http(&state, "POST", "/auth/recovery/finish", None, json!({
@@ -3734,8 +4980,8 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         let administrator = case == "admin";
         let roles: Vec<String> = sqlx::query_scalar("SELECT r.name FROM authz_grants g JOIN authz_roles r ON r.id=g.role_id WHERE g.org_id=$1 AND g.subject_id=$2 ORDER BY r.name")
             .bind(org).bind(actor).fetch_all(&pool).await?;
-        assert_eq!(roles, if administrator { vec!["Content steward", "Organization administrator"] }
-            else { vec!["Editor", "Executor"] }, "{case}: roles must come from admission");
+        assert_eq!(roles, if administrator { vec!["Admin"] }
+            else { vec!["Contributor"] }, "{case}: roles must come from admission");
         let project = uuid::Uuid::new_v4();
         sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Day one','day-one')")
             .bind(project).bind(org).execute(&pool).await?;
@@ -3757,7 +5003,7 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         // workspace/mod.rs:238 checks create on this project, not on the future thread.
         let thread = crate::workspace::create_thread_as(&state, actor, crate::workspace::CreateThread {
             org_id: org, project_id: Some(project), idea: "Day-one contribution".into(),
-            thread_kind: "work".into(), parent_thread_ids: vec![], operation_id: "day-one-thread".into(),
+            operation_id: "day-one-thread".into(),
             attachment_ids: vec![],
         }).await?;
         let thread: uuid::Uuid = serde_json::from_value(thread["id"].clone())?;
@@ -3770,16 +5016,10 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
             let read = call("read", json!({"path":format!("knowledge/{document}")})).await?;
             assert_eq!(read["structuredContent"]["document"]["standing"], "proposed", "{read}");
             let revision = read["structuredContent"]["revision"].as_str().unwrap();
-            // acceptance.rs:165-176: contributor cannot approve even its own published proposal.
+            // An Admin and a Contributor both hold approve (authz/tiers.rs), so either accepts.
             let decided = call("update", json!({"path":format!("knowledge/{document}/decision?key=accept-{slug}&revision={revision}"),"body":"accept"})).await?;
-            if administrator {
-                assert_eq!(decided["isError"], false, "{case}: {decided}");
-                assert_eq!(decided["structuredContent"]["action"], "accept");
-            } else {
-                assert_eq!(decided["structuredContent"]["error"]["code"], "forbidden", "{case}: {decided}");
-                let unchanged = call("read", json!({"path":format!("knowledge/{document}")})).await?;
-                assert_eq!(unchanged["structuredContent"]["document"]["standing"], "proposed");
-            }
+            assert_eq!(decided["isError"], false, "{case}: {decided}");
+            assert_eq!(decided["structuredContent"]["action"], "accept", "{case}: {decided}");
         }
         let overview = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}"), Some(&cookie), Value::Null).await?;
         assert_eq!(overview.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
@@ -3807,13 +5047,13 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         let source = admission_http(&state, "POST",
             &format!("/api/v1/admin/organizations/{org}/projects/{project}/source/our-git/submissions/{submission}/approve"),
             Some(&cookie), json!({"headSha":head})).await?;
-        assert_eq!(source.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
-            "{case}: source/submissions.rs:248,264 requires project and repository git_merge");
+        // source/submissions.rs requires project and repository git_merge, which an Admin and a
+        // Contributor both hold (authz/tiers.rs).
+        assert_eq!(source.status(), StatusCode::OK, "{case}: git_merge approves the merge");
         let persisted: (String, Option<uuid::Uuid>) = sqlx::query_as(
             "SELECT state,approved_by FROM source_submissions WHERE id=$1",
         ).bind(submission).fetch_one(&pool).await?;
-        assert_eq!(persisted, if administrator { ("approved".into(), Some(actor)) }
-            else { ("pending".into(), None) }, "{case}: only Admin may approve the merge");
+        assert_eq!(persisted, ("approved".into(), Some(actor)), "{case}");
         // Runtime-dependent work is checked at the exact handler resource/action, with no
         // model or sandbox harness: commands.rs:270-281 maps build/stop/retry to execute.
         state.authz.check(actor, org, thread, "execute").await?;
@@ -3841,7 +5081,13 @@ async fn admission_json(response: Response) -> anyhow::Result<Value> {
 }
 
 async fn admission_session(response: Response) -> anyhow::Result<(uuid::Uuid, String)> {
-    assert_eq!(response.status(), StatusCode::OK);
+    if response.status() != StatusCode::OK {
+        let status = response.status();
+        anyhow::bail!(
+            "admission returned {status}: {}",
+            admission_json(response).await?
+        );
+    }
     let cookie = response
         .headers()
         .get_all(header::SET_COOKIE)
@@ -3983,7 +5229,7 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
         chief["error"]["message"]
             .as_str()
             .unwrap()
-            .contains("system, discovery or delivery"),
+            .contains("system, discovery, delivery or decisions"),
         "{chief}"
     );
 
@@ -4025,6 +5271,40 @@ async fn models_per_job(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let cleared = call(
         "update",
         "models/defaults/delivery/removal?scope=personal".into(),
+        None,
+    )
+    .await?;
+    assert_eq!(cleared["cleared"], true, "{cleared}");
+    // Decisions: instance only, and the platform choice is the id `read models` names.
+    let read = call("read", "models".into(), None).await?;
+    let platform = read["decisions"]["platformConnectionId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let personal = call(
+        "update",
+        format!("models/defaults/decisions?scope=personal&connection={platform}"),
+        Some("jev-1.14.0"),
+    )
+    .await?;
+    assert_eq!(personal["error"]["code"], "invalid_input", "{personal}");
+    let chosen = call(
+        "update",
+        format!("models/defaults/decisions?scope=instance&connection={platform}"),
+        Some("jev-1.14.0"),
+    )
+    .await?;
+    assert_eq!(chosen["saved"], true, "{chosen}");
+    let read = call("read", "models".into(), None).await?;
+    assert_eq!(read["defaults"][0]["role"], "decisions", "{read}");
+    assert_eq!(
+        read["defaults"][0]["connectionId"],
+        platform.as_str(),
+        "{read}"
+    );
+    let cleared = call(
+        "update",
+        "models/defaults/decisions/removal?scope=instance".into(),
         None,
     )
     .await?;

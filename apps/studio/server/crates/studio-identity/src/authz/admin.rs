@@ -4,7 +4,11 @@ mod overview;
 mod projects;
 #[path = "admin_structure.rs"]
 mod structure;
-use super::{ACTIONS, Authorization};
+use super::{
+    ACTIONS, Authorization, TIER_SOURCE,
+    tier_guard::{TierChange, ensure_admin_remains, has_admin, require_masked_authority},
+    tiers::{ADMIN_ONLY_ACTIONS, delegated_actions, is_tier_name},
+};
 use crate::{
     AppState,
     auth::CurrentUser,
@@ -190,17 +194,19 @@ pub async fn change_group_membership_as(
     if !group_known || (!remove && !member) {
         return Err(AppError::NotFound);
     }
-    let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2").bind(org).bind(group).fetch_all(&mut *tx).await?;
+    let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2").bind(org).bind(group).fetch_all(&mut *tx).await?;
     for grant in grants {
+        let resource: Uuid = grant.get("resource_id");
+        let actions = delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
         s.authz
-            .require_delegation_in_tx(
-                &mut tx,
-                actor,
-                org,
-                grant.get("resource_id"),
-                &grant.get::<Vec<String>, _>("actions"),
-            )
+            .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
             .await?;
+    }
+    if !remove {
+        // A tier the group holds reaches the new member, so it may not raise a hosted member
+        // above their account-site role.
+        let group_tier: Option<i16> = sqlx::query_scalar("SELECT max(r.tier) FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.subject_type='group' AND g.subject_id=$2 AND g.effect='allow'").bind(org).bind(group).fetch_one(&mut *tx).await?;
+        ensure_within_account_site(&mut tx, org, ("user", user), group_tier).await?;
     }
     let guest = "SELECT COALESCE((SELECT kind='guest' FROM memberships \
         WHERE org_id=$1 AND user_id=$2),false)";
@@ -236,6 +242,7 @@ pub async fn change_group_membership_as(
         return Ok(());
     }
     if remove {
+        let had_admin = has_admin(&mut tx, org).await?;
         sqlx::query(
             "DELETE FROM authz_group_members WHERE org_id=$1 AND group_id=$2 AND user_id=$3",
         )
@@ -244,6 +251,7 @@ pub async fn change_group_membership_as(
         .bind(user)
         .execute(&mut *tx)
         .await?;
+        ensure_admin_remains(&mut tx, org, had_admin).await?;
     } else {
         let add = "INSERT INTO authz_group_members(org_id,group_id,user_id) \
             VALUES($1,$2,$3) ON CONFLICT DO NOTHING";
@@ -271,13 +279,10 @@ struct RoleInput {
     name: String,
     actions: Vec<String>,
 }
-async fn create_role(
-    State(s): State<AppState>,
-    u: CurrentUser,
-    Path(org): Path<Uuid>,
-    Json(input): Json<RoleInput>,
-) -> AppResult<Json<Value>> {
-    if input.name.trim().starts_with("Owner: ") {
+/// A custom role's name and actions. Admin rights come only from the Admin tier, so a custom
+/// role cannot hold manage_access, manage_org or delegate.
+fn check_role_input(input: &RoleInput) -> AppResult<()> {
+    if input.name.trim().starts_with("Owner: ") || is_tier_name(input.name.trim()) {
         return Err(AppError::Invalid("This role name is reserved.".into()));
     }
     if input.actions.is_empty()
@@ -286,6 +291,36 @@ async fn create_role(
     {
         return Err(AppError::Invalid("Select supported permissions.".into()));
     }
+    if input
+        .actions
+        .iter()
+        .any(|a| ADMIN_ONLY_ACTIONS.contains(&a.as_str()))
+    {
+        return Err(AppError::Invalid(
+            "A custom role cannot include Manage access, Manage organization or Delegate permissions. Make the person an Admin instead."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+/// A role name is unique in its organization; say so instead of a generic failure.
+fn role_name_conflict(error: sqlx::Error) -> AppError {
+    let taken = error
+        .as_database_error()
+        .is_some_and(|e| e.constraint() == Some("authz_roles_org_id_name_key"));
+    if taken {
+        AppError::Conflict("A role with this name already exists. Choose another name.".into())
+    } else {
+        error.into()
+    }
+}
+async fn create_role(
+    State(s): State<AppState>,
+    u: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(input): Json<RoleInput>,
+) -> AppResult<Json<Value>> {
+    check_role_input(&input)?;
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     s.authz
@@ -298,7 +333,8 @@ async fn create_role(
         .bind(name(&input.name)?)
         .bind(&input.actions)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(role_name_conflict)?;
     Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -357,17 +393,28 @@ pub async fn create_grant_as(
     }
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
-    let actions = sqlx::query_scalar::<_, Vec<String>>(
-        "SELECT actions FROM authz_roles WHERE org_id=$1 AND id=$2",
+    let (actions, tier) = sqlx::query_as::<_, (Vec<String>, Option<i16>)>(
+        "SELECT actions,tier FROM authz_roles WHERE org_id=$1 AND id=$2",
     )
     .bind(org)
     .bind(input.role_id)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or(AppError::NotFound)?;
+    let actions = delegated_actions(actions, tier, input.resource_id == org);
     s.authz
         .require_delegation_in_tx(&mut tx, actor, org, input.resource_id, &actions)
         .await?;
+    if let Some(tier) = tier {
+        ensure_tier_target(&mut tx, org, &input).await?;
+        ensure_within_account_site(
+            &mut tx,
+            org,
+            (&input.subject_type, input.subject_id),
+            Some(tier),
+        )
+        .await?;
+    }
     let valid: bool = if input.subject_type == "user" {
         sqlx::query_scalar("SELECT authz_member_valid($1,$2)")
             .bind(org)
@@ -427,11 +474,38 @@ pub async fn create_grant_as(
             expiry = Some(ceiling)
         }
     }
+    let change = match tier {
+        Some(_) => Some(
+            TierChange::begin(
+                &s.authz,
+                &mut tx,
+                actor,
+                org,
+                input.resource_id,
+                (&input.subject_type, input.subject_id),
+            )
+            .await?,
+        ),
+        None => None,
+    };
+    let source = if change.is_some() {
+        drop_tier_assignment(&mut tx, org, &input).await?;
+        TIER_SOURCE
+    } else {
+        "explicit"
+    };
+    // A tier's delegation comes from the tier itself: an Admin tier always delegates within
+    // its scope (authz_scope_grants), and the other tiers hold no delegate action. A tier row
+    // is therefore stored as not delegable, whatever was asked.
+    let delegable = input.delegable && tier.is_none();
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)").bind(id).bind(org).bind(input.resource_id).bind(input.subject_type).bind(input.subject_id).bind(input.role_id).bind(input.effect).bind(input.delegable).bind(expiry).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)").bind(id).bind(org).bind(input.resource_id).bind(&input.subject_type).bind(input.subject_id).bind(input.role_id).bind(&input.effect).bind(delegable).bind(expiry).bind(source).execute(&mut *tx).await?;
     let mut authority = actions;
     authority.push("delegate".into());
     sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,$5)").bind(id).bind(org).bind(actor).bind(input.resource_id).bind(authority).execute(&mut *tx).await?;
+    if let Some(change) = change {
+        change.finish(&s.authz, &mut tx).await?;
+    }
     Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -443,6 +517,76 @@ pub async fn create_grant_as(
     .await?;
     tx.commit().await?;
     Ok(json!({"id":id}))
+}
+/// A tier is granted, never denied, and only on the organization or a project.
+async fn ensure_tier_target(
+    conn: &mut PgConnection,
+    org: Uuid,
+    input: &GrantInput,
+) -> AppResult<()> {
+    if input.effect != "allow" {
+        return Err(AppError::Invalid("An access tier cannot be denied.".into()));
+    }
+    let kind: Option<String> =
+        sqlx::query_scalar("SELECT kind FROM resources WHERE org_id=$1 AND id=$2")
+            .bind(org)
+            .bind(input.resource_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    match kind.as_deref() {
+        Some("organization" | "project") => Ok(()),
+        Some(_) => Err(AppError::Invalid(
+            "Give an access tier on the organization or a project.".into(),
+        )),
+        None => Err(AppError::NotFound),
+    }
+}
+/// On a hosted instance the account site sets a member's base tier (its `tenant_identity`
+/// grant). Studio may lower a member there, on the organization or on a project, but never
+/// raise them above it. A group tier reaches every member of the group, so it stays at or
+/// below the lowest base tier among them, and a group holding a tier takes in only members
+/// whose base tier is at least that tier.
+async fn ensure_within_account_site(
+    conn: &mut PgConnection,
+    org: Uuid,
+    subject: (&str, Uuid),
+    tier: Option<i16>,
+) -> AppResult<()> {
+    let (subject_type, subject_id) = subject;
+    let base: Option<i16> = sqlx::query_scalar(
+        "SELECT min(r.tier) FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id \
+         WHERE g.org_id=$1 AND g.resource_id=$1 AND g.subject_type='user' AND g.source='tenant_identity' AND g.effect='allow' AND r.tier IS NOT NULL \
+         AND (($2='user' AND g.subject_id=$3) OR ($2='group' AND g.subject_id IN (SELECT user_id FROM authz_group_members WHERE org_id=$1 AND group_id=$3)))",
+    )
+    .bind(org)
+    .bind(subject_type)
+    .bind(subject_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    match (base, tier) {
+        (Some(base), Some(tier)) if tier > base => Err(AppError::Invalid(
+            "The account site sets this person's highest role. Studio can only lower it. Change the role on the account site to raise it."
+                .into(),
+        )),
+        _ => Ok(()),
+    }
+}
+/// A subject holds one tier on a resource: the new tier replaces the earlier one.
+/// `TierChange::begin` has already checked the actor's authority to remove it.
+async fn drop_tier_assignment(
+    conn: &mut PgConnection,
+    org: Uuid,
+    input: &GrantInput,
+) -> AppResult<()> {
+    sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND resource_id=$2 AND subject_type=$3 AND subject_id=$4 AND source=$5")
+        .bind(org)
+        .bind(input.resource_id)
+        .bind(&input.subject_type)
+        .bind(input.subject_id)
+        .bind(TIER_SOURCE)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
 }
 async fn remove_grant(
     State(s): State<AppState>,
@@ -457,22 +601,25 @@ async fn remove_grant(
 pub async fn remove_grant_as(s: &AppState, actor: Uuid, org: Uuid, id: Uuid) -> AppResult<()> {
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
-    let row=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
+    let row=sqlx::query("SELECT g.resource_id,g.subject_type,g.subject_id,g.source,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND g.id=$2").bind(org).bind(id).fetch_optional(&mut *tx).await?.ok_or(AppError::NotFound)?;
     let resource = row.get("resource_id");
+    let actions = delegated_actions(row.get("actions"), row.get("tier"), resource == org);
     s.authz
-        .require_delegation_in_tx(
-            &mut tx,
-            actor,
-            org,
-            resource,
-            &row.get::<Vec<String>, _>("actions"),
-        )
+        .require_delegation_in_tx(&mut tx, actor, org, resource, &actions)
         .await?;
+    // Removing a tier assignment brings back the grants it masked or replaced.
+    if row.get::<String, _>("source") == TIER_SOURCE {
+        let subject_type: String = row.get("subject_type");
+        let subject = (subject_type.as_str(), row.get("subject_id"));
+        require_masked_authority(&s.authz, &mut tx, actor, org, resource, subject).await?;
+    }
+    let had_admin = has_admin(&mut tx, org).await?;
     sqlx::query("DELETE FROM authz_grants WHERE org_id=$1 AND id=$2")
         .bind(org)
         .bind(id)
         .execute(&mut *tx)
         .await?;
+    ensure_admin_remains(&mut tx, org, had_admin).await?;
     Authorization::bump_in_tx(
         &mut tx,
         org,
@@ -698,18 +845,7 @@ pub async fn change_membership_as(
         .check_in_tx(&mut tx, actor, org, org, "manage_org")
         .await?;
     if active {
-        let grants=sqlx::query("SELECT g.resource_id,r.actions FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
-        for grant in grants {
-            s.authz
-                .require_delegation_in_tx(
-                    &mut tx,
-                    actor,
-                    org,
-                    grant.get("resource_id"),
-                    &grant.get::<Vec<String>, _>("actions"),
-                )
-                .await?;
-        }
+        require_restore_delegation(s, &mut tx, actor, org, user).await?;
     }
     let current: Option<bool> =
         sqlx::query_scalar("SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2")
@@ -722,24 +858,113 @@ pub async fn change_membership_as(
         Some(current) if current == active => return Ok(()),
         Some(_) => {}
     }
-    sqlx::query("UPDATE memberships SET active=$3 WHERE org_id=$1 AND user_id=$2")
+    set_membership_active(&mut tx, actor, org, user, active).await?;
+    tx.commit().await?;
+    Ok(())
+}
+/// What an accepted invitation did to its member's suspension.
+pub(crate) enum InvitedRestore {
+    /// The membership was not suspended before the invitation was issued.
+    Untouched,
+    Restored,
+    /// The invitation's sender may not restore the member, for the logged reason.
+    Refused(&'static str),
+}
+/// Restores `user`'s membership of `org`, in the caller's transaction, when invitation
+/// `invitation` was issued after the suspension, as `sender` restoring them from People
+/// would: the same checks and audit entry. The check and the restore hold the organization
+/// lock that People's suspend and restore take, so neither can come between them.
+pub(crate) async fn restore_invited_in_tx(
+    s: &AppState,
+    tx: &mut PgConnection,
+    invitation: Uuid,
+    sender: Uuid,
+    org: Uuid,
+    user: Uuid,
+) -> AppResult<InvitedRestore> {
+    lock_org(&mut *tx, org).await?;
+    let suspended_before: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM memberships m JOIN identity_invitations i \
+         ON i.org_id=m.org_id WHERE i.id=$1 AND m.user_id=$2 AND NOT m.active \
+         AND m.suspended_at<i.issued_at)",
+    )
+    .bind(invitation)
+    .bind(user)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !suspended_before {
+        return Ok(InvitedRestore::Untouched);
+    }
+    let manages = s
+        .authz
+        .check_in_tx(&mut *tx, sender, org, org, "manage_org")
+        .await;
+    if let Err(AppError::Forbidden) = manages {
+        return Ok(InvitedRestore::Refused(
+            "sender may not manage the organization",
+        ));
+    }
+    manages?;
+    let delegates = require_restore_delegation(s, &mut *tx, sender, org, user).await;
+    if let Err(AppError::Forbidden) = delegates {
+        return Ok(InvitedRestore::Refused(
+            "sender may not pass on the member's access",
+        ));
+    }
+    delegates?;
+    set_membership_active(&mut *tx, sender, org, user, true).await?;
+    Ok(InvitedRestore::Restored)
+}
+/// Restoring `user` needs `actor`'s delegation of each grant stored for them.
+async fn require_restore_delegation(
+    s: &AppState,
+    tx: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    user: Uuid,
+) -> AppResult<()> {
+    let grants=sqlx::query("SELECT g.resource_id,r.actions,r.tier FROM authz_grants g JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id WHERE g.org_id=$1 AND (g.subject_type='user' AND g.subject_id=$2 OR g.subject_type='group' AND EXISTS(SELECT 1 FROM authz_group_members gm WHERE gm.org_id=$1 AND gm.user_id=$2 AND gm.group_id=g.subject_id))").bind(org).bind(user).fetch_all(&mut *tx).await?;
+    for grant in grants {
+        let resource: Uuid = grant.get("resource_id");
+        let actions = delegated_actions(grant.get("actions"), grant.get("tier"), resource == org);
+        s.authz
+            .require_delegation_in_tx(&mut *tx, actor, org, resource, &actions)
+            .await?;
+    }
+    Ok(())
+}
+/// Suspends or restores a membership that is not yet as asked, keeping an admin and writing
+/// the `membership.status` audit entry.
+async fn set_membership_active(
+    tx: &mut PgConnection,
+    actor: Uuid,
+    org: Uuid,
+    user: Uuid,
+    active: bool,
+) -> AppResult<()> {
+    let had_admin = has_admin(&mut *tx, org).await?;
+    sqlx::query(SET_MEMBERSHIP_ACTIVE)
         .bind(org)
         .bind(user)
         .bind(active)
         .execute(&mut *tx)
         .await?;
+    ensure_admin_remains(&mut *tx, org, had_admin).await?;
     Authorization::bump_in_tx(
-        &mut tx,
+        &mut *tx,
         org,
         actor,
         org,
         "membership.status",
         json!({"userId":user,"active":active}),
     )
-    .await?;
-    tx.commit().await?;
-    Ok(())
+    .await
 }
+/// Sets a membership's `active` (`$3`), stamping when it was suspended and clearing that on
+/// restore. An accepted invitation restores only a suspension from before it was issued.
+pub(crate) const SET_MEMBERSHIP_ACTIVE: &str = "UPDATE memberships SET active=$3,\
+    suspended_at=CASE WHEN $3 THEN NULL WHEN active THEN now() ELSE suspended_at END \
+    WHERE org_id=$1 AND user_id=$2";
 
 async fn update_role(
     State(s): State<AppState>,
@@ -747,15 +972,7 @@ async fn update_role(
     Path((org, role)): Path<(Uuid, Uuid)>,
     Json(input): Json<RoleInput>,
 ) -> AppResult<Json<Value>> {
-    if input.name.trim().starts_with("Owner: ") {
-        return Err(AppError::Invalid("This role name is reserved.".into()));
-    }
-    if input.actions.is_empty()
-        || input.actions.len() > ACTIONS.len()
-        || input.actions.iter().any(|a| !ACTIONS.contains(&a.as_str()))
-    {
-        return Err(AppError::Invalid("Select supported permissions.".into()));
-    }
+    check_role_input(&input)?;
     let mut tx = s.pool.begin().await?;
     lock_org(&mut tx, org).await?;
     s.authz
@@ -796,7 +1013,8 @@ async fn update_role(
         .bind(name(&input.name)?)
         .bind(&input.actions)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(role_name_conflict)?;
     Authorization::bump_in_tx(
         &mut tx,
         org,

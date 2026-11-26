@@ -229,6 +229,17 @@ pub(crate) async fn admission_ready(
                 .await?;
             Ok(false)
         }
+        // Only work that started again after it completed has a message waiting on a
+        // retired environment (`base_conflict`): its sandbox is deleted, so it asks for a
+        // new one. The generation stays, so the owner activates the next one, and its code
+        // comes from the thread's last checkpoint and branch.
+        Some("retired") => {
+            sqlx::query("UPDATE team_delivery_environments SET phase='requested',sandbox_id=NULL,sandbox_name=NULL,route_url=NULL,retire_reason=NULL,lost_reason=NULL,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1 AND phase='retired'")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            Ok(false)
+        }
         // Provisioning, suspension in progress or failed recovery: hold the message.
         Some(_) => Ok(false),
     }
@@ -284,7 +295,9 @@ pub(crate) async fn request_suspension(
         )));
     }
     if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
+        return Err(AppError::Conflict(
+            "Stale delivery sandbox generation.".into(),
+        ));
     }
     let checkpoint = match args.get("draftCheckpoint") {
         Some(_) => text(args, "draftCheckpoint", 64)?.to_owned(),
@@ -404,7 +417,9 @@ pub(crate) async fn record_coding(
         ));
     }
     if args["generation"].as_i64() != Some(binding.generation) {
-        return Err(AppError::Conflict("Stale minion generation.".into()));
+        return Err(AppError::Conflict(
+            "Stale delivery sandbox generation.".into(),
+        ));
     }
     let turn = args["turn"]
         .as_i64()
@@ -501,6 +516,10 @@ pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
         .bind(quiet)
         .execute(&mut *tx)
         .await?;
+        if quiet == "failed" && observed.rows_affected() == 1 {
+            crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None)
+                .await?;
+        }
         if lapsed && observed.rows_affected() == 1 {
             super::record_owner_lapse(&mut tx, thread).await?;
         }
@@ -819,6 +838,13 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
     if action == "thread_knowledge" {
         return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
     }
+    // The thread's media for /sandbox/media, placed when a generation boots.
+    if action == "thread_media" {
+        return super::delivery_media::owner_layout(state, id(input, "threadId")?).await;
+    }
+    if action == "thread_media_part" {
+        return super::delivery_media::owner_part(state, id(input, "threadId")?, input).await;
+    }
     if action == "thread_code_checkpoint" {
         return super::code_checkpoint::owner_part(state, input).await;
     }
@@ -1121,7 +1147,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             sqlx::query("UPDATE team_delivery_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
             // The owner, not the stopped workload, records the final provider phase.
-            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',COALESCE(to_jsonb($2::text),workspace_observation->'draftCheckpoint','null')),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
+            sqlx::query("UPDATE team_work SET workspace_observation=jsonb_set(jsonb_set(workspace_observation,'{phase}','\"suspended\"'),'{draftCheckpoint}',COALESCE(to_jsonb($2::text),workspace_observation->'draftCheckpoint','null'))||jsonb_build_object('observedAt',now()),updated_at=now() WHERE thread_id=$1 AND workspace_observation->>'sandboxId'=$3 AND (workspace_observation->>'generation')::bigint=$4")
                 .bind(thread).bind(&checkpoint).bind(sandbox).bind(generation).execute(&mut *tx).await?;
             json!({"suspended":true,"threadId":thread,"generation":generation,"draftCheckpoint":checkpoint})
         }

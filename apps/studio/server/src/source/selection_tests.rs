@@ -26,6 +26,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .bind(slug)
             .execute(&pool)
             .await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) SELECT $1,$2,$1,$2,'project',user_id FROM memberships WHERE org_id=$2 LIMIT 1 ON CONFLICT DO NOTHING").bind(id).bind(org).execute(&pool).await?;
     }
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type) VALUES($1,91,'fixture','Organization')").bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO project_repositories(project_id,org_id,installation_id,repository_id,full_name,default_branch) VALUES($1,$2,91,92,'team/github','main')").bind(project).bind(org).execute(&pool).await?;
@@ -131,9 +132,10 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(project)
         .execute(&pool)
         .await?;
+    // An archived project is refused: its Git permission no longer applies.
     assert!(matches!(
         replace(vec![first]).await,
-        Err(AppError::NotFound)
+        Err(AppError::NotFound | AppError::Forbidden)
     ));
     assert!(project_sources(&pool, project).await?.is_empty());
     Ok(())

@@ -3,11 +3,8 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use sqlx::{
-    PgPool,
-    postgres::{PgConnectOptions, PgPoolOptions},
-};
-use std::{os::unix::fs::PermissionsExt, str::FromStr, sync::Arc};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use std::{os::unix::fs::PermissionsExt, sync::Arc};
 use studio::{AppState, authz::Authorization, config::Config};
 use uuid::Uuid;
 
@@ -61,10 +58,18 @@ async fn main() -> anyhow::Result<()> {
             "persisted fixture schema is missing; refusing to replace its identity"
         );
     }
+    // The same pool limits and long-transaction watcher as `studio serve`.
+    let connect =
+        studio::db_watch::connect_options(&url)?.options([("search_path", schema.as_str())]);
     let pool = PgPoolOptions::new()
         .max_connections(16)
-        .connect_with(PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]))
+        .acquire_timeout(studio::db_watch::ACQUIRE_TIMEOUT)
+        .test_before_acquire(false)
+        .before_acquire(|conn, _| Box::pin(studio::db_watch::outside_transaction(conn)))
+        .connect_with(connect.clone())
         .await?;
+    studio_core::db_pool::register(&pool);
+    studio::db_watch::start(connect, pool.clone());
     studio_db::migrate(&pool).await?;
     // Defaults retain the original fixture ports; a new candidate selects its own.
     let bind = std::env::var("SYSTEM_TEAM_BIND").unwrap_or_else(|_| "127.0.0.1:18790".into());
@@ -118,9 +123,8 @@ async fn main() -> anyhow::Result<()> {
             .bind(teammate)
             .execute(&mut *tx)
             .await?;
-        let role = Uuid::new_v4();
-        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Demo contributor',ARRAY['read','comment','edit','execute','create'])").bind(role).bind(org).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) VALUES($1,$2,$3,'user',$4,$5,'allow',false)").bind(Uuid::new_v4()).bind(org).bind(project).bind(teammate).bind(role).execute(&mut *tx).await?;
+        // The teammate is a Contributor on the knowledge project only, as an Admin sets it.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,source) SELECT $1,$2,$3,'user',$4,id,'allow',false,'role' FROM authz_roles WHERE org_id=$2 AND tier=2").bind(Uuid::new_v4()).bind(org).bind(project).bind(teammate).execute(&mut *tx).await?;
         let mut clients = Vec::new();
         for (label, scope) in [
             ("client-a", project),
@@ -184,6 +188,17 @@ async fn main() -> anyhow::Result<()> {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         }
     });
+    // As `studio serve`: Discovery asks kept while Chief's workspace started are sent once it
+    // is up. Without this loop, an ask queued during startup stays queued for good.
+    let chief_state = state.clone();
+    let _chief_dispatch = tokio::spawn(async move {
+        loop {
+            if let Err(error) = studio::integrations::dispatch_chief_message(&chief_state).await {
+                tracing::warn!(%error, "Chief message delivery awaits reconciliation");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    });
     // As `studio serve`: every project gets its Chief workspace, or Chief has
     // nowhere to reason and falls back to the credential-free host bridge.
     let workspace_state = state.clone();
@@ -203,10 +218,16 @@ async fn main() -> anyhow::Result<()> {
     let dreaming = tokio::spawn(studio::intelligence::memory::dreaming::run(state.clone()));
     // As `studio serve`: MCP Events reach subscribers and Studio-configured webhooks.
     tokio::spawn(studio::system_mcp::events::run(state.clone()));
+    // Merged changes the local Releases host published or deployed, told on their threads.
+    tokio::spawn(studio::telemetry::watch_releases(state.clone()));
+    // As `studio serve`: media nobody attached, and the stored files of deleted media.
+    tokio::spawn(studio::media::run(state.clone()));
     studio::github::start(state.config.origin())?;
     tokio::spawn(studio::github::tokens::run(state.clone()));
     // As `studio serve`: finish the GitHub device codes members approve.
     tokio::spawn(studio::github::run_device_codes(state.clone()));
+    // As `studio serve`: chat apps' events become asks, and answers go back to the chat.
+    let _chat_worker = studio::chat::worker::start(state.clone());
     // As `studio serve`: project snapshot rebuild triggers.
     tokio::spawn(studio::dependency_preparations::run(state.clone()));
     // Product vocabulary: scan project code when it moves, as the Studio server does.
@@ -214,6 +235,23 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Source merges approved Our Git changes and keeps settled thread
     // branches current with their base branch.
     tokio::spawn(studio::source::run(state.clone()));
+    // As `studio serve`: the Threads list's kept branch findings and idle notices.
+    let status_facts = tokio::spawn(studio::team_work::keep_status_facts(state.clone()));
+    // As `studio serve`: Our Git repositories Studio created gain the host rules creation now
+    // sets (`system-source-threads`); the task stops once none is left to check.
+    tokio::spawn(studio::source::converge_policies(state.clone()));
+    // As `studio serve`: lessons and other reference documents brought to a thread as proposals
+    // become its artifacts.
+    tokio::spawn(studio::knowledge_files::thread::place_reference_proposals(
+        state.clone(),
+    ));
+    // As `studio serve`: proposal revision lines for publications that did not change the
+    // proposal are removed once, and real ones get the two versions a reader compares.
+    tokio::spawn(studio::knowledge_files::revision_lines::repair(
+        state.clone(),
+    ));
+    // As `studio serve`: organizations created before migration 0156 get the access tier roles.
+    tokio::spawn(studio::authz::converge_tier_roles(state.pool.clone()));
     // As `studio serve`: verify invited members' addresses still left unverified.
     tokio::spawn(studio::auth::email_verification::heal_at_startup(
         state.clone(),
@@ -221,6 +259,7 @@ async fn main() -> anyhow::Result<()> {
     // As `studio serve`: Studio starts Our Git itself when the stack asks for it.
     let our_git_child = studio::our_git_child::start()?;
     let listener = tokio::net::TcpListener::bind(state.config.bind).await?;
+    studio::source::listening_on(state.config.bind);
     println!("Local team fixture ready on {bind}; client grants retained privately.");
     // Provider writes call back into Studio for authorization, so poll the import
     // alongside the HTTP server after binding its listener.
@@ -276,6 +315,7 @@ async fn main() -> anyhow::Result<()> {
     worker.abort();
     dreaming.abort();
     workspace_sweep.abort();
+    status_facts.abort();
     pool.close().await;
     // Keep fixture grants and publication identity across controlled service restarts.
     // Explicit test cleanup owns deletion, never ordinary shutdown.

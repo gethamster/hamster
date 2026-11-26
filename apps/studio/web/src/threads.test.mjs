@@ -14,6 +14,8 @@ test('search matches title, project and concrete work case-insensitively', () =>
 test('filters intersect with search without modifying fixtures', () => {
  const before = JSON.stringify(threads);
  for (const filter of ['Needs you', 'Working', 'Done']) assert.ok(filterThreads(threads, filter, '').every(t => t.state === filter));
+ // A row with a status key filters by it.
+ assert.deepEqual(filterThreads([{ title: 'a', state: 'Working', statusKey: 'idle' }, { title: 'b', state: 'Working', statusKey: 'waiting' }], ['idle'], '').map(t => t.title), ['a']);
  assert.deepEqual(filterThreads(threads, 'Done', 'canary'), []);
  assert.equal(JSON.stringify(threads), before);
 });
@@ -35,4 +37,34 @@ test('multiple status selections are combined and intersect with search', () => 
   assert.deepEqual(filterThreads(items,['Working','Done'],'').map(item=>item.id),['1','2']);
   assert.deepEqual(filterThreads(items,['Working','Pinned'],'third').map(item=>item.id),['3']);
   assert.equal(filterThreads(items,[],'').length,3);
+});
+
+import { filterByOwner, formatUpdated, sortThreads } from './threads.mjs';
+test('owner filter keeps the chosen creators and nothing is chosen keeps all', () => {
+  const rows = [{id:'1',creatorId:'a'},{id:'2',creatorId:'b'},{id:'3',creatorId:null}];
+  assert.deepEqual(filterByOwner(rows, ['a']).map(row => row.id), ['1']);
+  assert.deepEqual(filterByOwner(rows, ['a','b']).map(row => row.id), ['1','2']);
+  assert.equal(filterByOwner(rows, []).length, 3);
+});
+test('sort orders by updated time or title, puts rows without a time last and leaves the input alone', () => {
+  const rows = [{title:'b',updatedAt:'2026-11-02T00:00:00Z'},{title:'a'},{title:'c',updatedAt:'2026-11-03T00:00:00Z'}];
+  const before = JSON.stringify(rows);
+  assert.deepEqual(sortThreads(rows, {key:'updated',direction:'desc'}).map(row => row.title), ['c','b','a']);
+  assert.deepEqual(sortThreads(rows, {key:'updated',direction:'asc'}).map(row => row.title), ['b','c','a']);
+  assert.deepEqual(sortThreads(rows, {key:'title',direction:'desc'}).map(row => row.title), ['c','b','a']);
+  assert.equal(JSON.stringify(rows), before);
+});
+test('updated time reads as a short age with the full time for the tooltip', () => {
+  const now = Date.parse('2026-11-24T12:00:00Z');
+  assert.equal(formatUpdated('2026-11-24T11:59:30Z', now).short, 'Just now');
+  assert.equal(formatUpdated('2026-11-24T11:55:00Z', now).short, '5m ago');
+  assert.equal(formatUpdated('2026-11-24T09:00:00Z', now).short, '3h ago');
+  assert.equal(formatUpdated('2026-11-21T12:00:00Z', now).short, '3d ago');
+  assert.deepEqual(formatUpdated(undefined, now), {short:'',full:''});
+});
+
+test('status and owner sorts use the displayed values and keep equal rows stable', () => {
+ const rows=[{title:'a',status:'Open',creator:'Zoe'},{title:'b',status:'In progress',creator:'Amy'},{title:'c',status:'Open',creator:'Amy'}];
+ assert.deepEqual(sortThreads(rows,{key:'status',direction:'asc'}).map(row=>row.title),['b','a','c']);
+ assert.deepEqual(sortThreads(rows,{key:'creator',direction:'desc'}).map(row=>row.title),['a','b','c']);
 });

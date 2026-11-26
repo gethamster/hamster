@@ -4,15 +4,20 @@ pub mod agents;
 pub mod email_verification;
 pub mod federation;
 mod git;
+pub use git::bump_refs as bump_our_git_refs;
+pub use git::member_token as our_git_member_token;
 mod google;
 pub mod identity;
 pub mod identity_admin;
 mod identity_connections;
 mod identity_sessions;
+mod invitation_mail;
 pub(crate) mod limits;
 pub mod local;
 mod local_link;
 pub(crate) mod tenant_roles;
+
+pub use tenant_roles::role_sync;
 
 use crate::{
     AppState,
@@ -227,7 +232,14 @@ async fn no_store(request: axum::extract::Request, next: axum::middleware::Next)
 /// The only pages a sign-in started at `/auth/login` may return to on this origin, checked
 /// when it starts; completion checks the stored page with `signin::return_path` only.
 pub(crate) fn sign_in_return(path: &str) -> Option<&str> {
-    consent_return(path).or_else(|| preview_return(path))
+    consent_return(path)
+        .or_else(|| preview_return(path))
+        .or_else(|| device_return(path))
+}
+/// The Git device sign-in page, with or without the code the machine printed.
+fn device_return(path: &str) -> Option<&str> {
+    let code = |c: &str| c.len() == 9 && c.bytes().all(|b| b.is_ascii_uppercase() || b == b'-');
+    (path == "/device" || path.strip_prefix("/device?user_code=").is_some_and(code)).then_some(path)
 }
 /// An agent's pending consent on this origin.
 pub(crate) fn consent_return(path: &str) -> Option<&str> {
@@ -548,7 +560,15 @@ async fn session(State(state): State<AppState>, user: CurrentUser) -> AppResult<
     let row=sqlx::query("SELECT u.id,u.name,u.email,s.csrf_token FROM users u JOIN browser_sessions s ON s.user_id=u.id WHERE s.id=$1 AND u.id=$2")
         .bind(user.session_id).bind(user.user_id).fetch_one(&state.pool).await?;
     let organizations = state.authz.accessible_organizations(user.user_id).await?;
-    let projects = state.authz.accessible_projects(user.user_id).await?;
+    let mut projects = state.authz.accessible_projects(user.user_id).await?;
+    if let Some(maintenance) = crate::config::feedback_maintenance_project() {
+        let id = maintenance.to_string();
+        if let Some(project) = projects.iter_mut().find(|project| {
+            project["id"].as_str() == Some(id.as_str()) && project["archived"] == false
+        }) {
+            project["maintenanceFeedback"] = json!(true);
+        }
+    }
     let manages_instance = match identity::IdentityConfig::from_env()? {
         Some(config) => identity::installation_admin(&state.pool, &user, &config.issuer).await?,
         None => false,
@@ -707,6 +727,17 @@ pub(crate) mod identity_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn device_sign_in_returns_only_to_the_device_page() {
+        let ok = |path: &str| super::sign_in_return(path).is_some();
+        assert!(ok("/device"));
+        assert!(ok("/device?user_code=BCDF-GHJK"));
+        assert!(!ok("/device?user_code=BCDF-GHJK&next=//evil.example"));
+        assert!(!ok("/device?next=/"));
+        assert!(!ok("/devices"));
+        assert!(!ok("//evil.example/device"));
+    }
+
     #[test]
     fn consent_returns_only_to_authorize_on_this_origin() {
         let ok = |path: &str| super::consent_return(path).is_some();

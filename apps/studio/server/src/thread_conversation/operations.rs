@@ -1,0 +1,1114 @@
+//! The System MCP operations on a thread's conversation, each under the member's own access:
+//! reading it, following a thread or not, removing a participant, commenting on a proposal or
+//! a change, asking a teammate to review a change, and sharing a document with a teammate. A
+//! comment, a review request or a share grants nothing: deciding and merging keep their own
+//! permissions.
+use super::{Entry, Reason, Subject};
+use crate::{
+    AppState,
+    agent_access::Grant,
+    error::{AppError, AppResult},
+    integrations::external_agents,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// The operations this module serves.
+pub const OPERATIONS: [&str; 14] = [
+    "threads.participants.add",
+    "threads.pickup",
+    "messages.pickup",
+    "threads.conversation",
+    "threads.comment",
+    "threads.entry",
+    "threads.subscribe",
+    "threads.unsubscribe",
+    "threads.participants.remove",
+    "knowledge.comment",
+    "knowledge.shares.add",
+    "changes.comment",
+    "changes.reviewers.add",
+    "changes.reviewers.remove",
+];
+
+pub(crate) async fn execute(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    match operation {
+        "threads.conversation" => conversation(state, grant, parse(args)?).await,
+        "threads.entry" => entry(state, grant, parse(args)?).await,
+        "threads.comment" => comment_thread(state, grant, parse(args)?).await,
+        "threads.pickup" => pick_up(state, grant, parse(args)?).await,
+        "messages.pickup" => pick_up_message(state, grant, parse(args)?).await,
+        "threads.subscribe" => follow(state, grant, args, true).await,
+        "threads.unsubscribe" => follow(state, grant, args, false).await,
+        "threads.participants.remove" => remove_participant(state, grant, parse(args)?).await,
+        "threads.participants.add" => add_participant(state, grant, parse(args)?).await,
+        "knowledge.comment" => comment_document(state, grant, parse(args)?).await,
+        "knowledge.shares.add" => {
+            let input: ShareDocument = parse(args)?;
+            let read = crate::knowledge_files::execute(
+                state,
+                grant,
+                "knowledge.get",
+                &json!({"id": input.id}),
+            )
+            .await?;
+            let sharer = Sharer {
+                actor: grant.actor_id,
+                org: grant.org_id,
+                project: grant.project_id,
+            };
+            share_document(state, sharer, &read, input).await
+        }
+        "changes.comment" => comment_change(state, grant, parse(args)?).await,
+        "changes.reviewers.add" => ask_review(state, grant, parse(args)?).await,
+        "changes.reviewers.remove" => withdraw_review(state, grant, parse(args)?).await,
+        _ => Err(AppError::Invalid(
+            "Unsupported thread conversation operation.".into(),
+        )),
+    }
+}
+
+fn parse<T: for<'de> Deserialize<'de>>(args: &Value) -> AppResult<T> {
+    serde_json::from_value(args.clone())
+        .map_err(|error| AppError::Invalid(format!("These arguments don't fit: {error}.")))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Conversation {
+    thread_id: Uuid,
+    limit: Option<i64>,
+    before: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// A thread's conversation, newest page first in time order, with whether the member follows it.
+async fn conversation(state: &AppState, grant: &Grant, input: Conversation) -> AppResult<Value> {
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    let limit = input.limit.unwrap_or(super::PAGE).clamp(1, super::PAGE);
+    let mut conn = state.pool.acquire().await?;
+    let mut entries = super::thread_entries(&mut conn, thread, input.before, limit).await?;
+    with_reader_media(state, grant, &mut entries).await?;
+    let earlier = (entries.len() as i64 == limit)
+        .then(|| entries.first().map(|e| e["at"].clone()))
+        .flatten();
+    // Told as the thread's timeline tells it (`quiet`): one entry per change, joins merged into
+    // the person's first action, long runs of system entries folded with every entry kept.
+    let entries = super::quiet::quieter(entries, &std::collections::HashMap::new());
+    Ok(json!({
+        "threadId": thread,
+        "conversation": entries,
+        "earlier": earlier,
+        "you": super::subscription(&mut conn, thread, grant.actor_id).await?,
+    }))
+}
+
+/// The images entries show, as this reader sees them: `media` with links issued to them, and
+/// each `[media:<id>]` in a body replaced by its preview or a note that they cannot open it.
+async fn with_reader_media(
+    state: &AppState,
+    grant: &Grant,
+    entries: &mut [Value],
+) -> AppResult<()> {
+    let mut ids: Vec<Uuid> = Vec::new();
+    for entry in entries.iter() {
+        let listed: Vec<Uuid> =
+            serde_json::from_value(entry["data"]["mediaIds"].clone()).unwrap_or_default();
+        ids.extend(listed);
+        ids.extend(super::marked_media(
+            entry["body"].as_str().unwrap_or_default(),
+        ));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let shown = super::media_links(state, grant, &ids).await?;
+    let shown = shown.as_array().cloned().unwrap_or_default();
+    for entry in entries.iter_mut() {
+        let mut mine: Vec<Uuid> =
+            serde_json::from_value(entry["data"]["mediaIds"].clone()).unwrap_or_default();
+        mine.extend(super::marked_media(
+            entry["body"].as_str().unwrap_or_default(),
+        ));
+        if mine.is_empty() {
+            continue;
+        }
+        let items: Vec<Value> = shown
+            .iter()
+            .filter(|item| mine.iter().any(|id| item["id"] == id.to_string()))
+            .cloned()
+            .collect();
+        if let Some(body) = entry["body"].as_str() {
+            entry["body"] = json!(super::inline_media(body, &items));
+        }
+        entry["media"] = json!(items);
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentThread {
+    thread_id: Uuid,
+    operation_id: String,
+    body: String,
+    media_ids: Option<Vec<Uuid>>,
+}
+
+/// A person's comment on a thread, as Studio's comment box posts it: words and media for the
+/// people on the thread. It starts and steers no agent work; `message threads/<threadId>`
+/// steers a running delivery.
+async fn comment_thread(state: &AppState, grant: &Grant, input: CommentThread) -> AppResult<Value> {
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    Box::pin(crate::workspace::execute_command(
+        state,
+        grant.actor_id,
+        thread,
+        crate::workspace::Command {
+            operation_id: input.operation_id.clone(),
+            expected_version: None,
+            action: "comment".into(),
+            payload: json!({"text": input.body, "mediaIds": input.media_ids.unwrap_or_default()}),
+        },
+    ))
+    .await?;
+    let id: Uuid =
+        sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
+            .bind(grant.org_id)
+            .bind(crate::workspace::comment_operation(
+                grant.actor_id,
+                &input.operation_id,
+            ))
+            .fetch_one(&state.pool)
+            .await?;
+    let mut read = entry(
+        state,
+        grant,
+        EntryRead {
+            thread_id: Some(thread),
+            entry_id: id,
+        },
+    )
+    .await?;
+    read["guidance"] = json!(
+        "The comment is on the thread for everyone who reads it, and its followers hear of it. It starts no work: to steer a running delivery, message the thread."
+    );
+    Ok(read)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PickUp {
+    thread_id: Uuid,
+    entry_id: Uuid,
+    operation_id: String,
+    agent: Option<String>,
+}
+
+/// An agent says it acted on a comment or a thread message: "Picked up by …" shows under the
+/// bubble and reaches the bubble's author once (`super::pickups`). It grants nothing and starts
+/// no work.
+async fn pick_up(state: &AppState, grant: &Grant, input: PickUp) -> AppResult<Value> {
+    refuse_agent_only_labels(input.agent.as_deref())?;
+    // Who acted is this connection, not what the caller says (`connection_agent`).
+    let agent = connection_agent(state, grant).await?;
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    let mut conn = state.pool.acquire().await?;
+    let (target, on, project) = super::entry(&mut conn, grant.org_id, input.entry_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if on != Some(thread) {
+        return Err(AppError::NotFound);
+    }
+    super::pickups::pick_up(
+        &mut conn,
+        super::pickups::Pickup {
+            org: grant.org_id,
+            actor: grant.actor_id,
+            entry: &target,
+            thread,
+            project,
+            agent,
+            operation: &input.operation_id,
+        },
+    )
+    .await?;
+    drop(conn);
+    let mut read = entry(
+        state,
+        grant,
+        EntryRead {
+            thread_id: Some(thread),
+            entry_id: input.entry_id,
+        },
+    )
+    .await?;
+    read["guidance"] = json!(
+        "Picked up by you shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing."
+    );
+    Ok(read)
+}
+
+/// `agent=chief` and `agent=delivery-sandbox` name Chief and the delivery sandbox, which mark
+/// through their own tool (`team.pickup`); an MCP connection is neither. Any other value of the
+/// closed list is accepted and the connection decides the label.
+fn refuse_agent_only_labels(agent: Option<&str>) -> AppResult<()> {
+    match super::pickups::Agent::parse(agent)? {
+        super::pickups::Agent::Chief | super::pickups::Agent::DeliverySandbox => Err(AppError::Invalid(
+            "agent=chief and agent=delivery-sandbox are marked only by Chief and the delivery sandbox themselves. Nothing was recorded. Leave agent out: Supabuild names your agent from this connection.".into(),
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The agent an MCP connection is, as "Picked up by" says it: a chat bot linked to the member
+/// (`chat`), a coding client on their computer (Claude Code, Codex or Cursor, which register
+/// themselves, so their host is not pinned: `local-session`), or any other agent (`agent`).
+async fn connection_agent(state: &AppState, grant: &Grant) -> AppResult<super::pickups::Agent> {
+    let chat: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM chat_links WHERE connection_id=$1 AND revoked_at IS NULL)",
+    )
+    .bind(grant.id)
+    .fetch_one(&state.pool)
+    .await?;
+    if chat {
+        return Ok(super::pickups::Agent::Chat);
+    }
+    // A client Studio cannot classify is the member's agent, never a refusal.
+    let host = match crate::agent_access::host(state, &grant.client_id).await {
+        Ok(host) => host,
+        Err(error) => {
+            tracing::warn!(%error, client_id = %grant.client_id, "pickup could not classify the OAuth client; naming it the member's agent");
+            None
+        }
+    };
+    Ok(super::pickups::agent_for_host(
+        host.as_ref().map(|h| (h.kind, h.pinned)),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativePickUp {
+    /// Chief names the thread; a delivery sandbox's is its own.
+    thread_id: Option<Uuid>,
+    entry_id: Uuid,
+    operation_id: String,
+}
+
+/// `team.pickup`, the native tool of Chief and the delivery sandbox: the same record as
+/// `create threads/<threadId>/conversation/<entryId>/pickups`, said as "the delivery sandbox"
+/// on a thread's own session and as "Chief" in a conversation with the member. It needs
+/// `comment` on the thread, under the member the agent acts for.
+pub(crate) async fn native_pickup(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: NativePickUp = parse(args)?;
+    let own: Option<Uuid> = match context.conversation_id {
+        Some(conversation) => sqlx::query_scalar(
+            "SELECT thread_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3",
+        )
+        .bind(conversation)
+        .bind(context.organization_id)
+        .bind(context.actor_id)
+        .fetch_optional(&state.pool)
+        .await?,
+        None => None,
+    };
+    let (thread, agent) = match (own, input.thread_id) {
+        (Some(own), Some(named)) if own != named => return Err(AppError::NotFound),
+        (Some(own), _) => (own, super::pickups::Agent::DeliverySandbox),
+        (None, Some(named)) => (named, super::pickups::Agent::Chief),
+        (None, None) => {
+            return Err(AppError::Invalid(
+                "Name the thread the comment is on in threadId. Nothing was recorded.".into(),
+            ));
+        }
+    };
+    state
+        .authz
+        .check(context.actor_id, context.organization_id, thread, "comment")
+        .await
+        .map_err(|_| AppError::NotFound)?;
+    let mut conn = state.pool.acquire().await?;
+    let (target, on, project) = super::entry(&mut conn, context.organization_id, input.entry_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if on != Some(thread) {
+        return Err(AppError::NotFound);
+    }
+    let id = super::pickups::pick_up(
+        &mut conn,
+        super::pickups::Pickup {
+            org: context.organization_id,
+            actor: context.actor_id,
+            entry: &target,
+            thread,
+            project,
+            agent,
+            operation: &input.operation_id,
+        },
+    )
+    .await?;
+    Ok(json!({
+        "pickedUp": true,
+        "entryId": input.entry_id,
+        "pickupId": id,
+        "threadId": thread,
+        "agent": agent.as_str(),
+        "guidance": "Picked up shows under the comment for everyone who reads the thread, and its author hears of it once. It starts no work and decides nothing.",
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PickUpMessage {
+    message_id: Uuid,
+    operation_id: String,
+    agent: Option<String>,
+}
+
+/// A pickup on a teammate message. A message that names a thread is picked up on its thread
+/// entry; one with no thread has no bubble, so it is acknowledged as seen, as the message's own
+/// route does without a reply.
+async fn pick_up_message(
+    state: &AppState,
+    grant: &Grant,
+    input: PickUpMessage,
+) -> AppResult<Value> {
+    refuse_agent_only_labels(input.agent.as_deref())?;
+    let found: Option<(Option<Uuid>, Option<Uuid>)> = sqlx::query_as("SELECT t.thread_id,(SELECT e.id FROM thread_activity e WHERE e.org_id=t.org_id AND e.kind='message' AND e.subject_kind='message' AND e.subject_id=t.id::text ORDER BY e.created_at LIMIT 1) FROM team_messages t WHERE t.id=$1 AND t.org_id=$2 AND (t.sender_id=$3 OR EXISTS(SELECT 1 FROM team_message_recipients r WHERE r.message_id=t.id AND r.recipient_id=$3))")
+        .bind(input.message_id)
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some((thread, entry_id)) = found else {
+        return Err(AppError::NotFound);
+    };
+    match (thread, entry_id) {
+        (Some(thread_id), Some(entry_id)) => {
+            let mut read = pick_up(
+                state,
+                grant,
+                PickUp {
+                    thread_id,
+                    entry_id,
+                    operation_id: input.operation_id,
+                    agent: input.agent,
+                },
+            )
+            .await?;
+            read["messageId"] = json!(input.message_id);
+            Ok(read)
+        }
+        _ => {
+            let mut reply = crate::team_messages::execute(
+                state,
+                grant,
+                "messages.respond",
+                &json!({"messageId": input.message_id, "operationId": format!("pickup:{}", input.operation_id)}),
+            )
+            .await?;
+            reply["guidance"] = json!(
+                "This message names no thread, so it was acknowledged as seen for you; its sender hears of it as from any acknowledgement."
+            );
+            Ok(reply)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EntryRead {
+    thread_id: Option<Uuid>,
+    entry_id: Uuid,
+}
+
+/// One entry, read under the member's access to the thread it is on (or, for an entry about a
+/// document on no thread, the project the document is in).
+async fn entry(state: &AppState, grant: &Grant, input: EntryRead) -> AppResult<Value> {
+    let mut conn = state.pool.acquire().await?;
+    let (entry, thread, project) = super::entry(&mut conn, grant.org_id, input.entry_id)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if input.thread_id.is_some() && input.thread_id != thread {
+        return Err(AppError::NotFound);
+    }
+    match thread {
+        Some(thread) => {
+            external_agents::target(state, grant, &json!({"threadId": thread}), "threadId")
+                .await
+                .map_err(|_| AppError::NotFound)?;
+        }
+        None if project == Some(grant.project_id) => state
+            .authz
+            .check(grant.actor_id, grant.org_id, grant.project_id, "read")
+            .await
+            .map_err(|_| AppError::NotFound)?,
+        None => return Err(AppError::NotFound),
+    }
+    let mut entry = entry;
+    // Images and videos it shows, with links issued to this reader.
+    with_reader_media(state, grant, std::slice::from_mut(&mut entry)).await?;
+    entry["you"] =
+        super::subscription(&mut conn, thread.unwrap_or_default(), grant.actor_id).await?;
+    Ok(entry)
+}
+
+/// Follows a thread the member can read, or stops following it. Following again after an
+/// unsubscribe is the member's own choice; acting on the thread never makes it.
+async fn follow(state: &AppState, grant: &Grant, args: &Value, on: bool) -> AppResult<Value> {
+    let thread = external_agents::target(state, grant, args, "threadId").await?;
+    let mut tx = state.pool.begin().await?;
+    if on {
+        super::subscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            &[grant.actor_id],
+            Reason::Subscribed,
+        )
+        .await?;
+    } else {
+        super::unsubscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            grant.actor_id,
+            "unsubscribed",
+        )
+        .await?;
+    }
+    let you = super::subscription(&mut tx, thread, grant.actor_id).await?;
+    tx.commit().await?;
+    let said = if on {
+        "You follow this thread: your agent hears about joins, messages to you, proposals, decisions, revisions, changes and the outcome, except your own actions."
+    } else {
+        "You no longer follow this thread. Messages and review requests addressed to you still reach you. Joining it again or create threads/<threadId>/subscription follows it again."
+    };
+    Ok(json!({"threadId": thread, "you": you, "guidance": said}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AddParticipant {
+    thread_id: Uuid,
+    member_id: Uuid,
+    operation_id: String,
+}
+
+/// Puts a teammate who can already read the thread on its people list, by someone who manages
+/// access to it. It grants nothing: unlike Studio's Add person, which gives a participant role,
+/// a teammate who cannot read the thread is refused with the way to get them access. They are
+/// told through `thread.activity` and follow the thread.
+async fn add_participant(
+    state: &AppState,
+    grant: &Grant,
+    input: AddParticipant,
+) -> AppResult<Value> {
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    state
+        .authz
+        .check_in_tx(
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            thread,
+            "manage_access",
+        )
+        .await?;
+    let readers = state
+        .authz
+        .filter_actors_in_tx(&mut tx, grant.org_id, thread, vec![input.member_id], "read")
+        .await?;
+    if readers.is_empty() {
+        return Err(AppError::Invalid(
+            "That teammate cannot read this thread, so they were not added and no access was given. An admin of this instance gives them access to the project in Settings > Access (or create grants?role=<roleId>&member=<memberId>&resource=<projectId>); then add them again.".into(),
+        ));
+    }
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    let added = sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT(thread_id,user_id) DO NOTHING")
+        .bind(thread)
+        .bind(input.member_id)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+        == 1;
+    if added {
+        super::record(
+            &mut tx,
+            Entry {
+                org: grant.org_id,
+                project,
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "participant_added",
+                subject: Some(Subject::Member(input.member_id)),
+                addressed: vec![input.member_id],
+                body: None,
+                data: json!({"role": "member"}),
+                operation: format!(
+                    "participant_added:{thread}:{}:{}",
+                    grant.actor_id, input.operation_id
+                ),
+            },
+        )
+        .await?;
+        super::subscribe(
+            &mut tx,
+            grant.org_id,
+            thread,
+            &[input.member_id],
+            Reason::Added,
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(json!({
+        "threadId": thread,
+        "added": added,
+        "involved": crate::workspace::join::involved(state, grant.org_id, thread).await?,
+        "note": if added { "They are on the thread's people list, follow it, and were told. Adding them gave no access: they could already read it." } else { "They were already on the thread's people list; nothing changed." },
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RemoveParticipant {
+    thread_id: Uuid,
+    member_id: Uuid,
+    operation_id: String,
+}
+
+/// Takes a participant off the thread's people list. It is a record, not access control: a
+/// project member still reads a project-scoped thread.
+async fn remove_participant(
+    state: &AppState,
+    grant: &Grant,
+    input: RemoveParticipant,
+) -> AppResult<Value> {
+    let thread = external_agents::target(
+        state,
+        grant,
+        &json!({"threadId": input.thread_id}),
+        "threadId",
+    )
+    .await?;
+    let listed: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM workspace_thread_members WHERE thread_id=$1 AND user_id=$2",
+    )
+    .bind(thread)
+    .bind(input.member_id)
+    .fetch_optional(&state.pool)
+    .await?;
+    if listed.is_none() {
+        return Err(AppError::Invalid(
+            "That member is not on this thread's people list. Read threads/<threadId> for involved.members.".into(),
+        ));
+    }
+    Box::pin(crate::workspace::execute_command(
+        state,
+        grant.actor_id,
+        thread,
+        crate::workspace::Command {
+            operation_id: input.operation_id,
+            expected_version: None,
+            action: "remove_participant".into(),
+            payload: json!({"userId": input.member_id}),
+        },
+    ))
+    .await?;
+    Ok(json!({
+        "threadId": thread,
+        "removed": input.member_id,
+        "involved": crate::workspace::join::involved(state, grant.org_id, thread).await?,
+        "note": "Removing someone is a record, not access control: a project member can still read this thread.",
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentDocument {
+    id: Uuid,
+    operation_id: String,
+    body: String,
+}
+
+/// A comment on a document (usually a proposal): it shows on the document and on the thread
+/// the document is on, and reaches whoever proposed it and its named deciders.
+async fn comment_document(
+    state: &AppState,
+    grant: &Grant,
+    input: CommentDocument,
+) -> AppResult<Value> {
+    let read =
+        crate::knowledge_files::execute(state, grant, "knowledge.get", &json!({"id": input.id}))
+            .await?;
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "comment")
+        .await?;
+    let document = &read["document"];
+    let mut addressed: Vec<Uuid> = document["deciders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().and_then(|id| Uuid::parse_str(id).ok()))
+        .collect();
+    if let Some(by) = read["proposedBy"]["actorId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        addressed.push(by);
+    }
+    let mut tx = state.pool.begin().await?;
+    let thread = super::document_thread(&mut tx, input.id).await?;
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: grant.org_id,
+            project: Some(grant.project_id),
+            thread,
+            actor: Some(grant.actor_id),
+            kind: "comment",
+            subject: Some(Subject::Document(input.id)),
+            addressed,
+            body: Some(&input.body),
+            data: json!({"title": document["title"], "revision": document["revision"]}),
+            operation: format!("comment:{}:{}", grant.actor_id, input.operation_id),
+        },
+    )
+    .await?;
+    if let Some(thread) = thread {
+        super::take_part(
+            &mut tx,
+            grant.org_id,
+            thread,
+            grant.actor_id,
+            Reason::Commented,
+        )
+        .await?;
+    }
+    let discussion =
+        super::subject_entries(&mut tx, grant.org_id, Subject::Document(input.id)).await?;
+    tx.commit().await?;
+    Ok(json!({"entryId": id, "documentId": input.id, "threadId": thread, "discussion": discussion}))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ShareDocument {
+    pub id: Uuid,
+    pub operation_id: String,
+    pub member_id: Uuid,
+    pub note: Option<String>,
+}
+
+/// Who shares a document, in which project: the member's own access.
+pub(crate) struct Sharer {
+    pub actor: Uuid,
+    pub org: Uuid,
+    pub project: Uuid,
+}
+
+/// Shares a document the sharer read (`read`, as `knowledge.get` returns it) with a teammate
+/// who can read the project. On a proposal it asks them to review or decide: the entry is a
+/// `review_requested`, they follow its thread as a reviewer, and the proposal waits on them
+/// (`waiting_on`). On anything else it only tells them (`shared`). Studio's Share button and
+/// `create knowledge/<documentId>/shares` both come here. It grants nothing and does not
+/// change the document: deciding still needs approve.
+pub(crate) async fn share_document(
+    state: &AppState,
+    sharer: Sharer,
+    read: &Value,
+    input: ShareDocument,
+) -> AppResult<Value> {
+    if input.member_id == sharer.actor {
+        return Err(AppError::Invalid(
+            "Share it with a teammate, not yourself. Use a memberId from read teammates.".into(),
+        ));
+    }
+    state
+        .authz
+        .check(sharer.actor, sharer.org, sharer.project, "comment")
+        .await?;
+    let document = &read["document"];
+    let proposal = document["standing"] == "proposed";
+    let note = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let mut tx = state.pool.begin().await?;
+    let readers = state
+        .authz
+        .filter_actors_in_tx(
+            &mut tx,
+            sharer.org,
+            sharer.project,
+            vec![input.member_id],
+            "read",
+        )
+        .await?;
+    if readers.is_empty() {
+        return Err(AppError::Invalid(
+            "That teammate cannot read this project. Nothing was shared. Use a memberId from read teammates.".into(),
+        ));
+    }
+    let thread = super::document_thread(&mut tx, input.id).await?;
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: sharer.org,
+            project: Some(sharer.project),
+            thread,
+            actor: Some(sharer.actor),
+            kind: if proposal { "review_requested" } else { "shared" },
+            subject: Some(Subject::Document(input.id)),
+            addressed: vec![input.member_id],
+            body: note,
+            data: json!({"title": document["title"], "revision": read["revision"], "standing": document["standing"]}),
+            operation: format!("share:{}:{}", sharer.actor, input.operation_id),
+        },
+    )
+    .await?;
+    if let Some(thread) = thread {
+        if proposal {
+            super::subscribe(
+                &mut tx,
+                sharer.org,
+                thread,
+                &[input.member_id],
+                Reason::Reviewer,
+            )
+            .await?;
+        }
+        super::subscribe(&mut tx, sharer.org, thread, &[sharer.actor], Reason::Posted).await?;
+    }
+    let shared = shared_with(&mut tx, sharer.org, input.id).await?;
+    tx.commit().await?;
+    let note = if proposal {
+        "Asking for a review grants nothing: accepting still needs approve. They can comment or decide."
+    } else {
+        "Sharing only tells them. It grants nothing."
+    };
+    Ok(
+        json!({"entryId": id, "documentId": input.id, "threadId": thread,
+        "asked": if proposal { "review" } else { "read" }, "sharedWith": shared, "note": note}),
+    )
+}
+
+/// Who a document was shared with, by whom and when, newest share per person, and whether
+/// they were asked to review it (a proposal) or only told.
+pub(crate) async fn shared_with(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    document: Uuid,
+) -> AppResult<Vec<Value>> {
+    let entries = super::subject_entries(conn, org, Subject::Document(document)).await?;
+    let mut out: Vec<Value> = Vec::new();
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|e| e["kind"] == "review_requested" || e["kind"] == "shared")
+    {
+        for person in entry["to"].as_array().into_iter().flatten() {
+            if out.iter().any(|r| r["memberId"] == person["memberId"]) {
+                continue;
+            }
+            out.push(
+                json!({"memberId": person["memberId"], "name": person["name"],
+                "review": entry["kind"] == "review_requested",
+                "sharedBy": entry["by"], "at": entry["at"], "note": entry["body"]}),
+            );
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CommentChange {
+    change_id: String,
+    operation_id: String,
+    body: String,
+}
+
+/// A change the member can read, with its thread and whoever raised it.
+async fn readable_change(
+    state: &AppState,
+    grant: &Grant,
+    change: &str,
+) -> AppResult<(Value, Option<Uuid>, Option<Uuid>)> {
+    let read = crate::source::change_as_member(state, grant, change).await?;
+    let thread = read["threadId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok());
+    // The read already names a raised change by its own title (`source::change_title`).
+    let raiser: Option<Uuid> = match change
+        .strip_prefix("submission:")
+        .and_then(|id| Uuid::parse_str(id).ok())
+    {
+        Some(id) => {
+            sqlx::query_scalar(
+                "SELECT requested_by FROM source_submissions WHERE id=$1 AND project_id=$2",
+            )
+            .bind(id)
+            .bind(grant.project_id)
+            .fetch_optional(&state.pool)
+            .await?
+        }
+        None => None,
+    };
+    Ok((read, thread, raiser))
+}
+
+/// A comment on a change: it shows on the change and on its thread, and reaches whoever
+/// raised it. It grants nothing; merging keeps its own permission.
+async fn comment_change(state: &AppState, grant: &Grant, input: CommentChange) -> AppResult<Value> {
+    let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
+    let Some(thread) = thread else {
+        return Err(AppError::Invalid(
+            "This change is on no thread, so it has no conversation. Comment on its pull request instead.".into(),
+        ));
+    };
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, thread, "comment")
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: grant.org_id,
+            project: Some(grant.project_id),
+            thread: Some(thread),
+            actor: Some(grant.actor_id),
+            kind: "comment",
+            subject: Some(Subject::Change(&input.change_id)),
+            addressed: raiser.into_iter().collect(),
+            body: Some(&input.body),
+            data: json!({"title": change["title"], "headSha": change["headSha"]}),
+            operation: format!("comment:{}:{}", grant.actor_id, input.operation_id),
+        },
+    )
+    .await?;
+    super::take_part(
+        &mut tx,
+        grant.org_id,
+        thread,
+        grant.actor_id,
+        Reason::Commented,
+    )
+    .await?;
+    let discussion =
+        super::subject_entries(&mut tx, grant.org_id, Subject::Change(&input.change_id)).await?;
+    tx.commit().await?;
+    Ok(
+        json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "discussion": discussion}),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AskReview {
+    change_id: String,
+    operation_id: String,
+    member_id: Uuid,
+    note: Option<String>,
+}
+
+/// Asks a named teammate who can read the change's thread to review it. They hear of it and
+/// follow the thread; it adds no merge authority.
+async fn ask_review(state: &AppState, grant: &Grant, input: AskReview) -> AppResult<Value> {
+    if input.member_id == grant.actor_id {
+        return Err(AppError::Invalid(
+            "Ask a teammate, not yourself. Use a memberId from read teammates.".into(),
+        ));
+    }
+    let (change, thread, raiser) = readable_change(state, grant, &input.change_id).await?;
+    let Some(thread) = thread else {
+        return Err(AppError::Invalid(
+            "This change is on no thread. Ask for a review on its pull request instead.".into(),
+        ));
+    };
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, thread, "comment")
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    let readers = state
+        .authz
+        .filter_actors_in_tx(&mut tx, grant.org_id, thread, vec![input.member_id], "read")
+        .await?;
+    if readers.is_empty() {
+        return Err(AppError::Invalid(
+            "That teammate cannot read this change's thread. Nothing was asked. Use a memberId from read teammates who can read the thread.".into(),
+        ));
+    }
+    let note = input
+        .note
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty());
+    let id = super::record(
+        &mut tx,
+        Entry {
+            org: grant.org_id,
+            project: Some(grant.project_id),
+            thread: Some(thread),
+            actor: Some(grant.actor_id),
+            kind: "review_requested",
+            subject: Some(Subject::Change(&input.change_id)),
+            addressed: vec![input.member_id],
+            body: note,
+            data: json!({"title": change["title"], "headSha": change["headSha"],
+                "studioUrl": change["studioUrl"], "state": change["state"],
+                "threadTitle": change["threadTitle"], "fileCount": change["fileCount"],
+                "additions": change["additions"], "deletions": change["deletions"],
+                "requestedById": raiser}),
+            operation: format!("review:{}:{}", grant.actor_id, input.operation_id),
+        },
+    )
+    .await?;
+    super::subscribe(
+        &mut tx,
+        grant.org_id,
+        thread,
+        &[input.member_id],
+        Reason::Reviewer,
+    )
+    .await?;
+    super::subscribe(
+        &mut tx,
+        grant.org_id,
+        thread,
+        &[grant.actor_id],
+        Reason::Posted,
+    )
+    .await?;
+    let reviewers = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
+    tx.commit().await?;
+    Ok(
+        json!({"entryId": id, "changeId": input.change_id, "threadId": thread, "reviewers": reviewers,
+        "note": "Asking for a review grants nothing: approving still needs Merge Git."}),
+    )
+}
+
+/// Who was asked to review a change, by whom and when, newest request per reviewer.
+pub(crate) async fn reviewers(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    change: &str,
+) -> AppResult<Vec<Value>> {
+    let entries = super::subject_entries(conn, org, Subject::Change(change)).await?;
+    let mut out: Vec<Value> = Vec::new();
+    let mut decided = Vec::new();
+    for entry in entries.iter().rev().filter(|entry| {
+        matches!(
+            entry["kind"].as_str(),
+            Some("review_requested" | "review_withdrawn")
+        )
+    }) {
+        for reviewer in entry["to"].as_array().into_iter().flatten() {
+            let member = &reviewer["memberId"];
+            if decided.iter().any(|id| id == member) {
+                continue;
+            }
+            decided.push(member.clone());
+            if entry["kind"] != "review_requested" {
+                continue;
+            }
+            out.push(
+                json!({"memberId": reviewer["memberId"], "name": reviewer["name"],
+                "askedBy": entry["by"], "at": entry["at"], "note": entry["body"]}),
+            );
+        }
+    }
+    Ok(out)
+}
+
+/// Takes a named reviewer off the change. They stop showing in `reviewers`. Asking them
+/// again puts them back. It grants nothing, and taking someone who is not a reviewer off
+/// changes nothing.
+async fn withdraw_review(state: &AppState, grant: &Grant, input: AskReview) -> AppResult<Value> {
+    if input.member_id == grant.actor_id {
+        return Err(AppError::Invalid(
+            "Name the reviewer to take off, not yourself.".into(),
+        ));
+    }
+    let (change, thread, _) = readable_change(state, grant, &input.change_id).await?;
+    let Some(thread) = thread else {
+        return Err(AppError::Invalid(
+            "This change is on no thread. Take a reviewer off its pull request instead.".into(),
+        ));
+    };
+    state
+        .authz
+        .check(grant.actor_id, grant.org_id, thread, "comment")
+        .await?;
+    let mut tx = state.pool.begin().await?;
+    let current = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
+    let named = current
+        .iter()
+        .any(|reviewer| reviewer["memberId"] == input.member_id.to_string());
+    if named {
+        super::record(
+            &mut tx,
+            Entry {
+                org: grant.org_id,
+                project: Some(grant.project_id),
+                thread: Some(thread),
+                actor: Some(grant.actor_id),
+                kind: "review_withdrawn",
+                subject: Some(Subject::Change(&input.change_id)),
+                addressed: vec![input.member_id],
+                body: None,
+                data: json!({"title": change["title"], "headSha": change["headSha"]}),
+                operation: format!("review-off:{}:{}", grant.actor_id, input.operation_id),
+            },
+        )
+        .await?;
+    }
+    let reviewers = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
+    tx.commit().await?;
+    Ok(json!({"changeId": input.change_id, "threadId": thread, "removed": named, "reviewers": reviewers}))
+}

@@ -10,6 +10,7 @@ import { Input } from './components/ui/input';
 import { LoadingPulse } from './components/LoadingPulse';
 import { userMessage } from "./api-errors.mjs";
 import { toast } from './components/ui/sonner';
+import { PRODUCT_NAME } from './product-name.mjs';
 
 export type ConsentView = {
   client: {
@@ -23,6 +24,15 @@ export type ConsentView = {
   createProjectIn?: { id: string; name: string }[];
   request: Record<string, string | null>;
   csrfToken: string;
+  /** Set when Git asks for a member's Git credential instead of an agent connection. */
+  git?: GitConsent | null;
+};
+export type GitConsent = {
+  ceiling: 'read' | 'write';
+  /** The machine the Git helper runs on, when it said. */
+  label?: string | null;
+  instance: string;
+  days: number;
 };
 const loadFailure = 'Studio couldn’t load this connection request. Reload the page.';
 const signInAttemptKey = 'studio.agentConsent.signInRequest';
@@ -133,10 +143,10 @@ export function AgentConsent() {
       const response = await fetch('/auth/session/end', {
         method: 'POST', credentials: 'same-origin', headers: { 'X-Studio-CSRF': view.csrfToken },
       });
-      if (!response.ok) throw new Error('Supabuild couldn’t sign you out. Reload the page and try again.');
+      if (!response.ok) throw new Error();
       window.location.assign(`/auth/login?another_account=true&next=${encodeURIComponent(authorizationUrl)}`);
     } catch (failure) {
-      setError(userMessage(failure, 'Supabuild couldn’t sign you out. Reload the page and try again.'));
+      setError(userMessage(failure, `${PRODUCT_NAME} couldn’t sign you out. Reload the page and try again.`));
       setBusy(false);
     }
   }
@@ -154,7 +164,7 @@ export function AgentConsent() {
         return;
       }
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Studio couldn’t connect the agent. Try again.');
+      if (!response.ok) throw new Error(result.error);
       window.location.assign(result.redirectUrl);
     } catch (failure) {
       const message = userMessage(failure, 'Studio couldn’t connect the agent. Try again.');
@@ -176,7 +186,7 @@ export function AgentConsent() {
         return '';
       }
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error || 'Studio couldn’t create the project. Try again.');
+      if (!response.ok) throw new Error(result.error);
       setView({ ...view, projects: [{ id: result.id, name }] });
       return result.id as string;
     } catch (failure) {
@@ -217,25 +227,26 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
   function submit(event: FormEvent<HTMLFormElement>) { event.preventDefault(); onDecide(true, project, alsoChosen); }
   async function createProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const org = view.createProjectIn?.find(item => item.id === createOrg) ?? view.createProjectIn?.[0];
+    const org = view.createProjectIn?.find(item => item.id === createOrg);
     if (busy || !org || !projectName.trim()) return;
     const id = await onCreateProject(org.id, projectName.trim());
     // The button names both steps, so the person's one click also approves the connection.
     if (id) { setProject(id); onDecide(true, id, []); }
   }
 
+  if (view.git) return <GitConsentForm view={view} git={view.git} busy={busy} error={error} onDecide={approve => onDecide(approve, '', [])} onSwitchAccount={onSwitchAccount} />;
   return <>
     <PageHeader title={`Connect ${view.client.name}`} />
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
     {view.client.verified && view.client.publisher && <p>This agent’s name comes from <strong>{view.client.publisher}</strong>. After you connect, you return to <strong>{view.client.redirectHost}</strong>.</p>}
-    {!view.client.verified && <p><strong>Unverified agent.</strong> This app registered itself; this installation has not verified its name. After you connect, you return to <strong>{view.client.redirectHost}</strong>. Continue only if you started this connection there.</p>}
-    <p>This agent will act with your current permissions in each project you select. It can read and update shared work, submit builds, and make decisions you are authorized to make. Content of the selected projects will be sent to the agent’s provider.</p>
-    <p>The connection expires in 30 days. You can revoke it at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
+    {!view.client.verified && <p><strong>Unverified agent:</strong> it named itself. Continue only if you started this at <strong>{view.client.redirectHost}</strong>; you return there after connecting.</p>}
+    <p>It acts with your current permissions in each project you select: it can read and update shared work, submit builds, and make decisions. The selected projects’ content goes to the agent’s provider.</p>
+    <p>The connection expires in 30 days; revoke it anytime in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
     {!view.projects.length && !!view.createProjectIn?.length && <form onSubmit={createProject} className="grid gap-4" aria-busy={busy}>
-      <p>You don’t have a project yet. Name one for this agent to work in. Afterwards, connect GitHub and choose its repositories so it can deliver code.</p>
+      <p>Name a project for this agent to work in. Then connect GitHub and pick its repositories so it can deliver code.</p>
       {view.createProjectIn.length > 1 && <Field label="Organization"><PillPicker variant="field" ariaLabel="Organization" name="organization" required
-        value={createOrg || view.createProjectIn[0].id} disabled={busy} onChange={setCreateOrg}
+        value={createOrg} disabled={busy} onChange={setCreateOrg}
         options={view.createProjectIn.map(item => ({ value: item.id, label: item.name }))} /></Field>}
       <Field label="Project name"><Input required value={projectName} disabled={busy} onChange={event => setProjectName(event.target.value)} placeholder="Product" /></Field>
       <Button type="submit" className="justify-self-start" disabled={busy || !projectName.trim()}>{busy ? 'Connecting…' : 'Create project and connect'}</Button>
@@ -246,12 +257,36 @@ export function AgentConsentForm({ view, busy, error, onDecide, onCreateProject,
         options={view.projects.map(item => ({ value: item.id, label: item.name }))} /></Field>
       {others.length > 0 && <>
         <ProjectChecks projects={others} value={alsoChosen} disabled={busy} onChange={setAlso} />
-        <p className="text-sm text-muted-foreground">The agent works in the first project unless it names another. It can carry what it reads in one project into another.</p>
+        <p className="text-sm text-muted-foreground">The agent works in the project above unless it names another. It can carry what it reads in one project into another.</p>
       </>}
       <div className="flex flex-wrap gap-2">
         <Button type="submit" disabled={busy || !project}>{busy ? 'Connecting…' : 'Connect agent'}</Button>
         <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false, project, [])}>Cancel</Button>
       </div>
     </form>}
+  </>;
+}
+
+/** A Git sign-in from the agent kit's Git helper: one approval gives this machine a Git credential, as the person, for
+ * every project where they have Git access. It holds no rights of its own; each Git request uses their current rights. */
+export function GitConsentForm({ view, git, busy, error, onDecide, onSwitchAccount }: {
+  view: ConsentView; git: GitConsent; busy: boolean; error: string;
+  onDecide: (approve: boolean) => void;
+  onSwitchAccount?: () => void;
+}) {
+  const machine = git.label ? <> on <strong>{git.label}</strong></> : null;
+  return <>
+    <PageHeader title="Allow Git access" />
+    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    <p>Signed in as {view.userName}.{onSwitchAccount && <> Not you? <button type="button" disabled={busy} onClick={onSwitchAccount} className="underline underline-offset-4">Use another account</button></>}</p>
+    <p><strong>{view.client.name}</strong>{machine} wants Git access to your projects on <strong>{git.instance}</strong>, as you, for {git.days} days.</p>
+    <p>{git.ceiling === 'write'
+      ? 'Git can clone and push branches in every project where you have Git access. Only a change moves the base branch, and branches under threads/ stay with delivery.'
+      : 'Git can clone every project where you have Git access. It cannot push.'}</p>
+    <p>Continue only if you just ran Git on that machine. You can revoke this credential at any time in <a href="/#settings/agents" target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">Settings → Agents</a>.</p>
+    <div className="flex flex-wrap gap-2">
+      <Button type="button" disabled={busy} onClick={() => onDecide(true)}>{busy ? 'Allowing…' : 'Allow Git access'}</Button>
+      <Button type="button" variant="ghost" disabled={busy} onClick={() => onDecide(false)}>Cancel</Button>
+    </div>
   </>;
 }

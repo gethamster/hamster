@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { historyTimeline } from './history-timeline.mjs';
+import { formatHistoryDate, historyTimeline } from './history-timeline.mjs';
 const at = '2026-10-01T12:00:00Z';
 const events = [
   { title: 'Brief agreed · handed to Delivery', revision: 1, at },
@@ -34,11 +34,19 @@ test('source records are unchanged and empty history is empty', () => {
   assert.deepEqual(historyTimeline([], []), []);
 });
 
- test('history date uses ordinal day and minute precision', async () => {
-  const { formatHistoryDate } = await import('./history-timeline.mjs');
-  for (const [day, suffix] of [[1,'st'],[2,'nd'],[3,'rd'],[4,'th'],[11,'th'],[12,'th'],[13,'th'],[21,'st']]) {
-    assert.equal(formatHistoryDate(new Date(2026,9,day,16,28,59)), `${day}${suffix} Oct 26, 4:28PM`);
+test('history date puts the month before an ordinal day and omits the year', () => {
+  for (const [day, suffix] of [[1,'st'],[2,'nd'],[3,'rd'],[4,'th'],[11,'th'],[12,'th'],[13,'th'],[21,'st'],[22,'nd'],[23,'rd'],[24,'th'],[31,'st']]) {
+    assert.equal(formatHistoryDate(new Date(2026,9,day,16,28,59)), `Oct ${day}${suffix}, 4:28PM`);
   }
+  assert.equal(formatHistoryDate(new Date(2027,10,24,15,37)), 'Nov 24th, 3:37PM');
+});
+
+test('history date keeps local time with minute precision and compact AM/PM', () => {
+  for (const [hour, time] of [[0,'12:07AM'],[11,'11:07AM'],[12,'12:07PM'],[23,'11:07PM']]) {
+    const local = new Date(2026,10,24,hour,7,59);
+    assert.equal(formatHistoryDate(local.toISOString()), `Nov 24th, ${time}`);
+  }
+  assert.equal(formatHistoryDate('invalid'), '');
 });
 
 test('individual approvals appear once with their own names and times', () => {

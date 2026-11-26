@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
-import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, SearchCheck } from "lucide-react";
+import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, MessagesSquare, SearchCheck } from "lucide-react";
 import { post } from "./api";
+import { TimelineRun, TimelineRow } from "./components/TimelineRail";
+import { formatHistoryDate } from "./history-timeline.mjs";
 import { DocumentToolbar } from "./components/DocumentToolbar";
 import { PanelContentHeader } from "./components/PanelContentHeader";
 import { toast } from "./components/ui/sonner";
@@ -8,11 +10,11 @@ import { Button, buttonVariants } from "./components/ui/button";
 import { Input } from "./components/ui/input";
 import { SignalStatus, SignalTime } from "./SignalList";
 import { useSignalRead } from "./signals-requests";
-import { inferenceReference, metricKey, signalDuration, signalKey, signalLabel, signalsHash } from "./signals.mjs";
-import type { IncidentWork, LegacySignalView, MetricEvidence, SignalIssue, SignalRecord } from "./signals-types";
+import { errorRowKey, evidenceTitle, inferenceReference, metricKey, productFailure, signalDuration, signalKey, signalLabel, signalsHash, thresholdComparison } from "./signals.mjs";
+import type { IncidentWork, LegacySignalView, MetricEvidence, ProductEvidence, SignalIssue, SignalRecord } from "./signals-types";
 import { userMessage } from "./api-errors.mjs";
 
-type Section = "overview" | "history" | "investigations" | "fixes";
+type Section = "overview" | "activity" | "investigations" | "fixes";
 const timings = [
   ["admission_ms", "Admission"], ["credentials_ms", "Credentials"],
   ["upstream_headers_ms", "Upstream headers"], ["first_byte_ms", "First byte"],
@@ -33,7 +35,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
   const inference = view === "inference";
   const incident = view === "incidents";
   const issueId = item.issue_id || item.id;
-  const title = inference ? item.model || "Inference" : item.summary || item.evidence?.name || signalLabel(item.kind) || (incident ? "Incident" : "Issue");
+  const title = inference ? item.model || "Inference" : item.summary || evidenceTitle(item) || signalLabel(item.kind) || (incident ? "Incident" : "Issue");
   const issue = useSignalRead<SignalIssue>(!inference && issueId && !initialDetail ? `${base}/issues/${encodeURIComponent(issueId)}` : null);
   const work = useSignalRead<IncidentWork>(incident && item.id ? `${base}/incidents/${encodeURIComponent(item.id)}/work` : null, 10000);
   const detail = initialDetail ?? issue.data;
@@ -78,7 +80,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
     <DocumentToolbar documentLabel="Overview" documentIcon={inference ? Activity : CircleAlert} documentActive={section === "overview"}
       onDocument={() => setSection("overview")} onClose={onClose} closeLabel="Close signal"
       leading={inference ? [] : [
-        { label: "History", icon: History, active: section === "history", onClick: () => setSection("history") },
+        { label: "Activity", icon: History, active: section === "activity", onClick: () => setSection("activity") },
         { label: "Investigations", icon: SearchCheck, active: section === "investigations", onClick: () => setSection("investigations") },
         ...(canReadLegacyFixes ? [{ label: "Verified fixes", icon: GitPullRequest, active: section === "fixes", onClick: () => setSection("fixes") }] : []),
       ]}
@@ -101,7 +103,9 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
     </> : <>
       {summary && summary !== `${item.service}: ${item.kind}` && summary !== title && <p>{summary}</p>}
       {incident && <IncidentMilestones item={item} work={work} />}
-      {item.evidence && <IncidentMetric evidence={item.evidence} project={project} />}
+      {item.evidence && ("product" in item.evidence
+        ? <ProductIncident evidence={item.evidence} onTrace={(trace, seen) => onInference(trace, { ...item, timestamp: seen })} />
+        : <IncidentMetric evidence={item.evidence} project={project} />)}
       <dl className="signal-properties">
         {item.model && <div><dt>Model</dt><dd>{item.model}</dd></div>}
         {detail?.finding.severity && <div><dt>Severity</dt><dd>{signalLabel(detail.finding.severity)}</dd></div>}
@@ -117,19 +121,23 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
         <div className="flex gap-2"><Button disabled={busy} type="submit">{busy ? "Closing…" : "Close incident"}</Button><Button disabled={busy} variant="ghost" type="button" onClick={() => { setClosing(false); setError(""); }}>Cancel</Button></div>
       </form>}
     </>)}
-    {section === "history" && detail && <>
-      <h3>Observations</h3>
+    {section === "activity" && detail && <>
       {observations.length === 0 && <p className="signal-evidence">No observations for this incident.</p>}
-      <ol className="signal-timeline">{observations.map(observation => {
+      <TimelineRun dates role="list" aria-label="Signal activity" className="px-2">{observations.map(observation => {
         const trace = inferenceReference(observation.source_ref);
-        return <li key={`${observation.source_ref}:${observation.observed_at}`}><span className={`signal-event-dot${observation.failed ? " is-failure" : ""}`} /><div>
-          <strong>{observation.failed ? "Failed observation" : "Successful observation"}</strong><SignalTime value={observation.observed_at} />
-        </div>{trace && <Button variant="ghost" size="sm" onClick={() => onInference(trace, { ...item, ...observation, timestamp: observation.observed_at })}>View trace <ArrowUpRight aria-hidden="true" /></Button>}</li>;
-      })}</ol>
-      {detail.incidents.some(related => related.id !== item.id) && <><h3>Related incidents</h3><ul className="signal-timeline">{detail.incidents.filter(related => related.id && related.id !== item.id).map(related =>
-        <li key={related.id}><span className="signal-event-dot" /><div><strong>{signalLabel(related.status)}</strong><SignalTime value={related.opened_at} /></div>
-          <Button variant="ghost" size="sm" onClick={() => onIncident(related.id!)}>Open incident <ArrowUpRight aria-hidden="true" /></Button>
-        </li>)}</ul></>}
+        return <TimelineRow key={`${observation.source_ref}:${observation.observed_at}`} role="listitem"
+          icon={observation.failed ? <CircleAlert aria-hidden="true" /> : <SearchCheck aria-hidden="true" />}
+          date={<time dateTime={observation.observed_at}>{formatHistoryDate(observation.observed_at)}</time>}>
+          <strong className="font-medium">{observation.failed ? "Failed observation" : "Successful observation"}</strong>
+          {trace && <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => onInference(trace, { ...item, ...observation, timestamp: observation.observed_at })}>View trace <ArrowUpRight aria-hidden="true" /></Button>}
+        </TimelineRow>;
+      })}</TimelineRun>
+      {detail.incidents.some(related => related.id !== item.id) && <><h3>Related incidents</h3><TimelineRun dates role="list" aria-label="Related incidents" className="px-2">{detail.incidents.filter(related => related.id && related.id !== item.id).map(related =>
+        <TimelineRow key={related.id} role="listitem" icon={<CircleAlert aria-hidden="true" />}
+          date={related.opened_at && <time dateTime={related.opened_at}>{formatHistoryDate(related.opened_at)}</time>}>
+          <strong className="font-medium">{signalLabel(related.status)}</strong>
+          <Button variant="ghost" size="sm" className="justify-self-start" onClick={() => onIncident(related.id!)}>Open incident <ArrowUpRight aria-hidden="true" /></Button>
+        </TimelineRow>)}</TimelineRun></>}
     </>}
     {section === "investigations" && detail && <><h3>Investigations</h3>
       {detail.investigations.length === 0 ? <p className="signal-evidence">No investigations yet.</p> : detail.investigations.map(investigation => <article className="signal-investigation" key={investigation.id}>
@@ -151,33 +159,57 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
 function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnType<typeof useSignalRead<IncidentWork>> }) {
   const { data, loading, error, refresh } = work;
   const releases = data?.releases ?? [];
-  return <section aria-label="Incident timeline">
-    <h3>Timeline</h3>
-    <ol className="signal-timeline">
-      <li><span className="signal-event-dot" /><div><strong>Opened</strong><SignalTime value={item.opened_at} /></div></li>
-      {data?.thread_id && <li><span className="signal-event-dot" /><div><strong>Thread linked</strong></div>
-        <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>
-      </li>}
-      {releases.map(receipt => <li key={`${receipt.stage}:${receipt.build_id}`}><span className="signal-event-dot" /><div>
-        <strong>{receipt.stage === "deployed" ? "Deployment verified" : "Publication verified"}</strong>
-        {receipt.verified_at && <SignalTime value={receipt.verified_at} />}
+  return <section aria-label="Incident activity">
+    <h3>Activity</h3>
+    <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
+      <TimelineRow role="listitem" icon={<CircleAlert aria-hidden="true" />} date={item.opened_at && <time dateTime={item.opened_at}>{formatHistoryDate(item.opened_at)}</time>}><strong className="font-medium">Opened</strong></TimelineRow>
+      {data && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />}><strong className="font-medium">{analysisLabel(data.analysis_outcome)}</strong></TimelineRow>}
+      {data?.shipping?.status === "verified" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}>
+        <strong className="font-medium">Recorded merge</strong>
+        {data.shipping.rationale && <p className="m-0">Merge thread brief: {data.shipping.rationale}</p>}
+        {data.shipping.commit && <p className="signal-evidence">Revision <code>{data.shipping.commit}</code></p>}
+        {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
+      </TimelineRow>}
+      {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}><strong className="font-medium">No verified merge thread</strong></TimelineRow>}
+      {data?.thread_id && <TimelineRow role="listitem" icon={<MessagesSquare aria-hidden="true" />}>
+        <strong className="font-medium">Thread linked</strong>
+        <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>
+      </TimelineRow>}
+      {releases.map(receipt => <TimelineRow key={`${receipt.stage}:${receipt.build_id}`} role="listitem" icon={<SearchCheck aria-hidden="true" />}
+        date={receipt.verified_at && <time dateTime={receipt.verified_at}>{formatHistoryDate(receipt.verified_at)}</time>}>
+        <strong className="font-medium">{receipt.stage === "deployed" ? "Deployment verified" : "Publication verified"}</strong>
         <details className="signal-chart-values">
           <summary>Release evidence</summary>
           <p className="signal-evidence">Revision <code>{receipt.commit_sha}</code></p>
           <p className="signal-evidence">Build <code>{receipt.build_id}</code></p>
           {receipt.artifacts.map(artifact => <p className="signal-evidence" key={artifact.name}>{artifact.name} <code>{artifact.sha256}</code></p>)}
         </details>
-      </div></li>)}
-      {data?.thread_id && !releases.length && data.status !== "unavailable" && !error && <li><span className="signal-event-dot" /><div><strong>Awaiting verified release</strong></div></li>}
-      {item.recovered_at && <li><span className="signal-event-dot" /><div><strong>Recovery observed</strong><SignalTime value={item.recovered_at} /></div></li>}
-      {item.closed_at && <li><span className="signal-event-dot" /><div><strong>Closed by operator</strong><SignalTime value={item.closed_at} />{item.closure_reason && <p>{item.closure_reason}</p>}</div></li>}
-    </ol>
+      </TimelineRow>)}
+      {data?.thread_id && !releases.length && data.status !== "unavailable" && !error && <TimelineRow role="listitem" icon={<History aria-hidden="true" />}><strong className="font-medium">Awaiting verified release</strong></TimelineRow>}
+      {item.recovered_at && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />} date={<time dateTime={item.recovered_at}>{formatHistoryDate(item.recovered_at)}</time>}><strong className="font-medium">Recovery observed</strong></TimelineRow>}
+      {item.closed_at && <TimelineRow role="listitem" icon={<History aria-hidden="true" />} date={<time dateTime={item.closed_at}>{formatHistoryDate(item.closed_at)}</time>}>
+        <strong className="font-medium">Closed by operator</strong>{item.closure_reason && <p className="m-0">{item.closure_reason}</p>}
+      </TimelineRow>}
+    </TimelineRun>
     {loading && <p className="signal-evidence" role="status">Loading linked work…</p>}
     {(error || data?.status === "unavailable") && <div className="flex flex-wrap items-center gap-2">
       <p className="signal-evidence" role={error ? "alert" : "status"}>{error || "Release verification is temporarily unavailable."}</p>
       <Button size="sm" variant="outline" onClick={refresh}>Retry</Button>
     </div>}
   </section>;
+}
+
+function analysisLabel(outcome: IncidentWork["analysis_outcome"]) {
+  switch (outcome) {
+    case "suggested":
+      return "Analysis recommends work";
+    case "insufficient_evidence":
+      return "Analysis found insufficient evidence";
+    case "failed":
+      return "Analysis could not be completed";
+    default:
+      return "No analysis outcome is recorded";
+  }
 }
 
 function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; project: string }) {
@@ -188,7 +220,30 @@ function IncidentMetric({ evidence, project }: { evidence: MetricEvidence; proje
   return <section className="signal-incident-metric" aria-label="Metric evidence">
     <h3>Metric evidence</h3>
     <p><code>{name}</code> · {signalLabel(aggregation)}</p>
-    <p>{format(value)} {displayUnit} · {operator === "gt" ? "Above" : "Below"} threshold of {format(threshold)} {displayUnit}</p>
+    <p>{format(value)} {displayUnit} · {thresholdComparison(operator) || "Against"} threshold of {format(threshold)} {displayUnit}</p>
     <a className={buttonVariants({ size: "sm", variant: "outline" })} href={href}>View metric <ArrowUpRight aria-hidden="true" /></a>
+  </section>;
+}
+
+/** A failing route or error logs in the project's own software: the failure and each error group Signals stored. */
+function ProductIncident({ evidence, onTrace }: { evidence: ProductEvidence; onTrace: (traceId: string, seen: string) => void }) {
+  const errors = evidence.product.errors ?? [];
+  const target = evidence.product.route || errors.find(group => group.error_type)?.error_type;
+  return <section className="signal-incident-metric" aria-label="Error evidence">
+    <h3>Error evidence</h3>
+    <p>{evidence.service}{target && <> · <code>{target}</code></>}</p>
+    <p>{productFailure(evidence)}</p>
+    {errors.length > 0 && <>
+      <h4>Error groups</h4>
+      <ul className="signal-timeline">{errors.map(group => {
+        const { release, source_revision: revision, trace_id: trace } = group;
+        return <li key={errorRowKey(group)}><span className="signal-event-dot is-failure" /><div>
+          <strong>{group.error_type || "Unnamed error"} · {group.count === 1 ? "1 error" : `${group.count} errors`}</strong>
+          {(release || revision) && <p className="signal-evidence">{release && `Release ${release}`}{release && revision && " · "}{revision && <>Revision <code>{revision.slice(0, 7)}</code></>}</p>}
+          <p className="signal-evidence">First seen <SignalTime value={group.first_seen} /> · Last seen <SignalTime value={group.last_seen} /></p>
+        </div>{trace && <Button variant="ghost" size="sm" onClick={() => onTrace(trace, group.last_seen)}>View trace <ArrowUpRight aria-hidden="true" /></Button>}</li>;
+      })}</ul>
+    </>}
+    {evidence.product.errors_truncated && <p className="signal-evidence">{errors.length > 0 ? "Signals kept only some of this minute’s error groups." : "Signals kept none of this minute’s error groups."}</p>}
   </section>;
 }

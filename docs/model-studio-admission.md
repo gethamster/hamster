@@ -122,16 +122,52 @@ allowance. Below that, long OpenRouter answers are cut at the call's reservation
 `STUDIO_VERTEX_POLICY_JSON` when Vertex uses the broker transport, and under
 `STUDIO_MODEL_INTERACTIVE_POLICY_JSON` otherwise. With the example policy in
 [Native Vertex models](native-vertex-models.md)
-(1 MiB, `max_output_tokens` 32,768), a 4,096-token call (the native agent's default
-request) reserves 349,525 bytes and exactly three fit; a 100-token call reserves its
+(1 MiB, `max_output_tokens` 32,768), a 4,096-token call reserves 349,525 bytes and
+exactly three fit; a 100-token call reserves its
 framed need, 118,784 bytes, and eight fit; a call above 5,205 tokens reserves the Vertex
 rule, so fewer than three fit; and a call of 16,128 tokens or more, including one near
 the 32,768 maximum or one that requests 0 tokens, reserves the whole 1 MiB and holds it
 until it completes or its 30-minute deadline passes, for OpenRouter and Vertex alike.
 
+### Reasoning level and output
+
+A reasoning model counts its reasoning as output. With a 4,096-token allowance, a call
+that reasoned at length ended with finish reason `length` before its answer or tool call,
+and the turn failed on an empty reply. So the output a call asks for follows how much the
+model reasons.
+
+Settings > Models > Discovery has a Reasoning level, for a person or for the instance
+(`provider_model_reasoning`; a person's own level wins where their own model choice
+does). Discovery is Chief. A thread's delivery agent asks for `medium` and has no setting.
+The levels on offer are the ones the selected model advertises in OpenRouter's model
+index (`reasoning.supported_efforts`), and "Model default" names the index's
+`default_effort`. A level is sent with a call only when the model advertises it; a level
+saved for an earlier model is kept and not sent.
+
+With each model selection (`model.selection`), Studio gives the agent the level to send
+(`reasoningEffort`) and the output to ask for (`maxOutputTokens`), sized for the level in
+effect: the one sent, else the model's own default, else `medium`.
+
+| Level | Output tokens asked for |
+| --- | --- |
+| `none`, `minimal` | 8,192 |
+| `low` | 12,288 |
+| `medium` | 16,384 |
+| `high` | 32,768 |
+| `xhigh` | 49,152 |
+| `max` | 64,000 |
+
+Studio grants at most the policy's `max_output_tokens`, so a policy that allows 4,096
+still ends long reasoning early. An agent that receives neither field (an older Studio,
+or the installation default, which is not a Settings choice) asks for 16,384
+(`DEFAULT_OUTPUT_TOKENS` in `apps/agent/src/model_broker.rs`) and names no level. Three
+16,384-token calls fit at once when `max_output_bytes` is at least 3,194,880
+(3 × (16,384 + 16,384 × 64)); in the 1 MiB example above, one such call holds the whole
+window.
+
 ### Coding budget class
 
-A delivery thread's built-in coding session (coding harness `native`) runs inside the
+A delivery sandbox's built-in coding session (coding harness `native`) runs inside the
 agent on the hosted model. Studio sends `hostedCoding: true` in a thread's desired
 environment only when the off-switch is not set and model calls use the hosted transport
 with a Vertex binding (`STUDIO_VERTEX_TRANSPORT=broker`); otherwise it is `false`, and
@@ -233,7 +269,7 @@ Those connections store credentials and refresh material in OpenShell.
 **Settings → Models** shows the effective provider, model ID, and source for each
 row. **Discovery** sets the model of Chief's work in a project: its conversations
 and its background work (Signals analysis, memory and vocabulary dreaming).
-**Delivery** sets the model of a delivery thread's agent. **Default** (the role
+**Delivery** sets the model of a delivery minion. **Default** (the role
 `system`) is what Discovery and Delivery use when they have no choice of their own,
 what Discovery uses when its saved provider was since switched or revoked (or no
 longer offers its model), and what a thread's work outside a thread environment uses.
@@ -381,7 +417,7 @@ codes. Both window lengths are configurable (`duration_seconds` and
 `window_seconds`, 60 to 3600 seconds), so no sentence names a length, and the
 operator's policy sets their sizes. A conversation's window starts at its first
 call and ends `duration_seconds` later; the next call opens a new window for the
-same conversation, so a later try works, also in a delivery thread, which keeps
+same conversation, so a later try works, also in a thread, which keeps
 one conversation for its whole life. `retryable` is `true` exactly for the two
 used windows: the same call can succeed later without anyone changing anything.
 Nothing retries on it automatically: the Agent never retries a typed refusal
@@ -419,7 +455,7 @@ Nothing else reaches the person as written:
   not wait them out: they end the call with `RESERVATION_FAILED`.
 - The web app never shows any other text of a failed turn. Without a known reason,
   Chief's conversation and a thread show their fixed lines.
-- A delivery thread's failure text (its `progress`, shown in the thread, the
+- A thread's failure text (its `progress`, shown in the thread, the
   thread card, `read threads/<id>`, `team.get` and subscriber events) is
   "Delivery execution failed: " and the refusal's sentence, or "Delivery execution
   failed." otherwise. A Discovery ask to Chief that fails (`read
@@ -475,6 +511,17 @@ when the first response is lost. Live Casbin, external-grant, conversation
 and connection selection are checked at claim and through
 `/internal/models/authorize`. The broker must recheck at least every 30 seconds and
 stop on any denial, timeout or authorization outage.
+
+Studio gives a claim 4 seconds, less than the broker's 5-second wait for it. If the
+credential export or a budget row is not ready by then, Studio answers 503, takes no
+lease and leaves the permit unclaimed, and the caller reserves again. A lease is
+committed only for a claim that finished in time. Studio writes one warning for a claim
+it gives up (`hosted model claim not taken in time`) or refuses
+(`hosted model claim refused`), each with the step or the check that stopped it. A
+native call claims in its own reservation request and has no such limit. A reservation
+and a claim read the model selection through their own transaction's connection, so
+they hold the organization row and the budget rows without waiting for another
+connection of the pool.
 
 Only the bound broker lease may call `/internal/models/complete`. A completed
 receipt requires both valid provider token counters and a bounded byte count.

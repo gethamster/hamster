@@ -3,6 +3,13 @@ pub(crate) mod attachments;
 #[cfg(test)]
 mod attachments_smoke;
 pub(crate) mod commands;
+pub(crate) mod join;
+#[cfg(test)]
+mod join_smoke;
+pub(crate) mod lifecycle;
+#[cfg(test)]
+mod lifecycle_smoke;
+pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
 mod list;
 #[cfg(test)]
@@ -11,6 +18,8 @@ mod list_smoke;
 mod message_stored_smoke;
 mod projection;
 mod reviews;
+pub use titles::end_cut_titles_at_a_word;
+mod titles;
 #[cfg(test)]
 mod undelivered_message_smoke;
 mod visibility;
@@ -25,8 +34,8 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-pub use list::list_threads;
-pub(crate) use projection::{open_questions, thread_attention};
+pub use list::{MAX_PAGE, list_thread_page, list_threads};
+pub(crate) use projection::{OPEN, open_questions, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,7 +49,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/v1/organizations", get(organizations))
         .route("/api/v1/projects", get(projects))
         .route("/api/v1/organizations/{id}/users", get(directory))
-        .route("/api/v1/threads", get(threads).post(create_thread))
+        .route("/api/v1/threads", get(threads))
         .route("/api/v1/threads/{id}", get(thread))
         .route("/api/v1/threads/{id}/commands", post(commands::command))
         .route("/api/v1/threads/{id}/events", get(events))
@@ -175,27 +184,51 @@ pub struct CreateThread {
     pub org_id: Uuid,
     pub project_id: Option<Uuid>,
     pub idea: String,
-    #[serde(default = "work_kind")]
-    pub thread_kind: String,
-    #[serde(default)]
-    pub parent_thread_ids: Vec<Uuid>,
     pub operation_id: String,
     /// Files uploaded on the new-thread page, linked to the opening message.
     #[serde(default)]
     pub attachment_ids: Vec<Uuid>,
 }
-fn work_kind() -> String {
-    "work".into()
+
+const TITLE_CHARS: usize = 85;
+
+/// A thread's title from its idea: the idea itself when it fits, else cut at a word and ended with `…`.
+fn idea_title(idea: &str) -> String {
+    let idea = idea.trim();
+    if idea.chars().count() <= TITLE_CHARS {
+        return idea.to_owned();
+    }
+    let cut: String = idea.chars().take(TITLE_CHARS).collect();
+    let words = cut
+        .rsplit_once(char::is_whitespace)
+        .map_or(cut.as_str(), |(head, _)| head);
+    format!(
+        "{}…",
+        words.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c))
+    )
 }
 
-pub(crate) async fn create_thread(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Json(input): Json<CreateThread>,
-) -> AppResult<Json<Value>> {
-    Ok(Json(create_thread_as(&state, user.user_id, input).await?))
+#[cfg(test)]
+mod idea_title_tests {
+    use super::idea_title;
+
+    #[test]
+    fn short_ideas_stay_whole_and_long_ones_end_at_a_word() {
+        assert_eq!(idea_title("  Fix login  "), "Fix login");
+        let long = "Redesign the version-history picker, and make the release record show who approved it and when";
+        let title = idea_title(long);
+        assert!(
+            title.ends_with("and make the release record show who approved…"),
+            "{title}"
+        );
+        assert!(title.chars().count() <= 86);
+        assert_eq!(idea_title(&"x".repeat(200)).chars().count(), 86);
+    }
 }
 
+/// Creates a thread record as `actor`, with `actor`'s own create permission. Threads start
+/// from Chief (its `create_thread` tool) and Studio's own flows; there is no HTTP route for it.
+/// The `studio threads create` operator command uses it to seed eval fixtures.
 pub async fn create_thread_as(
     state: &AppState,
     actor: Uuid,
@@ -211,43 +244,52 @@ pub async fn create_thread_in_context(
     input: CreateThread,
     parent: Option<Uuid>,
 ) -> AppResult<Value> {
-    validate_text(&input.idea, 4000, "Add an idea of up to 4,000 characters.")?;
-    attachments::check_ids(&input.attachment_ids)?;
-    if !["work", "goal", "initiative"].contains(&input.thread_kind.as_str()) {
-        return Err(AppError::Invalid(
-            "Studio does not support this thread type. Choose another type.".into(),
-        ));
-    }
     let mut tx = state.pool.begin().await?;
+    let id = create_thread_in_tx(state, &mut tx, actor, input, parent, None).await?;
+    tx.commit().await?;
+    project_thread(state, actor, id).await
+}
+
+pub(crate) async fn create_thread_in_tx(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    input: CreateThread,
+    parent: Option<Uuid>,
+    title: Option<&str>,
+) -> AppResult<Uuid> {
+    if title.is_none() {
+        validate_text(
+            &input.idea,
+            IDEA_MAX,
+            "Add an idea of up to 4,000 characters.",
+        )?;
+    }
+    attachments::check_ids(&input.attachment_ids)?;
     if let Some(parent) = parent {
         let project: Option<Uuid> = sqlx::query_scalar(
             "SELECT project_id FROM resources WHERE id=$1 AND org_id=$2 AND kind IN ('organization','business_unit','project','thread','conversation')",
-        ).bind(parent).bind(input.org_id).fetch_optional(&mut *tx).await?.ok_or(AppError::Forbidden)?;
+        ).bind(parent).bind(input.org_id).fetch_optional(&mut **tx).await?.ok_or(AppError::Forbidden)?;
         if project != input.project_id {
             return Err(AppError::Forbidden);
         }
     }
-    // Delivery belongs to its team even when initiated from private Discovery.
-    // Goals and initiatives retain their explicit parent scope.
-    let parent = if input.thread_kind == "work" {
-        Some(input.project_id.unwrap_or(input.org_id))
-    } else {
-        parent
-    };
-    let scope = parent.unwrap_or(input.project_id.unwrap_or(input.org_id));
+    // A thread belongs to its team even when started from private Discovery.
+    let scope = input.project_id.unwrap_or(input.org_id);
     state
         .authz
-        .check_in_tx(&mut tx, actor, input.org_id, scope, "create")
+        .check_in_tx(tx, actor, input.org_id, scope, "create")
         .await?;
-    let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea,"threadKind":input.thread_kind,"parentThreadIds":input.parent_thread_ids});
-    if let Some(parent) = parent {
-        request["scopeParentId"] = json!(parent);
+    let mut request = json!({"orgId":input.org_id,"projectId":input.project_id,"idea":input.idea});
+    if let Some(title) = title {
+        request["title"] = json!(title);
     }
+    request["scopeParentId"] = json!(scope);
     if !input.attachment_ids.is_empty() {
         request["attachmentIds"] = json!(input.attachment_ids);
     }
     if let Some(result) = claim_operation(
-        &mut tx,
+        tx,
         input.org_id,
         actor,
         &input.operation_id,
@@ -256,47 +298,37 @@ pub async fn create_thread_in_context(
     )
     .await?
     {
-        let id = payload_id(&result, "id")?;
-        tx.commit().await?;
-        return project_thread(state, actor, id).await;
+        return payload_id(&result, "id");
     }
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',$6,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).bind(parent.is_none()).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,$2,$3,$4)")
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',false,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).execute(&mut **tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
         .bind(id)
-        .bind(&input.thread_kind)
-        .bind(input.idea.trim().chars().take(85).collect::<String>())
+        .bind(title.map_or_else(|| idea_title(&input.idea), str::to_owned))
         .bind(input.idea.trim())
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-    if parent.is_none() {
-        state
-            .authz
-            .grant_owner_in_tx(&mut tx, input.org_id, id, actor)
-            .await?;
-    }
     sqlx::query(
         "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
     )
     .bind(id)
     .bind(actor)
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    commands::set_parents(
-        state,
-        &mut tx,
-        actor,
+    // Whoever starts a thread follows it.
+    crate::thread_conversation::subscribe(
+        tx,
         input.org_id,
         id,
-        &input.thread_kind,
-        &input.parent_thread_ids,
+        &[actor],
+        crate::thread_conversation::Reason::Started,
     )
     .await?;
     // The brief is the thread text; documents are agent-authored OKF files (ADR 0007).
     let opening = Uuid::new_v4();
-    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id) VALUES($1,$2,$3,$4,$5)").bind(opening).bind(id).bind(actor).bind(input.idea.trim()).bind(&input.operation_id).execute(&mut **tx).await?;
     attachments::link(
-        &mut tx,
+        tx,
         input.org_id,
         id,
         actor,
@@ -305,26 +337,16 @@ pub async fn create_thread_in_context(
         false,
     )
     .await?;
-    audit(
-        &mut tx,
-        input.org_id,
-        actor,
-        id,
-        "thread_create",
-        json!({"threadKind":input.thread_kind}),
-    )
-    .await?;
-    // Save an identity receipt transactionally, then return the complete current projection.
+    audit(tx, input.org_id, actor, id, "thread_create", json!({})).await?;
     finish_operation(
-        &mut tx,
+        tx,
         input.org_id,
         actor,
         &input.operation_id,
         &json!({"id":id}),
     )
     .await?;
-    tx.commit().await?;
-    project_thread(state, actor, id).await
+    Ok(id)
 }
 
 /// The message a thread was created with: its id and text. The agent is shown its text as
@@ -344,6 +366,9 @@ pub(crate) async fn resource_org(state: &AppState, id: Uuid) -> AppResult<Uuid> 
         .await?
         .ok_or(AppError::NotFound)
 }
+/// The most a thread's idea holds, in bytes, as [`validate_text`] measures it.
+pub(crate) const IDEA_MAX: usize = 4000;
+
 pub(crate) fn validate_text(value: &str, max: usize, message: &str) -> AppResult<()> {
     if value.trim().is_empty() || value.len() > max {
         Err(AppError::Invalid(message.into()))

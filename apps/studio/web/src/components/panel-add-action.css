@@ -1,7 +1,0 @@
-.panel-add-action {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: var(--space-4);
-}
-
-.panel-add-action-compact { margin: 0; }

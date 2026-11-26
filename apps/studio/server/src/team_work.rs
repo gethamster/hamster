@@ -5,17 +5,32 @@ use crate::{
     error::{AppError, AppResult},
     integrations::conversations,
     intelligence::ExecutionContext,
+    knowledge_files::acceptance::Channel,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::sync::Arc;
 use uuid::Uuid;
+pub(crate) mod actions;
 pub(crate) mod attention;
+pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
-mod completion;
+pub(crate) mod completion;
 pub(crate) mod delivery_archive;
+pub(crate) mod delivery_media;
+pub(crate) mod idle;
+
+/// The two background tasks behind the Threads list statuses: the kept branch findings
+/// (`source::keep_branch_heads`) and the idle notices (`idle`). Runs for as long as Studio does.
+pub async fn keep_status_facts(state: AppState) {
+    tokio::join!(
+        crate::source::keep_branch_heads(state.clone()),
+        idle::keep_idle_notices(state)
+    );
+}
+pub(crate) mod status;
 pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
@@ -25,6 +40,8 @@ pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod spend;
 pub(crate) use spend::add_spend;
+pub(crate) use spend::billed;
+pub(crate) use spend::instance_settings_page;
 mod start_image;
 pub(crate) mod usage;
 mod validation;
@@ -42,7 +59,9 @@ const DELIVERY_ATTEMPTS: i32 = 5;
 const RETRYABLE: &str =
     "(state='exhausted' OR (state='blocked' AND failure_code='authority_or_session'))";
 /// Lifecycle states no delivery, answer or question moves work out of: failed work
-/// resumes only through `team.retry`; completed and stopped work never resumes. `ended`
+/// resumes only through `team.retry`; completed work starts again only when Source asks it
+/// to resolve a conflict with its base branch (`base_conflict`); stopped work never
+/// resumes. `ended`
 /// is the same set for a state already read. Code that treats one of these states on its
 /// own (attention, completion, the sandbox and preview guards, the owner's `desired`, the
 /// `team.retry` guard on `"completed" | "stopped"`, and in the web `canStop`,
@@ -64,8 +83,23 @@ fn ended(state: &str) -> bool {
 /// records that branch when it merges (`source/changes/github.rs` `finish`). A pull
 /// request merged on GitHub itself is recorded nowhere and stays unseen here.
 pub(crate) const CHANGE_MERGED: &str = "COALESCE(\
- (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id ORDER BY repository_id,created_at DESC,id DESC) l),\
+ (SELECT bool_and(l.state='merged' AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>l.updated_at)) FROM (SELECT DISTINCT ON (repository_id) state,updated_at FROM source_submissions WHERE thread_id=w.thread_id AND project_id=w.project_id AND source_branch IS NULL ORDER BY repository_id,created_at DESC,id DESC) l),\
  EXISTS(SELECT 1 FROM source_review_operations o WHERE o.project_id=w.project_id AND o.stage='merged' AND (starts_with(o.head_ref,'system/'||left(w.thread_id::text,8)||'-') OR position(w.thread_id::text in o.head_ref)>0) AND NOT EXISTS(SELECT 1 FROM team_delivery_retries t WHERE t.thread_id=w.thread_id AND t.created_at>o.updated_at)))";
+
+/// Whether `thread`'s work has ended with its change merged (`CHANGE_MERGED`), as its
+/// status reads it. False for a thread with no work.
+pub(crate) async fn change_merged(
+    conn: impl sqlx::PgExecutor<'_>,
+    thread: Uuid,
+) -> AppResult<bool> {
+    let merged: Option<bool> = sqlx::query_scalar(&format!(
+        "SELECT w.state IN {ENDED} AND {CHANGE_MERGED} FROM team_work w WHERE w.thread_id=$1"
+    ))
+    .bind(thread)
+    .fetch_optional(conn)
+    .await?;
+    Ok(merged.unwrap_or(false))
+}
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
@@ -328,6 +362,8 @@ pub(crate) async fn status_with(
         view.source_access,
         view.asked,
     );
+    let mut attention = attention;
+    status::add_one(state, actor, org, thread, &mut attention).await;
     let activity = attention::project_activity(
         activities.remove(&thread),
         view.execution,
@@ -365,10 +401,44 @@ pub(crate) async fn status_with(
     let frozen_contract = work
         .as_ref()
         .and_then(|r| r.get::<Option<String>, _>("verdict_frozen_contract"));
+    // Level 5 of studio-agent-api: the project asks the agent to declare a preview.
+    let preview_link = preview::offered()
+        && sqlx::query_scalar::<_, bool>(
+            "SELECT p.preview_links FROM team_work w JOIN projects p ON p.id=w.project_id WHERE w.thread_id=$1 AND w.org_id=$2",
+        )
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?
+        .unwrap_or(false);
+    let knowledge = knowledge(state, actor, org, thread).await?;
     Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"verdictMode":verdict_mode,"frozenContractPath":frozen_contract,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
     )
 }
+/// The knowledge documents on the thread that `actor` can read, oldest first: what it
+/// published and what members put on it (`knowledge_files/thread.rs`).
+async fn knowledge(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<Vec<Value>> {
+    let rows = sqlx::query("SELECT a.document_id,a.kind,a.created_at,r.data->>'title' AS title,r.data->>'path' AS path FROM workspace_artifacts a JOIN resources r ON r.id=a.document_id AND r.org_id=$2 AND r.kind='document' AND r.data->>'format'='okf' AND r.data->>'deleted'<>'true' WHERE a.thread_id=$1 ORDER BY a.created_at,a.document_id LIMIT 128")
+        .bind(thread)
+        .bind(org)
+        .fetch_all(&state.pool)
+        .await?;
+    let mut documents = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: Uuid = row.get("document_id");
+        if state.authz.check(actor, org, id, "read").await.is_ok() {
+            documents.push(json!({"documentId":id,"title":row.get::<Option<String>,_>("title"),"path":row.get::<Option<String>,_>("path"),"kind":crate::knowledge_files::artifacts::kind_of(&row.get::<String,_>("kind")),"at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")}));
+        }
+    }
+    Ok(documents)
+}
+
 /// How long `team.get` waits for the thread's source change, as Releases waits for a branch.
 const CHANGE_READ: std::time::Duration = std::time::Duration::from_secs(12);
 /// Set on a `team.get` status whose source change or pull request could not be read this time.
@@ -445,6 +515,46 @@ pub(crate) async fn add_source_changes(
         Vec::new()
     });
     show_changes(status, changes, &addresses, &submissions);
+    let named = crate::thread_conversation::reviewer_ids(&state.pool, org, thread)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%thread, %error, "Thread change reviewers could not be read");
+            std::collections::HashMap::new()
+        });
+    mark_named_reviewer(status, actor, &named);
+}
+
+/// A named reviewer who did not raise the change is `forReviewer` on that change, as this
+/// member reads it. Approval cards use that, not who can merge.
+fn mark_named_reviewer(
+    status: &mut Value,
+    actor: Uuid,
+    named: &std::collections::HashMap<String, Vec<Uuid>>,
+) {
+    let actor_id = actor.to_string();
+    let mark = |change: &mut Value| {
+        let Some(id) = change["id"].as_str() else {
+            return;
+        };
+        let own = change["requestedById"].as_str() == Some(actor_id.as_str());
+        let asked = named
+            .get(id)
+            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        if asked && !own {
+            change["forReviewer"] = json!(true);
+        }
+    };
+    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+        mark(change);
+    }
+    if let Some(changes) = status
+        .get_mut("sourceChanges")
+        .and_then(Value::as_array_mut)
+    {
+        for change in changes {
+            mark(change);
+        }
+    }
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
@@ -480,14 +590,23 @@ fn show_changes(
 /// who approved it.
 struct Submitter {
     head: String,
+    requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
     approved_by: Option<String>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The change's own summary, kept with its file counts (`our_git::kept_stats`).
+    subject: Option<String>,
+    /// The change's short description, when its raiser or its delivery gave one.
+    description: Option<String>,
+    raised_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    rejected_at: Option<chrono::DateTime<chrono::Utc>>,
+    rejected_by: Option<String>,
 }
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -495,9 +614,21 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
         .into_iter()
         .map(|row| Submitter {
             head: row.get("head_sha"),
+            requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
+            // The change's own title, as every surface names it (`source::change_title`).
+            subject: crate::source::change_title::own_title(
+                row.get::<Option<String>, _>("subject").as_deref(),
+                row.get::<Option<String>, _>("subject_from").as_deref(),
+                row.get::<Option<String>, _>("delivered_title").as_deref(),
+            ),
+            description: row.get("description"),
+            raised_at: row.get("created_at"),
+            updated_at: row.get("updated_at"),
+            rejected_at: row.get("rejected_at"),
+            rejected_by: row.get("rejected_by"),
         })
         .collect())
 }
@@ -514,14 +645,35 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         else {
             continue;
         };
+        if let Some(id) = submission.requested_by_id {
+            change["requestedById"] = json!(id);
+        }
         if let Some(name) = &submission.requested_by {
             change["requestedBy"] = json!(name);
         }
         if let Some(name) = &submission.approved_by {
             change["approvedBy"] = json!(name);
         }
-        if let Some(at) = submission.approved_at {
-            change["approvedAt"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+        let at = |at: chrono::DateTime<chrono::Utc>| {
+            json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        };
+        if let Some(approved) = submission.approved_at {
+            change["approvedAt"] = at(approved);
+        }
+        // When the change was raised and last moved, for the thread page's timeline.
+        change["raisedAt"] = at(submission.raised_at);
+        change["updatedAt"] = at(submission.updated_at);
+        if let Some(name) = &submission.rejected_by {
+            change["rejectedBy"] = json!(name);
+        }
+        if let Some(rejected) = submission.rejected_at {
+            change["rejectedAt"] = at(rejected);
+        }
+        if let Some(subject) = &submission.subject {
+            change["subject"] = json!(subject);
+        }
+        if let Some(description) = &submission.description {
+            change["description"] = json!(description);
         }
     }
 }
@@ -563,6 +715,68 @@ async fn admit_external(
             &mut status,
         )
         .await;
+        // Who is involved: members and the local sessions working on it (`workspace/join.rs`).
+        status["involved"] = crate::workspace::join::involved(state, grant.org_id, thread).await?;
+        // What it follows, in short; threads/<threadId>/guidance has the lessons' text.
+        match crate::knowledge_files::guidance::for_thread(
+            state,
+            grant.actor_id,
+            grant.org_id,
+            grant.project_id,
+            thread,
+        )
+        .await
+        {
+            Ok(Some(guidance)) => {
+                status["guidance"] = crate::knowledge_files::guidance::summary(&guidance);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(thread = %thread, error = %error, "the thread's guidance could not be read for the thread read");
+            }
+        }
+        // What happened around it, attributed, and whether this member follows it
+        // (`thread_conversation`): the newest entries; the conversation path pages back.
+        {
+            let mut conn = state.pool.acquire().await?;
+            // Told as the timeline tells it: one entry per change with its results, joins
+            // merged into the person's first action, long runs of system entries folded.
+            let results = crate::thread_conversation::quiet::results_by_change(
+                &status["sourceChanges"],
+                &status["knowledge"],
+            );
+            status["conversation"] = json!(crate::thread_conversation::quiet::quieter(
+                crate::thread_conversation::thread_entries(&mut conn, thread, None, 20).await?,
+                &results,
+            ));
+            status["following"] =
+                crate::thread_conversation::subscription(&mut conn, thread, grant.actor_id).await?;
+        }
+        // What this member may do on the thread, so a client can tell before it writes:
+        // `comment` lets them message it, `execute` lets them steer, retry or stop its work.
+        let access = state
+            .authz
+            .permissions(
+                grant.actor_id,
+                grant.org_id,
+                thread,
+                &["comment", "execute"],
+            )
+            .await?;
+        let comment = access.allows("comment");
+        status["yourAccess"] = json!({
+            "read": true,
+            "comment": comment,
+            "execute": access.allows("execute"),
+        });
+        // The thread this one follows from (decision 3b0dca1d), when the member can read it.
+        status["followsFrom"] =
+            crate::workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?;
+        if !comment {
+            status["yourAccess"]["note"] = json!(
+                "You can read this thread but not comment on or message it. Do not try to message it. Tell the person they need Read only access or higher (Read only, Contributor and Admin include comment), which a project admin can grant."
+            );
+        }
         return Ok(status);
     }
     // The owner's role is re-read before the transaction, which holds the organization row
@@ -755,118 +969,25 @@ async fn admit_external(
             }
         }
     } else if operation == "team.answer" {
-        let question = id(args, "questionId")?;
-        let answer = text(args, "answer", 10000)?;
-        let work =
-            sqlx::query("SELECT state,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
-                .bind(thread)
-                .fetch_one(&mut *tx)
-                .await?;
-        let lifecycle: String = work.get("state");
-        let row =
-            sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
-                .bind(question)
-                .bind(thread)
-                .fetch_optional(&mut *tx)
-                .await?
-                .ok_or(AppError::NotFound)?;
-        if row.get::<Uuid, _>("respondent_id") != grant.actor_id {
-            return Err(AppError::Forbidden);
-        }
-        if let Some(prior) = row.get::<Option<String>, _>("answer_operation") {
-            if prior != op
-                || row.get::<Option<String>, _>("answer").as_deref() != Some(answer)
-                || row.get::<Option<Uuid>, _>("answered_by") != Some(grant.actor_id)
-            {
-                return Err(AppError::Conflict(
-                    "This question already has a different answer.".into(),
-                ));
-            }
-        } else {
-            let record_only = lifecycle == "completed" && !row.get::<bool, _>("wait_for_answer");
-            if ended(&lifecycle) && !record_only {
-                return Err(AppError::Conflict(
-                    "Finished work cannot take an answer.".into(),
-                ));
-            }
-            // The owner's state matters only when this answer queues work under their
-            // authority, so finished work and a late answer say what they say for any owner.
-            // The starter's account or access state is for a caller who may execute the
-            // thread (ac3036061); a respondent who may only comment reads the generic line.
-            if !record_only
-                && let Err(refused) = owner_can_run(
-                    state,
-                    owner.take().ok_or(AppError::Forbidden)?,
-                    work.get("grant_id"),
-                    thread,
-                )
-                .await
-            {
-                let detailed = matches!(&refused, AppError::Conflict(reason)
-                    if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
-                if !detailed {
-                    return Err(refused);
-                }
-                return Err(
-                    match state
-                        .authz
-                        .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
-                        .await
-                    {
-                        Ok(()) => refused,
-                        Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
-                        Err(error) => error,
-                    },
-                );
-            }
-            sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(grant.actor_id).bind(op).execute(&mut *tx).await?;
-            if record_only {
-                // Keep the completed artifact truthful. The client can request linked
-                // follow-up work after assessing this late answer against delivered behavior.
-                sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
-                    .bind(thread)
-                    .execute(&mut *tx)
-                    .await?;
-                tx.commit().await?;
-                return status(state, grant.actor_id, grant.org_id, thread).await;
-            }
-            // The question text travels with the answer: a replacement generation
-            // may not hold the turn that asked it. Members read this text in the
-            // conversation, so it quotes the question, as its card shows it; the id
-            // stays in the delivery's question_id.
-            let message = format!(
-                "{} answered the question \"{}\": {answer}. Continue the same work; this answer is clarification, not product acceptance.",
-                member_name(&mut tx, grant.actor_id).await?,
-                row.get::<String, _>("question"),
-            );
-            sqlx::query(
-                "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
-            )
-            .bind(Uuid::new_v4())
-            .bind(thread)
-            .bind(question)
-            .bind(message)
-            .bind(grant.actor_id)
-            .bind(grant.id)
-            .bind(op)
-            .execute(&mut *tx)
-            .await?;
-            let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}"))
-                .bind(thread)
-                .execute(&mut *tx)
-                .await?;
-            if queued.rows_affected() != 1 {
-                return Err(AppError::Conflict(
-                    "Finished work cannot take an answer.".into(),
-                ));
-            }
-        }
+        answer_in_tx(
+            state,
+            &mut tx,
+            grant.actor_id,
+            grant.org_id,
+            Some(grant.id),
+            thread,
+            id(args, "questionId")?,
+            text(args, "answer", 10000)?,
+            op,
+            owner.take().ok_or(AppError::Forbidden)?,
+        )
+        .await?;
     } else if operation == "team.stop" {
         state
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        stop_in_tx(&mut tx, grant.actor_id, thread).await?;
+        stop_in_tx(&mut tx, grant.actor_id, thread, stop_reason(args)?).await?;
     } else {
         return Err(AppError::Invalid(
             "Studio does not support this action. Reload the page and try again.".into(),
@@ -874,6 +995,180 @@ async fn admit_external(
     }
     tx.commit().await?;
     status(state, grant.actor_id, grant.org_id, thread).await
+}
+
+/// Records `actor`'s answer to a question the thread's delivery agent asked them and queues
+/// the answer for that agent, in the caller's transaction. `origin_grant` is the client grant
+/// that carried it, or none for a member answering from Studio. The caller commits.
+#[allow(clippy::too_many_arguments)]
+async fn answer_in_tx(
+    state: &AppState,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    origin_grant: Option<Uuid>,
+    thread: Uuid,
+    question: Uuid,
+    answer: &str,
+    op: &str,
+    owner: OwnerRecheck,
+) -> AppResult<()> {
+    let work = sqlx::query("SELECT state,grant_id FROM team_work WHERE thread_id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    let lifecycle: String = work.get("state");
+    let row = sqlx::query("SELECT * FROM team_questions WHERE id=$1 AND thread_id=$2 FOR UPDATE")
+        .bind(question)
+        .bind(thread)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(AppError::NotFound)?;
+    if row.get::<Uuid, _>("respondent_id") != actor {
+        return Err(AppError::Forbidden);
+    }
+    if let Some(prior) = row.get::<Option<String>, _>("answer_operation") {
+        if prior != op
+            || row.get::<Option<String>, _>("answer").as_deref() != Some(answer)
+            || row.get::<Option<Uuid>, _>("answered_by") != Some(actor)
+        {
+            return Err(AppError::Conflict(
+                "This question already has a different answer.".into(),
+            ));
+        }
+    } else {
+        let record_only = lifecycle == "completed" && !row.get::<bool, _>("wait_for_answer");
+        if ended(&lifecycle) && !record_only {
+            return Err(AppError::Conflict(
+                "Finished work cannot take an answer.".into(),
+            ));
+        }
+        // The owner's state matters only when this answer queues work under their
+        // authority, so finished work and a late answer say what they say for any owner.
+        // The starter's account or access state is for a caller who may execute the
+        // thread (ac3036061); a respondent who may only comment reads the generic line.
+        if !record_only
+            && let Err(refused) = owner_can_run(state, owner, work.get("grant_id"), thread).await
+        {
+            let detailed = matches!(&refused, AppError::Conflict(reason)
+                if reason == OWNER_INACTIVE || reason == OWNER_ACCESS_LAPSED);
+            if !detailed {
+                return Err(refused);
+            }
+            return Err(
+                match state
+                    .authz
+                    .check_in_tx(tx, actor, org, thread, "execute")
+                    .await
+                {
+                    Ok(()) => refused,
+                    Err(AppError::Forbidden) => AppError::Conflict(AUTHORITY_BLOCKED.into()),
+                    Err(error) => error,
+                },
+            );
+        }
+        sqlx::query("UPDATE team_questions SET answer=$2,answered_by=$3,answer_operation=$4,answered_at=now() WHERE id=$1").bind(question).bind(answer).bind(actor).bind(op).execute(&mut **tx).await?;
+        if record_only {
+            // Keep the completed artifact truthful. The client can request linked
+            // follow-up work after assessing this late answer against delivered behavior.
+            sqlx::query("UPDATE team_work SET updated_at=now() WHERE thread_id=$1")
+                .bind(thread)
+                .execute(&mut **tx)
+                .await?;
+            return Ok(());
+        }
+        // The question text travels with the answer: a replacement generation
+        // may not hold the turn that asked it. Members read this text in the
+        // conversation, so it quotes the question, as its card shows it; the id
+        // stays in the delivery's question_id.
+        let message = format!(
+            "{} answered the question \"{}\": {answer}. Continue the same work; this answer is clarification, not product acceptance.",
+            member_name(tx, actor).await?,
+            row.get::<String, _>("question"),
+        );
+        sqlx::query(
+            "INSERT INTO team_deliveries(id,thread_id,question_id,text,origin_actor_id,origin_grant_id,operation_id) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(thread)
+        .bind(question)
+        .bind(message)
+        .bind(actor)
+        .bind(origin_grant)
+        .bind(op)
+        .execute(&mut **tx)
+        .await?;
+        let queued = sqlx::query(&format!("UPDATE team_work SET state='queued',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED}"))
+            .bind(thread)
+            .execute(&mut **tx)
+            .await?;
+        if queued.rows_affected() != 1 {
+            return Err(AppError::Conflict(
+                "Finished work cannot take an answer.".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A member's answer from Studio to a question the thread's delivery agent asked them, as
+/// `team.answer` takes a connected client's. `Ok(false)` when `payload` names no such question
+/// on this thread's work. The member's own `comment` authority and being the asked respondent
+/// are the whole check; a thread whose owner's client is gone still takes it
+/// (`answer_in_tx` reports an owner who can no longer run it). A thread row it waited too
+/// long for once it held its organization's authorization row is `THREAD_BUSY` (`busy`).
+pub(crate) async fn member_answer(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    payload: &Value,
+    op: &str,
+) -> AppResult<bool> {
+    admit_member_answer(state, actor, org, thread, payload, op)
+        .await
+        .map_err(busy)
+}
+
+async fn admit_member_answer(
+    state: &AppState,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    payload: &Value,
+    op: &str,
+) -> AppResult<bool> {
+    let question = id(payload, "questionId")?;
+    let answer = text(payload, "answer", 10000)?;
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_questions WHERE id=$1 AND thread_id=$2)",
+    )
+    .bind(question)
+    .bind(thread)
+    .fetch_one(&state.pool)
+    .await?;
+    if !known {
+        return Ok(false);
+    }
+    crate::integrations::operations::validate_operation(op)?;
+    let owner = recheck_owner(state, thread).await;
+    let mut tx = state.pool.begin().await?;
+    // The organization's authorization lock comes before the thread's, as for a client.
+    state
+        .authz
+        .check_in_tx(&mut tx, actor, org, thread, "comment")
+        .await?;
+    bound_waits(&mut tx).await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    answer_in_tx(
+        state, &mut tx, actor, org, None, thread, question, answer, op, owner,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// A member's stop from Studio, as `team.stop` stops a connected client's: the
@@ -895,7 +1190,7 @@ pub(crate) async fn member_stop(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    stop_in_tx(&mut tx, actor, thread).await?;
+    stop_in_tx(&mut tx, actor, thread, None).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -910,6 +1205,7 @@ async fn stop_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     actor: Uuid,
     thread: Uuid,
+    reason: Option<&str>,
 ) -> AppResult<()> {
     let lifecycle: String =
         sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
@@ -927,7 +1223,51 @@ async fn stop_in_tx(
         _ => {}
     }
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
-    end_in_tx(tx, thread, &lead, "stopped").await
+    let ending = Ending::Stopped { by: actor, reason };
+    end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
+/// still runs. An open change stays for its own review: merging or rejecting it is not a Close.
+pub(crate) async fn stop_for_close_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+) -> AppResult<()> {
+    let lifecycle: Option<String> =
+        sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
+            .bind(thread)
+            .fetch_optional(&mut **tx)
+            .await?;
+    match lifecycle {
+        Some(state) if !ended(&state) => {
+            stop_in_tx(tx, actor, thread, Some("The thread was closed")).await
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Why delivery work ended for good.
+#[derive(Clone, Copy)]
+enum Ending<'a> {
+    /// A member stopped it, saying why or not.
+    Stopped { by: Uuid, reason: Option<&'a str> },
+    /// Its change was merged.
+    ChangeMerged,
+}
+
+/// The optional reason a stop gives, in plain words.
+fn stop_reason(args: &Value) -> AppResult<Option<&str>> {
+    match args.get("reason").and_then(Value::as_str).map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(reason) if reason.chars().count() > crate::thread_conversation::REASON_MAX => {
+            Err(AppError::Invalid(format!(
+                "Say why in at most {} characters.",
+                crate::thread_conversation::REASON_MAX
+            )))
+        }
+        Some(reason) => Ok(Some(reason)),
+    }
 }
 
 /// The change whose merge Studio has just recorded, by what names the one thread that made it.
@@ -988,7 +1328,7 @@ pub(crate) async fn end_merged_in_tx(
             tx,
             thread,
             "Its change was merged, so its work ended.",
-            "change_merged",
+            Ending::ChangeMerged,
         )
         .await?;
     }
@@ -1005,14 +1345,22 @@ async fn end_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     thread: Uuid,
     lead: &str,
-    failure_code: &str,
+    ending: Ending<'_>,
 ) -> AppResult<()> {
+    let failure_code = match ending {
+        Ending::Stopped { .. } => "stopped",
+        Ending::ChangeMerged => "change_merged",
+    };
     sqlx::query("UPDATE team_work SET state='stopped',ended_by=$3,progress=$2||CASE WHEN progress='' THEN '' ELSE ' Last progress: '||progress END,updated_at=now() WHERE thread_id=$1")
         .bind(thread)
         .bind(lead)
         .bind(failure_code)
         .execute(&mut **tx)
         .await?;
+    // A merge that ends the work is the change's own entry, not an outcome.
+    if let Ending::Stopped { by, reason } = ending {
+        crate::thread_conversation::record_outcome(tx, thread, "stopped", Some(by), reason).await?;
+    }
     // A delivery a dispatch holds is skipped; that dispatch withdraws it unless it was
     // delivered (`withdraw_if_stopped`).
     sqlx::query("UPDATE team_deliveries SET state='withdrawn',failure_code=$2 WHERE id IN (SELECT id FROM team_deliveries WHERE thread_id=$1 AND state NOT IN ('delivered','withdrawn') FOR UPDATE SKIP LOCKED)")
@@ -1249,7 +1597,9 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.list"
                     | "team.source.checkout"
                     | "team.source.authorize_remote"
+                    | "team.source.submit"
                     | "team.delivery_screenshot"
+                    | "team.media"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1294,7 +1644,10 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.source.list"
                 | "team.source.checkout"
                 | "team.source.authorize_remote"
+                | "team.source.submit"
                 | "team.delivery_screenshot"
+                | "team.media"
+                | "team.pickup"
                 | "terminology.check"
         )
     });
@@ -1335,6 +1688,17 @@ pub(crate) async fn native(
         return crate::source::authorize_remote(state, &current, binding.generation, thread, &args)
             .await;
     }
+    if operation == "team.source.submit" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return crate::source::submit_thread_head(
+            state,
+            &current,
+            binding.generation,
+            thread,
+            &args,
+        )
+        .await;
+    }
     if matches!(operation, "team.source.list" | "team.source.checkout") {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return crate::source::thread_source(
@@ -1351,6 +1715,11 @@ pub(crate) async fn native(
     if operation == "team.delivery_screenshot" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
+    }
+    // Parts run outside the thread lock: they touch only the delivery's own media items.
+    if operation == "team.media" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return delivery_media::execute(state, context, binding, &args).await;
     }
     // Uploads run outside the thread lock: they touch only checkpoint receipts.
     if operation == "team.code_checkpoint" {
@@ -1530,7 +1899,8 @@ pub(crate) async fn native(
                 ));
             }
         }
-        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision});
+        // observedAt: when this phase was reported, which the thread page's timeline shows.
+        let observation = json!({"sessionId":session,"provider":provider,"sandboxId":sandbox,"sandboxName":name,"generation":generation,"phase":phase,"draftCheckpoint":checkpoint,"hydratedRevision":revision,"observedAt":chrono::Utc::now()});
         sqlx::query(
             "UPDATE team_work SET workspace_observation=$2,state=CASE WHEN state='ready' AND $2->>'phase'='active' THEN 'running' ELSE state END,updated_at=now() WHERE thread_id=$1",
         )
@@ -1564,14 +1934,20 @@ pub(crate) async fn native(
         if let Some(old) = sqlx::query("SELECT question,respondent_id,wait_for_answer FROM team_questions WHERE thread_id=$1 AND operation_id=$2").bind(thread).bind(op).fetch_optional(&mut *tx).await? {
             if old.get::<String,_>("question") != question || old.get::<Uuid,_>("respondent_id") != respondent || old.get::<bool,_>("wait_for_answer") != wait_for_answer { return Err(AppError::Conflict("This question changed. Reload the page and try again.".into())); }
         } else {
-            if ended(&lifecycle) {
+            // Done reopens when a question is asked. Closed does not, and failed work still cannot ask.
+            if crate::workspace::lifecycle::closed_as(&mut tx, thread).await?.is_some() {
+                return Err(AppError::Conflict(
+                    "This thread is closed. Reopen it before asking a question.".into(),
+                ));
+            }
+            if lifecycle == "failed" {
                 return Err(AppError::Conflict(
                     "Finished work cannot ask a question.".into(),
                 ));
             }
             sqlx::query("INSERT INTO team_questions(id,thread_id,operation_id,question,respondent_id,wait_for_answer) VALUES($1,$2,$3,$4,$5,$6)").bind(Uuid::new_v4()).bind(thread).bind(op).bind(question).bind(respondent).bind(wait_for_answer).execute(&mut *tx).await?;
         }
-        sqlx::query(&format!("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN {ENDED} AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)")).bind(thread).bind(op).execute(&mut *tx).await?;
+        sqlx::query("UPDATE team_work SET state='waiting',updated_at=now() WHERE thread_id=$1 AND state NOT IN ('failed','stopped') AND EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND operation_id=$2 AND answer IS NULL AND wait_for_answer)").bind(thread).bind(op).execute(&mut *tx).await?;
     } else if operation == "team.progress" {
         let progress = text(&args, "progress", 4000)?;
         // Ended work keeps what it last read, as a question is refused above.
@@ -1758,6 +2134,55 @@ pub(crate) async fn delegate(
     context: &ExecutionContext,
     args: &Value,
 ) -> AppResult<Value> {
+    // `followsFrom` (studio-agent-api L14): the thread this new one follows from, such as a Closed
+    // thread whose new work starts here (decision 3b0dca1d). Checked before any thread starts.
+    let follows_from: Option<Uuid> = match args.get("followsFrom").filter(|v| !v.is_null()) {
+        Some(value) => Some(
+            value
+                .as_str()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| AppError::Invalid("followsFrom must be a thread id.".into()))?,
+        ),
+        None => None,
+    };
+    let mut receipt = delegate_thread(state, context, args).await?;
+    if let (Some(from), Some(thread)) = (
+        follows_from,
+        receipt["threadId"]
+            .as_str()
+            .and_then(|t| t.parse::<Uuid>().ok()),
+    ) {
+        let creator: Uuid = sqlx::query_scalar("SELECT creator_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&state.pool)
+            .await?;
+        // As the member who asked: they must be able to read the thread it follows from. A refusal
+        // leaves the started thread as it is and says why in the receipt.
+        let followed = crate::workspace::execute_command(
+            state,
+            creator,
+            thread,
+            crate::workspace::Command {
+                operation_id: format!("follow:{thread}:{from}"),
+                expected_version: None,
+                action: "follow".into(),
+                payload: json!({"threadId": from}),
+            },
+        )
+        .await;
+        receipt["followsFrom"] = match followed {
+            Ok(_) => crate::workspace::lifecycle::follows_from(state, creator, thread).await?,
+            Err(error) => json!({"recorded": false, "reason": error.to_string()}),
+        };
+    }
+    Ok(receipt)
+}
+
+async fn delegate_thread(
+    state: &AppState,
+    context: &ExecutionContext,
+    args: &Value,
+) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let op = text(args, "operationId", 128)?;
     crate::integrations::operations::validate_operation(op)?;
@@ -1774,14 +2199,26 @@ pub(crate) async fn delegate(
         None => None,
     };
     let references = knowledge_bundle::requested(args)?;
+    // `startDelivery: false` opens the thread as a record of the idea only: no scope and no
+    // delivery sandbox (decision ee25dd77, rule 4.2), for work a member builds elsewhere.
+    let start_delivery = match args.get("startDelivery").filter(|v| !v.is_null()) {
+        Some(Value::Bool(start)) => *start,
+        Some(_) => {
+            return Err(AppError::Invalid(
+                "startDelivery must be true or false.".into(),
+            ));
+        }
+        None => true,
+    };
     // The member's own live grant: the session's, or their single active grant in
     // this project. Ambiguity is refused rather than choosing another authority.
     let grant_id = match context.external_grant_id {
         Some(id) => id,
         None => {
             let project = context.project_id.ok_or(AppError::Forbidden)?;
-            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now()")
-                .bind(context.actor_id).bind(context.organization_id).bind(project).fetch_all(&state.pool).await?;
+            // The incident hand-off's connection is Studio's, never a client to delegate under.
+            let grants: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agent_connections WHERE actor_id=$1 AND org_id=$2 AND agent_connection_covers(id,$3) AND revoked_at IS NULL AND expires_at>now() AND client_id<>$4")
+                .bind(context.actor_id).bind(context.organization_id).bind(project).bind(crate::signal_discovery::HANDOFF_CLIENT).fetch_all(&state.pool).await?;
             match grants.as_slice() {
                 [only] => *only,
                 [] => {
@@ -1827,7 +2264,7 @@ pub(crate) async fn delegate(
     let fingerprint = format!(
         "{:x}",
         Sha256::digest(
-            json!([title, message, scope, references])
+            json!([title, message, scope, references, start_delivery])
                 .to_string()
                 .as_bytes()
         )
@@ -1840,42 +2277,20 @@ pub(crate) async fn delegate(
         }
         return receipt(state, row.get("thread_id"), true).await;
     }
-    // A small, clear request is its own scope: System publishes it as the
-    // member's proposal and accepts it with their approve authority, keeping the
-    // accepted-scope record delivery binds to. Replays reuse the same document.
-    // `lead` opens the minion's task. A request that became its own scope document is
-    // named by its title only: the document on disk already carries the message, and the
-    // minion reads it there instead of a second, possibly drifting, copy.
-    let (scope, request, lead) = match scope {
-        Some(scope) => {
-            crate::knowledge_files::request_scope::accept_authored(
-                state,
-                &grant,
-                scope,
-                &format!("{conversation}:{op}"),
-            )
-            .await?;
-            (scope, format!("{title}\n{message}"), message.to_owned())
-        }
-        None => (
-            crate::knowledge_files::request_scope::accepted(
-                state,
-                &grant,
-                &format!("{conversation}:{op}"),
-                title,
-                message,
-            )
-            .await?,
-            // The scope document already carries the message.
-            title.to_owned(),
-            title.to_owned(),
-        ),
-    };
-    let mut binding = crate::knowledge_files::context::bind(state, &grant, scope, &request).await?;
-    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
-        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
-    binding["references"] =
-        json!(knowledge_bundle::pin(state, grant.project_id, revision, &references).await?);
+    if !start_delivery {
+        return record_only(state, &grant, conversation, op, title).await;
+    }
+    let (binding, work) = scoped_work(
+        state,
+        &grant,
+        &format!("{conversation}:{op}"),
+        title,
+        message,
+        scope,
+        &references,
+        Channel::Studio,
+    )
+    .await?;
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -1883,8 +2298,6 @@ pub(crate) async fn delegate(
             org_id: grant.org_id,
             project_id: Some(grant.project_id),
             idea: title.into(),
-            thread_kind: "work".into(),
-            parent_thread_ids: vec![],
             operation_id: format!("delegate-thread:{op}"),
             attachment_ids: vec![],
         },
@@ -1894,6 +2307,66 @@ pub(crate) async fn delegate(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
+    external(
+        state,
+        &grant,
+        "team.start",
+        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+    )
+    .await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
+        .bind(thread)
+        .bind(&binding)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
+    tx.commit().await?;
+    receipt(state, thread, false).await
+}
+
+/// The accepted scope's knowledge binding and the delivery task bound to it: the steps
+/// Chief's delegation and a Signals incident's start share. `key` identifies the request.
+#[allow(clippy::too_many_arguments)]
+async fn scoped_work(
+    state: &AppState,
+    grant: &Grant,
+    key: &str,
+    title: &str,
+    message: &str,
+    scope: Option<Uuid>,
+    references: &[Uuid],
+    channel: Channel,
+) -> AppResult<(Value, String)> {
+    // A small, clear request is its own scope: System publishes it as the
+    // member's proposal and accepts it with their approve authority, recorded under
+    // `channel`, keeping the accepted-scope record delivery binds to. Replays reuse the
+    // same document.
+    // `lead` opens the minion's task. A request that became its own scope document is
+    // named by its title only: the document on disk already carries the message, and the
+    // minion reads it there instead of a second, possibly drifting, copy.
+    let (scope, request, lead) = match scope {
+        Some(scope) => {
+            crate::knowledge_files::request_scope::accept_authored(state, grant, scope, key)
+                .await?;
+            (scope, format!("{title}\n{message}"), message.to_owned())
+        }
+        None => (
+            crate::knowledge_files::request_scope::accepted(
+                state, grant, key, title, message, channel,
+            )
+            .await?,
+            // The scope document already carries the message.
+            title.to_owned(),
+            title.to_owned(),
+        ),
+    };
+    let mut binding = crate::knowledge_files::context::bind(state, grant, scope, &request).await?;
+    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
+        .map_err(|_| AppError::Unavailable("The knowledge binding has no revision.".into()))?;
+    binding["references"] =
+        json!(knowledge_bundle::pin(state, grant.project_id, revision, references).await?);
     let pins = |key: &str| {
         binding[key]
             .as_array()
@@ -1915,8 +2388,9 @@ pub(crate) async fn delegate(
             .join("\n")
     };
     let vocabulary = vocabulary_block(&binding["vocabulary"]);
+    let lessons = lessons_block(&binding["lessons"]);
     let work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and lessons (follow each in this work):\n{}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -1930,22 +2404,135 @@ pub(crate) async fn delegate(
             format!("\nReferences:\n{}", pins("references"))
         },
     );
-    external(
+    Ok((binding, work))
+}
+
+/// What [`start_in_thread`] did.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum ThreadStart {
+    Started,
+    /// The thread already has work, which a thread holds at most one of.
+    AlreadyHasWork,
+    /// The grant's member lacks this permission on the project, which drafting (`edit`) or
+    /// accepting (`approve`) the scope needs.
+    MemberLacks(&'static str),
+}
+
+/// Starts work in an existing thread with the steps Chief's delegation uses in a new one: a
+/// scope drafted from the request and accepted with the grant's member's approve, recorded
+/// as the system's acceptance because nobody is present, the knowledge bound to it, then
+/// `team.start`. `operation` keys both the drafted scope and the start.
+pub(crate) async fn start_in_thread(
+    state: &AppState,
+    grant: &Grant,
+    thread: Uuid,
+    operation: &str,
+    title: &str,
+    message: &str,
+) -> AppResult<ThreadStart> {
+    // An advisory lock, because `team.start` takes the thread's row lock in its own
+    // transaction while this one is held.
+    let mut lock = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("team-start:{thread}"))
+        .execute(&mut *lock)
+        .await?;
+    // This operation's own start whose binding was lost (the pass ended after `team.start`
+    // committed) only needs its binding; any other work means the thread is taken.
+    let existing: Option<(String, bool)> = sqlx::query_as(
+        "SELECT start_operation,scope_binding IS NULL FROM team_work WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&mut *lock)
+    .await?;
+    let unbound = match existing {
+        Some((started, true)) if started == operation => true,
+        Some(_) => return Ok(ThreadStart::AlreadyHasWork),
+        None => false,
+    };
+    // Checked first, so a refusal leaves no scope draft waiting for acceptance.
+    match state
+        .authz
+        .check(grant.actor_id, grant.org_id, grant.project_id, "edit")
+        .await
+    {
+        Ok(()) => {}
+        Err(AppError::Forbidden | AppError::NotFound) => {
+            return Ok(ThreadStart::MemberLacks("edit"));
+        }
+        Err(error) => return Err(error),
+    }
+    if crate::knowledge_files::acceptance::member_may(state, grant, "approve")
+        .await?
+        .is_none()
+    {
+        return Ok(ThreadStart::MemberLacks("approve"));
+    }
+    let (binding, work) = scoped_work(
         state,
-        &grant,
-        "team.start",
-        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+        grant,
+        operation,
+        title,
+        message,
+        None,
+        &[],
+        Channel::System,
     )
     .await?;
-    let mut tx = state.pool.begin().await?;
+    if !unbound {
+        external(
+            state,
+            grant,
+            "team.start",
+            &json!({"threadId":thread,"operationId":operation,"message":work}),
+        )
+        .await?;
+    }
     sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
         .bind(thread)
         .bind(&binding)
-        .execute(&mut *tx)
+        .execute(&mut *lock)
         .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
-        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
-    tx.commit().await?;
+    lock.commit().await?;
+    Ok(ThreadStart::Started)
+}
+
+/// Opens the thread as a record of the idea, with no scope and no delivery sandbox, as the
+/// member's own client would. `team_delegations` names delivery work, so nothing is recorded
+/// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
+/// The Chief conversation it was opened from is kept as a `thread.origin` audit event, which
+/// the thread page's timeline starts from (`workspace/projection.rs` `origin`).
+async fn record_only(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    conversation: Uuid,
+    op: &str,
+    title: &str,
+) -> AppResult<Value> {
+    let created = crate::workspace::create_thread_in_context(
+        state,
+        grant.actor_id,
+        crate::workspace::CreateThread {
+            org_id: grant.org_id,
+            project_id: Some(grant.project_id),
+            idea: title.into(),
+            operation_id: format!("delegate-thread:{op}"),
+            attachment_ids: vec![],
+        },
+        Some(grant.project_id),
+    )
+    .await?;
+    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
+        AppError::Unavailable("Studio could not create the thread. Try again.".into())
+    })?;
+    // Once per thread: a retry returns the same thread and records nothing more.
+    sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
+        .bind(grant.org_id)
+        .bind(grant.actor_id)
+        .bind(thread)
+        .bind(json!({"conversationId": conversation}))
+        .execute(&state.pool)
+        .await?;
     receipt(state, thread, false).await
 }
 
@@ -1955,13 +2542,17 @@ pub(crate) async fn delegate(
 async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Value> {
     let row = sqlx::query("SELECT state,scope_binding FROM team_work WHERE thread_id=$1")
         .bind(thread)
-        .fetch_one(&state.pool)
+        .fetch_optional(&state.pool)
         .await?;
-    Ok(
-        json!({"threadId":thread,"state":row.get::<String,_>("state"),
-        "studioUrl":crate::system_mcp::links::thread(state.config.origin(), &thread.to_string()),
-        "scopeBinding":row.get::<Option<Value>,_>("scope_binding"),"replayed":replayed}),
-    )
+    let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
+    Ok(match row {
+        Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
+            "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
+            "startDelivery":true,"replayed":replayed}),
+        // A thread opened as a record only has no delivery work.
+        None => json!({"threadId":thread,"state":"record","studioUrl":studio_url,
+            "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
+    })
 }
 
 /// Only System inserts this argument after verifying the binding header.
@@ -2514,8 +3105,9 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                 // Every message re-parks on the pending request, so it is answered here
                 // rather than reported as waiting for a message.
                 // A harness that is unreachable or still starting, or a request answered
-                // meanwhile (a conflict), is looked at again on a later pass without holding
-                // back other threads. Only an answer System may not give blocks the thread.
+                // meanwhile (a conflict), or a database error is looked at again on a later
+                // pass without holding back other threads. Only an answer System may not
+                // give blocks the thread.
                 Some(Ok(request)) => match conversations::continue_team_session(
                     &scoped,
                     row.get("actor_id"),
@@ -2532,7 +3124,8 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
                     Err(
                         error @ (AppError::Unavailable(_)
                         | AppError::AgentSessionStarting
-                        | AppError::Conflict(_)),
+                        | AppError::Conflict(_)
+                        | AppError::Database(_)),
                     ) => {
                         tracing::warn!(%error, %thread, "delivery session continuation pending");
                         ("running", None)
@@ -2588,6 +3181,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     let mut tx = state.pool.begin().await?;
     let observed = sqlx::query("UPDATE team_work SET state=$2,progress=COALESCE($4,progress),updated_at=now() WHERE thread_id=$1 AND state='running' AND updated_at=$3")
         .bind(thread).bind(lifecycle).bind(row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")).bind(progress).execute(&mut *tx).await?;
+    // A failure is on the thread's timeline with what failed, as its progress says.
+    if lifecycle == "failed" && observed.rows_affected() == 1 {
+        crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None).await?;
+    }
     if lapsed && observed.rows_affected() == 1 {
         record_owner_lapse(&mut tx, thread).await?;
     }
@@ -2698,19 +3295,21 @@ fn observed_lifecycle(history: &Value, delivered: usize) -> &'static str {
 
 /// Keep the latest execution failure distinct from older agent progress or
 /// environment recovery notices. A later turn boundary makes an old error stale.
-/// The agent writes the event, and its `message` may be a provider's upstream text, so only
-/// Studio's own sentence for the failure is shown (`ModelRefusal::failed_turn_sentence`), and
-/// any other failure reads as a fixed line.
+/// The agent writes the event, and its `message` may be a provider's upstream text, so the
+/// line is the failure's typed sentence (`TurnFailure`), never that text.
 pub(crate) fn observed_failure(history: &Value) -> Option<String> {
-    for event in history["events"].as_array()?.iter().rev() {
+    let events = history["events"].as_array()?;
+    for (index, event) in events.iter().enumerate().rev() {
         match event["type"].as_str() {
             Some("session.failed" | "turn.failed") => {
-                return Some(
-                    match crate::error::ModelRefusal::failed_turn_sentence(&event["data"]) {
-                        Some(sentence) => format!("Delivery execution failed: {sentence}"),
-                        None => "Delivery execution failed.".into(),
-                    },
-                );
+                // A session that failed after its turn: the turn's event says why.
+                let failed = studio_core::turn_failure::TurnFailure::latest(&events[..=index]);
+                return Some(match failed {
+                    Some(failed) => {
+                        format!("Delivery execution failed: {}", failed.sentence_with_id())
+                    }
+                    None => "Delivery execution failed.".into(),
+                });
             }
             Some("turn.started" | "turn.completed" | "session.completed") => return None,
             _ => {}
@@ -2734,15 +3333,29 @@ mod tests {
         let submissions = [
             Submitter {
                 head: "542a63f8".into(),
+                requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: None,
                 approved_at: None,
+                subject: None,
+                description: None,
+                raised_at: at,
+                updated_at: at,
+                rejected_at: None,
+                rejected_by: None,
             },
             Submitter {
                 head: "6f795290".into(),
+                requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
+                subject: Some("feat(studio): name who merged".into()),
+                description: Some("Names who merged.".into()),
+                raised_at: at,
+                updated_at: at,
+                rejected_at: None,
+                rejected_by: None,
             },
         ];
         let mut changes = vec![
@@ -2751,8 +3364,13 @@ mod tests {
         ];
         attribute(&mut changes, &submissions);
         assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["requestedById"], Uuid::nil().to_string());
         assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
+        // The thread page's timeline places and names the change by these.
+        assert_eq!(changes[0]["raisedAt"], "2026-11-11T00:54:00Z");
+        assert_eq!(changes[0]["subject"], "feat(studio): name who merged");
+        assert_eq!(changes[0]["description"], "Names who merged.");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
     }
@@ -2916,7 +3534,9 @@ mod tests {
             ]}))
         };
         let line = |sentence: &str| Some(format!("Delivery execution failed: {sentence}"));
-        let fixed = Some("Delivery execution failed.".to_owned());
+        let fixed =
+            line("A model call failed. The work before it stands. Send a message to continue.");
+        let unknown = line("Chief stopped before it finished. Send a message to continue.");
         // A provider's upstream text never becomes the thread's failure text.
         assert_eq!(
             failed(
@@ -2949,15 +3569,20 @@ mod tests {
             let data = json!({"code":"MODEL_CALL_FAILED","message":sentence});
             assert_eq!(failed("turn.failed", data), line(sentence));
         }
-        // Neither a reason nor a message, an unknown reason, a reason on another failure, and
-        // a Studio sentence that is not a model refusal.
+        // An unknown reason and a Studio sentence that is not a model refusal read as a
+        // failed model call; neither a code nor a message, and a reason on another failure,
+        // as a turn that stopped.
         for data in [
-            json!({}),
             json!({"code":"MODEL_CALL_FAILED","details":{"personFacingReason":"unknown_reason"}}),
-            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
             json!({"code":"MODEL_CALL_FAILED","message":"Sign in to continue."}),
         ] {
             assert_eq!(failed("turn.failed", data), fixed);
+        }
+        for data in [
+            json!({}),
+            json!({"code":"TOOL_CALL_FAILED","details":{"personFacingReason":"instance_model_budget_used"}}),
+        ] {
+            assert_eq!(failed("turn.failed", data), unknown);
         }
         let resumed = json!({"events":[
             {"type":"turn.failed","data":{"message":"Old failure"}},
@@ -2994,17 +3619,19 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped."
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
-        // Only the code itself: text around it is the agent's and reads as the fixed line.
+        // Only the code itself: text around it is the agent's and reads as a failed call.
         for message in [
             "credential_unavailable: token expired",
             "Credential_Unavailable",
         ] {
             assert_eq!(
                 failed(message).as_deref(),
-                Some("Delivery execution failed."),
+                Some(
+                    "Delivery execution failed: A model call failed. The work before it stands. Send a message to continue. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                ),
                 "{message}"
             );
         }
@@ -3116,6 +3743,35 @@ pub mod workspace;
 
 /// The project's own names for what this work touches, for the delegation message:
 /// the preferred name to use, the names never to use, and where each lives in code.
+/// Lessons to know, with their text: what earlier work learned that matches this scope.
+/// They do not bind like decisions; the prompt says to know and apply them.
+pub(crate) fn lessons_block(lessons: &Value) -> String {
+    let lines: Vec<String> = lessons
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|lesson| {
+            format!(
+                "- {} ({}, file {}):\n  {}",
+                lesson["title"].as_str().unwrap_or("Lesson"),
+                lesson["path"].as_str().unwrap_or(""),
+                lesson["fileId"],
+                lesson["excerpt"]
+                    .as_str()
+                    .unwrap_or("")
+                    .replace('\n', "\n  ")
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nLessons to know (what earlier work learned that matches this scope; not decisions, but apply each where it fits):\n{}",
+        lines.join("\n")
+    )
+}
+
 fn vocabulary_block(terms: &Value) -> String {
     let lines: Vec<String> = terms
         .as_array()

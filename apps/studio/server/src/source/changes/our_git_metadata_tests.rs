@@ -45,6 +45,55 @@ fn merge_parents_and_incomplete_pages_preserve_ancestry() {
     assert!(!unrelated.found && unrelated.missing.is_empty());
 }
 
+/// Main `a-b-c` and the head `9` on `b` (merge base `b`, read when main was at `c`): the merge
+/// base holds while main only gains commits of its own, and not once main merged one of the
+/// head's own commits, moved back, or its history is not read yet.
+#[test]
+fn a_merge_base_holds_while_the_base_gains_none_of_the_heads_own_commits() {
+    let mut graph = Graph::default();
+    graph
+        .add(history(&[
+            ('e', &['d']),
+            ('d', &['c', '8']),
+            ('c', &['b']),
+            ('b', &['a']),
+            ('a', &[]),
+        ]))
+        .unwrap();
+    graph.add(history(&[('9', &['8']), ('8', &['b'])])).unwrap();
+    graph.add(history(&[('f', &['c'])])).unwrap();
+    let keeps = |base: char| graph.keeps_merge_base(&sha('c'), &sha(base), &sha('9'), &sha('b'));
+    assert_eq!(keeps('f'), Ok(true), "main gained only its own commit");
+    assert_eq!(keeps('c'), Ok(true));
+    assert_eq!(keeps('d'), Ok(false), "main merged the head's own commit 8");
+    assert_eq!(keeps('e'), Ok(false));
+    assert_eq!(
+        keeps('b'),
+        Ok(false),
+        "main moved back past where it was read"
+    );
+    assert_eq!(
+        graph.keeps_merge_base(&sha('c'), &sha('x'), &sha('9'), &sha('b')),
+        Err(BTreeSet::from([sha('x')])),
+        "an unread base asks for its history"
+    );
+    // With no merge base read before, the commit nearest the head that main holds is the
+    // candidate, and the same proof from it to itself shows it is their one merge base.
+    let found = |base: char| {
+        let candidate = graph.nearest_shared(&sha('9'), &sha(base))?;
+        let shown = graph.keeps_merge_base(&candidate, &sha(base), &sha('9'), &candidate);
+        Some((candidate, shown))
+    };
+    assert_eq!(found('f'), Some((sha('b'), Ok(true))));
+    assert_eq!(found('e'), Some((sha('8'), Ok(true))), "main merged 8");
+    assert_eq!(graph.nearest_shared(&sha('9'), &sha('x')), None);
+    // A shared commit below the real merge base is not shown to be it.
+    assert_eq!(
+        graph.keeps_merge_base(&sha('a'), &sha('f'), &sha('9'), &sha('a')),
+        Ok(false)
+    );
+}
+
 #[test]
 fn malformed_or_conflicting_parent_data_is_refused() {
     let mut graph = Graph::default();
@@ -327,14 +376,18 @@ async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
         token: "fixture-token".into(),
     };
     let key = (Uuid::new_v4().to_string(), api.base.to_string());
-    let first = compare(&api, "main", &ids, key.clone()).await.unwrap();
+    let first = compare(&api, "main", &ids, Retained::new(key.clone()))
+        .await
+        .unwrap();
     assert_eq!(first.len(), 4);
     assert_eq!(first[&ids[0]].state, State::Available);
     assert_eq!(first[&ids[1]].state, State::Merged);
     assert_eq!(first[&ids[2]].state, State::Held);
     assert_eq!(first[&ids[3]].state, State::Available);
     fixture.reads.lock().unwrap().clear();
-    let second = compare(&api, "main", &ids, key.clone()).await.unwrap();
+    let second = compare(&api, "main", &ids, Retained::new(key.clone()))
+        .await
+        .unwrap();
     assert_eq!(second.len(), 4);
     assert_eq!(
         fixture
@@ -353,7 +406,7 @@ async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
         .unwrap()
         .retain(|(name, _)| name != &format!("threads/{}", ids[0]));
     assert!(
-        !compare(&api, "main", &ids, key.clone())
+        !compare(&api, "main", &ids, Retained::new(key.clone()))
             .await
             .unwrap()
             .contains_key(&ids[0])
@@ -367,15 +420,24 @@ async fn live_heads_paginate_and_cached_parents_do_not_cache_authority() {
         .unwrap()
         .1 = sha('e');
     assert_eq!(
-        compare(&api, "main", &ids, key.clone()).await.unwrap()[&ids[3]].state,
+        compare(&api, "main", &ids, Retained::new(key.clone()))
+            .await
+            .unwrap()[&ids[3]]
+            .state,
         State::Merged
     );
     fixture.malformed_refs.store(true, Ordering::SeqCst);
-    assert!(compare(&api, "main", &ids, key.clone()).await.is_err());
+    assert!(
+        compare(&api, "main", &ids, Retained::new(key.clone()))
+            .await
+            .is_err()
+    );
     fixture.malformed_refs.store(false, Ordering::SeqCst);
     fixture.denied.store(true, Ordering::SeqCst);
     assert!(
-        compare(&api, "main", &ids, key).await.is_err(),
+        compare(&api, "main", &ids, Retained::new(key))
+            .await
+            .is_err(),
         "cached parents never authorize a denied head read"
     );
     task.abort();
@@ -413,7 +475,9 @@ async fn a_held_thread_over_long_shared_history_reads_only_what_diverged() {
         token: "fixture-token".into(),
     };
     let key = (Uuid::new_v4().to_string(), api.base.to_string());
-    let branches = compare(&api, "main", &[thread], key).await.unwrap();
+    let branches = compare(&api, "main", &[thread], Retained::new(key))
+        .await
+        .unwrap();
     assert_eq!(branches[&thread].state, State::Held);
     let reads = fixture
         .reads
@@ -424,4 +488,162 @@ async fn a_held_thread_over_long_shared_history_reads_only_what_diverged() {
         .count();
     assert!(reads <= 3, "read {reads} history pages");
     task.abort();
+}
+
+fn chain(from: usize, to: usize) -> History {
+    let id = |n: usize| format!("{n:040x}");
+    History {
+        sha: id(to),
+        commits: (from..=to)
+            .rev()
+            .map(|n| Commit {
+                sha: id(n),
+                parents: if n == 0 { vec![] } else { vec![id(n - 1)] },
+            })
+            .collect(),
+        _more: false,
+    }
+}
+
+#[test]
+fn a_long_history_is_kept_and_a_dropped_read_keeps_what_it_learned() {
+    let key = (
+        "long-history".to_string(),
+        "http://example.test/git/r.git".to_string(),
+    );
+    {
+        let mut read = Retained::new(key.clone());
+        assert!(read.parents.is_empty());
+        // More commits than the old 4,096-commit cap allowed to be kept.
+        read.add(chain(0, 5_000)).unwrap();
+        // The read ends here as a timed-out read does: no explicit hand-back.
+    }
+    let again = cached_graph(&key);
+    assert_eq!(again.parents.len(), 5_001);
+    assert!(again.bytes > 0);
+}
+
+#[test]
+fn the_cache_is_bounded_by_size_and_drops_the_least_recently_read() {
+    let key = |name: &str| (name.to_string(), String::new());
+    let sized = |bytes: usize| Graph {
+        bytes,
+        ..Graph::default()
+    };
+    let mut graphs = CachedGraphs::new();
+    keep_within_budget(&mut graphs, key("a"), sized(CACHED_BYTES / 2 + 1));
+    keep_within_budget(&mut graphs, key("b"), sized(CACHED_BYTES / 4));
+    assert_eq!(graphs.len(), 2);
+    // Another large graph pushes out the least recently kept one, not the newer small one.
+    keep_within_budget(&mut graphs, key("c"), sized(CACHED_BYTES / 2));
+    let kept: Vec<_> = graphs.iter().map(|((name, _), _)| name.as_str()).collect();
+    assert_eq!(kept, ["b", "c"]);
+    // The same repository again replaces itself, and a graph over the whole budget is not kept.
+    keep_within_budget(&mut graphs, key("c"), sized(CACHED_BYTES / 4));
+    keep_within_budget(&mut graphs, key("huge"), sized(CACHED_BYTES + 1));
+    assert_eq!(graphs.len(), 2);
+    assert!(graphs.iter().all(|((name, _), _)| name != "huge"));
+}
+
+#[test]
+fn only_edges_learned_in_a_read_are_left_to_save() {
+    let key = ("fresh-edges".to_string(), String::new());
+    {
+        let mut read = Retained::new(key.clone());
+        read.add(chain(0, 3)).unwrap();
+        assert_eq!(read.fresh.len(), 4);
+    }
+    // The kept graph holds them already saved: a later read has nothing fresh until it learns more.
+    let mut again = Retained::new(key.clone());
+    assert!(again.fresh.is_empty());
+    again.add(chain(0, 5)).unwrap();
+    assert_eq!(
+        again.fresh,
+        vec![format!("{:040x}", 5), format!("{:040x}", 4)]
+    );
+    // Loading from the store adds known edges without marking them fresh, and refuses bad ones.
+    let mut loaded = Graph::default();
+    loaded.insert(sha('a'), vec![], false).unwrap();
+    assert!(loaded.fresh.is_empty());
+    assert!(loaded.insert(sha('a'), vec![sha('b')], false).is_err());
+    assert!(loaded.insert("not-a-sha".into(), vec![], false).is_err());
+}
+
+fn listed(head: char) -> HashMap<Uuid, Branch> {
+    HashMap::from([(
+        Uuid::nil(),
+        Branch {
+            head: sha(head),
+            base: sha('a'),
+            state: State::Available,
+        },
+    )])
+}
+
+#[tokio::test]
+async fn an_unchanged_list_asks_our_git_nothing_and_a_push_shows_in_the_next_one() {
+    let key = |name: &str| {
+        (
+            name.to_string(),
+            String::new(),
+            "main".to_string(),
+            vec![Uuid::nil()],
+        )
+    };
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    let read = |head: char| {
+        let calls = &calls;
+        move || async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Ok(listed(head))
+        }
+    };
+    let age = Duration::from_secs(30);
+    // First list asks Our Git. Polls at the same version ask nothing, whatever Our Git would say.
+    let first = through_listed(key("polls"), Some(7), age, read('b'))
+        .await
+        .unwrap();
+    assert_eq!(first[&Uuid::nil()].head, sha('b'));
+    for _ in 0..3 {
+        let again = through_listed(key("polls"), Some(7), age, read('c'))
+            .await
+            .unwrap();
+        assert_eq!(again[&Uuid::nil()].head, sha('b'));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    // A push moves the version: the next list asks Our Git and shows the new head.
+    let pushed = through_listed(key("polls"), Some(8), age, read('c'))
+        .await
+        .unwrap();
+    assert_eq!(pushed[&Uuid::nil()].head, sha('c'));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    // Another repository or thread set is its own entry.
+    through_listed(key("other"), Some(8), age, read('d'))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    // Past the safety-net age a poll asks Our Git again, so a push that bypassed Studio shows.
+    let aged = through_listed(key("polls"), Some(8), Duration::ZERO, read('e'))
+        .await
+        .unwrap();
+    assert_eq!(aged[&Uuid::nil()].head, sha('e'));
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    // An unreadable version is never trusted, and nothing is kept under it.
+    through_listed(key("blind"), None, age, read('f'))
+        .await
+        .unwrap();
+    through_listed(key("blind"), None, age, read('f'))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 6);
+    // A failed read keeps nothing.
+    let failed = through_listed(key("fail"), Some(1), age, || async {
+        Err(invalid("fixture"))
+    })
+    .await;
+    assert!(failed.is_err());
+    through_listed(key("fail"), Some(1), age, read('g'))
+        .await
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
 }

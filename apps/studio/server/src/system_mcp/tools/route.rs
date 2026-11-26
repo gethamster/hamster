@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::{people, signals};
+use crate::system_mcp::{media, people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -15,8 +15,10 @@ pub const CHANGES_GET: &str = "changes.get";
 pub const CHANGES_SUBMIT: &str = "changes.submit";
 pub const CHANGES_APPROVE: &str = "changes.approve";
 pub const CHANGES_REJECT: &str = "changes.reject";
+/// A branch a member pushed to Our Git, raised as a change on a thread (`source::raise`).
+pub const CHANGES_RAISE: &str = "changes.raise";
 
-pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
+pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 22] = [
     // `delete` is no longer a listed tool: ending a thing is an update to its end state.
     (
         Verb::Delete,
@@ -92,6 +94,12 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
     ),
     (
         Verb::Update,
+        &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("amendments")],
+        None,
+        "create with path knowledge/<documentId>/amendments?key=<key>&revision=<revision> and the amendment as body",
+    ),
+    (
+        Verb::Update,
         &[Seg::Lit("discovery"), INVOCATION],
         Some("state"),
         "update with path discovery/<invocationId>/cancellation to cancel the ask",
@@ -100,7 +108,11 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
         Verb::Create,
         &[Seg::Lit("source"), Seg::Lit("export")],
         None,
-        "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in Supabuild, or pastes it in chat for the body",
+        concat!(
+            "update with path source/export?kind=<github|gitlab|bitbucket|gitea>&remote=<HTTPS address> and no body; the person enters the access token in ",
+            studio_core::product_name!(),
+            ", or pastes it in chat for the body"
+        ),
     ),
     (
         Verb::Delete,
@@ -122,7 +134,35 @@ pub(super) static MOVED: [(Verb, &[Seg], Option<&str>, &str); 17] = [
             Seg::Lit("repositories"),
         ],
         None,
-        "create with path source/our-git/repositories?key=<key> and the repository name as body",
+        "create with path source/our-git/repositories?key=<key> and the repository name as body; add &branch=<branch> only when the person names a base branch other than main",
+    ),
+    // A secret's value never passes through this connection: the person adds it in Supabuild.
+    (
+        Verb::Create,
+        &[Seg::Lit("secrets")],
+        None,
+        concat!(
+            "read with path variables, then give the person its connectUrl to add the secret in ",
+            studio_core::product_name!()
+        ),
+    ),
+    (
+        Verb::Update,
+        &[Seg::Lit("variables")],
+        None,
+        "update with path variables/<variableId>?revision=<n> and the new value as body; read variables for the id and revision",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("variables"), VARIABLE],
+        None,
+        "update with path variables/<variableId>/removal?revision=<n>",
+    ),
+    (
+        Verb::Delete,
+        &[Seg::Lit("secrets"), SECRET],
+        None,
+        "update with path secrets/<secretId>/removal?revision=<n>",
     ),
 ];
 
@@ -265,6 +305,22 @@ const JOB: Seg = Seg::Name {
     name: "job",
     arg: "job",
 };
+const VARIABLE: Seg = Seg::Id {
+    name: "variableId",
+    arg: "variableId",
+};
+const SECRET: Seg = Seg::Id {
+    name: "secretId",
+    arg: "secretId",
+};
+const MEDIA: Seg = Seg::Id {
+    name: "mediaId",
+    arg: "mediaId",
+};
+const ENTRY: Seg = Seg::Id {
+    name: "entryId",
+    arg: "entryId",
+};
 const START_AT: Query = Query::Text("start", "start");
 const END_AT: Query = Query::Text("end", "end");
 const SCOPE: Query = Query::Text("scope", "scope");
@@ -277,6 +333,9 @@ const VERSION: Query = Query::Int("version", "expectedVersion");
 const LIMIT: Query = Query::Int("limit", "limit");
 const REVISION: Query = Query::Text("revision", "revision");
 const STANDING: Query = Query::Text("standing", "standing");
+const PATH_PREFIX: Query = Query::Text("path", "path");
+const VARIABLE_REVISION: Query = Query::Int("revision", "revision");
+const CONSUMERS: Query = Query::List("consumers", "consumers");
 
 /// A `read` route with no key, body or query: the base every route overrides.
 const fn base(path: &'static [Seg], operation: &'static str) -> Route {
@@ -292,17 +351,14 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 92] = [
+pub(super) static ROUTES: [Route; 138] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
     Route {
         verb: Verb::Create,
-        body: Body::Required("name"),
-        query: &[
-            Query::Text("subject", "subject"),
-            Query::Text("email", "email"),
-        ],
+        body: Body::Optional("name"),
+        query: &[Query::Text("email", "email")],
         ..base(&[Seg::Lit("invitations")], people::INVITE)
     },
     Route {
@@ -367,9 +423,172 @@ pub(super) static ROUTES: [Route; 92] = [
             people::REMOVE_FROM_GROUP,
         )
     },
+    // Settings > Variables and secrets for an organization admin's agent (`variables.rs`). A
+    // secret's value is never a body: the person adds or replaces it in Supabuild.
+    base(&[Seg::Lit("variables")], variables::LIST),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("value"),
+        query: &[Query::Text("name", "name"), ENVIRONMENT, CONSUMERS],
+        requires: Some("name"),
+        ..base(&[Seg::Lit("variables")], variables::CREATE)
+    },
+    Route {
+        verb: Verb::Update,
+        body: Body::Required("value"),
+        query: &[VARIABLE_REVISION, CONSUMERS],
+        requires: Some("revision"),
+        ..base(&[Seg::Lit("variables"), VARIABLE], variables::UPDATE)
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[VARIABLE_REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("variables"), VARIABLE, Seg::Lit("removal")],
+            variables::REMOVE,
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        query: &[VARIABLE_REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("secrets"), SECRET, Seg::Lit("removal")],
+            variables::REMOVE_SECRET,
+        )
+    },
     base(&[Seg::Lit("features"), DOCUMENT], "collaboration.feature"),
-    base(&[Seg::Lit("threads")], "threads.list"),
+    Route {
+        query: &[
+            Q,
+            Query::Text("state", "state"),
+            LIMIT,
+            Query::Int("offset", "offset"),
+        ],
+        ..base(&[Seg::Lit("threads")], "threads.list")
+    },
+    // Joining a thread record from a local session: lists the member and records what the
+    // session works on. It needs only read on the thread and grants nothing.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("repository", "repository"),
+            Query::Text("branch", "branch"),
+        ],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("participants")],
+            "threads.join",
+        )
+    },
+    // Puts a published document on a thread the member can read, as one of its artifacts.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[Query::Text("document", "documentId")],
+        requires: Some("document"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("knowledge")],
+            "knowledge.attach",
+        )
+    },
+    // A thread's conversation (`thread_conversation`): what happened around it, attributed,
+    // and whether the member follows it. Following and removing a participant grant nothing.
+    Route {
+        query: &[LIMIT, Query::Text("before", "before")],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation")],
+            "threads.conversation",
+        )
+    },
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("conversation"), ENTRY],
+        "threads.entry",
+    ),
+    // An agent says it acted on a comment or a thread message (`thread_conversation::pickups`):
+    // "Picked up by …" sits under the bubble and reaches the bubble's author once.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[Query::Text("agent", "agent")],
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("conversation"),
+                ENTRY,
+                Seg::Lit("pickups"),
+            ],
+            "threads.pickup",
+        )
+    },
+    // A person's comment on a thread, as Studio's comment box posts it; it starts no work.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[Query::List("media", "mediaIds")],
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("comments")],
+            "threads.comment",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("subscription")],
+            "threads.subscribe",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("subscription"),
+                Seg::Lit("removal"),
+            ],
+            "threads.unsubscribe",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("participants"),
+                MEMBER,
+            ],
+            "threads.participants.add",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("threads"),
+                THREAD,
+                Seg::Lit("participants"),
+                MEMBER,
+                Seg::Lit("removal"),
+            ],
+            "threads.participants.remove",
+        )
+    },
     base(&[Seg::Lit("threads"), THREAD], "team.get"),
+    // What the thread follows: its binding, or a selection seeded from it, with lessons' text.
+    base(
+        &[Seg::Lit("threads"), THREAD, Seg::Lit("guidance")],
+        "threads.guidance",
+    ),
     Route {
         project: Some(("questions", Empty::List)),
         ..base(
@@ -426,10 +645,57 @@ pub(super) static ROUTES: [Route; 92] = [
             "team.retry",
         )
     },
+    // A local session marks the record thread it built finished; Done also needs no open change.
+    // With a body, it closes out as "more coming, because <body>": the thread stays out of Done.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("completion")],
+            "threads.finish",
+        )
+    },
+    // Close and Reopen: the only statuses set by hand, by the thread's owner or a project admin,
+    // with a reason (decision 3b0dca1d; `workspace::lifecycle`).
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[
+            Query::Text("reason", "reason"),
+            Query::Text("replacedBy", "replacedBy"),
+        ],
+        requires: Some("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("closure")],
+            "threads.close",
+        )
+    },
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("reason"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("reopening")],
+            "threads.reopen",
+        )
+    },
+    // The thread this one follows from. Setting it again to the same thread changes nothing.
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("thread", "followsFrom")],
+        requires: Some("thread"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("origin")],
+            "threads.follow",
+        )
+    },
     // Ending a thread's work: it takes no more messages and its owner retires the environment.
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
+        body: Body::Optional("reason"),
         ..base(
             &[Seg::Lit("threads"), THREAD, Seg::Lit("cancellation")],
             "team.stop",
@@ -468,20 +734,84 @@ pub(super) static ROUTES: [Route; 92] = [
             crate::system_mcp::feedback::TOOLS_OPERATION,
         )
     },
+    // A person's words about Supabuild itself. No tool, image, or key: the same words
+    // within a day are recorded once, and the hourly limit is separate from tool reports.
+    Route {
+        verb: Verb::Create,
+        body: Body::Required("body"),
+        query: &[Query::Text("kind", "kind")],
+        requires: Some("kind"),
+        ..base(
+            &[Seg::Lit("feedback"), Seg::Lit("supabuild")],
+            crate::system_mcp::feedback::SUPABUILD_OPERATION,
+        )
+    },
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
-        query: &[Query::Text("traceId", "traceId")],
+        query: &[
+            Query::Text("traceId", "traceId"),
+            Query::Text("category", "category"),
+            Query::Text("priority", "priority"),
+        ],
         ..base(
             &[Seg::Lit("feedback")],
             crate::system_mcp::feedback::PROJECT_OPERATION,
         )
     },
     base(
+        &[Seg::Lit("feedback")],
+        crate::system_mcp::feedback::LIST_OPERATION,
+    ),
+    base(
+        &[
+            Seg::Lit("feedback"),
+            Seg::Id {
+                name: "feedbackId",
+                arg: "feedbackId",
+            },
+        ],
+        crate::system_mcp::feedback::GET_OPERATION,
+    ),
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("body"),
+        query: &[
+            Query::Text("type", "type"),
+            Query::Text("category", "category"),
+            Query::Text("priority", "priority"),
+            Query::Text("status", "status"),
+            Query::Text("duplicateOf", "duplicateOf"),
+        ],
+        ..base(
+            &[
+                Seg::Lit("feedback"),
+                Seg::Id {
+                    name: "feedbackId",
+                    arg: "feedbackId",
+                },
+                Seg::Lit("entries"),
+            ],
+            crate::system_mcp::feedback::ENTRY_OPERATION,
+        )
+    },
+    base(
         &[Seg::Lit("discovery"), Seg::Lit("requests")],
         "chief.waiting",
     ),
+    // The member's conversations with Chief, newest first: title, who started it, what it
+    // produced and whether a question waits or ended.
+    Route {
+        query: &[
+            Q,
+            Query::Text("startedBy", "startedBy"),
+            Query::Text("waiting", "waiting"),
+            LIMIT,
+        ],
+        ..base(&[Seg::Lit("discovery")], "chief.list")
+    },
     base(&[Seg::Lit("discovery"), INVOCATION], "chief.get"),
     Route {
         project: Some(("inputRequests", Empty::Map)),
@@ -526,12 +856,30 @@ pub(super) static ROUTES: [Route; 92] = [
             "chief.cancel",
         )
     },
+    // Dismisses a question whose conversation's session ended: it can no longer be answered.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("discovery"),
+                INVOCATION,
+                Seg::Lit("requests"),
+                Seg::Name {
+                    name: "requestId",
+                    arg: "requestId",
+                },
+                Seg::Lit("dismissal"),
+            ],
+            "chief.dismiss",
+        )
+    },
     Route {
         verb: Verb::Search,
         query: &[
             Query::Text("q", "query"),
             Query::List("type", "types"),
             STANDING,
+            PATH_PREFIX,
             LIMIT,
             REVISION,
         ],
@@ -543,6 +891,7 @@ pub(super) static ROUTES: [Route; 92] = [
             Query::List("type", "types"),
             STANDING,
             Query::Text("proposed", "proposed"),
+            PATH_PREFIX,
             LIMIT,
             REVISION,
         ],
@@ -603,12 +952,78 @@ pub(super) static ROUTES: [Route; 92] = [
             DECIDE_OPERATION,
         )
     },
-    // A new proposed document, published from the caller's exact bytes with no agent turn.
-    // Changing an existing document still goes through Chief.
+    // The caller's own reference document, changed in place from their exact bytes with no
+    // agent turn, under their edit permission. Any other document changes by amendment or through Chief.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        body: Body::Required("content"),
+        query: &[REVISION, Query::Text("respondsTo", "respondsTo")],
+        requires: Some("revision"),
+        ..base(&[Seg::Lit("knowledge"), DOCUMENT], "knowledge.revise")
+    },
+    // A comment on a document, shown on it and on its thread; it decides nothing.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("comments")],
+            "knowledge.comment",
+        )
+    },
+    // Shares a document with a teammate: on a proposal, a review request; otherwise a notice.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[Query::Text("member", "memberId")],
+        requires: Some("member"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("shares")],
+            "knowledge.shares.add",
+        )
+    },
+    // A new version of a document under the same id, from its full new text at the revision
+    // read (`knowledge_files/own.rs`): a proposal or a rejected one becomes the new proposal,
+    // an accepted one gets a pending version. Before the create route below, like amendments.
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("content"),
+        query: &[
+            REVISION,
+            Query::Text("respondsTo", "respondsTo"),
+            Query::Text("reason", "reason"),
+        ],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("revisions")],
+            "knowledge.revise",
+        )
+    },
+    // Targeted edits to an accepted or proposed document at the exact revision read, with no
+    // agent turn, under the member's edit permission (`knowledge_files/amend.rs`). Before the
+    // create route below, whose rest-of-path would take this path as a document path.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("amendment"),
+        query: &[REVISION],
+        requires: Some("revision"),
+        ..base(
+            &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("amendments")],
+            "knowledge.amend",
+        )
+    },
+    // A new proposed document, published from the caller's exact bytes with no agent turn.
+    // Changing an existing document goes through an amendment above, or Chief.
+    // `thread` puts the new document on a thread the member can read (`knowledge_files/thread.rs`).
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("content"),
+        query: &[Query::Text("thread", "threadId")],
         ..base(
             &[
                 Seg::Lit("knowledge"),
@@ -632,8 +1047,48 @@ pub(super) static ROUTES: [Route; 92] = [
     // The project's Source changes. Any connection holding the member's grant reads them and,
     // at the exact head it read, submits, approves or rejects one under the member's own Git
     // permissions: no card and no further consent, including for a change this agent wrote.
-    base(&[Seg::Lit("changes")], CHANGES_LIST),
+    Route {
+        query: &[Query::List("state", "states"), LIMIT],
+        ..base(&[Seg::Lit("changes")], CHANGES_LIST)
+    },
     base(&[Seg::Lit("changes"), CHANGE], CHANGES_GET),
+    // A comment on a change, and asking a named teammate to review it: shown on the change
+    // and its thread. Neither grants merge authority.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("comments")],
+            "changes.comment",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Optional("note"),
+        query: &[Query::Text("member", "memberId")],
+        requires: Some("member"),
+        ..base(
+            &[Seg::Lit("changes"), CHANGE, Seg::Lit("reviewers")],
+            "changes.reviewers.add",
+        )
+    },
+    // Taking a reviewer off records it once per key. Someone who is not a reviewer is unchanged.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("changes"),
+                CHANGE,
+                Seg::Lit("reviewers"),
+                MEMBER,
+                Seg::Lit("removal"),
+            ],
+            "changes.reviewers.remove",
+        )
+    },
     Route {
         verb: Verb::Update,
         key: Some("operationId"),
@@ -668,6 +1123,24 @@ pub(super) static ROUTES: [Route; 92] = [
             CHANGES_REJECT,
         )
     },
+    // A branch the member pushed to Our Git, raised at its exact head as a change on the
+    // thread. The key names the raise; the same branch again with a new head freezes the
+    // same change again.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[
+            Query::Text("repository", "repositoryId"),
+            Query::Text("branch", "branch"),
+            HEAD,
+            Query::Text("title", "title"),
+        ],
+        body: Body::Optional("body"),
+        ..base(
+            &[Seg::Lit("threads"), THREAD, Seg::Lit("changes")],
+            CHANGES_RAISE,
+        )
+    },
     // Whether the project can start delivery, and what a person still has to connect.
     // `?wait=github` holds the read while the member's GitHub device code is pending;
     // `?wait=export&remote=<address>` holds it while the export to that address is pending.
@@ -676,11 +1149,12 @@ pub(super) static ROUTES: [Route; 92] = [
         ..base(&[Seg::Lit("source")], "source.get")
     },
     // Our Git: the repository's name is the body, and the key names the creation so a retry
-    // applies once.
+    // applies once. The base branch is main unless `&branch` names another.
     Route {
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("body"),
+        query: &[Query::Text("branch", "branch")],
         ..base(
             &[
                 Seg::Lit("source"),
@@ -729,6 +1203,14 @@ pub(super) static ROUTES: [Route; 92] = [
         ..base(
             &[Seg::Lit("github"), Seg::Lit("installations")],
             crate::system_mcp::setup::GITHUB_CONNECT,
+        )
+    },
+    // Any member links their own GitHub account, by device code or the browser link.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("github"), Seg::Lit("account")],
+            crate::system_mcp::setup::GITHUB_LINK,
         )
     },
     Route {
@@ -814,12 +1296,21 @@ pub(super) static ROUTES: [Route; 92] = [
     },
     // What this connection's client needs to receive System events.
     base(&[Seg::Lit("help")], "help.get"),
+    // The agent kit this instance serves, with each client's steps (`agent_kit.rs`).
+    Route {
+        query: &[Query::Text("client", "client")],
+        ..base(&[Seg::Lit("agent-kit")], crate::agent_kit::READ)
+    },
     // This connection's own event webhook: the one Settings > Agents also sets.
     base(&[Seg::Lit("webhook")], "webhook.get"),
     Route {
         verb: Verb::Update,
         body: Body::Optional("authorization"),
-        query: &[Query::Text("url", "url"), Query::List("events", "events")],
+        query: &[
+            Query::Text("url", "url"),
+            Query::List("events", "events"),
+            Query::Text("batch", "batch"),
+        ],
         requires: Some("url"),
         ..base(&[Seg::Lit("webhook")], "webhook.save")
     },
@@ -829,6 +1320,26 @@ pub(super) static ROUTES: [Route; 92] = [
             &[Seg::Lit("webhook"), Seg::Lit("removal")],
             "webhook.remove",
         )
+    },
+    // Where the member's updates reach them, across their connections, and the setup step.
+    base(&[Seg::Lit("updates")], "updates.get"),
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("to", "to")],
+        requires: Some("to"),
+        ..base(&[Seg::Lit("updates")], "updates.choose")
+    },
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[Seg::Lit("updates"), Seg::Lit("declination")],
+            "updates.decline",
+        )
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        ..base(&[Seg::Lit("updates"), Seg::Lit("tests")], "updates.test")
     },
     // The project's vocabulary: its own names for its concepts (ADR 0012). Read-only here.
     Route {
@@ -894,13 +1405,21 @@ pub(super) static ROUTES: [Route; 92] = [
         verb: Verb::Message,
         key: Some("operationId"),
         body: Body::Required("body"),
+        query: &[
+            Query::Text("thread", "threadId"),
+            Query::List("media", "mediaIds"),
+        ],
         ..base(&[Seg::Lit("teammates"), MEMBER], "messages.send")
     },
     Route {
         verb: Verb::Message,
         key: Some("operationId"),
         body: Body::Required("body"),
-        query: &[Query::List("to", "recipientIds")],
+        query: &[
+            Query::List("to", "recipientIds"),
+            Query::Text("thread", "threadId"),
+            Query::List("media", "mediaIds"),
+        ],
         requires: Some("to"),
         ..base(&[Seg::Lit("teammates")], "messages.send")
     },
@@ -919,6 +1438,15 @@ pub(super) static ROUTES: [Route; 92] = [
         key: Some("operationId"),
         body: Body::Optional("body"),
         ..base(&[Seg::Lit("messages"), MESSAGE], "messages.respond")
+    },
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[Query::Text("agent", "agent")],
+        ..base(
+            &[Seg::Lit("messages"), MESSAGE, Seg::Lit("pickups")],
+            "messages.pickup",
+        )
     },
     // What the Signals page shows, under the member's own project permissions
     // (`signals.rs`). Every telemetry read takes the page's time window.
@@ -1050,6 +1578,56 @@ pub(super) static ROUTES: [Route; 92] = [
             signals::START,
         )
     },
+    // Media (decision 622a0587, 4.1): the key names the item, so a retry finds it and gets a
+    // fresh upload link while it waits for its file.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        body: Body::Required("body"),
+        query: &[
+            Query::Text("type", "type"),
+            Query::Int("size", "size"),
+            Query::Text("sha256", "sha256"),
+            Query::List("target", "targets"),
+            Query::Text("side", "side"),
+            Query::Text("pair", "pair"),
+            Query::Text("poster", "poster"),
+        ],
+        ..base(&[Seg::Lit("media")], media::CREATE)
+    },
+    base(&[Seg::Lit("media"), MEDIA], media::GET),
+    // Attaching where the item already shows returns that attachment, so a retry is safe.
+    Route {
+        verb: Verb::Create,
+        key: Some("operationId"),
+        query: &[
+            Query::Text("target", "target"),
+            Query::Text("side", "side"),
+            Query::Text("pair", "pair"),
+        ],
+        requires: Some("target"),
+        ..base(
+            &[Seg::Lit("media"), MEDIA, Seg::Lit("attachments")],
+            media::ATTACH,
+        )
+    },
+    // Removing a removed attachment answers the same, so it needs no key.
+    Route {
+        verb: Verb::Update,
+        ..base(
+            &[
+                Seg::Lit("media"),
+                MEDIA,
+                Seg::Lit("attachments"),
+                Seg::Id {
+                    name: "attachmentId",
+                    arg: "attachmentId",
+                },
+                Seg::Lit("removal"),
+            ],
+            media::DETACH,
+        )
+    },
     Route {
         query: &[Query::Text("status", "status")],
         ..base(&[Seg::Lit("incidents")], signals::INCIDENTS)
@@ -1111,6 +1689,30 @@ impl Route {
     }
 }
 
+/// Every first path segment an agent can call, as one sentence part ("a, b or c"): the
+/// routes' entities, then `projects` and `ontology`, which are served before routing.
+/// Built from `ROUTES` so the `not_found` hint cannot drift from what exists.
+pub(super) fn path_starts() -> &'static str {
+    static STARTS: LazyLock<String> = LazyLock::new(|| {
+        let entities: Vec<&str> = ROUTES
+            .iter()
+            .map(Route::entity)
+            .chain(["projects", "ontology"])
+            .fold(Vec::new(), |mut seen, entity| {
+                if !seen.contains(&entity) {
+                    seen.push(entity);
+                }
+                seen
+            });
+        match entities.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+            Some((last, _)) => (*last).to_owned(),
+            None => String::new(),
+        }
+    });
+    &STARTS
+}
+
 /// The segments a path's placeholders captured, when the path has this shape.
 pub(super) fn shape(
     path: &'static [Seg],
@@ -1142,6 +1744,26 @@ pub(super) fn shape(
         }
     }
     rest.is_empty().then_some(captured)
+}
+
+pub(in crate::system_mcp) fn reported_template(tool: &str) -> Option<String> {
+    let (verb, path) = tool.split_once(char::is_whitespace)?;
+    let verb = Verb::parse(verb)?;
+    let path = path.trim().split('?').next()?.trim_matches('/');
+    let decoded = path
+        .split('/')
+        .map(percent_decode)
+        .collect::<Option<Vec<_>>>()?;
+    let segments: Vec<_> = decoded.iter().map(String::as_str).collect();
+    let segments = match segments.as_slice() {
+        ["projects", _, rest @ ..] if !rest.is_empty() => rest,
+        _ => segments.as_slice(),
+    };
+    ROUTES
+        .iter()
+        .find(|route| route.verb == verb && shape(route.path, segments).is_some())
+        .map(Route::label)
+        .filter(|label| label.is_ascii() && label.len() <= 120)
 }
 
 /// The route a tool call names, with the operation's arguments. A tool error when the path,
@@ -1251,7 +1873,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ));
         }
         return match segments[1..] {
-            [] => Ok(Resolved::Section(ONTOLOGY)),
+            [] => Ok(Resolved::Whole),
             [name] => entity_section(name).map(Resolved::Section).ok_or_else(|| {
                 let names: Vec<&str> = section_names().collect();
                 misrouted(
@@ -1330,10 +1952,8 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
         return Err(misrouted(
             "not_found",
             404,
-            &format!(
-                "No path {path} exists. Paths start with discovery, threads, changes, features, decisions, knowledge, memory, members, invitations, grants, projects, teammates or messages."
-            ),
-            r#"For the organization's people and their access, read members. For inviting a teammate, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
+            &format!("No path {path} exists. Paths start with {}.", path_starts()),
+            r#"For this instance's people and their access, read members. For inviting a teammate to this instance, read invitations. Read path "/" for every path. If the person asked for new work no path offers, create discovery?key=<key> with it in body."#,
             &[],
             section("How to call"),
         ));
@@ -1364,7 +1984,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Change an existing one through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Revise an existing document, keeping its id, with create knowledge/<documentId>/revisions?key=<key>&revision=<revision> and its full new OKF Markdown as body; never publish a copy at a new path. Fix the wording or title of an accepted or proposed document with create knowledge/<documentId>/amendments?key=<key>&revision=<revision> and its edits as body; on accepted guidance a fix by a person who may approve applies at once. Make any change that needs judgment through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

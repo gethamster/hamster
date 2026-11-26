@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
 import { toastWith } from './toasts.mjs';
+import { evidenceThemes } from './thread-activity-fixture.mjs';
 
 const server=await createServer({root:fileURLToPath(new URL('..',import.meta.url)),server:{host:'127.0.0.1',port:0}});
 await server.listen();
@@ -21,6 +22,9 @@ let changes=[ready,blocked,ongoing];
 const recorded={...ready,id:'submission:recorded',provider:'our_git',title:'Saved source review'};
 const initialDiscovery=Promise.withResolvers();
 let holdDiscovery=true;
+// `merging` answers an approval the way Studio does for Our Git: approved now, merged later by the merge worker.
+// `staleRead` holds one queue read that started before the approval landed until the test lets it answer.
+let staleRead=null, approvalGate=null;
 let changesFailure=false, tracksMode='ready', approveMode='stale', sourceProvider='github', detailFailure=false, inspectFailure=false;
 const importedApprovals=[]; let preparedHead=null;
 const approvals=[];
@@ -38,6 +42,7 @@ let gitMember=false;
 const component=(id,version,sha)=>({id,version,sourceCommit:sha.repeat(40),artifacts:[{target:'standalone-linux-x86_64',sha256:sha.repeat(64)}]});
 const tracks=['developer-preview','early-release','general-release'].map((id,i)=>({id,digest:String(i+1).repeat(64),releaseId:`system-0.1.${52-i}`,generation:52-i,components:[component('studio',`0.1.${52-i}`,String(i+1)),component('releases','0.1.24','4'),component('agent','0.1.18','5')],targets:['standalone-linux-x86_64','local-darwin-arm64'],featureFlags:{'studio.release-details':true}}));
 await page.route('**/api/**',route=>reply(route,[]));
+await page.route('**/projects/*/media?**',route=>reply(route,{media:[],canAdd:false}));
 await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',canManageInstance:!gitMember,organizations:[{id:'org-1',name:'Fixture',canManageOrganization:!gitMember}],projects:[{id:'project-1',orgId:'org-1',name:'Studio',canReadGit:gitMember},{id:'project-2',orgId:'org-1',name:'Empty project'}]}));
 await page.route('**/projects/*/source',route=>reply(route,{provider:sourceProvider}));
 await page.route('**/source/our-git/imports**',route=>{
@@ -52,6 +57,7 @@ await page.route('**/projects/*/releases**',async route=>{
  if(path.endsWith('/changes')) {
   if(url.searchParams.get('recorded')==='true')return reply(route,{changes:holdDiscovery?[recorded]:[]});
   if(holdDiscovery)await initialDiscovery.promise;
+  if(staleRead&&!staleRead.taken){staleRead.taken=true;const snapshot=changes;staleRead.started.resolve();await staleRead.answer.promise;return reply(route,{changes:snapshot});}
   return changesFailure===403?reply(route,{error:'You no longer have access to this project’s releases.'},403):changesFailure?reply(route,{error:'Source is temporarily unavailable.'},503):reply(route,{changes});
  }
  if(path.includes('/changes/')) {
@@ -66,6 +72,7 @@ await page.route('**/projects/*/releases**',async route=>{
    assert.equal(route.request().headers()['x-studio-csrf'],'fixture');
    if(approveMode==='stale')return reply(route,{error:'The pull request head changed. Review the current revision.'},409);
    if(approveMode==='uncertain'){approveMode='complete';return reply(route,{error:'The merge response was interrupted. Retry this operation.'},503)}
+   if(approveMode==='merging'){approvalGate.arrived.resolve();await approvalGate.answer.promise;const value={...change,state:'approved',canApprove:false,canReview:false,canReject:false};changes=changes.map(item=>item.id===id?value:item);return reply(route,value);}
    const value={...change,state:'merged',mergeSha:merged,canApprove:false};changes=changes.map(item=>item.id===id?value:item);return reply(route,value);
   }
   return change?reply(route,change):reply(route,{error:'Change not found.'},404);
@@ -143,6 +150,49 @@ try {
  assert.equal(await page.getByRole('region',{name:'Completed',exact:true}).count(),0,'empty board columns are omitted');
  assert.equal(await page.getByRole('combobox',{name:'Filter change source',exact:true}).count(),0,'single-source queues omit the redundant provider filter');
  await page.screenshot({path:'/tmp/release-workspace-kanban.png',fullPage:true,animations:'disabled'});
+ const board=page.getByLabel('Changes by status',{exact:true});
+ const kanbanGeometry=async label=>{
+  const size=await board.evaluate(element=>({
+   width:element.clientWidth,scrollWidth:element.scrollWidth,
+   columns:[...element.querySelectorAll(':scope > section')].map(column=>column.getBoundingClientRect().width),
+   titles:[...element.querySelectorAll('.list-row-title')].map(title=>title.getBoundingClientRect().width),
+   cards:[...element.querySelectorAll('button.list-row')].map(card=>{const title=card.querySelector('.list-row-title').getBoundingClientRect();const badge=card.querySelector('[data-slot="badge"]').getBoundingClientRect();return {titleBottom:title.bottom,statusTop:badge.top};}),
+  }));
+  assert.ok(size.columns.every(width=>width>=288),`${label}: columns keep their readable minimum: ${JSON.stringify(size)}`);
+  assert.ok(size.titles.every(width=>width>=180),`${label}: status never squeezes a title into word fragments: ${JSON.stringify(size)}`);
+  assert.ok(size.cards.every(card=>card.statusTop>=card.titleBottom),`${label}: card status has its own line`);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,`${label}: horizontal overflow stays in the board`);
+  return size;
+ };
+ await kanbanGeometry('full-width board');
+ await evidenceThemes(page,'releases-kanban-full',{fullPage:false});
+ await board.getByRole('button',{name:/Bring release review/}).click();
+ await page.getByRole('region',{name:'Change review',exact:true}).waitFor();
+ const split=await kanbanGeometry('split board');
+ assert.ok(split.scrollWidth>split.width,'Opening review scrolls the board rather than squeezing columns');
+ await board.evaluate(element=>{element.scrollLeft=element.scrollWidth;});
+ assert.ok(await board.evaluate(element=>element.scrollLeft)>0,'Later columns stay reachable in the board');
+ await board.getByRole('button',{name:/Publish signed release artifacts/}).click();
+ await page.getByText('The required signing check failed.',{exact:true}).waitFor();
+ await kanbanGeometry('another card selected');
+ await evidenceThemes(page,'releases-kanban-split',{fullPage:false});
+ await page.getByRole('button',{name:'Close review',exact:true}).click();
+ await page.setViewportSize({width:390,height:844});
+ await page.waitForFunction(()=>document.querySelector('[aria-label="Changes by status"]')?.clientWidth>=300);
+ await kanbanGeometry('phone board');
+ await evidenceThemes(page,'releases-kanban-phone',{fullPage:false});
+ await board.getByRole('button',{name:/Bring release review/}).click();
+ const kanbanDrawer=page.getByRole('dialog',{name:'Change review',exact:true});
+ await kanbanDrawer.waitFor();
+ await page.waitForFunction(()=>{const r=document.querySelector('.work-drawer')?.getBoundingClientRect();return r&&Math.abs(r.x-8)<1&&Math.abs(r.y-48)<1;});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'A phone review does not widen the page');
+ await evidenceThemes(page,'releases-kanban-phone-review',{fullPage:false});
+ await kanbanDrawer.getByRole('button',{name:'Close review',exact:true}).click();
+ await kanbanDrawer.waitFor({state:'hidden'});
+ await page.waitForFunction(id=>document.activeElement?.getAttribute('data-change-id')===id,ready.id);
+ await kanbanGeometry('phone board after close');
+ await page.setViewportSize({width:1440,height:1100});
+
  await page.reload();
  await page.getByRole('region',{name:'Awaiting approval',exact:true}).waitFor();
  await page.getByRole('button',{name:'Display',exact:true}).click();
@@ -150,6 +200,9 @@ try {
  await page.keyboard.press('Escape');
  await page.getByRole('table',{name:'Changes',exact:true}).waitFor();
  await page.screenshot({path:'/tmp/release-workspace-changes.png',fullPage:true,animations:'disabled'});
+ assert.deepEqual(await page.getByRole('table',{name:'Changes',exact:true}).getByRole('columnheader').allTextContents(),['Name','Status'],'Changes shares the Knowledge name/status table');
+ assert.equal(await page.locator('.list-row-subtitle').count(),0,'Change rows omit repeated context and repository metadata');
+ await evidenceThemes(page,'releases-list-desktop',{fullPage:false});
  await page.getByRole('button',{name:/Publish signed release artifacts/}).click();
  await page.getByText('The required signing check failed.',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),0);
@@ -159,6 +212,38 @@ try {
  await page.getByText('Review unavailable.',{exact:true}).waitFor();
  await page.getByRole('button',{name:'Close review',exact:true}).click();
  await page.getByRole('button',{name:/Bring release review/}).click();
+ await page.getByRole('region',{name:'Change review',exact:true}).waitFor();
+ assert.equal(await page.getByRole('table',{name:'Changes',exact:true}).isVisible(),true,'The list stays beside the review');
+ const reviewPane=page.getByRole('region',{name:'Change review',exact:true});
+ const footer=reviewPane.getByRole('region',{name:'Change review actions',exact:true});
+ const paneBox=await page.locator('[data-panel-id="change"]').boundingBox();
+ const footerBox=await footer.boundingBox();
+ assert.ok(footerBox.y+footerBox.height<=paneBox.y+paneBox.height&&footerBox.y>paneBox.y+paneBox.height/2,'Review status and actions sit at the bottom of the shared pane');
+ await evidenceThemes(page,'releases-review-desktop',{fullPage:false});
+ await page.setViewportSize({width:390,height:844});
+ const drawer=page.getByRole('dialog',{name:'Change review',exact:true});
+ await drawer.waitFor();
+ await page.waitForFunction(()=>{const r=document.querySelector('.work-drawer')?.getBoundingClientRect();return r&&Math.abs(r.x-8)<1&&Math.abs(r.y-48)<1;});
+ const drawerBox=await drawer.boundingBox();
+ assert.ok(Math.abs(drawerBox.width-374)<1,'The review uses the same inset mobile drawer as Knowledge');
+ assert.equal(await page.getByRole('button',{name:'Approve and merge',exact:true}).count(),1,'Mobile review preserves its authorized action');
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'The mobile review has no page overflow');
+ await evidenceThemes(page,'releases-review-phone',{fullPage:false});
+ await drawer.getByRole('button',{name:'Close review',exact:true}).click();
+ await drawer.waitFor({state:'hidden'});
+ await page.waitForFunction(id=>document.activeElement?.getAttribute('data-change-id')===id,ready.id);
+ await page.setViewportSize({width:1440,height:1100});
+ await page.getByRole('button',{name:/Bring release review/}).click();
+ await page.getByRole('button',{name:'Diff',exact:true}).click();
+ await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
+ assert.match(page.url(),/change=/);
+ await page.locator('nav[aria-label="Releases"] button').click();
+ await page.getByRole('table',{name:'Changes',exact:true}).waitFor();
+ await page.getByRole('region',{name:'Change review',exact:true}).waitFor({state:'detached'});
+ assert.doesNotMatch(page.url(),/change=/,'the left-nav Releases click clears the open change');
+ assert.match(page.url(),/project=project-1/,'the left-nav Releases click keeps the project');
+ await page.getByRole('button',{name:/Bring release review/}).click();
+ await page.getByRole('button',{name:'Diff',exact:true}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
  await page.getByRole('button',{name:/src\/release-state.ts/}).click();
  assert.match(page.url(),/file=src%2Frelease-state.ts/);
@@ -171,14 +256,14 @@ try {
  await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
  await refreshedQueue;
  await page.getByRole('heading',{name:ready.title,exact:true}).waitFor();
- assert.equal(await page.getByLabel('Change review').locator(`code[title="${initial}"]`).count(),1,'queue refresh does not replace the open reviewed head');
+ assert.equal(await page.getByRole('region',{name:'Change review',exact:true}).locator(`code[title="${initial}"]`).count(),1,'queue refresh does not replace the open reviewed head');
  detailFailure=true;
  const failedLatest=page.waitForResponse(response=>response.url().includes('/changes/')&&response.status()===503);
  await page.getByRole('button',{name:'Review latest revision',exact:true}).click();
  await failedLatest;
  await toastWith(page, 'The change could not be read right now.').waitFor();
  assert.equal(await page.getByRole('alert').filter({hasText:'The change could not be read right now.'}).count(),0,'a failed Review latest revision toasts and leaves no inline alert');
- assert.equal(await page.getByLabel('Change review').locator(`code[title="${initial}"]`).count(),1,'a failed Review latest revision keeps the reviewed head on screen');
+ assert.equal(await page.getByRole('region',{name:'Change review',exact:true}).locator(`code[title="${initial}"]`).count(),1,'a failed Review latest revision keeps the reviewed head on screen');
  detailFailure=false;
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  await toastWith(page, 'The pull request head changed. Review the current revision.').waitFor();
@@ -194,7 +279,7 @@ try {
  assert.equal(await toastWith(page, 'The merge response was interrupted.').count(),0,'an uncertain merge stays inline and does not toast');
  await page.reload();
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
- await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ await page.getByRole('region',{name:'Change review',exact:true}).getByText('Merged',{exact:true}).waitFor();
  assert.deepEqual(approvals[1],approvals[2],'reload preserves the uncertain merge operation ID');
  await page.getByRole('tab',{name:'Builds',exact:true}).click();
  await page.getByRole('button',{name:'Build ffffffffffff',exact:true}).click();
@@ -241,6 +326,7 @@ try {
  assert.equal(await page.getByRole('table',{name:'Track components',exact:true}).count(),1,'a failed poll keeps the loaded tracks');
  tracksMode='ready';
  await page.screenshot({path:'/tmp/release-workspace-tracks.png',fullPage:true,animations:'disabled'});
+ await page.evaluate(async()=>{const a=await import('/src/appearance.mjs');a.setAppearance('system',window,document);});
  await page.emulateMedia({colorScheme:'dark'});
  await page.waitForFunction(()=>document.documentElement.classList.contains('dark'));
  await page.screenshot({path:'/tmp/release-workspace-dark.png',fullPage:true,animations:'disabled'});
@@ -312,13 +398,33 @@ try {
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
  const staleToast=page.locator('[data-sonner-toast][data-removed="false"]').filter({hasText:'The pull request head changed. Review the current revision.'});
  await staleToast.waitFor();
- approveMode='complete';
+ // Studio answers an Our Git approval with the change approved; its merge worker lands it a moment later. A queue
+ // read that started before the approval landed must not put the old "Approve and merge" back on screen.
+ approveMode='merging';
+ approvalGate={arrived:Promise.withResolvers(),answer:Promise.withResolvers()};
+ staleRead={taken:false,started:Promise.withResolvers(),answer:Promise.withResolvers()};
  const approved=page.waitForResponse(response=>response.url().endsWith('/approve')&&response.status()===200);
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
+ await approvalGate.arrived.promise;
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await staleRead.started.promise;
+ approvalGate.answer.resolve();
  await approved;
- await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ const review=page.getByRole('region',{name:'Change review',exact:true});
+ await review.getByText('Approved',{exact:true}).waitFor();
  // Dismissal must land well before the toast's own 4-second timer would remove it.
  await staleToast.waitFor({state:'detached',timeout:2000});
+ const lateRead=page.waitForResponse(response=>response.url().endsWith('/releases/changes'));
+ staleRead.answer.resolve();
+ await lateRead; await painted(); await painted();
+ assert.equal(await review.getByRole('button',{name:/Approve and merge|Approving/}).count(),0,'a queue read from before the approval does not offer Approve and merge again');
+ assert.equal(await review.getByText('Awaiting approval',{exact:true}).count(),0,'a queue read from before the approval does not move the change back');
+ changes=changes.map(item=>item.id==='submission:prepared'?{...item,state:'merged',mergeSha:merged}:item);
+ await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await review.getByText('Merged',{exact:true}).waitFor();
+ await review.getByRole('button',{name:'View builds',exact:true}).waitFor();
+ assert.equal(await review.getByRole('button',{name:/Approve and merge|Approving/}).count(),0,'a merged change offers no approval');
+ approveMode='complete'; staleRead=null;
  await page.getByRole('button',{name:'Close review',exact:true}).click();
 
  await page.getByRole('button',{name:'Open navigation',exact:true}).click();
@@ -326,6 +432,7 @@ try {
  await page.getByRole('option',{name:'Empty project',exact:true}).click();
  await page.getByRole('navigation',{name:'Releases',exact:true}).getByRole('button',{name:'Releases',exact:true}).click();
  await page.getByText('No source changes to review.',{exact:true}).waitFor();
+ await evidenceThemes(page,'releases-empty-phone',{fullPage:false});
  assert.equal(await page.getByRole('button',{name:/Newer queue title/}).count(),0);
  tracksMode='denied';
  await page.getByRole('tab',{name:'Tracks',exact:true}).click();
@@ -397,7 +504,7 @@ try {
  await page.reload();
  await page.getByRole('button',{name:/Git member review/}).click();
  await page.getByRole('button',{name:'Approve and merge',exact:true}).click();
- await page.getByLabel('Change review').getByText('Merged',{exact:true}).waitFor();
+ await page.getByRole('region',{name:'Change review',exact:true}).getByText('Merged',{exact:true}).waitFor();
  assert.equal(await page.getByRole('tab',{name:'Builds',exact:true}).count(),0,'Git access does not grant release administration');
  assert.equal(await page.getByRole('tab',{name:'Tracks',exact:true}).count(),0,'Git access does not grant installation administration');
  assert.deepEqual(errors,[]);

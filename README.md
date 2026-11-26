@@ -23,7 +23,7 @@ Services retain separate authority, credentials, and state. A thread connects th
 
 Run the affected component's existing checks. `./scripts/check.sh` exposes the aggregate repository checks; Studio and the native agent also have checks under their application directories. The root Cargo workspace contains `packages/system` and shared identity code, while application manifests keep their own dependency locks.
 
-Each checkout builds several independent Rust target trees, so parallel worktrees can fill a disk quickly. The repository's `.cargo/config.toml` keeps every build small: reduced debug info and no incremental caches. To also share compiled dependencies across checkouts within a fixed disk budget, install sccache once per machine with the [Rust build machine setup](.agents/skills/rust-build-disk/references/machine-setup.md).
+Each checkout builds several independent Rust target trees, so parallel worktrees can fill a disk quickly. The repository's `.cargo/config.toml` keeps every build small: reduced debug info and no incremental caches. To cap the compile cache and speed up rebuilds of one checkout, install sccache once per machine with the [Rust build machine setup](.agents/skills/rust-build-disk/references/machine-setup.md); it does not share dependencies between checkouts.
 
 For application development, follow [Studio's local guide](apps/studio/docs/local.md)
 and the [native agent guide](apps/agent/README.md). Foundry push setup is in
@@ -31,6 +31,30 @@ and the [native agent guide](apps/agent/README.md). Foundry push setup is in
 operator-selected host or tenant catalog with its matching artifacts and private
 configuration. See [deployment profiles](docs/deployment-profiles.md) and
 [local operations](docs/local.md).
+
+### Agent sessions on your machine
+
+Claude Code and Codex sessions in this checkout work with your team's Hamster instance
+as they go: they check for overlapping work and join the idea's thread before coding,
+follow the team's decisions and terms, save lessons, and raise the pushed branch as a
+change on the thread. Connect once (about two minutes):
+
+```sh
+# Claude Code: then run /mcp in Claude Code, pick the server, choose Authenticate
+claude mcp add --transport http --scope user foundry https://foundry.tryhamster.dev/mcp
+# Codex: the login opens the browser sign-in
+codex mcp add foundry --url https://foundry.tryhamster.dev/mcp && codex mcp login foundry
+```
+
+Replace `foundry` with your instance name. Claude Code runs this repository's session
+hooks as is. Codex reads the same steps from `AGENTS.md`; its project hooks are in
+`.codex/hooks.json`, but Codex 0.163 did not load them in testing, so check `/hooks`
+in Codex. The sign-in lasts 30 days; the session tells you when to
+reconnect. Without a connection the hooks only suggest setup and never block; set
+`HAMSTER_OSS_LOCAL_DEV=off` to silence them (the older `SUPABUILD_LOCAL_DEV` still
+works). Details are in the [hamster-oss skill](.agents/skills/hamster-oss/SKILL.md),
+which is the agent kit's skill in [`apps/studio/agent-kit`](apps/studio/agent-kit/README.md),
+and its [setup guide](apps/studio/agent-kit/skills/hamster-oss/references/setup.md).
 
 The portable `system install` path uses complete catalogs; its `native` default
 describes process packaging. Releases after v0.1.37 no longer ship the older

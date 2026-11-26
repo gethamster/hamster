@@ -26,7 +26,7 @@ pub(super) async fn list(
 ) -> AppResult<Json<Value>> {
     state
         .authz
-        .check(user.user_id, org, org, "manage_org")
+        .check(user.user_id, org, project, "git_merge")
         .await?;
     let exists: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM projects WHERE id=$1 AND org_id=$2)")
@@ -92,7 +92,7 @@ impl Catalog {
             .ok_or_else(|| {
                 AppError::Unavailable("Installation source access is not configured.".into())
             })?;
-        let origin = super::our_git::installation_base()?;
+        let origin = super::our_git::internal_url(&super::our_git::installation_base()?);
         let http = reqwest::Client::builder()
             .user_agent(concat!("hamster-source/", env!("CARGO_PKG_VERSION")))
             .no_proxy()

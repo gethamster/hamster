@@ -162,6 +162,51 @@ fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
 }
 
 #[test]
+fn chief_asks_one_short_line_and_does_not_relay_a_session_to_its_own_member() {
+    // Foundry, 24 to 25 November 2026: local sessions asked Chief to "ask Max for his
+    // feedback", and Chief put several-hundred-word reports to Max as questions that piled up
+    // as "Needs you".
+    let chief = flat("agent/instructions.md");
+    for needle in [
+        "its prompt names the one choice in at most 140 characters",
+        "Never paste a report, a list of screenshots or an agent's message into a question",
+        "its only purpose is to put a question, a request for feedback or a report to that same member, do not call ask_question",
+        "ask the member in its own session, share progress and screenshots as a comment on the thread",
+    ] {
+        assert!(chief.contains(needle), "{needle}");
+    }
+}
+
+#[test]
+fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
+    // 19 November 2026: two threads on a repository the starter's GitHub account could only
+    // read did the work, then GitHub refused the push. Chief explained it with a server-side
+    // delivery step that does not exist, reading a delivered message as delivered work.
+    let chief = flat("agent/instructions.md");
+    assert!(chief.contains(
+        "In a project whose repositories are on GitHub, the thread's delivery sandbox pushes the branch and opens the pull request as the GitHub account of the member who started the thread."
+    ));
+    assert!(!chief.contains("nothing in Studio pushes for it"));
+    assert!(source("src/capabilities.rs").contains(
+        "A thread's deliveries are messages to its delivery sandbox: delivered means the delivery sandbox received the message. Pushed or completed work shows in the thread's status."
+    ));
+}
+
+#[test]
+fn a_push_github_refuses_for_want_of_write_access_is_reported_blocked() {
+    // 19 November 2026: GitHub refused a push from a linked account that could only read the
+    // repository. The guide covered only an unlinked account, so the refusal had no rule.
+    let guide = flat("delivery/session.md");
+    for needle in [
+        "cannot write to the repository",
+        "report that as blocked with GitHub's exact error",
+        "do not try to push it another way",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+}
+
+#[test]
 fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
     // Foundry, 12 November 2026, thread 78749e9f: the coding session captured Before and
     // After screenshots of a change to a repository on Studio's own Git, then wrote "there

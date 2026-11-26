@@ -106,7 +106,7 @@ pub(crate) async fn tree(state: &AppState, project: Uuid, binding: &Value) -> Ap
         size += content.len();
         if size > MAX_BYTES {
             return Err(AppError::Conflict(
-                "The published knowledge exceeds the minion delivery limit.".into(),
+                "The published knowledge exceeds the delivery sandbox limit.".into(),
             ));
         }
         files.push(json!({"fileId": id, "path": path, "content": content}));

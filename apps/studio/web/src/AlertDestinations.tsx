@@ -1,7 +1,9 @@
+import { SettingsActions, SettingsSection } from './components/SettingsSection';
 import { useRef, useState } from 'react';
 import { Choice, Field, formClass } from './admin/AdminControls';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
+import { Textarea } from './components/ui/textarea';
 import { PanelAddAction } from './components/PanelAddAction';
 import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
@@ -30,8 +32,7 @@ export function AlertDestinations({ destinations, alerts, onEditAlert, onChanged
       });
     } finally { active.current = false; setBusy(false); }
   }
-  return <section className="grid gap-3" aria-label="API destinations" aria-busy={busy}>
-    <PanelAddAction label="Add API destination" open={adding || !!editing} disabled={busy} onToggle={() => { setAdding(!adding && !editing); setEditing(null); setError(''); setDeleting(null); }} />
+  return <SettingsSection label="API destinations" aria-label="API destinations" aria-busy={busy} actions={<PanelAddAction label="Add API destination" open={adding || !!editing} disabled={busy} onToggle={() => { setAdding(!adding && !editing); setEditing(null); setError(''); setDeleting(null); }} />} >
     {(adding || editing) && <DestinationForm key={editing?.id ?? 'new'} initial={editing} busy={busy} error={error} onSave={(input, id) => void act(async () => {
       await saveDestination(input, id, !!editing); setAdding(false); setEditing(null); await onChanged();
     }, true)} />}
@@ -40,9 +41,9 @@ export function AlertDestinations({ destinations, alerts, onEditAlert, onChanged
       const assigned = alerts.filter(rule => rule.destinationId === destination.id);
       return <DetailRow key={destination.id} icon={null}
         title={destination.name} meta={`${destination.host}${destination.authConfigured ? ' · Authentication configured' : ''}`}
-        actions={<><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void act(async () => {
+        actions={<><Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void act(async () => {
           await testDestination(destination.id); setTested(destination.id);
-        })}>Test</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => { setEditing(destination); setAdding(false); setError(''); }}>Replace</Button><Button type="button" variant="ghost" size="sm" disabled={busy} aria-expanded={deleting === destination.id}
+        })}>Test</Button><Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => { setEditing(destination); setAdding(false); setError(''); }}>Replace</Button><Button type="button" variant="secondary" size="sm" disabled={busy} aria-expanded={deleting === destination.id}
           onClick={() => { setDeleting(deleting === destination.id ? null : destination.id); setError(''); }}>Remove</Button></>}
         panel={deleting === destination.id && <ConfirmInline label={`Remove ${destination.name}`} message={`Remove ${destination.name}? Alerts using this destination must be changed first.`}
           confirmLabel="Remove" busy={busy} onCancel={() => setDeleting(null)} onConfirm={() => void act(async () => {
@@ -63,7 +64,7 @@ export function AlertDestinations({ destinations, alerts, onEditAlert, onChanged
         </div>
       </DetailRow>;
     })}</DividedList>}
-  </section>;
+  </SettingsSection>;
 }
 
 function DestinationForm({ initial, busy, error, onSave }: { initial: AlertDestination | null; busy: boolean; error: string; onSave: (input: DestinationInput, operationId: string) => void }) {
@@ -103,13 +104,13 @@ function DestinationForm({ initial, busy, error, onSave }: { initial: AlertDesti
       onValueChange={value => { changed(); setAuthentication(value); }} />
     {authentication === 'header' && <Field label="Header name"><Input required value={header} maxLength={128} disabled={busy} onChange={event => { changed(); setHeader(event.target.value); }} /></Field>}
     {authentication !== 'none' && <Field label={authentication === 'bearer' ? 'Token' : 'API key'}><Input type="password" required maxLength={4096} value={key} disabled={busy} autoComplete="new-password" onChange={event => { changed(); setKey(event.target.value); }} /></Field>}
-    <Field label="Additional headers (optional JSON)"><textarea aria-label="Additional headers (optional JSON)" rows={2} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
+    <Field label="Additional headers (optional JSON)"><Textarea aria-label="Additional headers (optional JSON)" rows={2}
       value={extraHeaders} disabled={busy} maxLength={8192} spellCheck={false} autoComplete="off" onChange={event => { changed(); setExtraHeaders(event.target.value); }} /></Field>
-    <Field label="Request body (optional JSON)"><textarea aria-label="Request body (optional JSON)" rows={4} className="rounded-lg border border-input bg-[var(--surface-control)] p-2 text-sm"
+    <Field label="Request body (optional JSON)"><Textarea aria-label="Request body (optional JSON)" rows={4}
       value={template} disabled={busy} maxLength={16384} spellCheck={false} placeholder={'{"text":"{{summary}}"}'} onChange={event => { changed(); setTemplate(event.target.value); }} /></Field>
     <p className="text-sm text-muted-foreground">Leave empty to send the alert event. Templates support {'{{summary}}, {{event}}, {{alert}}, {{value}}, and {{status}}'}.</p>
     <Field label="Signing secret (optional)"><Input type="password" value={signingSecret} disabled={busy} maxLength={4096} autoComplete="new-password" onChange={event => { changed(); setSigningSecret(event.target.value); }} /></Field>
     {message && <p id="destination-error" role="alert" className="text-sm text-destructive">{message}</p>}
-    <div className="settings-form-actions"><Button type="submit" disabled={busy}>{busy ? 'Saving…' : initial ? 'Replace destination' : 'Save destination'}</Button></div>
+    <SettingsActions busy={busy} submitLabel={initial ? 'Replace destination' : 'Save destination'} />
   </form>;
 }

@@ -1,0 +1,181 @@
+# Notes a local session publishes
+
+Each is one `create knowledge/<path>?key=<key>` with the OKF Markdown as body. When the
+work file has `thread:`, add `&thread=<threadId>`, so the note shows on that thread; the
+result's `thread` says it is there. Read `ontology/knowledge` once before the first write
+in a conversation. Use a stable key built from the path, so a retry applies once. Read
+the result back and give the developer its link. Use the team's preferred terms
+throughout.
+
+Ask before the first write of each kind in a session; one yes covers later ones of
+the same kind.
+
+## Lesson
+
+One lesson per document. A lesson applies as soon as it is published, with no accept:
+every later thread it matches (a delivery sandbox, or a local session reading the thread's
+guidance) gets it with its text, as a lesson to know. It never binds like a decision.
+
+Search first (`search knowledge?q=<symptom words>&type=lesson`). When a lesson already
+covers it, revise that one (see "Revising a document") instead of adding another:
+publishing a lesson whose title closely matches an existing one for the same work is
+refused, and the refusal names it. When the new lesson replaces an older one, name it under
+`supersedes`; the older one then stops being listed. A person retires a lesson that no
+longer holds.
+
+- **Path:** `lessons/<short-slug>.md`; key `lesson-<short-slug>`.
+
+```markdown
+---
+type: lesson
+title: '<Symptom in a few words> — <fix in a few words>'
+supabuild:
+  applies_to: [<scope or component keys from the context search, if any>]
+  recorded: <YYYY-MM-DD>
+  rationale: 'Lesson from local work on <repo> branch <branch> by <name>.'
+  supersedes: <documentId of the older lesson it replaces, or omit>
+  links:
+  - rel: references
+    target: <documentId or path of a related decision or note>
+---
+
+# <Symptom> — <fix>
+
+## Symptom
+What you saw: the exact error or behavior, and where.
+
+## Fix
+What made it work, with the command or code location (`path/to/file.rs:123`).
+
+## Verified
+What was checked, and how.
+
+## Suspected
+What is believed but not checked. Write "none" when everything above was verified.
+```
+
+Leave out `status`: a lesson needs no decision. Lessons published earlier as `type: note`
+under `notes/lessons/` still count as lessons.
+
+## Decision
+
+A real design choice: two or more reasonable options, and the choice changes how
+others build. It goes up as a proposal for a person to accept. Check first that
+`search knowledge/context` does not already settle it.
+
+- **Path:** `decisions/<short-slug>.md`; key `decision-<short-slug>`.
+
+```markdown
+---
+type: decision
+title: '<The choice, stated as the rule it would set>'
+supabuild:
+  status: proposed
+  applies_to: [<scope or component keys>]
+  rationale: 'Proposed by <name> from local work on <repo> branch <branch>. <One sentence on why it matters now.>'
+  supersedes: <path of the accepted record it replaces, or omit>
+  links:
+  - rel: references
+    target: <documentId or path of related guidance>
+---
+
+# <The choice>
+
+## Decision
+What is decided, in numbered rules.
+
+## Options considered
+Each option and why it lost or won.
+
+## Consequences
+What changes for code, people and existing records.
+```
+
+Tell the developer it waits for a person's decision. When the result shows
+`ownProposal`, say nobody else has reviewed it and offer to ask a teammate who can
+approve (`teammates?grantors=approve`). Do not accept it for them unless they say so.
+
+## Revising a document
+
+A document keeps one id and gains versions; never publish a copy at a new path (no
+`-v2`, `-v3`). When feedback changes a proposal, or a decision needs a change:
+
+1. `read knowledge/<documentId>` and keep its `revision`.
+2. **A title or wording fix that does not change the meaning** (a typo, a number the body
+   already says, a clearer sentence):
+   `create knowledge/<documentId>/amendments?key=<key>&revision=<revision>` with JSON
+   `{"rationale":"why","title":"new title","edits":[{"old":"exact text","new":"new text"}]}`
+   (`title`, `edits` or both). On accepted guidance it applies at once when the person may
+   approve, and the thread shows it with its reason and changes to every follower; otherwise
+   it waits for a person as a pending version.
+3. **Anything that changes the meaning** waits for a decision:
+   `create knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>` with the
+   full new OKF Markdown as body (add `&respondsTo=<messageId>` when it answers a message).
+   - A proposal gets the new text and stays proposed; anyone who may edit it can revise it.
+   - A rejected proposal reopens as a proposal; its rejection stays in its history.
+   - An accepted document keeps its text: the new text becomes its pending version, which
+     a person accepts or rejects. Do not revise accepted guidance for a title or wording fix.
+4. Give each change its own short reason (the amendment's `rationale`, or `reason`). Leave the
+   document's `rationale` as it is: never append "Amended: …" to it.
+5. Publish a new document with `supersedes` only for a genuinely different decision.
+
+A `create knowledge/<path>` refused because the path exists names the document id: revise
+that document. A revision is the session's proposal for the work, as a new proposal is.
+
+## Result
+
+Optional, at close-out, after the change is raised on the thread: the change on the
+thread already shows what came of the work.
+
+- **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
+  result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
+
+```markdown
+---
+type: note
+title: 'Result: <one-line idea>'
+supabuild:
+  applies_to: [<scope or component keys>]
+  rationale: 'Result of local work on <repo> branch <branch> by <name>. Reference only; publication does not accept or approve the work.'
+  links:
+  - rel: references
+    target: <related decision or note, by documentId or path; or omit links>
+---
+
+# Result: <one-line idea>
+
+- **Change:** <the change's link on the thread>
+- **What changed:** <two or three sentences>
+- **What was checked:** <commands, live checks, evals>
+- **Left out:** <what was not done, and why>
+- **Lessons:** <links, or none>
+- **Decisions proposed:** <links, or none>
+```
+
+## Concern
+
+When a term or an accepted decision no longer matches the code. It records the
+concern; it does not reopen the decision.
+
+- **Path:** `notes/concerns/<short-slug>.md`; key `concern-<short-slug>`.
+
+```markdown
+---
+type: note
+title: 'Concern: <record> looks stale'
+supabuild:
+  rationale: 'Reported by <name> from local work on <repo> branch <branch>. Reference only.'
+  links:
+  - rel: references
+    target: <documentId or path of the decision>
+---
+
+# Concern: <record> looks stale
+
+What the record says, what the code does now (`path/to/file.rs:123`), what was
+verified and what is only suspected.
+```
+
+A term cannot be changed from here; the instance learns terms from conversations and
+code, and people correct them in their Hamster instance. Tell the developer which term looks
+wrong so they can correct it there.

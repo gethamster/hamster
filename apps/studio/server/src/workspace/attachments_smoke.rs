@@ -192,16 +192,18 @@ async fn postgres_attachments_upload_link_render_and_reach_the_agent() -> anyhow
         let foreign = Uuid::new_v4();
         sqlx::query("INSERT INTO workspace_attachments(id,org_id,uploader_id,name,media_type,size,object) VALUES($1,$2,$3,'b.png','image/png',1,'{}')")
             .bind(foreign).bind(org).bind(outsider).execute(&pool).await?;
-        let create = |ids: Vec<Uuid>| json!({"orgId":org,"idea":"What does this screenshot show?","operationId":Uuid::new_v4().to_string(),"attachmentIds":ids});
-        let (status, refused) = a.json("POST", "/api/v1/threads", create(vec![id(&image), foreign])).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        // Threads are created through the workspace path Chief uses; there is no HTTP route.
+        let create = |ids: Vec<Uuid>| crate::workspace::create_thread_as(&state, owner, crate::workspace::CreateThread {
+            org_id: org, project_id: None, idea: "What does this screenshot show?".into(), operation_id: Uuid::new_v4().to_string(), attachment_ids: ids,
+        });
+        let refused = create(vec![id(&image), foreign]).await;
+        assert!(matches!(refused, Err(crate::error::AppError::Invalid(_))), "{refused:?}");
         // Creating the thread links the file to its opening message.
-        let (status, thread) = a.json("POST", "/api/v1/threads", create(vec![id(&image)])).await?;
-        assert_eq!(status, StatusCode::OK, "{thread}");
+        let thread = create(vec![id(&image)]).await?;
         let thread_id = id(&thread);
         assert_eq!(thread["messages"][0]["attachments"][0]["id"], image["id"], "{thread}");
-        let (status, _) = a.json("POST", "/api/v1/threads", create(vec![id(&image)])).await?;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "a linked file cannot be linked again");
+        let again = create(vec![id(&image)]).await;
+        assert!(matches!(again, Err(crate::error::AppError::Invalid(_))), "a linked file cannot be linked again");
 
         // Thread uploads need comment access to the thread.
         let thread_target = format!("threadId={thread_id}");
@@ -275,8 +277,7 @@ async fn postgres_attachments_upload_link_render_and_reach_the_agent() -> anyhow
 
         // Undelivered opening files count toward the first message's 1 MiB.
         let (_, big_opening) = a.upload(&format!("orgId={org}"), "opening.txt", &half).await?;
-        let (status, second) = a.json("POST", "/api/v1/threads", create(vec![id(&big_opening)])).await?;
-        assert_eq!(status, StatusCode::OK, "{second}");
+        let second = create(vec![id(&big_opening)]).await?;
         let second_id = id(&second);
         let (_, follow) = a.upload(&format!("threadId={second_id}"), "follow.txt", &half).await?;
         let (status, refused) = a.message(&pool, second_id, "m-5", json!({"text":"And this","attachmentIds":[id(&follow)]})).await?;

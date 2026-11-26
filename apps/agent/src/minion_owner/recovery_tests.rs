@@ -355,7 +355,8 @@ impl Placement for Scripted {
             return Err(crate::openshell::rpc::status_error(
                 "OpenShell access returned",
                 &tonic::Status::failed_precondition(
-                    "request is admitted but has no confirmed replayable success",
+                    "request has no confirmed replayable success: \
+                     sandbox has no schedulable capacity",
                 ),
             ));
         }
@@ -834,14 +835,14 @@ async fn start_statuses(system: &MockServer) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
-    let h = Harness::holding(
+async fn untagged_capacity_reports_failure() {
+    let harness = Harness::holding(
         Held::Nothing,
         None,
         vec![lifecycle("workspace_start_status", 200)],
     )
     .await;
-    *h.placement.create_refused.lock().unwrap() = true;
+    *harness.placement.create_refused.lock().unwrap() = true;
     Mock::given(method("POST"))
         .and(path(LIFECYCLE))
         .and(body_partial_json(json!({"action":"desired"})))
@@ -851,7 +852,7 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
                 "want":"run","phase":"requested","generation":0
             }]})),
         )
-        .mount(&h.system)
+        .mount(&harness.system)
         .await;
     let Harness {
         owner,
@@ -859,7 +860,7 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
         system,
         _identity,
         _root,
-    } = h;
+    } = harness;
     let task = tokio::spawn(owner.run());
     tokio::time::sleep(Duration::from_millis(700)).await;
     task.abort();
@@ -883,6 +884,16 @@ async fn workspace_refused_create_reports_generation_zero_and_actual_backoff() {
             .count(),
         1
     );
+    let journal = std::fs::read_to_string(_root.path().join("owner-journal.jsonl")).unwrap();
+    let failure = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|entry| entry["event"] == "failed" && entry["subject"] == "project-1")
+        .expect("untagged capacity wording is journaled as a failure");
+    let reason = failure["error"].as_str().unwrap();
+    assert!(reason.contains("sandbox has no schedulable capacity"));
+    let elapsed = failure["retryAfterMs"].as_u64().unwrap();
+    assert!((2500..5000).contains(&elapsed), "{failure}");
     assert!(!failed.to_string().contains("replayable"));
 }
 
@@ -1139,6 +1150,31 @@ async fn thread_capacity_refusal_retains_identity_without_delete_or_create_churn
     let activations = h.sent("activate").await;
     assert_eq!(activations.len(), 1, "it boots once ready");
     assert_eq!(activations[0]["sandboxId"], id);
+}
+
+/// Studio asks again for the environment of a thread whose sandbox the owner deleted when it
+/// retired it: completed work that starts again to resolve a conflict with its base branch.
+/// The owner kept nothing of the retired thread, so it creates a new sandbox, named for the
+/// next generation, and activates that generation.
+#[tokio::test]
+async fn a_retired_thread_requested_again_starts_its_next_generation_in_a_new_sandbox() {
+    let mut h = Harness::holding(Held::Nothing, None, vec![lifecycle("activate", 409)]).await;
+    let mut again = desired("run", "requested");
+    again["generation"] = json!(2);
+    again["sandboxId"] = Value::Null;
+    again["sandboxName"] = Value::Null;
+    let _ = h.owner.converge(&again).await;
+    let name = format!("{NAME}-3");
+    assert_eq!(
+        h.placement.calls().first(),
+        Some(&format!("create {name}")),
+        "no earlier sandbox name is reused"
+    );
+    let activations = h.sent("activate").await;
+    assert_eq!(activations.len(), 1);
+    assert_eq!(activations[0]["generation"], 3);
+    assert_eq!(activations[0]["sandboxName"], name);
+    assert_eq!(activations[0]["sandboxId"], format!("{name}-id"));
 }
 
 /// A suspended thread that wakes into a pool still making room for its own sandbox waits for

@@ -728,17 +728,14 @@ async fn reconcile_alone(
     project: Uuid,
     passes: &mut slots::Passes,
 ) -> AppResult<()> {
-    let mut alone = state.pool.begin().await?;
-    let owner: bool =
-        sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1,0))")
-            .bind(format!("studio.dependency-preparation:{project}"))
-            .fetch_one(&mut *alone)
-            .await?;
-    if !owner {
+    // A pass asks Releases for builds, so the lock is held on its own connection, never in a
+    // pooled transaction.
+    let key = format!("studio.dependency-preparation:{project}");
+    let Some(alone) = crate::db_lock::Exclusive::try_take(&state.pool, &key).await? else {
         return Ok(());
-    }
+    };
     let reconciled = reconcile(state, project, passes).await;
-    alone.commit().await?;
+    alone.release().await?;
     reconciled
 }
 

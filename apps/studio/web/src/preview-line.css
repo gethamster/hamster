@@ -1,3 +1,0 @@
-/* The Preview timeline card: one row, its label, then Open preview. */
-.preview-line { align-items: center; }
-.preview-line[data-active="false"] { color: var(--text-secondary); border-style: dashed; background: transparent; }

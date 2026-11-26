@@ -57,8 +57,7 @@ pub(super) async fn without_a_pull_request(
     );
     assert!(!offered.contains(&json!("team.screenshot")), "{offered:?}");
 
-    let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
-    png.resize(2048, 9);
+    let png = crate::media::tests::png(120, 80);
     let item = |operation: &str, index: u64, caption: &str, side: &str| {
         json!({"operationId":operation,"index":index,"kind":"image","caption":caption,
             "side":side,"data":base64::engine::general_purpose::STANDARD.encode(&png)})

@@ -15,12 +15,15 @@ pub(super) fn query<'a>(query: &[(&'a str, &'a str)]) -> AppResult<Vec<(&'a str,
     Ok(scoped)
 }
 
-pub(crate) fn product_record(record: &Value, tenant: &str, project: &str) -> bool {
-    record["scope"] == "product"
-        && record.get("tenant_id").is_none_or(|value| value == tenant)
-        && record
-            .get("project_id")
-            .is_none_or(|value| value == project)
+/// Signals authorizes a read by its tenant only, so this is the one place that keeps a
+/// project to its own records. A record is this project's when it names this project; it
+/// may leave the tenant out, since Signals answered for this tenant, but never the project.
+fn owned(record: &Value, tenant: &str, project: &str) -> bool {
+    record["project_id"] == project && record.get("tenant_id").is_none_or(|value| value == tenant)
+}
+
+fn product_record(record: &Value, tenant: &str, project: &str) -> bool {
+    record["scope"] == "product" && owned(record, tenant, project)
 }
 
 fn finding_record(record: &Value, tenant: &str, project: &str) -> bool {
@@ -28,58 +31,118 @@ fn finding_record(record: &Value, tenant: &str, project: &str) -> bool {
         .get("scope")
         .is_some_and(|scope| scope.is_null() || scope == "product")
         && record["tenant_id"] == tenant
-        && record["project_id"] == project
+        && owned(record, tenant, project)
 }
 
+/// A row of a telemetry read (traces, spans, metrics, errors). Signals reads these through
+/// the reader it keeps for the requested `project_id` alone, and its rows carry no project;
+/// a row that names another project or tenant is still refused.
+fn telemetry_row(record: &Value, tenant: &str, project: &str) -> bool {
+    record
+        .get("project_id")
+        .is_none_or(|value| value == project)
+        && record.get("tenant_id").is_none_or(|value| value == tenant)
+}
+
+/// The one record `id` names, when it is this project's; otherwise not found.
+fn single(record: &Value, id: &str, belongs: bool) -> AppResult<()> {
+    if belongs && record["id"] == id {
+        Ok(())
+    } else {
+        Err(AppError::NotFound)
+    }
+}
+
+fn keep(data: &mut Value, key: &str, belongs: impl Fn(&Value) -> bool) {
+    if let Some(items) = data[key].as_array_mut() {
+        items.retain(|record| belongs(record));
+    }
+}
+
+/// The Signals reads Studio makes. Any other path is refused before it is sent.
+pub(super) fn named(segments: &[&str]) -> bool {
+    matches!(
+        segments,
+        [
+            "v1",
+            "findings" | "issues" | "incidents" | "inference" | "events"
+        ] | ["v1", "findings" | "issues" | "incidents", _]
+            | ["v1", "findings", _, "resolutions"]
+            | [
+                "v1",
+                "telemetry",
+                "sources" | "credentials" | "traces" | "errors" | "metrics"
+            ]
+            | ["v1", "telemetry", "credentials" | "traces", _]
+            | ["v1", "telemetry", "metrics", "series"]
+    )
+}
+
+/// Keeps a Product read to this project's records. A read of one record answers not found
+/// unless the record is this project's; a list keeps only this project's records. A read of
+/// something that belongs to one record (`…/resolutions`) has read that record
+/// through this gate first (`Clients::signals_read_query`), and keeps only the rows that
+/// name this project.
 pub(super) fn response(
     mut data: Value,
     segments: &[&str],
     tenant: &str,
     project: &str,
 ) -> AppResult<Value> {
+    let product = |record: &Value| product_record(record, tenant, project);
+    let telemetry = |record: &Value| {
+        telemetry_row(record, tenant, project)
+            && record.get("scope").is_none_or(|scope| scope == "product")
+    };
     match segments {
-        ["v1", "findings"] => {
-            if let Some(items) = data["items"].as_array_mut() {
-                items.retain(|record| finding_record(record, tenant, project));
-            }
-        }
-        ["v1", "findings", _] => {
-            if !finding_record(&data, tenant, project) {
-                return Err(AppError::NotFound);
-            }
-        }
-        ["v1", "issues", _] => {
-            if !product_record(&data["issue"], tenant, project) {
-                return Err(AppError::NotFound);
-            }
+        ["v1", "findings"] => keep(&mut data, "items", |r| finding_record(r, tenant, project)),
+        ["v1", "findings", id] => single(&data, id, finding_record(&data, tenant, project))?,
+        ["v1", "issues", id] => {
+            single(&data["issue"], id, product(&data["issue"]))?;
             for key in ["occurrences", "incidents", "investigations"] {
-                if let Some(items) = data[key].as_array_mut() {
-                    items.retain(|record| product_record(record, tenant, project));
-                }
+                keep(&mut data, key, product);
             }
+            keep(&mut data, "resolutions", |r| owned(r, tenant, project));
         }
-        ["v1", "incidents", _] | ["v1", "telemetry", "credentials", _] => {
-            if !product_record(&data, tenant, project) {
+        ["v1", "incidents", id] | ["v1", "telemetry", "credentials", id] => {
+            single(&data, id, product(&data))?;
+        }
+        ["v1", "telemetry", "sources" | "credentials"]
+        | ["v1", "issues" | "incidents" | "inference"] => {
+            keep(&mut data, "items", product);
+        }
+        ["v1", "findings", _, "resolutions"] => {
+            keep(&mut data, "items", |r| owned(r, tenant, project))
+        }
+        // A page of events is one cursor step: one event of another project refuses it.
+        ["v1", "events"] => {
+            if data["items"]
+                .as_array()
+                .is_some_and(|items| items.iter().any(|event| !owned(event, tenant, project)))
+            {
                 return Err(AppError::NotFound);
             }
         }
-        [
-            "v1",
-            "telemetry",
-            "sources" | "credentials" | "traces" | "errors",
-        ]
-        | [
-            "v1",
-            "issues" | "incidents" | "investigations" | "inference",
-        ] => {
-            if let Some(items) = data["items"].as_array_mut() {
-                items.retain(|record| product_record(record, tenant, project));
-            }
-        }
-        ["v1", "telemetry", "traces", _] => {
-            if let Some(spans) = data["spans"].as_array_mut() {
-                spans.retain(|record| product_record(record, tenant, project));
-            }
+        ["v1", "telemetry", "traces" | "errors" | "metrics"] => keep(&mut data, "items", telemetry),
+        ["v1", "telemetry", "metrics", "series"] => keep(&mut data, "series", telemetry),
+        ["v1", "telemetry", "traces", _] => keep(&mut data, "spans", telemetry),
+        _ => return Err(AppError::Forbidden),
+    }
+    Ok(data)
+}
+
+/// The private platform Signals keeps its own scopes, so its lists pass as Signals sends
+/// them; a read of one record still answers not found unless the record is this project's.
+pub(super) fn private_response(
+    data: Value,
+    segments: &[&str],
+    tenant: &str,
+    project: &str,
+) -> AppResult<Value> {
+    match segments {
+        ["v1", "issues", id] => single(&data["issue"], id, owned(&data["issue"], tenant, project))?,
+        ["v1", "findings" | "incidents", id] | ["v1", "telemetry", "credentials", id] => {
+            single(&data, id, owned(&data, tenant, project))?;
         }
         _ => {}
     }
@@ -119,10 +182,10 @@ mod tests {
 
     #[test]
     fn customer_issue_details_exclude_cross_scope_records() {
-        let data = json!({"issue":{"scope":"product","tenant_id":"t","project_id":"p"},
-            "incidents":[{"scope":"product"},{"scope":"system"}],
-            "occurrences":[{"scope":"product"},{"scope":"inference"}],
-            "investigations":[{"scope":"product"},{"scope":"product","project_id":"foreign"}]});
+        let data = json!({"issue":{"id":"issue","scope":"product","tenant_id":"t","project_id":"p"},
+            "incidents":[{"scope":"product","project_id":"p"},{"scope":"system","project_id":"p"}],
+            "occurrences":[{"scope":"product","project_id":"p"},{"scope":"inference","project_id":"p"}],
+            "investigations":[{"scope":"product","project_id":"p"},{"scope":"product","project_id":"foreign"}]});
         let shown = response(data, &["v1", "issues", "issue"], "t", "p").unwrap();
         for field in ["incidents", "occurrences", "investigations"] {
             assert_eq!(shown[field].as_array().unwrap().len(), 1, "{field}");
@@ -147,5 +210,116 @@ mod tests {
         assert_eq!(shown["items"].as_array().unwrap().len(), 2);
         assert_eq!(shown["items"][0]["id"], "native");
         assert_eq!(shown["items"][1]["id"], "product");
+    }
+
+    /// Every read a Studio call site sends (`Clients::signals_read_query` callers).
+    const CALLED: [&[&str]; 17] = [
+        &["v1", "findings"],
+        &["v1", "findings", "x"],
+        &["v1", "findings", "x", "resolutions"],
+        &["v1", "issues"],
+        &["v1", "issues", "x"],
+        &["v1", "incidents"],
+        &["v1", "incidents", "x"],
+        &["v1", "inference"],
+        &["v1", "events"],
+        &["v1", "telemetry", "sources"],
+        &["v1", "telemetry", "credentials"],
+        &["v1", "telemetry", "credentials", "x"],
+        &["v1", "telemetry", "traces"],
+        &["v1", "telemetry", "traces", "x"],
+        &["v1", "telemetry", "metrics"],
+        &["v1", "telemetry", "metrics", "series"],
+        &["v1", "telemetry", "errors"],
+    ];
+
+    /// Signals' response to `segments` holding `record`.
+    fn shaped(segments: &[&str], record: Value) -> Value {
+        match segments {
+            ["v1", "issues", _] => json!({"issue": record}),
+            ["v1", "findings" | "incidents", _] | ["v1", "telemetry", "credentials", _] => record,
+            ["v1", "telemetry", "traces", _] => json!({"spans": [record]}),
+            ["v1", "telemetry", "metrics", "series"] => json!({"series": [record]}),
+            _ => json!({"items": [record]}),
+        }
+    }
+
+    /// Whether the record is still shown: false when it is refused or filtered down to
+    /// nothing.
+    fn kept(segments: &[&str], record: Value) -> bool {
+        let Ok(shown) = response(shaped(segments, record), segments, "t", "p") else {
+            return false;
+        };
+        match segments {
+            ["v1", "issues", _] => true,
+            ["v1", "findings" | "incidents", _] | ["v1", "telemetry", "credentials", _] => true,
+            ["v1", "telemetry", "traces", _] => !shown["spans"].as_array().unwrap().is_empty(),
+            ["v1", "telemetry", "metrics", "series"] => {
+                !shown["series"].as_array().unwrap().is_empty()
+            }
+            _ => !shown["items"].as_array().unwrap().is_empty(),
+        }
+    }
+
+    #[test]
+    fn every_read_refuses_another_projects_record_and_one_without_a_project() {
+        let record = |project: Option<&str>| {
+            let mut record = json!({"id":"x","tenant_id":"t","scope":"product",
+                "event_id":"e","event_type":"signal.incident.opened.v1"});
+            if let Some(project) = project {
+                record["project_id"] = json!(project);
+            }
+            record
+        };
+        for segments in CALLED {
+            assert!(named(segments), "{segments:?} is named");
+            assert!(
+                kept(segments, record(Some("p"))),
+                "{segments:?} keeps its own"
+            );
+            assert!(
+                !kept(segments, record(Some("other"))),
+                "{segments:?} another project"
+            );
+            // Telemetry rows carry no project: Signals reads them through the reader it
+            // keeps for the requested project alone. Every other record must name one.
+            let telemetry = matches!(
+                segments,
+                ["v1", "telemetry", "traces" | "metrics" | "errors", ..]
+            );
+            assert_eq!(
+                kept(segments, record(None)),
+                telemetry,
+                "{segments:?} without a project"
+            );
+        }
+    }
+
+    #[test]
+    fn a_read_the_gate_does_not_name_is_refused() {
+        for segments in [
+            &["v1", "actions"][..],
+            &["v1", "observations"],
+            &["v1", "investigations"],
+            &["v1", "incidents", "x", "close"],
+            &["v1", "investigations", "x", "tools"],
+            &["v1", "telemetry", "alerts", "evaluate"],
+        ] {
+            assert!(!named(segments), "{segments:?}");
+            assert!(
+                response(json!({}), segments, "t", "p").is_err(),
+                "{segments:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_private_signals_still_refuses_another_projects_single_record() {
+        let foreign = json!({"id":"x","tenant_id":"t","project_id":"other","scope":"system"});
+        for segments in [&["v1", "incidents", "x"][..], &["v1", "findings", "x"]] {
+            assert!(private_response(foreign.clone(), segments, "t", "p").is_err());
+        }
+        let list = json!({"items":[foreign]});
+        assert!(private_response(list, &["v1", "incidents"], "t", "p").is_ok());
     }
 }

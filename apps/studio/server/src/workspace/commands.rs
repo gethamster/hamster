@@ -389,12 +389,17 @@ fn committed_message_error(error: AppError, message_committed: bool) -> AppError
 
 fn permission(action: &str) -> AppResult<&'static str> {
     Ok(match action {
-        "message" | "forward_message" | "add_link" | "remove_link" | "answer_question" => "comment",
-        "pin" | "unpin" | "request_review" | "review" | "withdraw_review" => "read",
-        "metadata" | "membership_add" | "membership_remove" | "membership_move"
-        | "create_artifact" | "create_discussion" | "assign_question" | "propose_knowledge" => {
-            "edit"
-        }
+        "message" | "forward_message" | "add_link" | "remove_link" | "answer_question"
+        | "comment" => "comment",
+        // Joining adds no authority: it lists the reader and records their local session.
+        "pin" | "unpin" | "request_review" | "review" | "withdraw_review" | "join" => "read",
+        // Marking a record thread finished is a word on the thread, like a comment.
+        "finish" => "comment",
+        // Close and Reopen also need the thread's owner or a project admin (`lifecycle.rs`).
+        "close" | "reopen" => "comment",
+        "follow" => "edit",
+        "metadata" | "create_artifact" | "create_discussion" | "assign_question"
+        | "propose_knowledge" => "edit",
         "add_participant" | "remove_participant" | "release_policy" => "manage_access",
         "accept" | "accept_knowledge" => "approve",
         "build" | "feedback" | "stop" | "retry" | "finding" | "resolve_finding" => "execute",
@@ -634,6 +639,21 @@ async fn mutate(
                 ));
             }
         }
+        "join" => super::join::join_in_tx(tx, org, actor, id, &c.operation_id, p).await?,
+        "finish" => {
+            super::join::finish_in_tx(tx, org, actor, id, &c.operation_id, p["reason"].as_str())
+                .await?
+        }
+        "close" => {
+            super::lifecycle::close_in_tx(state, tx, org, actor, id, &c.operation_id, p).await?
+        }
+        "reopen" => {
+            super::lifecycle::reopen_in_tx(state, tx, org, actor, id, &c.operation_id, p).await?
+        }
+        "follow" => super::lifecycle::follow_in_tx(state, tx, org, actor, id, p).await?,
+        // A person's comment on the thread: words and media for the people on it. It starts
+        // and steers no agent work; followers hear of it through `thread.activity`.
+        "comment" => comment(state, tx, actor, org, id, &c.operation_id, p).await?,
         "add_participant" => {
             let target = payload_id(p, "userId")?;
             let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships m JOIN users u ON u.id=m.user_id WHERE m.org_id=$1 AND m.user_id=$2 AND m.active AND u.active)").bind(org).bind(target).fetch_one(&mut **tx).await?;
@@ -657,13 +677,28 @@ async fn mutate(
                 .authz
                 .grant_participant(tx, org, id, actor, target, false)
                 .await?;
-            if role == "reviewer" {
-                state
-                    .authz
-                    .grant_participant_role_in_tx(tx, org, id, actor, target, "Reviewer")
-                    .await?;
-            }
+            // A member and a reviewer both hold the Contributor role on the thread, which
+            // includes review and approve; `role` records how the thread lists them.
             sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,$3) ON CONFLICT(thread_id,user_id) DO UPDATE SET role=CASE WHEN workspace_thread_members.role='owner' THEN 'owner' ELSE excluded.role END").bind(id).bind(target).bind(role).execute(&mut **tx).await?;
+            participant_entry(
+                tx,
+                org,
+                id,
+                actor,
+                target,
+                "participant_added",
+                &c.operation_id,
+                json!({"role": role}),
+            )
+            .await?;
+            crate::thread_conversation::subscribe(
+                tx,
+                org,
+                id,
+                &[target],
+                crate::thread_conversation::Reason::Added,
+            )
+            .await?;
         }
         "remove_participant" => {
             let target = payload_id(p, "userId")?;
@@ -688,6 +723,19 @@ async fn mutate(
                 .bind(target)
                 .execute(&mut **tx)
                 .await?;
+            participant_entry(
+                tx,
+                org,
+                id,
+                actor,
+                target,
+                "participant_removed",
+                &c.operation_id,
+                json!({}),
+            )
+            .await?;
+            // Removal is a record, not access control: it ends their following the thread.
+            crate::thread_conversation::unsubscribe(tx, org, id, target, "removed").await?;
         }
         "add_link" => {
             let label = text(p, "label", 120)?;
@@ -714,48 +762,6 @@ async fn mutate(
                 .bind(id)
                 .execute(&mut **tx)
                 .await?;
-        }
-        "membership_add" | "membership_remove" | "membership_move" => {
-            let child = payload_id(p, "childId")?;
-            state
-                .authz
-                .check_in_tx(tx, actor, org, child, "edit")
-                .await?;
-            let kind: String =
-                sqlx::query_scalar("SELECT thread_kind FROM workspace_threads WHERE id=$1")
-                    .bind(child)
-                    .fetch_optional(&mut **tx)
-                    .await?
-                    .ok_or(AppError::NotFound)?;
-            let mut parents = sqlx::query_scalar::<_, Uuid>(
-                "SELECT parent_id FROM workspace_thread_parents WHERE child_id=$1",
-            )
-            .bind(child)
-            .fetch_all(&mut **tx)
-            .await?;
-            match c.action.as_str() {
-                "membership_add" => {
-                    if !parents.contains(&id) {
-                        parents.push(id)
-                    }
-                }
-                "membership_remove" => parents.retain(|p| *p != id),
-                _ => {
-                    let target = payload_id(p, "parentId")?;
-                    parents.retain(|p| *p != id);
-                    if !parents.contains(&target) {
-                        parents.push(target)
-                    }
-                }
-            }
-            set_parents(state, tx, actor, org, child, &kind, &parents).await?;
-            sqlx::query(
-                "UPDATE resources SET version=version+1,updated_at=now() WHERE id=$1 AND id<>$2",
-            )
-            .bind(child)
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
         }
         "create_artifact" | "link_artifact" => {
             // Artifacts are agent-authored OKF files; Studio only binds an exact file.
@@ -853,6 +859,98 @@ pub(super) async fn artifact(
     state.authz.check_in_tx(tx, actor, org, id, action).await?;
     Ok(id)
 }
+/// The operation key a thread comment is recorded under, so a caller can read it back.
+pub(crate) fn comment_operation(actor: Uuid, operation: &str) -> String {
+    format!("thread-comment:{actor}:{operation}")
+}
+
+/// Stores a comment as an attributed entry of the thread's conversation, with its images and
+/// videos put on the thread; the author follows the thread.
+async fn comment(
+    state: &AppState,
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    org: Uuid,
+    thread: Uuid,
+    operation: &str,
+    p: &Value,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Reason};
+    let text = p["text"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let media = crate::media::payload_ids(p)?;
+    if text.is_none() && media.is_empty() {
+        return Err(AppError::Invalid(
+            "Write a comment, or add an image or video.".into(),
+        ));
+    }
+    if text.is_some_and(|text| text.chars().count() > conversation::BODY_MAX) {
+        return Err(AppError::Invalid(format!(
+            "Keep a comment to {} characters.",
+            conversation::BODY_MAX
+        )));
+    }
+    crate::media::attach_to_message(state, tx, actor, thread, &media).await?;
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    conversation::record(
+        tx,
+        conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(actor),
+            kind: "comment",
+            subject: None,
+            addressed: Vec::new(),
+            body: text,
+            data: json!({"mediaIds": media}),
+            operation: comment_operation(actor, operation),
+        },
+    )
+    .await?;
+    conversation::take_part(tx, org, thread, actor, Reason::Commented).await
+}
+
+/// Records that `actor` added or removed `target` on the thread, addressed to `target`.
+#[allow(clippy::too_many_arguments)]
+async fn participant_entry(
+    tx: &mut Transaction<'_, Postgres>,
+    org: Uuid,
+    thread: Uuid,
+    actor: Uuid,
+    target: Uuid,
+    kind: &'static str,
+    operation: &str,
+    data: Value,
+) -> AppResult<()> {
+    use crate::thread_conversation::{self as conversation, Subject};
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    conversation::record(
+        tx,
+        conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(actor),
+            kind,
+            subject: Some(Subject::Member(target)),
+            addressed: vec![target],
+            body: None,
+            data,
+            operation: format!("{kind}:{thread}:{actor}:{operation}"),
+        },
+    )
+    .await?;
+    Ok(())
+}
 async fn store_message(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -862,8 +960,9 @@ async fn store_message(
     c: &Command,
 ) -> AppResult<()> {
     let attachment_ids = super::attachments::payload_ids(&c.payload)?;
-    // A message may be only files; its text is then empty.
-    let content = if attachment_ids.is_empty()
+    let media_ids = crate::media::payload_ids(&c.payload)?;
+    // A message may be only files or media; its text is then empty.
+    let content = if (attachment_ids.is_empty() && media_ids.is_empty())
         || !c.payload["text"]
             .as_str()
             .unwrap_or_default()
@@ -889,7 +988,27 @@ async fn store_message(
             .check_in_tx(tx, actor, org, id, "comment")
             .await?;
     }
-    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(c.payload.get("provenance").cloned().unwrap_or_else(||json!({}))).execute(&mut **tx).await?;
+    // The media a message refers to are part of its record, so every read of the message
+    // names them (`mediaIds`); the items themselves show on the thread's timeline.
+    let mut provenance = c
+        .payload
+        .get("provenance")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !media_ids.is_empty() && provenance.is_object() {
+        provenance["mediaIds"] = json!(media_ids);
+    }
+    sqlx::query("INSERT INTO workspace_messages(id,thread_id,author_id,text,operation_id,context_id,provenance) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(thread_id,author_id,operation_id) DO NOTHING").bind(Uuid::new_v4()).bind(thread).bind(actor).bind(content).bind(&c.operation_id).bind(context).bind(provenance).execute(&mut **tx).await?;
+    crate::media::attach_to_message(state, tx, actor, thread, &media_ids).await?;
+    // Posting on a thread follows it.
+    crate::thread_conversation::subscribe(
+        tx,
+        org,
+        thread,
+        &[actor],
+        crate::thread_conversation::Reason::Posted,
+    )
+    .await?;
     if !attachment_ids.is_empty() {
         let message: Uuid = sqlx::query_scalar("SELECT id FROM workspace_messages WHERE thread_id=$1 AND author_id=$2 AND operation_id=$3")
             .bind(thread).bind(actor).bind(&c.operation_id).fetch_one(&mut **tx).await?;
@@ -955,7 +1074,11 @@ async fn validate_answer(
 ) -> AppResult<()> {
     let question = payload_id(p, "questionId")?;
     text(p, "answer", 10000)?;
-    let row=sqlx::query("SELECT assignee_id,status,answer FROM workspace_questions WHERE thread_id=$1 AND id=$2 FOR UPDATE").bind(thread).bind(question).fetch_optional(&mut **tx).await?.ok_or(AppError::NotFound)?;
+    let Some(row)=sqlx::query("SELECT assignee_id,status,answer FROM workspace_questions WHERE thread_id=$1 AND id=$2 FOR UPDATE").bind(thread).bind(question).fetch_optional(&mut **tx).await? else {
+        // A native delivery's question: `team_work::member_answer` checks its respondent.
+        let native:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_questions WHERE thread_id=$1 AND id=$2)").bind(thread).bind(question).fetch_one(&mut **tx).await?;
+        return if native { Ok(()) } else { Err(AppError::NotFound) };
+    };
     if row.get::<Option<Uuid>, _>("assignee_id") != Some(actor) {
         return Err(AppError::Forbidden);
     }
@@ -968,57 +1091,6 @@ async fn validate_answer(
     }
     Ok(())
 }
-pub(super) async fn set_parents(
-    state: &AppState,
-    tx: &mut Transaction<'_, Postgres>,
-    actor: Uuid,
-    org: Uuid,
-    id: Uuid,
-    kind: &str,
-    parents: &[Uuid],
-) -> AppResult<()> {
-    if parents.len() > 100
-        || kind == "goal" && !parents.is_empty()
-        || kind == "initiative" && parents.len() > 1
-        || parents
-            .iter()
-            .collect::<std::collections::HashSet<_>>()
-            .len()
-            != parents.len()
-    {
-        return Err(AppError::Invalid(
-            "Group initiatives under one goal and briefs under initiatives.".into(),
-        ));
-    }
-    let required = match kind {
-        "initiative" => "goal",
-        "work" => "initiative",
-        _ => "",
-    };
-    for parent in parents {
-        state
-            .authz
-            .check_in_tx(tx, actor, org, *parent, "edit")
-            .await?;
-        let parent_kind:Option<String>=sqlx::query_scalar("SELECT t.thread_kind FROM workspace_threads t JOIN resources r ON r.id=t.id WHERE t.id=$1 AND r.org_id=$2").bind(parent).bind(org).fetch_optional(&mut **tx).await?;
-        if parent_kind.as_deref() != Some(required) || *parent == id {
-            return Err(AppError::Invalid("That move is not allowed. Put initiatives under goals, and briefs under initiatives.".into()));
-        }
-    }
-    sqlx::query("DELETE FROM workspace_thread_parents WHERE child_id=$1")
-        .bind(id)
-        .execute(&mut **tx)
-        .await?;
-    for parent in parents {
-        sqlx::query("INSERT INTO workspace_thread_parents(child_id,parent_id) VALUES($1,$2)")
-            .bind(id)
-            .bind(parent)
-            .execute(&mut **tx)
-            .await?;
-    }
-    Ok(())
-}
-
 fn protected_human_action(action: &str) -> bool {
     matches!(
         action,

@@ -20,12 +20,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     .await?;
     let phase: String = row.get("phase");
     let brief: String = row.get("brief");
-    let parents = sqlx::query_scalar::<_, Uuid>(
-        "SELECT parent_id FROM workspace_thread_parents WHERE child_id=$1 ORDER BY parent_id",
-    )
-    .bind(id)
-    .fetch_all(&state.pool)
-    .await?;
     let members=sqlx::query("SELECT u.id,u.name,m.role FROM workspace_thread_members m JOIN users u ON u.id=m.user_id WHERE m.thread_id=$1 ORDER BY CASE m.role WHEN 'owner' THEN 0 ELSE 1 END,u.name,u.id").bind(id).fetch_all(&state.pool).await?;
     let members=members.into_iter().map(|r|json!({"id":r.get::<Uuid,_>("id"),"name":r.get::<String,_>("name"),"role":r.get::<String,_>("role")})).collect::<Vec<_>>();
     let links = sqlx::query(
@@ -40,9 +34,9 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     let mut undelivered = undelivered_messages(state, org, actor, id).await?;
     let discussion_rows=sqlx::query("SELECT d.id,d.title,d.handoff,r.parent_id FROM workspace_discussions d JOIN resources r ON r.id=d.id WHERE d.thread_id=$1 ORDER BY d.created_at,d.id").bind(id).fetch_all(&state.pool).await?;
     let (evidence, sources) = visibility::run_sources(state, id).await?;
-    // The parents, forwarded messages' sources, discussions and execution sources the detail
-    // names are read-checked together under the thread's organization, as the list checks them.
-    let mut named = parents.clone();
+    // The forwarded messages' sources, discussions and execution sources the detail names
+    // are read-checked together under the thread's organization, as the list checks them.
+    let mut named: Vec<Uuid> = Vec::new();
     named.extend(message_rows.iter().filter_map(|r| {
         visibility::forward_source(r.get::<Value, _>("provenance")["sourceId"].as_str())
     }));
@@ -50,10 +44,6 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     named.extend(sources.iter().flatten().flatten());
     let readable =
         visibility::readable(state, actor, named.into_iter().map(|named| (org, named))).await?;
-    let visible_parents: Vec<Uuid> = parents
-        .into_iter()
-        .filter(|parent| readable.contains(parent))
-        .collect();
     let mut messages = Vec::new();
     let mut context_messages = std::collections::HashMap::<Uuid, Vec<Value>>::new();
     for r in message_rows {
@@ -96,6 +86,47 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
                 doc["status"] = json!(status);
                 doc["revision"] = json!(row.get::<i32, _>("revision"));
                 doc["at"] = json!(reference.get::<chrono::DateTime<chrono::Utc>, _>("created_at"));
+                // Who put it on the thread (`knowledge_files/thread.rs`) and its latest
+                // acceptance, for the thread page's timeline.
+                let story = sqlx::query("SELECT t.name AS attached_by,t.created_at AS attached_at,t.data->>'publishedAt' AS published_at,t.data->>'publishedBy' AS published_by,a.accepted_at,u.name AS accepted_by FROM (SELECT 1) one LEFT JOIN LATERAL (SELECT tu.name,e.created_at,e.data FROM audit_events e JOIN users tu ON tu.id=e.actor_id WHERE e.org_id=$1 AND e.resource_id=$2 AND e.action=$3 AND e.data->>'threadId'=$4 ORDER BY e.id LIMIT 1) t ON true LEFT JOIN LATERAL (SELECT accepted_at,actor_id FROM knowledge_file_acceptances WHERE file_id=$2 AND action='accept' ORDER BY accepted_at DESC LIMIT 1) a ON true LEFT JOIN users u ON u.id=a.actor_id")
+                    .bind(org)
+                    .bind(doc_id)
+                    .bind(crate::knowledge_files::thread::ATTACHED)
+                    .bind(id.to_string())
+                    .fetch_one(&state.pool)
+                    .await?;
+                doc["attachedBy"] = json!(story.get::<Option<String>, _>("attached_by"));
+                // A document put on the thread is dated by its own history: when and by whom it
+                // was first published, and separately when it was put here (`attachedAt`). The
+                // attach event keeps the first (`knowledge_files::thread::ATTACHED`); one put
+                // here before it did is filled once at start (`keep_first_publications`).
+                let attached_at =
+                    story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("attached_at");
+                if let Some(attached_at) = attached_at {
+                    let first = story
+                        .get::<Option<String>, _>("published_at")
+                        .and_then(|at| chrono::DateTime::parse_from_rfc3339(&at).ok())
+                        .map(|at| {
+                            (
+                                at.with_timezone(&chrono::Utc),
+                                story
+                                    .get::<Option<String>, _>("published_by")
+                                    .unwrap_or_default(),
+                            )
+                        });
+                    doc["attachedAt"] = json!(attached_at);
+                    if let Some((at, by)) = first {
+                        doc["publishedAt"] = json!(at);
+                        doc["publishedBy"] = if by.is_empty() {
+                            Value::Null
+                        } else {
+                            json!(by)
+                        };
+                    }
+                }
+                doc["acceptedAt"] =
+                    json!(story.get::<Option<chrono::DateTime<chrono::Utc>>, _>("accepted_at"));
+                doc["acceptedBy"] = json!(story.get::<Option<String>, _>("accepted_by"));
                 doc["messages"] = json!(context_messages.remove(&doc_id).unwrap_or_default());
                 doc["producer"] = json!("Studio");
                 doc["pinned"] = json!(pins.contains(&doc_id));
@@ -142,10 +173,24 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
         }
     }
     let policy: String = row.get("release_policy");
-    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"threadKind":row.get::<String,_>("thread_kind"),"parentThreadIds":visible_parents,"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
+    let mut result = json!({"id":id,"orgId":org,"projectId":row.get::<Option<Uuid>,_>("project_id"),"version":row.get::<i64,_>("version"),"runId":row.get::<Option<String>,_>("run_id"),"title":row.get::<String,_>("title"),"brief":brief,"phase":phase,"revision":row.get::<i32,_>("revision"),"approvedRevision":null,"feedback":"","project":row.get::<Option<String>,_>("project_name").unwrap_or_else(||"Workspace".into()),"summary":brief.chars().take(100).collect::<String>(),"age":"","members":members,"messages":messages,"records":{"artifacts":artifacts,"prototypes":[],"approvals":[],"releases":[],"events":[],"migrated":false},"jobs":{"context":links,"artifacts":[],"build":row.get::<Value,_>("build_config"),"secondApprover":"","signoffs":[],"documentDrafts":[]},"lifecycle":{"currentVersionId":"","versions":[],"questions":[],"reviews":[],"findings":[],"release":{"versionId":"","policy":policy,"status":"awaiting-approval","requiredReviewerIds":[]},"events":[]}});
     result["viewerId"] = json!(actor);
     result["pinned"] = json!(pins.contains(&id));
     result["discussions"] = json!(discussions);
+    // Who is working on it from a local session (`join.rs`), beside `members`.
+    result["localSessions"] = json!(super::join::local_sessions(&state.pool, org, id).await?);
+    // What happened around it, attributed (`thread_conversation`), and whether the viewer follows it.
+    {
+        let mut conn = state.pool.acquire().await?;
+        result["conversation"] =
+            json!(crate::thread_conversation::thread_entries(&mut conn, id, None, 200).await?);
+        result["following"] =
+            crate::thread_conversation::subscription(&mut conn, id, actor).await?;
+    }
+    // The images and videos shown on its timeline (`media/composer.rs`).
+    result["media"] = json!(crate::media::thread_media(state, id).await?);
+    // Where the thread started: the conversation with Chief that opened it.
+    result["origin"] = origin(state, actor, org, id).await?;
     let data: Value = row.get("data");
     if data["backend"].is_object() {
         result["backend"] = data["backend"].clone();
@@ -257,14 +302,40 @@ pub async fn project_thread(state: &AppState, actor: Uuid, id: Uuid) -> AppResul
     if let Some(project) = row.get::<Option<Uuid>, _>("project_id")
         && state.authz.check(actor, org, project, "read").await.is_ok()
     {
-        result["acceptedKnowledge"] =
-            crate::knowledge_files::acceptance::current(state, actor, org, project, None).await?;
+        // Follows: what the thread really follows (`knowledge_files::guidance`). The flat
+        // list keeps the current panel working; `guidance` is the data the panel reads.
+        match crate::knowledge_files::guidance::for_thread(state, actor, org, project, id).await {
+            Ok(Some(guidance)) => {
+                result["acceptedKnowledge"] =
+                    json!(crate::knowledge_files::guidance::records(&guidance));
+                result["guidance"] = guidance;
+            }
+            Ok(None) => result["acceptedKnowledge"] = json!([]),
+            Err(error) => {
+                tracing::warn!(thread = %id, error = %error, "the thread's guidance could not be read; Follows is left out");
+            }
+        }
         if let Some(incident) =
             crate::signal_discovery::incident_for_thread(state, org, project, id).await?
         {
             result["signalIncidentId"] = json!(incident);
         }
     }
+    // Close and Reopen (`lifecycle.rs`): who may, and the thread this one follows from.
+    let owner = result["members"].as_array().is_some_and(|m| {
+        m.iter()
+            .any(|m| m["role"] == "owner" && m["id"] == json!(actor))
+    });
+    let admin = match row.get::<Option<Uuid>, _>("project_id") {
+        Some(project) if !owner => state
+            .authz
+            .check(actor, org, project, "manage_access")
+            .await
+            .is_ok(),
+        _ => false,
+    };
+    result["closure"] = json!({"canClose": owner || admin});
+    result["followsFrom"] = super::lifecycle::follows_from(state, actor, id).await?;
     Ok(result)
 }
 
@@ -666,10 +737,28 @@ pub(crate) fn thread_attention(
     let mut attention = attention.unwrap_or_else(|| json!({"waitingFor": null}));
     let (stage, state) = lifecycle(phase, execution, &attention, source_access, asked);
     let (stage, state) = (stage.to_owned(), state.to_owned());
+    // Every reader maps this key to its own words; none matches on the stage text.
+    attention["key"] = json!(state_key(stage.as_str(), state.as_str()));
     attention["stage"] = json!(stage);
     attention["state"] = json!(state);
     attention
 }
+
+/// A machine key for a thread's state: `done`, `done_no_change` (completed with no change merged),
+/// `stopped`, `in_progress`, `open` or `needs_you`. Stages are display words and may change.
+pub(crate) fn state_key(stage: &str, state: &str) -> &'static str {
+    match (state, stage) {
+        ("Done", "Execution complete") => "done_no_change",
+        ("Done", "Execution stopped") => "stopped",
+        ("Done", _) => "done",
+        ("Working", _) => "in_progress",
+        ("Open", _) => "open",
+        _ => "needs_you",
+    }
+}
+
+/// The state of a thread that waits for nobody and has no work under way.
+pub(crate) const OPEN: &str = "Open";
 
 /// The stage and state a person sees for a thread, from its phase, its execution's status, its
 /// team work's attention and whether an open execution question is assigned to the viewer
@@ -700,13 +789,40 @@ pub(crate) fn lifecycle<'a>(
             "review" => ("Release review", "Needs you"),
             "released" => ("Released", "Done"),
             // Delegated team work keeps the discovery phase; its own attention says whether
-            // it is in progress or what it is waiting for.
+            // it is in progress or what it is waiting for. A thread with neither team work nor
+            // outside work (a quiet record thread) waits for nobody: it is open.
             _ => match (attention["stage"].as_str(), attention["state"].as_str()) {
                 (Some(stage), Some(state)) => (stage, state),
-                _ => ("Shape the idea", "Needs you"),
+                _ => ("Shape the idea", OPEN),
             },
         },
     }
+}
+
+/// The conversation with Chief that opened thread `thread`, when it was opened from one:
+/// delivery work names it in `team_delegations`, a record-only thread in its `thread.origin`
+/// audit event (`team_work.rs` `record_only`). Gives when, by whom, and the conversation's id
+/// only when `actor` may read it: a conversation with Chief is its member's own.
+async fn origin(state: &AppState, actor: Uuid, org: Uuid, thread: Uuid) -> AppResult<Value> {
+    let row = sqlx::query("SELECT o.conversation_id,o.created_at,u.name FROM (SELECT conversation_id,created_at FROM team_delegations WHERE thread_id=$1 UNION ALL SELECT (data->>'conversationId')::uuid,created_at FROM audit_events WHERE org_id=$2 AND resource_id=$1 AND action='thread.origin') o LEFT JOIN agent_conversations c ON c.id=o.conversation_id AND c.org_id=$2 LEFT JOIN users u ON u.id=c.creator_id ORDER BY o.created_at LIMIT 1")
+        .bind(thread)
+        .bind(org)
+        .fetch_optional(&state.pool)
+        .await?;
+    let Some(row) = row else {
+        return Ok(Value::Null);
+    };
+    let conversation: Uuid = row.get("conversation_id");
+    let readable = state
+        .authz
+        .check(actor, org, conversation, "read")
+        .await
+        .is_ok();
+    Ok(json!({
+        "conversationId": readable.then_some(conversation),
+        "at": row.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+        "by": row.get::<Option<String>, _>("name"),
+    }))
 }
 
 #[cfg(test)]
@@ -812,7 +928,8 @@ mod lifecycle_tests {
                 false,
                 ("Released", "Done"),
             ),
-            // In discovery, team work's attention decides; without it the idea is being shaped.
+            // In discovery, team work's attention decides; without it the thread is open and
+            // waits for nobody (Foundry, 24 November 2026: record threads read "Needs you").
             (
                 "discovery",
                 None,
@@ -827,7 +944,7 @@ mod lifecycle_tests {
                 &none,
                 true,
                 false,
-                ("Shape the idea", "Needs you"),
+                ("Shape the idea", "Open"),
             ),
             (
                 "discovery",
@@ -835,7 +952,16 @@ mod lifecycle_tests {
                 &json!({"stage":"Working"}),
                 true,
                 false,
-                ("Shape the idea", "Needs you"),
+                ("Shape the idea", "Open"),
+            ),
+            // Foundry's record thread with a local session: outside attention says in progress.
+            (
+                "discovery",
+                None,
+                &json!({"stage":"In progress","state":"Working","waitingFor":null}),
+                true,
+                false,
+                ("In progress", "Working"),
             ),
         ];
         for (phase, execution, attention, access, asked, expected) in cases {

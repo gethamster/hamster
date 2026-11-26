@@ -227,7 +227,7 @@ pub(super) async fn fixture(pool: PgPool) -> anyhow::Result<Fixture> {
     sqlx::query("INSERT INTO projects(id,org_id,name,slug,backend_tenant_id,backend_project_id) VALUES($1,$2,'Decision project','decision-smoke','decision-smoke','decision-smoke')").bind(project).bind(org).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)").bind(project).bind(org).bind(actor).execute(&pool).await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(thread).bind(org).bind(project).bind(actor).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief,release_policy) VALUES($1,'work','Exact document review','Review the current artifact','manual')").bind(thread).execute(&pool).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief,release_policy) VALUES($1,'Exact document review','Review the current artifact','manual')").bind(thread).execute(&pool).await?;
     sqlx::query(
         "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'owner')",
     )

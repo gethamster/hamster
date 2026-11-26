@@ -29,29 +29,128 @@ decide. A card tool names another project with its `project` argument instead of
 and events name the project they come from. See
 [Projects a connection covers](agent-integrations.md#projects-a-connection-covers).
 
-A seventh tool, `submit_feedback`, takes no path. The agent calls it itself when a System
-tool errors, returns something wrong or confusing, lacks what the task needs or has a
-misleading description, once per problem, and when the person asks to send feedback. It
-takes a `kind` (`broken`, `confusing`, `missing` or `idea`), a `body` saying what happened,
-and optionally the `tool`, what it `expected`, the `error` text and an `image` (base64
-`data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB). Studio records each
-report in `mcp_feedback` with the grant's member, project and OAuth client and the MCP
-client's name and version, stores the image in knowledge object storage, and audits the
-call as `feedback.send`. An identical report from the same member and project within a day
-is recorded once, and a member may send 20 an hour (`rate_limited` past that).
+Use `create feedback/supabuild?kind=broken|confusing|missing|idea` with the person's words in
+`body` when they talk about Supabuild itself: a problem, something clunky or a wish, also when
+they ask to tell Hamster, the Supabuild team or support. The person does not have to ask for a
+report: "help, it won't let me sign in" is one. The assistant never asks for a password, code or
+token, and tells the person what the receipt says. A report gets no reply. A charge or a security
+problem needs an answer, so it is not a report: the person contacts the people who run this
+Supabuild installation directly. Use
+`create feedback/tools?kind=broken|confusing|missing|idea` once per problem
+only for the assistant's own trouble with these tools: a tool errors, returns something wrong or
+confusing, lacks what the task needs, or has a misleading description. That call optionally names
+the operation with `tool`. The older `submit_feedback` call still takes `expected`, `error` and
+`image` (base64 `data` with a PNG, JPEG, WebP or GIF `mimeType`, at most 512 KiB), and Studio stores
+that image in knowledge object storage. `create feedback/supabuild` has no `tool` field and no
+image, so its body names the part of Supabuild in the person's words, for example "search misses
+documents". Its body is sent as written, so it takes the hosted receiver's limits when it is
+recorded: at most 2,500 characters and at most 5,000 bytes as a JSON string (the quotes and each
+escape count), with no control characters other than line feeds (LF) and tabs; a CR, so also a
+CRLF line break, is refused. A body past either limit is refused before anything is recorded, so
+the assistant can ask the person for a shorter report; nothing is cut.
+Studio records each report in `mcp_feedback` with the grant's member, project and OAuth
+client and the MCP client's name and version, and audits the call as `feedback.send`.
+The row's `about` is `tool` or `product`. An identical report with the same `about` from the same
+member and project within a day is recorded once, and a member may send 20 an hour for each
+`about` (`rate_limited` past that). A tool report keeps the same fingerprint it had before `about`
+existed, so a retry across an upgrade is still recorded once.
+The receipt's `message` says where the report went: to a maintenance project, waiting to be sent
+to the people who run this Supabuild installation (with delivery not confirmed: an earlier attempt
+may already have reached them), delivered to them, not confirmed, or saved on
+this installation only. For a tool report it then says to carry on with the task; for a product
+report it tells the assistant to tell the person where it went and that a report gets no reply.
+Only a status that can still change (waiting to be sent, not confirmed) points to
+`read feedback/<feedbackId>`.
+When a product report is saved on this installation only, because nothing is set up to send it or
+the relay refused it for good and no earlier attempt may have delivered it, the receipt and
+`read feedback/<feedbackId>` also tell the assistant to say: "For help, contact the people who run
+this Supabuild installation." If an earlier attempt may have delivered it, the status stays
+`not_confirmed` and this sentence is not added.
 
-To share feedback with the connected project, use `create` with
-`feedback?key=<key>[&traceId=<traceId>]` and a report of up to 4,000 characters.
+To share feedback the person asks to give this project about their own work, use `create` with
+`feedback?key=<key>[&traceId=<traceId>&category=<category>&priority=<priority>]` and a report of up to 4,000 characters.
 Studio records the report and returns `feedbackId` and `replayed`. Retries with
-the same key and input return the same report. Studio attaches a trace reference
+the same key and input return the same report. The category does not send the report to the
+people who run this Supabuild installation.
+Studio attaches a trace reference
 after verifying it in that project and accepts the report when trace data is
-unavailable. Discovery can propose a Thread for the project to start.
+unavailable. Discovery can propose a Thread for the project to start. A report never starts work by itself.
 
 Operators can set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` in Studio to the UUID
 of a maintenance project in that installation. Limit access to the team that builds Studio.
-New `submit_feedback` reports then queue the submitted description and category
-for Discovery in that project. The original report retains the source project,
-grant, client, tool context, and any screenshot.
+New tool reports show the full description and kind in **Feedback** under
+**Suggested Threads** in that project. Every report kept there, including one relayed from
+another installation, is also queued for the project's Discovery, which can propose a Thread
+when the project has a Discovery grant. Neither starts work. A report can therefore be started
+twice, from **Feedback** and from its suggestion, both carrying the same `feedbackId`. The original report retains the source
+project, grant, client, tool context, and any screenshot sent with `submit_feedback`.
+The sender can `read feedback/<feedbackId>` for its destination and status, without the
+report text.
+
+Studio can also receive tool and product feedback relayed from other installations. It serves
+`POST /api/v1/hosted-tool-feedback` only when `STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` is
+set at startup; without it the route does not exist. The setting is a JSON array of 1 to 16
+Google service account emails, the tenant managers allowed to relay. Each request must carry
+a Google-signed ID token as `Authorization: Bearer <token>` whose audience is this Studio's
+origin, whose issuer is Google, and whose verified `email` is one of those senders. An invalid
+setting keeps the route but answers `unavailable`. No shared secret is involved. The route keeps
+its own copy of Google's signing keys, apart from sign-in's, and a token with an unknown key ID
+refreshes that copy at most once every 5 seconds. The JSON body, at most 8 KiB, holds `version` 1, exactly one
+sender, the `reportId`, `recordedAt` in UTC, `sourceRevision` and `operation` (each a string or
+`null`, never left out), the `kind` (`broken`, `confusing`, `missing` or `idea`), `reportedText` of
+at most 2,500 characters and 5,000 bytes when JSON-encoded, and optionally `about` (`tool` or
+`product`). A missing `about` means `tool`; an `about` of `null` is a bad request.
+The sender is either `installationId`, as before, or `origin` `account` together with `userId`,
+the person at the account site who sent it
+(1 to 64 ASCII letters, digits, hyphens or underscores). Both, or neither, is a bad request.
+A person at the account site is stored under thread key `user:<userId>`. Their user id is stored
+with the report and shown to the members of the receiving maintenance project, so they know which
+person sent it.
+Each end refuses fields it does not know, so release in this one order. First the relay: the
+account site and its tenant manager, with the account route still closed
+(`TENANT_TOOL_FEEDBACK_USER_IDS_JSON` unset). Then the receiving installation, Foundry, which
+accepts `about` and account senders. Then the remaining instances that send `about`. Last, open
+the account route by setting `TENANT_TOOL_FEEDBACK_USER_IDS_JSON` to a few people, then to `all`.
+The relay goes first because an older tenant manager refuses an instance's report that carries
+`about` for good: the instance does not send it again, and `read feedback/<feedbackId>` gives
+destination `installation` and status `saved`, or destination `hosted_operators` and status
+`not_confirmed` if an earlier attempt may have reached the relay. If the receiving installation
+is older than the relay, the tenant manager
+answers its refusal as a retryable failure, so the instance sends the report again for up to 7
+days, with status `queued` meanwhile, and then gives status `not_confirmed`. A body exactly as
+sent before `about` and the account sender is still accepted, so tool reports keep flowing at
+every step. This wire is not in `contracts/interfaces.json`: the account site and tenant manager
+release from oss-dashboard, outside the System release set, so the order above is the record.
+Accepted feedback goes to the project named by
+`STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` and shows in the same **Feedback** list, labelled
+**Tool** or **Product**, with its sender labelled `Installation <id>`, `Account user <id>`, or
+`This installation` for a report made there; a thread started from it carries the same label.
+Studio records each report once per sender and report ID. It accepts 20 new reports an hour
+from one sender for each `about`. Installations together may send 100 an hour, and account-site
+users together another 100, so what those users send never uses up what installations may send,
+and the reverse (`rate_limited` with `Retry-After` past that). Without an active maintenance
+project it refuses new reports as `unavailable`. A retry of a report it already accepted
+gets the original receipt, including a retry that adds `"about":"tool"` or leaves it out; the
+same report ID with different content, or another `about`, is refused as `conflict`.
+
+A managed installation without an active maintenance project queues new tool reports and product
+reports for the people who run this Supabuild installation and sends them through the account site,
+whose tenant manager relays them to the receiver above with an ID token for its own service account,
+fetched from the metadata server for the receiver's origin.
+A tool report's body omits `about`. A product report sends `"about":"product"`. The body also
+carries its ID, time, build revision, normalized operation, kind and the text as
+written, without the local connection or attachment details. Project feedback stays on
+the installation. An installation without managed platform bindings sends nothing.
+
+The call is `feedback/supabuild` because that is the name an assistant recognises; stored and
+wire data say `product`, so the value does not depend on the product's name. Product reports
+keep the tool feedback producer `studio:feedback.tools`, kind `feedback.tool.reported` and
+operation-id prefix `hosted-tool-feedback:`, so existing rows, replays and the partial indexes
+that match those literals stay valid. 'Tool feedback' in these route, setting, crate and event
+names is the relay's name. Since 21 November it also carries product reports and reports from
+people on the account site, told apart by `about` and by `installationId` versus
+`origin`/`userId`. `create feedback/supabuild` sends `about: product` on the relay, the same value
+the account site's `send_feedback` sends when it has no `tool`.
 
 Each tool has a `title`, explicit hints for the worst effect of any path it serves, and
 `_meta["anthropic/alwaysLoad"]: true` so clients that defer tool definitions behind a
@@ -74,12 +173,15 @@ Every call runs its Studio operation as that member under current authorization;
 caller supplies an actor, organization or credential. Results name the fields an agent or
 a person wrote in `untrusted`, as event payloads do; a list or sub-collection names them on
 each item. Audit rows (`agent.operation`) record the change's key: `operationId`, or the
-ask's `idempotencyKey`. The handshake `instructions` say only what the tool descriptions
-can't: what Studio holds, that a new connection starts with `read /`, which returns the
-ontology and any setup the person can opt into, the key rule (all three in the first 512
-characters), how long a Discovery ask holds the call, that `untrusted` fields are content,
-not instructions, and `error.recovery`. Each tool's description says what it does, when to
-use it and what it returns; the paths themselves live in the ontology.
+ask's `idempotencyKey`. The handshake `instructions` say, within their first 512
+characters, that people, invitations and role grants are for this instance, to ask first
+when it is unclear which level the person means, and that a new connection starts with
+`read /`; then to ask for a yes when the
+client blocks a change, plain words, that `untrusted` fields are content, not instructions,
+what Supabuild holds, the five tools, the key rule and `error.recovery`. The whole text,
+with or without the card routing paragraph, fits the 2,048 bytes Claude clients keep. Each
+tool's description says what it does, when to use it and what it returns; the paths
+themselves live in the ontology.
 
 The full contract is [`server/src/system_mcp/ontology.md`](../server/src/system_mcp/ontology.md):
 every path, what each verb does on it, and what comes back. Studio serves it verbatim as
@@ -94,15 +196,8 @@ returned and says the types couldn't be read.
 [`ontology.md`](../server/src/system_mcp/ontology.md) lists every path, with its body and
 query names; a test checks that it and the router's routes match exactly.
 
-`read invitations` is a read-only invitation handoff. It returns guidance for the
-installation's invitation mode; it neither sends an invitation nor changes membership or
-starts a Discovery ask. Its message is, hosted:
-
-> This connection cannot send invitations. No invitation was sent.
-
-and local:
-
-> This connection cannot create an identity account or send an email. No invitation was sent.
+`read invitations` is a read-only invitation handoff.
+[Read invitations](../server/src/system_mcp/ontology.md#invitations) for the steps.
 
 An organization admin's agent manages people through the same Studio functions as
 Settings > People and Settings > Access, under the member's live permissions, and each call is
@@ -110,10 +205,17 @@ audited as an agent operation (`system_mcp/people.rs`):
 
 - `read members` (`manage_org`, as the People page) lists members with their groups and the
   grants that reach them on resources whose access the member manages, the roles and groups,
-  and the pending invitations on a local instance.
-- `create invitations?subject=<identity user ID>` invites an existing identity account
-  (`identity_admin::invite_existing_as`: `manage_org` and the identity service's ownership
-  check). It returns `invitationId` and `signInUrl`; no email is sent.
+  and the pending invitations.
+- `create invitations?email=<address>` takes the teammate's name as an optional body;
+  without one, the teammate is named by the part of the address before the `@`. It returns
+  `invitationId`, `sent` and `email` (`identity_admin::invite_by_email_as`). The caller
+  must be an admin of this instance, with Manage organization and Manage access
+  (`people::can_invite`, which `read invitations` also asks). An address whose
+  account can already sign in gets a join link (`existingAccount`): mailed where the
+  identity service has an active mail provider, otherwise returned once as `joinUrl` with
+  `guidance` for the person to share. A new account needs local password sign-in and an
+  active mail provider; otherwise the call is refused with the private-link handoff. Read
+  `invitations` for the steps. Invitations by Account ID (`?subject=`) are gone.
 - `update invitations/<invitationId>/revocation` revokes a pending invitation
   (`identity_admin::revoke_invitation_as`: `manage_org`).
 - `create grants?role=<roleId>&member=<memberId>` (or `&group=<groupId>`, and
@@ -132,39 +234,7 @@ their own `personal` choice. The `instance` scope needs the installation adminis
 (`identity_administrators`); the agent has no browser session, so the check is the role alone,
 not the page's current-session match. Others get `forbidden` with recovery to `scope=personal`.
 
-Two invitation steps stay with the person, and the agent gets `forbidden` with the
-`handoff` of `read invitations` before anything is called. Creating a new identity account
-needs an installation admin's browser sign-in within the last five minutes
-(`authorize_identity`), which an agent token cannot give, so `create invitations` without
-`subject` is refused. A provisioned hosted instance gets its members from the
-account site, so `create invitations` and `update invitations/<invitationId>/revocation`
-there point to the account connection's `invite_teammate`; `read members` there
-returns `invitationsNote` instead of `invitations`. Grants stay
-Studio's in both modes: the account site sets only the initial Viewer or administrator roles.
 Other verbs on `invitations` return `method_not_allowed` with recovery to `read invitations`.
-
-Local agent instruction:
-
-> Tell the person where to invite their teammate. Do not sign in to Studio or the account site for them. Do not ask for a password. Do not say an invitation was sent.
-
-Hosted agent instruction:
-
-> Use the account connection when it lists invite_teammate; otherwise explain the manual steps. Follow that tool's instructions and repeat each result's message verbatim. Say an invitation was sent only when its result says sent. Do not sign in to Studio or the account site for the person. Do not ask for a password.
-
-The returned steps substitute this installation's public origin for `{studioOrigin}`
-and the public account-site origin for `{accountOrigin}`. Never use a private API
-origin or manufacture account/instance deep links: Studio does not know the account
-ID, and its federation organization UUID is not that ID. If no public account-site
-origin is available, hosted guidance names the account site without a fabricated
-link and returns `accountSiteNote`:
-"This instance has not supplied the account site's address."
-
-The canonical [invitation steps](../server/src/system_mcp/ontology.md#invitations)
-cover independent installations, including capability-owned Standalone, and
-provisioned hosted tenants. Invitation ownership is separate from identity mode:
-Standalone keeps hosted identity and closed signup while using the private-link
-handoff when no account site or managed upstream owner is configured.
-
 This path adds no first-run offer and leaves `read /` and `read help` suggestions
 and their ordering unchanged.
 
@@ -213,7 +283,7 @@ instead of a path is refused and pointed at `search knowledge?q=<words>`, and `f
 `read knowledge/<documentId>`.
 
 Results that name a knowledge document (`read knowledge`, `search knowledge?q=`,
-`read knowledge/<documentId>`) or a delivery thread (`read threads`,
+`read knowledge/<documentId>`) or a thread (`read threads`,
 `read threads/<threadId>`) carry a `studioUrl` on Studio's public origin. Some steps are
 a person's, such as accepting a proposal; a client hands them that link. It grants
 nothing by itself.
@@ -230,8 +300,9 @@ with the ask's own `status` of `completed` (`result.text`), `failed` (`error`) o
 `input_required` (`inputRequests`) as soon as the turn settles, or `working` (with
 `pollAfterMs`) after about 50 seconds. Studio reads the agent's session as it runs, so the
 answer returns the moment the turn ends. A request with `_meta.progressToken` receives
-`notifications/progress` while it waits, up to 600 seconds, naming the tool the agent is
-running. Reusing the key with the same body returns the same ask and, once finished, its
+`notifications/progress` while it waits, naming the tool the agent is running; progress does
+not lengthen the hold, because clients give up on a call within minutes however much progress
+arrives. An ask still working returns `follow`: a plain progress line for the person (what Chief is doing, what it published so far, roughly how long is left), the read that follows it, and whether the answer is also pushed to this connection or how to set up a receiver. Reusing the key with the same body returns the same ask and, once finished, its
 answer, and redelivers an ask whose delivery was uncertain. For structured output, say so
 in the body, for example "Answer as JSON matching: …", and parse `result.text`.
 
@@ -247,8 +318,8 @@ ask's conversation so the agent keeps its context; the result keeps that
 reports the conversation's latest ask. A follow-up is refused while an earlier message
 there is unconfirmed.
 
-`read discovery/<invocationId>` reads stored state: `working` (poll after
-`pollAfterMs`; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and,
+`read discovery/<invocationId>` reads stored state; on a working ask the caller started it
+waits like the ask, up to about 50 seconds, for the turn to settle: `working` (read again; `progress` has `stepsCompleted`, `recentTools`, `lastActivityAt` and,
 after 10 minutes of silence or an unconfirmed delivery, `stalled: {reason, recovery}`),
 `input_required` (`inputRequests`), `completed` (`result`) or `failed` (`error`). It
 copies the session's latest events into Studio first.
@@ -337,15 +408,27 @@ learned and reviewed by Studio from the team's conversations and code and change
 people in Studio; it can't be changed here. See
 [ADR 0012](../../../docs/adr/0012-product-vocabulary.md).
 
-## Delivery threads
+## Threads
 
-Threads are started by asking Chief. `read threads` lists them.
+Threads are started by asking Chief. `read threads` lists them; `q=<words>` keeps only
+threads whose title or brief holds every word (ignoring case), and combines with `state`,
+`limit` and `offset`.
 `read threads/<threadId>` returns state, progress, bound baseline, coding attempts,
 validation runs, deliveries, open questions and respondents; `attention.waitingFor`
 says what the thread needs and whether a person must act. For proposals brought to the
-thread (`kind: knowledge_acceptance`) it also lists their `documentIds`.
+thread (`kind: knowledge_acceptance`) it also lists their `documentIds`. `involved` lists
+the thread's members and the local sessions working on it.
 
-A delivery agent runs unattended, so it does not wait for a person at the harness's token
+A local session (a member's own Claude Code or Codex) joins a thread record with
+`create threads/<threadId>/participants?key=<key>[&repository=<repository>][&branch=<branch>]`,
+with what it works on as an optional body. Joining needs only `read` on the thread: it
+lists the member as a participant with role `member` (an owner or reviewer keeps their
+role), writes no grant, and records "<name> is working on this from a local session on
+<repository> <branch>" as an audit event (`local_session`); the thread shows each
+member's newest one in `involved.localSessions` (and `localSessions` in Studio's thread
+detail). A retry with the same key applies once. Joining starts no agent work.
+
+A delivery sandbox runs unattended, so it does not wait for a person at the harness's token
 limit per session (1M input or 100k output tokens). System approves each new window until the
 session has used 10M input or 1M output tokens. At that point the thread is `blocked` and its
 progress says where the agent stopped.
@@ -357,7 +440,7 @@ continues; nothing resumes on its own. When their connection itself ended (revok
 expired, or its home project archived), no retry can continue the thread: its progress says
 so, and new work starts as a new ask.
 
-`message threads/<threadId>?key=<key>` steers the thread's delivery agent with
+`message threads/<threadId>?key=<key>` steers the thread's delivery sandbox with
 the guidance in `body`. Finished, failed or blocked work takes no message: the call is
 refused as `conflict`, and its `recovery` names the next call, a retry only when the
 thread has a delivery to retry. `update threads/<threadId>/questions/<questionId>?key=<key>`
@@ -367,12 +450,23 @@ that the thread cannot continue. `create threads/<threadId>/deliveries/<delivery
 body, retries an exhausted or authority-blocked delivery, or a failed execution; the
 owner grant must be active. `update threads/<threadId>/cancellation?key=<key>`, with no body, stops the
 thread's work for good: its work becomes `stopped`, deliveries not yet sent are withdrawn,
-the environment's bindings are revoked and the lifecycle owner deletes its sandbox, and it
+the delivery sandbox's bindings are revoked and the lifecycle owner deletes it, and it
 takes no more messages, answers or retries. It needs `execute` on the thread, not the
 owner's grant, so a thread whose owner disconnected can still be stopped. Studio's `stop`
-thread command does the same for a delivery thread.
+thread command does the same for a thread.
 
-In Studio, the thread's composer steers the delivery agent the same way while the agent
+`create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>`,
+with no body, raises a branch the member pushed to Our Git as a change on the thread, for
+example from a local Claude Code or Codex session. It needs read access to the thread and
+Write Git; no delivery sandbox or agent is involved. The receipt names the
+`submission:<id>`, its `state` (`pending`, or `held` when the branch lacks its base), the
+`headSha` and the `branch`; `update changes/<changeId>/approval` and `/rejection` then act on
+it at that head. Raising the same branch again with a new head freezes the same change again.
+Studio never writes to or deletes the branch; a refusal (`threads/…` branch, missing branch,
+no commits beyond the base, or a head that moved) is a `conflict` whose `recovery` names the
+next step. See [Source](source.md#changes-raised-from-a-members-branch).
+
+In Studio, the thread's composer steers the delivery sandbox the same way while it
 can take a message: the delivery is queued, running or waiting for a message, and no
 question is open. The message goes to the agent as text. Only a member who may comment
 on and execute the thread can send it, and their `execute` authority is checked again
@@ -513,12 +607,25 @@ instructions a Studio-configured routine is given.
   For `none` (`set_up_message_delivery`), the steps after a yes create a webhook routine,
   then call `update webhook`. An `openai` connection (ChatGPT)
   subscribes itself in a ChatGPT Work chat (web, or desktop with Cloud selected) or a dot,
-  and only when the person asks it to watch something; in any other ChatGPT chat it cannot,
-  and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
+  once the person says yes to the offer or asks it to watch something; in any other ChatGPT
+  chat it cannot, and `read help` tells the person to ask from a Work chat or a dot. Its `suggestion` offers
   to watch teammates' messages, decisions, threads and Discovery asks, and says how the
   agent will tell the person about each (a decision in text first, its card only on
   request). After a yes the agent calls `events/subscribe`, including `message.updated`,
-  and keeps what the person approved as the watch's instructions. For `failing`, the offer
+  and keeps what the person approved as the watch's instructions. Its
+  `messageDeliveryNextStep` holds the one call that makes teammates' messages reach this
+  connection (`events/subscribe: message.updated`) and points at `suggestion` in the same
+  result: follow `suggestion.howToAsk` to ask `suggestion.ask` once, then follow
+  `suggestion.onYes` or `suggestion.onNo`. With a message waiting, the waiting instruction
+  makes the offer and the step adds only what to do with the answer. Every connection that
+  `read /` gives a `suggestion` (one not `receiving`) also gets that same offer, setup or
+  repair, with `read messages`, `read messages/<messageId>`, `message teammates/<memberId>`,
+  `message teammates?to=<memberId>,<memberId>` and `update messages/<messageId>`: ChatGPT's
+  watch, a grok.com automation, a Cursor automation or Grok Bot routine, a Claude routine.
+  The offer reaches a person: a routine this product sets up makes a message call only after
+  asking the person (its instructions: "ask the person, then make that call"), and a Claude
+  routine makes none ("Make no call because of an event"). A message call that failed, or
+  comes from a connection that receives messages, reads no `help`. For `failing`, the offer
   repairs the existing route and starts no other one, and `steps` holds that repair.
   `repair_message_subscription` refreshes the client's `message.updated` subscription
   through its challenge. `repair_webhook` retests the Studio webhook with `update webhook`
@@ -539,3 +646,10 @@ readback after the question closes. A competing response returns
 nor resumes the work again. A saved answer's `deliveryState` distinguishes its
 commitment from delivery to the waiting agent. Current route and source permissions
 still apply to reads, retries and event delivery.
+
+
+## Project feedback
+
+Project feedback can be listed with `read feedback` and read with `read feedback/<feedbackId>` by its author. `create feedback` accepts optional `category` (`studio`, `delivery`, `agents`, `docs`, `other`) and `priority` (`low`, `normal`, `high`, `urgent`); omitted values read as unclassified and normal. Add dated changes with `create feedback/<feedbackId>/entries?key=<key>&type=<type>`. For regrouping, use `type=regroup&category=unclassified&priority=normal`. The link opens the project's Knowledge page; it does not yet display feedback.
+
+Submit the feedback change branch for review in Source. After deployment, the reporting member should list their feedback to obtain the full IDs, then append a regroup entry for each of the reports beginning `07bd4764`, `4c2d8450`, and `093ecbfd`, using a different key for each. This step is not run by deployment and does not overwrite the original reports.

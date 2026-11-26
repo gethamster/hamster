@@ -11,11 +11,14 @@
 //! every project was observed through.
 use super::{
     DECISION_REQUESTED, DISCOVERY_UPDATED, MESSAGE_UPDATED, OFFERS, SUBSCRIPTION_HEADER,
-    THREAD_UPDATED, event_id,
+    THREAD_ACTIVITY, THREAD_UPDATED,
+    activity::{self, ActivityKey},
+    event_id,
     message::{self, MessageKey},
     observe::{
         DecisionKey, GONE, InvocationKey, OBSERVED_PROJECT, ThreadKey, change_unsettled,
-        decision_payload, describe, finish_summary, invocation_payload, thread_payload, with_card,
+        decision_change, decision_payload, describe, finish_summary, invocation_payload,
+        thread_payload, with_card,
     },
     scoped,
     store::{self, Subscription},
@@ -37,6 +40,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub const INTERVAL: Duration = Duration::from_secs(5);
+/// The advisory lock that lets one Studio sweep at a time.
+pub(super) const SWEEP_LOCK: &str = "studio.mcp-events-sweep";
 /// Rows committed late can carry an earlier timestamp; look back this far each sweep.
 /// Recorded observations keep the overlap from repeating an event.
 const OVERLAP: chrono::Duration = chrono::Duration::seconds(30);
@@ -115,14 +120,23 @@ impl Observed for ThreadKey {
         // Each change of a thread that spans several repositories is the thread's change in
         // the payload of its own event.
         for (change, id) in ThreadKey::moved_changes(previous, now) {
-            let mut of_change = status.clone();
-            of_change["sourceChange"] = status["sourceChanges"]
+            let item = status["sourceChanges"]
                 .as_array()
                 .into_iter()
                 .flatten()
-                .find(|c| c["id"] == id.as_str())
-                .cloned()
-                .unwrap_or(Value::Null);
+                .find(|c| c["id"] == id.as_str());
+            let updated_at = item.and_then(|c| {
+                c["updatedAt"].as_str().and_then(|at| {
+                    chrono::DateTime::parse_from_rfc3339(at)
+                        .ok()
+                        .map(|at| at.with_timezone(&Utc))
+                })
+            });
+            if !ThreadKey::source_is_news(previous, &id, updated_at, since) {
+                continue;
+            }
+            let mut of_change = status.clone();
+            of_change["sourceChange"] = item.cloned().unwrap_or(Value::Null);
             events.push((change, id, thread_payload(change, &of_change)));
         }
         events
@@ -139,6 +153,21 @@ impl Observed for DecisionKey {
     fn payload(change: &str, status: &Value) -> Value {
         decision_payload(change, status)
     }
+    /// A change agrees with the newest receipt: an accepted revision ends historical.
+    fn events(
+        previous: Option<&Self>,
+        now: &Self,
+        status: &Value,
+        since: DateTime<Utc>,
+    ) -> Vec<(&'static str, String, Value)> {
+        Self::recent_changes(previous, now, status, since)
+            .into_iter()
+            .map(|change| {
+                let change = decision_change(change, status);
+                (change, String::new(), Self::payload(change, status))
+            })
+            .collect()
+    }
 }
 
 impl Observed for MessageKey {
@@ -153,11 +182,23 @@ impl Observed for MessageKey {
     }
 }
 
+impl Observed for ActivityKey {
+    fn of(status: &Value) -> Self {
+        ActivityKey::of(status)
+    }
+    fn changes(previous: Option<&Self>, now: &Self) -> Vec<&'static str> {
+        ActivityKey::changes(previous, now)
+    }
+    fn payload(change: &str, status: &Value) -> Value {
+        activity::payload(change, status)
+    }
+}
+
 /// One signed event waiting to be sent.
 pub(super) struct Outgoing {
-    subscription: Subscription,
-    id: String,
-    body: String,
+    pub(super) subscription: Subscription,
+    pub(super) id: String,
+    pub(super) body: String,
 }
 
 /// Runs forever, one sweep per interval.
@@ -173,33 +214,59 @@ pub async fn run(state: AppState) {
     }
 }
 
-pub(super) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
+pub(crate) async fn sweep(state: &AppState, sender: &Sender) -> AppResult<()> {
     // Two Studios run while a release replaces one. Each observation is recorded under
     // its own lock, but a sweep reads a resource before it records it, so two sweeps
     // at once could record states out of order and send a stale event. One sweeps at a
-    // time; the other skips this pass.
-    let mut alone = state.pool.begin().await?;
-    let owner: bool = sqlx::query_scalar(
-        "SELECT pg_try_advisory_xact_lock(hashtextextended('studio.mcp-events-sweep',0))",
-    )
-    .fetch_one(&mut *alone)
-    .await?;
-    if !owner {
+    // time; the other skips this pass. The pass reads agent history and other services, so
+    // the lock is held on its own connection, never in a pooled transaction.
+    let Some(alone) = crate::db_lock::Exclusive::try_take(&state.pool, SWEEP_LOCK).await? else {
         return Ok(());
-    }
+    };
     let swept = sweep_alone(state, sender).await;
-    alone.commit().await?;
+    alone.release().await?;
     swept
 }
 
 async fn sweep_alone(state: &AppState, sender: &Sender) -> AppResult<()> {
+    // Linked chat members' prompt subscriptions match their links before this pass reads them.
+    if let Err(error) = super::chat::ensure(state).await {
+        tracing::warn!(%error, "chat prompt subscriptions not updated this sweep");
+    }
     let (now, subscriptions) = store::live(&state.pool).await?;
     for group in subscriptions.chunk_by(|a, b| a.grant_id == b.grant_id) {
         let grant = group[0].grant_id;
         match sweep_grant(state, grant, group, now).await {
             Ok(outgoing) => {
                 for event in outgoing {
-                    tokio::spawn(deliver(state.pool.clone(), sender.clone(), event));
+                    if let Err(error) =
+                        crate::chat::worker::post_bridge_event(state, &event.body).await
+                    {
+                        tracing::warn!(%error, "origin thread did not get the bridge event");
+                    }
+                    // A chat subscription has no webhook: the chat core records a prompt and
+                    // its worker posts it.
+                    if event.subscription.origin == super::chat::ORIGIN {
+                        if let Err(error) =
+                            crate::chat::prompts::record(state, &event.subscription, &event.body)
+                                .await
+                        {
+                            tracing::warn!(%error, "chat prompt not recorded");
+                        }
+                        continue;
+                    }
+                    // A receiver that takes batches hears a burst as one call (`super::batch`).
+                    if event.subscription.batch {
+                        super::batch::hold(state.pool.clone(), sender.clone(), event);
+                        continue;
+                    }
+                    tokio::spawn(send(
+                        state.pool.clone(),
+                        sender.clone(),
+                        vec![event.subscription],
+                        event.id,
+                        event.body,
+                    ));
                 }
             }
             Err(error) => tracing::warn!(%grant, %error, "MCP Events sweep for a grant pending"),
@@ -242,6 +309,9 @@ async fn sweep_grant(
             }
             MESSAGE_UPDATED => {
                 observe::<MessageKey>(&mut scopes, subscription, now, &mut outgoing).await
+            }
+            THREAD_ACTIVITY => {
+                observe::<ActivityKey>(&mut scopes, subscription, now, &mut outgoing).await
             }
             _ => Ok(()),
         };
@@ -410,7 +480,15 @@ pub(super) async fn observe<K: Observed>(
     let mut complete = true;
     let (changed, through): (Vec<Changed>, _) = match offer.name {
         DISCOVERY_UPDATED => paged(
-            store::changed_invocations(&pool, &scopes.home, &projects, only, since).await?,
+            store::changed_invocations(
+                &pool,
+                &scopes.home,
+                &projects,
+                only,
+                since,
+                subscription.origin == super::chat::ORIGIN,
+            )
+            .await?,
             now,
         ),
         THREAD_UPDATED => paged(
@@ -428,6 +506,22 @@ pub(super) async fn observe<K: Observed>(
                 store::CHANGED_LIMIT as i64,
             )
             .await?,
+            now,
+        ),
+        // Entries on threads the member follows, or addressed to them, never their own.
+        THREAD_ACTIVITY => paged(
+            crate::thread_conversation::changed(
+                &pool,
+                scopes.home.org_id,
+                scopes.home.actor_id,
+                &projects,
+                only,
+                since,
+                store::CHANGED_LIMIT as i64,
+            )
+            .await?
+            .into_iter()
+            .collect(),
             now,
         ),
         DECISION_REQUESTED => {
@@ -487,7 +581,18 @@ pub(super) async fn observe<K: Observed>(
                 if offer.name == DISCOVERY_UPDATED {
                     args["questionOutcomes"] = json!(true);
                 }
-                match external_agents::execute(state, grant, offer.operation, &args).await {
+                let read = external_agents::execute(state, grant, offer.operation, &args).await;
+                // The chat bridge also hears the member's own Studio-started asks.
+                let read = match read {
+                    Err(AppError::NotFound)
+                        if offer.name == DISCOVERY_UPDATED
+                            && subscription.origin == super::chat::ORIGIN =>
+                    {
+                        external_agents::studio_ask(state, grant, resource).await
+                    }
+                    read => read,
+                };
+                match read {
                     Ok(status) => status,
                     Err(AppError::NotFound | AppError::Forbidden) => continue,
                     // A starting workspace is retried next sweep; it is not a platform error.
@@ -509,6 +614,16 @@ pub(super) async fn observe<K: Observed>(
         if offer.name == MESSAGE_UPDATED
             && at < subscription.created_at
             && status["yourState"] != "pending"
+        {
+            continue;
+        }
+        // A proposal brought to a thread is asked of its decider by `decision.requested`: a
+        // member that connection asks hears of it once, as that ask.
+        if offer.name == THREAD_ACTIVITY
+            && status["kind"] == "proposal"
+            && asks_by_name_on_thread(&status, grant)
+            && scope.approval.decider(state, grant).await == Some(true)
+            && hears_decisions(&pool, subscription).await?
         {
             continue;
         }
@@ -565,12 +680,18 @@ pub(super) async fn observe<K: Observed>(
                     "{}/#thread={resource}",
                     public_origin.trim_end_matches('/')
                 ));
+            } else if offer.name == THREAD_ACTIVITY
+                && let Some(thread) = data["threadId"].as_str()
+            {
+                data["studioUrl"] = json!(format!(
+                    "{}/#thread={thread}",
+                    public_origin.trim_end_matches('/')
+                ));
             } else if offer.name == DECISION_REQUESTED && data["standing"] != GONE {
                 data["studioUrl"] = json!(links::document(
                     &origin,
                     grant.project_id,
-                    &resource.to_string(),
-                    status["revision"].as_str(),
+                    &resource.to_string()
                 ));
             }
             finish_summary(&mut data);
@@ -594,9 +715,11 @@ pub(super) async fn observe<K: Observed>(
             }
         }
     }
-    for (_, mut messages) in waited {
+    for (_, messages) in waited {
+        // One message is told as itself. Several are one event, for a chat subscription too: the
+        // member's direct message gets one summary (`chat::prompts`), not one post per old message.
         if messages.len() == 1 {
-            outgoing.extend(messages.pop().map(|(event, _)| event));
+            outgoing.extend(messages.into_iter().map(|(event, _)| event));
             continue;
         }
         let first = &messages[0].0.id;
@@ -884,6 +1007,29 @@ fn named(status: &Value, grant: &Grant) -> bool {
     })
 }
 
+/// Whether a proposal entry waits on this member: it names them, or names nobody, so every
+/// member who may approve decides it (as [`named`] reads a document's deciders).
+fn asks_by_name_on_thread(entry: &Value, grant: &Grant) -> bool {
+    let me = grant.actor_id.to_string();
+    entry["to"].as_array().is_none_or(|to| {
+        to.is_empty()
+            || to
+                .iter()
+                .any(|m| m["memberId"].as_str() == Some(me.as_str()))
+    })
+}
+
+/// Whether this connection also hears `decision.requested`, which asks a decider directly.
+async fn hears_decisions(pool: &sqlx::PgPool, subscription: &Subscription) -> AppResult<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions WHERE grant_id=$1 AND event=$2 AND (expires_at IS NULL OR expires_at>now()))",
+    )
+    .bind(subscription.grant_id)
+    .bind(DECISION_REQUESTED)
+    .fetch_one(pool)
+    .await?)
+}
+
 /// Whether this member published the proposal's current content. A listed proposal carries
 /// it on the document, a read one beside it.
 fn proposed_by(status: &Value, grant: &Grant) -> bool {
@@ -998,9 +1144,19 @@ async fn progress_held<K: Observed>(
         && now - at < PROGRESS_GAP)
 }
 
-/// Send one event; 410 ends the subscription, 413 drops only this event.
-async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
-    let subscription = &event.subscription;
+/// Send one delivery, a single event or a batch, signed as the first of `subscriptions`, the
+/// subscriptions whose events it carries. Each records the outcome; 410 ends every one of them,
+/// 413 drops only this delivery.
+pub(super) async fn send(
+    pool: sqlx::PgPool,
+    sender: Sender,
+    subscriptions: Vec<Subscription>,
+    id: String,
+    body: String,
+) {
+    let Some(subscription) = subscriptions.first() else {
+        return;
+    };
     let Ok(mut secret) = Secret::parse(&subscription.secret) else {
         tracing::warn!(subscription = %subscription.id, "stored webhook secret is invalid");
         return;
@@ -1021,14 +1177,12 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
     let observation = crate::system_mcp::telemetry::Trace::new("outbound", "events/notify");
     observation.attribute("mcp.event.type", json!(subscription.event));
     observation.attribute("mcp.subscription.id", json!(subscription.id));
+    observation.attribute(
+        "mcp.event.batch",
+        json!(subscriptions.len() > 1 || id.starts_with("batch_")),
+    );
     let outcome = observation
-        .scope(sender.deliver(
-            &subscription.url,
-            &event.id,
-            &secret,
-            &headers,
-            event.body.as_bytes(),
-        ))
+        .scope(sender.deliver(&subscription.url, &id, &secret, &headers, body.as_bytes()))
         .await;
     match &outcome {
         Delivery::Delivered | Delivery::Gone => {}
@@ -1054,23 +1208,25 @@ async fn deliver(pool: sqlx::PgPool, sender: Sender, event: Outgoing) {
             failure.describe()
         )),
     };
-    if outcome != Delivery::Gone
-        && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await
-    {
-        tracing::warn!(subscription = %subscription.id, error = %failure, "delivery outcome not recorded");
-    }
-    match outcome {
-        Delivery::Delivered => {}
-        Delivery::Gone => {
-            if let Err(error) = store::remove_by_id(&pool, &subscription.id).await {
-                tracing::warn!(subscription = %subscription.id, %error, "gone subscription not removed");
+    for subscription in &subscriptions {
+        if outcome != Delivery::Gone
+            && let Err(failure) = store::delivered(&pool, &subscription.id, error.as_deref()).await
+        {
+            tracing::warn!(subscription = %subscription.id, error = %failure, "delivery outcome not recorded");
+        }
+        match outcome {
+            Delivery::Delivered => {}
+            Delivery::Gone => {
+                if let Err(error) = store::remove_by_id(&pool, &subscription.id).await {
+                    tracing::warn!(subscription = %subscription.id, %error, "gone subscription not removed");
+                }
             }
-        }
-        Delivery::TooLarge => {
-            tracing::warn!(subscription = %subscription.id, event = %event.id, "subscriber refused the event size; dropped");
-        }
-        Delivery::Failed(_) => {
-            tracing::warn!(subscription = %subscription.id, event = %event.id, "event undeliverable after retries");
+            Delivery::TooLarge => {
+                tracing::warn!(subscription = %subscription.id, event = %id, "subscriber refused the event size; dropped");
+            }
+            Delivery::Failed(_) => {
+                tracing::warn!(subscription = %subscription.id, event = %id, "event undeliverable after retries");
+            }
         }
     }
 }

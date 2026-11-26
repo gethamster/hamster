@@ -35,7 +35,8 @@ pins), then its configured provider, then its registered name (`registered_kind`
   (`ui.domain`, `openai/widgetDomain`) is ChatGPT's alone (`mcp_apps.rs` `view_meta`, `chatgpt`).
 - **dots and Work chat (where ChatGPT hears MCP Events): MCP Events as text.**
   Studio delivers `discovery.updated`, `thread.updated` and `decision.requested` by webhook (`events/mod.rs`
-  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). When a
+  `definitions`), each with one plain-language summary Studio writes (`events/observe.rs` `describe`). Events a
+  webhook gets within a few seconds arrive as one `events.batch` call with a combined summary (`events/batch.rs`). When a
   person must decide, or is being told an outcome, that summary names the work and quotes the question, proposal
   or change, then the Studio link. A decision's card opens when the person asks (`events/settings.rs`
   `WATCH_INSTRUCTIONS`): it renders in a Work chat or a Chat; a card asked for in a dot was observed not to render,
@@ -48,13 +49,16 @@ pins), then its configured provider, then its registered name (`registered_kind`
 
 ## Decisions, and why
 
-- **Images go to the card as widget-only data, never as a URL to the model.** A delivered thread's walkthrough
-  reaches the card as JPEG `data:` URLs in widget-only `_meta` (`mcp_apps.rs` `WALKTHROUGH_META`, filled in
-  `server.rs` `with_walkthrough`). The model gets the same images as inline image blocks after their captions,
-  within claude.ai's tool result limit ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md)). Why no
-  URLs: ChatGPT is observed to auto-load only URLs in OpenAI's public index, so a private one shows as an unverified
-  image, and a signed or public link leaks to anyone a chat is shared with. So reads carry no screenshot path
-  (`links.rs` `annotate`) and thread events carry no screenshots (`events/observe.rs` `thread_payload`, test
+- **Images go to the card as widget-only data; the model gets image blocks and member links.** A thread's media
+  reach the card as JPEG `data:` URLs in widget-only `_meta` (`mcp_apps.rs` `MEDIA_META`, filled in
+  `media_reads.rs` `with_images`); a video plays in the card from its member-scoped link on Studio's origin, which the
+  view's resource domains allow (`view_meta`). The model gets the same previews as image blocks after their captions,
+  within claude.ai's tool result limit ([`docs/agent-integrations.md`](../../../docs/agent-integrations.md)), and since
+  decision 622a0587 (section 5.4) the read's `media` list carries a member-scoped `url` and `previewUrl` for each item:
+  a link acts only as the reading member, lasts at most 24 hours and stops when their access ends. ChatGPT is observed
+  to auto-load only URLs in OpenAI's public index, so a private one shows as an unverified image: the ontology tells the
+  model to show the card where offered, otherwise give the link, and never write it as an inline image on ChatGPT.
+  Thread events still carry no images (`events/observe.rs` `thread_payload`, test
   `a_delivered_thread_payload_links_its_pull_request_and_preview_never_its_images`).
 - **A person's actions are card-only.** `decide_proposal` and the change actions (`ChangeAction`: submit, approve,
   ask for changes) are app-only tools (`"visibility": ["app"]`), listed only where `decides` holds. Studio can't see
@@ -94,7 +98,7 @@ Every card follows these. `#dev/components` shows every card state and the real 
 - The title follows the host's type; two weights inline; no underline at rest.
 - One text scale on tokens and a 4px grid, no raw px for type or spacing, text at least 12px.
 - Sentence case, plain words, one vocabulary (`CARD_WORDS`, `THREAD_WORDS`).
-- Images live in the card as widget-only data, never as a URL for the model.
+- Images live in the card as widget-only data; a video plays from its member link.
 - No fake affordances, empty containers or helper text that repeats the heading.
 - Targets at least 24px for a pointer and 44px on touch.
 
@@ -102,8 +106,9 @@ Every card follows these. `#dev/components` shows every card state and the real 
 
 Each is real today; say so on the flow screen it affects rather than hiding it.
 
-- **Notified when released:** no release event exists. `OFFERS` in `events/mod.rs` covers discovery, threads and
-  decisions only.
+- **Notified when released:** a merged change's `published` and `deployed` entries reach the thread's followers as
+  `thread.activity` (the release watch in `telemetry/signal_releases/watch.rs`); `thread.updated` still ends at
+  merged.
 - **Text agents can't submit or approve:** the change actions are app-only and listed only for pinned card hosts
   (test `mcp_apps::tests::mcp_apps_surface_is_gated`).
 - **Revising after delivery needs a new thread:** a follow-up to a completed thread is refused for the delivery
@@ -120,7 +125,7 @@ Each is real today; say so on the flow screen it affects rather than hiding it.
   instead of Approve (`../mcp-apps-cards.mjs` `changeStep`, the `pending` case).
 - **A change that moves while unreadable is announced late:** the thread keeps the last change it read, so the
   move is news only once it can be read again (test `observe::tests::an_unreadable_change_keeps_the_last_one`).
-- **dots get no images:** an event is text only, so a delivered walkthrough is seen on the thread's card in a Work
+- **dots get no images:** an event is text only, so a thread's media is seen on the thread's card in a Work
   chat or a Chat, or in Studio. No event fires before a change is submitted (test
   `observe::tests::a_thread_change_is_news_once_submitted`).
 

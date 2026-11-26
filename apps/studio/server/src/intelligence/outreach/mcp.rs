@@ -108,23 +108,28 @@ pub(super) async fn prepare(
 /// Whether the teammate's bot is alerted to the question: one of their live connections that
 /// covers the project has a `discovery.updated` webhook or subscription that observes this ask
 /// (every covered project, this project by name, or this ask in the connection's home project).
+/// A chat app's direct-message subscription is left out: it prompts only for items its member
+/// can answer from their own events, so the asker is still told to reach the teammate.
 pub(super) async fn notified(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND (s.arguments->>'invocationId' IS NULL OR s.arguments->>'invocationId'=$4) AND CASE WHEN s.arguments->>'project' IS NOT NULL THEN s.arguments->>'project'=$3::text ELSE s.arguments->>'invocationId' IS NULL OR c.project_id=$3 END AND (s.expires_at IS NULL OR s.expires_at>now()))")
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND s.event='discovery.updated' AND s.origin<>'chat' AND (s.arguments->>'invocationId' IS NULL OR s.arguments->>'invocationId'=$4) AND CASE WHEN s.arguments->>'project' IS NOT NULL THEN s.arguments->>'project'=$3::text ELSE s.arguments->>'invocationId' IS NULL OR c.project_id=$3 END AND (s.expires_at IS NULL OR s.expires_at>now()))")
         .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).bind(route.conversation_id.to_string()).fetch_one(&mut *conn).await?)
 }
 
 pub(super) async fn connected(conn: &mut PgConnection, route: &McpRoute) -> AppResult<bool> {
-    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active)")
-        .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).fetch_one(&mut *conn).await?)
+    // The incident hand-off's connection is Studio's, not a bot of the teammate's.
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_connections c JOIN users u ON u.id=c.actor_id WHERE c.actor_id=$1 AND c.org_id=$2 AND agent_connection_covers(c.id,$3) AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL AND u.active AND c.client_id<>$4)")
+        .bind(route.respondent_id).bind(route.context.organization_id).bind(route.project_id).bind(crate::signal_discovery::HANDOFF_CLIENT).fetch_one(&mut *conn).await?)
 }
 
 fn metadata(id: Uuid, route: &McpRoute, notified: bool) -> Value {
     let mut metadata = json!({"routeId":id,"respondentId":route.respondent_id,"destination":"agent-connection","expiresAt":route.expires_at,"verified":true,"notified":notified});
     if !notified {
         // The route works, but nothing alerts the teammate: the asker must know to tell them.
-        metadata["tellPerson"] = json!(
-            "Your teammate's bot is connected but does not get Supabuild updates, so it will not alert them. Ask them to check their bot for your question, or ask them directly."
-        );
+        metadata["tellPerson"] = json!(concat!(
+            "Your teammate's bot is connected but does not get ",
+            studio_core::product_name!(),
+            " updates, so it will not alert them. Ask them to check their bot for your question, or ask them directly."
+        ));
     }
     metadata
 }

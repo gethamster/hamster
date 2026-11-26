@@ -59,7 +59,9 @@ impl Client {
     /// published document cannot know the port a local client listens on.
     pub fn allows_redirect(&self, uri: &str) -> bool {
         self.redirect_uris.iter().any(|listed| {
-            listed == uri || self.publisher.is_some() && loopback_on_any_port(listed, uri)
+            listed == uri
+                || (self.publisher.is_some() || self.client_id == GIT_CLIENT_ID)
+                    && loopback_on_any_port(listed, uri)
         })
     }
 }
@@ -87,7 +89,25 @@ pub(super) async fn find(state: &AppState, id: &str) -> AppResult<Option<Client>
     lookup(state, id, true).await
 }
 
+/// The agent kit's Git credential helper: a public PKCE client Studio itself knows, on every
+/// install, whatever the registration setting. It returns to a loopback port the helper
+/// listens on, and may ask only for the Git resource (`AuthorizationRequest::validate`).
+pub const GIT_CLIENT_ID: &str = "hamster-git";
+
 async fn lookup(state: &AppState, id: &str, refresh: bool) -> AppResult<Option<Client>> {
+    if id == GIT_CLIENT_ID {
+        return Ok(Some(Client {
+            client_id: GIT_CLIENT_ID.to_owned(),
+            name: "Hamster agent kit".to_owned(),
+            redirect_uris: vec![
+                "http://127.0.0.1/callback".to_owned(),
+                "http://localhost/callback".to_owned(),
+            ],
+            verified: true,
+            provider: None,
+            publisher: None,
+        }));
+    }
     if let Some(client) = state
         .config
         .agent_oauth_clients

@@ -137,10 +137,11 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3)").bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
-    state
-        .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, owner, member, "Editor")
-        .await?;
+    // Member B holds the custom Editor role: it publishes proposals but cannot decide.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
+    let editor_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+        .bind(editor_grant).bind(org).bind(project).bind(member).execute(&mut *tx).await?;
     let mut grants = Vec::new();
     for (user, client) in [(owner, "claude-code"), (member, "codex")] {
         let id = Uuid::new_v4();
@@ -220,11 +221,17 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(replay["revision"], accepted["revision"]);
     assert_eq!(replay["replayed"], json!(true));
     let r2: Uuid = serde_json::from_value(accepted["revision"].clone())?;
-    let stale = w
+    // Another document's decision moved the head, not this one's text: a decision reviewed
+    // at the older revision applies at the head.
+    let rebased = w
         .decide("accept-control-stale", control, r1, "accept")
-        .await;
-    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
-    w.decide("accept-control", control, r2, "accept").await?;
+        .await?;
+    assert_eq!(rebased["reviewedRevision"], json!(r2));
+    assert_eq!(rebased["action"], "accept");
+    let again = w
+        .decide("accept-control", control, w.head().await?, "accept")
+        .await?;
+    assert_eq!(again["unchanged"], json!(true));
     w.decide("accept-method", method, w.head().await?, "accept")
         .await?;
     let decided = w
@@ -236,7 +243,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let via = format!("decided_via: {}", acceptance::Channel::Studio.as_str());
     assert!(content.contains(&via), "{content}");
 
-    // Accepted bytes are immutable to agents, including removal.
+    // Accepted bytes are immutable to agents, including removal. An edit becomes the document's
+    // pending version instead (decision 8a7ff55c, rule 5b): the accepted text stays.
     let (_, current) = w.files().await?;
     let mut edited: Vec<Value> = current.clone();
     for f in &mut edited {
@@ -246,8 +254,35 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     }
     let changed = w
         .agent(&w.a, "knowledge.publish", json!({"operationId":"edit-accepted","expectedRevision":w.head().await?,"files":edited}))
-        .await;
-    assert!(matches!(changed, Err(AppError::Conflict(_))), "{changed:?}");
+        .await?;
+    let still = w
+        .agent(&w.a, "knowledge.get", json!({"id":decision}))
+        .await?;
+    assert_eq!(
+        still["document"]["content"], decided["document"]["content"],
+        "{changed}"
+    );
+    let pending = changed["changed"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find(|f| f["path"].as_str().is_some_and(|p| p.contains("-pending-")))
+        })
+        .unwrap_or_else(|| panic!("{changed}"));
+    let pending = w
+        .agent(&w.a, "knowledge.get", json!({"id":pending["id"]}))
+        .await?;
+    assert_eq!(pending["document"]["standing"], "proposed", "{pending}");
+    // Leave the pending version out of what follows, as a person rejecting it would.
+    let rejected = w
+        .decide(
+            "edit-accepted-reject",
+            serde_json::from_value(pending["document"]["id"].clone())?,
+            w.head().await?,
+            "reject",
+        )
+        .await?;
+    assert_eq!(rejected["action"], "reject", "{rejected}");
     let removed: Vec<Value> = current
         .iter()
         .filter(|f| f["id"] != json!(decision))
@@ -272,11 +307,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let looked = w
         .agent(&w.b, "knowledge.get", json!({"id":decision}))
         .await?;
-    assert_eq!(looked["links"]["backlinks"][0]["rel"], "constrained_by");
-    assert_eq!(
-        looked["links"]["backlinks"][0]["document"]["id"],
-        json!(feature)
-    );
+    // The rejected pending version above also links here, as `revises`.
+    let constrained = looked["links"]["backlinks"]
+        .as_array()
+        .and_then(|links| links.iter().find(|l| l["rel"] == "constrained_by"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(constrained["document"]["id"], json!(feature));
     let walk = w
         .agent(
             &w.b,
@@ -530,15 +567,19 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let finance_scope = graph_aware_context(&w, control).await?;
     learning_loop(&w, finance_scope).await?;
     provenance(&w).await?;
+    let amended = amendments(&w).await?;
+    revisions(&w).await?;
     linked_document_permissions(&w, &conversations[0], &conversations[2]).await?;
 
-    // Revocation: B loses project access; drafts and publication stop at once.
+    // Revocation: B loses project access (the participant grant B gained as a participant,
+    // and the Editor grant from setup); drafts and publication stop at once.
     let mut tx = pool.begin().await?;
     w.state
         .authz
         .grant_participant(&mut tx, org, project, owner, member, true)
         .await?;
     tx.commit().await?;
+    crate::authz::remove_grant_as(&w.state, owner, org, editor_grant).await?;
     let saved = draft(
         &conversations[2],
         json!({"action":"save","operationId":"s3","baseRevision":base,"files":tree("three")}),
@@ -560,6 +601,20 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .await
             .is_err()
     );
+    // A member without edit permission can't amend, even a document they read before.
+    let denied = w
+        .agent(
+            &w.b,
+            "knowledge.amend",
+            amend_args(
+                "amend-revoked",
+                amended,
+                w.head().await?,
+                "Wait 30 minutes.",
+            ),
+        )
+        .await;
+    assert!(matches!(denied, Err(AppError::Forbidden)), "{denied:?}");
     human_creation(&w).await?;
     agents_cannot_plant_a_decision(&w).await?;
     println!(
@@ -619,13 +674,21 @@ async fn native_decision(
     let replay = execute_native(&w.state, owner, "knowledge.decide", &args).await?;
     assert_eq!(replay["revision"], accepted["revision"]);
     assert_eq!(replay["replayed"], true);
+    // A decision on the text before it was accepted names who accepted it, and changes nothing.
     let mut stale = args.clone();
     stale["operationId"] = json!("native-stale");
     stale["action"] = json!("reject");
-    assert!(matches!(
-        execute_native(&w.state, owner, "knowledge.decide", &stale).await,
-        Err(AppError::Conflict(_))
-    ));
+    match execute_native(&w.state, owner, "knowledge.decide", &stale).await {
+        Err(AppError::ConflictWithRecovery { message, recovery }) => {
+            assert!(
+                message.contains("already accepted this document on"),
+                "{message}"
+            );
+            assert!(message.ends_with("Nothing more is needed."), "{message}");
+            assert!(recovery.contains("no decision is needed"), "{recovery}");
+        }
+        other => panic!("{other:?}"),
+    }
     Ok(())
 }
 
@@ -780,6 +843,372 @@ async fn provenance(w: &World) -> anyhow::Result<()> {
         2,
         "Studio's page keeps the replacement: {ledger}"
     );
+    Ok(())
+}
+
+fn amend_args(key: &str, id: Uuid, revision: Uuid, new: &str) -> Value {
+    let amendment = json!({"rationale":"The cooldown is longer.","edits":[{"old":"Wait 5 minutes.","new":new},{"section":"## Retry","new":"## Retry\n\nRetry three times."}]});
+    json!({"operationId":key,"id":id,"revision":revision,"amendment":amendment.to_string()})
+}
+
+/// Targeted edits with no Chief turn: a member who cannot decide gives an accepted decision a
+/// pending version that revises it, proposed by the member, with its deciders; accepting it
+/// writes it into the same document. Someone who may decide fixes the accepted text in place.
+/// A stale revision or a missing text changes nothing; a retry after head moved returns the
+/// first result; a proposal is amended in place. Returns the accepted decision.
+async fn amendments(w: &World) -> anyhow::Result<Uuid> {
+    let decider = w.owner;
+    let body =
+        "# Cooldown\n\n## Wait\n\nWait 5 minutes.\n\n## Retry\n\nRetry twice.\n\n## Other\n\nKeep.";
+    let created = w.agent(&w.b, "knowledge.create", json!({"operationId":"amend-source","path":"decisions/cooldown.md","content":okf("decision","Cooldown",&format!("  status: proposed\n  applies_to: [retries]\n  deciders: ['{decider}']\n"),body)})).await?;
+    let source: Uuid = serde_json::from_value(created["documentId"].clone())?;
+    let proposed_at: Uuid = serde_json::from_value(created["revision"].clone())?;
+    w.decide("amend-accept", source, proposed_at, "accept")
+        .await?;
+    let accepted_at = w.head().await?;
+
+    let stale = w
+        .agent(
+            &w.b,
+            "knowledge.amend",
+            amend_args("amend-stale", source, proposed_at, "Wait 10 minutes."),
+        )
+        .await;
+    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
+    let missing = json!({"operationId":"amend-missing","id":source,"revision":accepted_at,"amendment":json!({"rationale":"r","edits":[{"old":"Retry twice.","new":"x"},{"old":"Wait 6 minutes.","new":"y"}]}).to_string()});
+    let missing = w.agent(&w.b, "knowledge.amend", missing).await;
+    assert!(
+        format!("{missing:?}").contains("Edit 2: the old text is not in the document"),
+        "{missing:?}"
+    );
+    assert_eq!(
+        w.head().await?,
+        accepted_at,
+        "a refused amendment published"
+    );
+
+    let args = amend_args("amend-1", source, accepted_at, "Wait 10 minutes.");
+    let receipt = w.agent(&w.b, "knowledge.amend", args.clone()).await?;
+    assert_eq!(receipt["revises"], json!(source), "{receipt}");
+    let replacement: Uuid = serde_json::from_value(receipt["documentId"].clone())?;
+    let read = w
+        .agent(&w.a, "knowledge.get", json!({"id":replacement}))
+        .await?;
+    let document = &read["document"];
+    assert_eq!(document["standing"], "proposed", "{read}");
+    assert_eq!(document["title"], "Cooldown");
+    assert_eq!(document["deciders"], json!([decider]));
+    // The reason is the pending version's change note; the rationale stays the document's own.
+    assert!(document["rationale"].is_null(), "{read}");
+    let content = document["content"].as_str().unwrap();
+    assert_eq!(
+        okf::change_note(content).as_deref(),
+        Some("The cooldown is longer."),
+        "{content}"
+    );
+    assert!(
+        content.contains("Wait 10 minutes.")
+            && content.contains("Retry three times.")
+            && content.contains("Keep."),
+        "{content}"
+    );
+    assert_eq!(read["proposedBy"]["actorId"], json!(w.b.actor_id), "{read}");
+    assert_eq!(read["links"]["outgoing"][0]["rel"], "revises", "{read}");
+    assert_eq!(
+        read["links"]["outgoing"][0]["document"]["id"],
+        json!(source)
+    );
+    let old = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(
+        old["document"]["standing"], "accepted",
+        "the source stays guidance until a person accepts"
+    );
+
+    // Head moves; a retry with the same key and body still returns the first result.
+    w.publish(&w.a, "amend-unrelated", vec![json!({"id":Uuid::new_v4(),"path":"notes/amend-unrelated.md","content":"---\ntype: note\n---\nX"})]).await?;
+    assert_eq!(w.agent(&w.b, "knowledge.amend", args).await?, receipt);
+
+    // Accepting the pending version writes it into the source: same id, new version.
+    let swap = w
+        .decide(
+            "amend-accept-replacement",
+            replacement,
+            w.head().await?,
+            "accept",
+        )
+        .await?;
+    assert_eq!(swap["superseded"], json!([source]), "{swap}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    let text = now["document"]["content"].as_str().unwrap();
+    assert!(
+        text.contains("Wait 10 minutes.") && !text.contains("revises"),
+        "{text}"
+    );
+    let pending = w
+        .agent(&w.a, "knowledge.get", json!({"id":replacement}))
+        .await?;
+    assert_eq!(pending["document"]["standing"], "historical", "{pending}");
+
+    // Someone who may decide fixes the wording of accepted text in place; it stays accepted.
+    let fix = json!({"operationId":"amend-owner","id":source,"revision":w.head().await?,"amendment":json!({"rationale":"Typo.","edits":[{"old":"Keep.","new":"Keep it."}]}).to_string()});
+    let fixed = w.agent(&w.a, "knowledge.amend", fix).await?;
+    assert_eq!(fixed["documentId"], json!(source), "{fixed}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    assert!(
+        now["document"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Keep it.")
+    );
+
+    // A title fix by someone who may decide applies in place too, with no edits to the body.
+    let retitle = json!({"operationId":"amend-title","id":source,"revision":w.head().await?,"amendment":json!({"rationale":"The title says 10 minutes.","title":"Cooldown of 10 minutes"}).to_string()});
+    let retitled = w.agent(&w.a, "knowledge.amend", retitle).await?;
+    assert_eq!(retitled["documentId"], json!(source), "{retitled}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    assert_eq!(now["document"]["title"], "Cooldown of 10 minutes", "{now}");
+    let content = now["document"]["content"].as_str().unwrap();
+    assert!(content.contains("# Cooldown of 10 minutes\n"), "{content}");
+    assert_eq!(
+        okf::change_note(content).as_deref(),
+        Some("The title says 10 minutes.")
+    );
+
+    // A revision that changes only the title is the same fix: in place, no pending version.
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    let text = read["document"]["content"].as_str().unwrap().replace(
+        "title: Cooldown of 10 minutes",
+        "title: Cooldown, 10 minutes",
+    );
+    let revised = w.agent(&w.a, "knowledge.revise", json!({"operationId":"revise-title","id":source,"revision":w.head().await?,"content":text,"reason":"Shorter title."})).await?;
+    assert_eq!(revised["documentId"], json!(source), "{revised}");
+    assert!(revised.get("revises").is_none(), "{revised}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["title"], "Cooldown, 10 minutes", "{now}");
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    assert_eq!(
+        okf::change_note(now["document"]["content"].as_str().unwrap()).as_deref(),
+        Some("Shorter title.")
+    );
+
+    // A proposal is amended in place and stays proposed.
+    let proposal = w.agent(&w.b, "knowledge.create", json!({"operationId":"amend-proposal","path":"decisions/cooldown-draft.md","content":okf("decision","Draft","  status: proposed\n  rationale: First.\n",body)})).await?;
+    let id: Uuid = serde_json::from_value(proposal["documentId"].clone())?;
+    let in_place = w
+        .agent(
+            &w.b,
+            "knowledge.amend",
+            amend_args("amend-in-place", id, w.head().await?, "Wait 10 minutes."),
+        )
+        .await?;
+    assert_eq!(in_place["documentId"], json!(id));
+    assert!(in_place.get("supersedes").is_none(), "{in_place}");
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "proposed");
+    assert_eq!(read["document"]["rationale"], "First.");
+    assert_eq!(
+        okf::change_note(read["document"]["content"].as_str().unwrap()).as_deref(),
+        Some("The cooldown is longer.")
+    );
+    Ok(source)
+}
+
+/// Revising keeps one document: anyone who may edit revises another's proposal, a rejected
+/// one reopens as a proposal with its rejection kept, and an accepted one gets a pending
+/// version while its text stays current.
+async fn revisions(w: &World) -> anyhow::Result<()> {
+    let text = |content: &Value| content["document"]["content"].as_str().unwrap().to_owned();
+    let made = w.agent(&w.a, "knowledge.create", json!({"operationId":"revise-make","path":"decisions/revise.md","content":okf("decision","Revise","  status: proposed\n","First text.")})).await?;
+    let id: Uuid = serde_json::from_value(made["documentId"].clone())?;
+    // The proposal is on a thread, so each revision shows there.
+    let thread = Uuid::new_v4();
+    let mut tx = w.state.pool.begin().await?;
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
+        .bind(thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Revise','Contract')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
+    super::artifacts::link_in_transaction(
+        &w.state, &mut tx, w.owner, w.org, thread, id, "document",
+    )
+    .await?;
+    tx.commit().await?;
+    let revise = |key: &str, id: Uuid, revision: Uuid, status: &str, body: &str| json!({"operationId":key,"id":id,"revision":revision,"content":okf("decision","Revise",&format!("  status: {status}\n"),body)});
+    // B revises A's proposal; it stays a proposal under the same id.
+    let by_b = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise("revise-b", id, w.head().await?, "proposed", "Second text."),
+        )
+        .await?;
+    assert_eq!(by_b["documentId"], json!(id), "{by_b}");
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "proposed");
+    assert!(text(&read).contains("Second text."));
+    // A, who wrote the text B changed, is addressed; B, who made the revision, is not.
+    let addressed: Vec<Uuid> = sqlx::query_scalar("SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2")
+        .bind(thread)
+        .bind(id.to_string())
+        .fetch_one(&w.state.pool)
+        .await?;
+    assert_eq!(addressed, vec![w.a.actor_id]);
+
+    // Rejected, then revised: it reopens as a proposal and keeps the rejection.
+    w.decide("revise-reject", id, w.head().await?, "reject")
+        .await?;
+    // Deciding a proposal on a thread makes the decider one of its people, and a follower.
+    let role: Option<String> = sqlx::query_scalar(
+        "SELECT role FROM workspace_thread_members WHERE thread_id=$1 AND user_id=$2",
+    )
+    .bind(thread)
+    .bind(w.owner)
+    .fetch_optional(&w.state.pool)
+    .await?;
+    assert_eq!(role.as_deref(), Some("member"));
+    let mut conn = w.state.pool.acquire().await?;
+    let followers = crate::thread_conversation::followers(&mut conn, thread).await?;
+    assert!(followers.contains(&w.owner), "{followers:?}");
+    drop(conn);
+    let reopened = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise(
+                "revise-reopen",
+                id,
+                w.head().await?,
+                "rejected",
+                "Third text.",
+            ),
+        )
+        .await?;
+    assert_eq!(reopened["documentId"], json!(id), "{reopened}");
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "proposed", "{read}");
+    assert!(!text(&read).contains("decided_by"), "{read}");
+    assert_eq!(read["receipts"][0]["action"], "reject", "{read}");
+
+    // Accepted, then revised: a pending version; the accepted text stays current.
+    w.decide("revise-accept", id, w.head().await?, "accept")
+        .await?;
+    let pending = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise(
+                "revise-pending",
+                id,
+                w.head().await?,
+                "accepted",
+                "Fourth text.",
+            ),
+        )
+        .await?;
+    assert_eq!(pending["revises"], json!(id), "{pending}");
+    assert_ne!(pending["documentId"], json!(id));
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "accepted");
+    assert!(text(&read).contains("Third text."), "{read}");
+    let draft = w
+        .agent(&w.a, "knowledge.get", json!({"id":pending["documentId"]}))
+        .await?;
+    assert_eq!(draft["document"]["standing"], "proposed", "{draft}");
+
+    // Only a real edit to the pending version is a revision line: one A makes elsewhere in the
+    // project adds none, and B's next edit is one line, compared with B's own previous text.
+    let lines = || async {
+        sqlx::query_as::<_, (Uuid, Value)>("SELECT actor_id,data FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2 ORDER BY created_at,id")
+            .bind(thread)
+            .bind(id.to_string())
+            .fetch_all(&w.state.pool)
+            .await
+    };
+    let before = lines().await?.len();
+    w.agent(&w.a, "knowledge.create", json!({"operationId":"revise-elsewhere","path":"notes/elsewhere.md","content":okf("note","Elsewhere","","Unrelated.")})).await?;
+    assert_eq!(
+        lines().await?.len(),
+        before,
+        "an unrelated publication adds no line"
+    );
+    let pending_id: Uuid = serde_json::from_value(pending["documentId"].clone())?;
+    let again = w
+        .agent(
+            &w.b,
+            "knowledge.revise",
+            revise(
+                "revise-pending-again",
+                pending_id,
+                w.head().await?,
+                "proposed",
+                "Fifth text.",
+            ),
+        )
+        .await?;
+    assert_eq!(again["documentId"], json!(pending_id), "{again}");
+    let draft = w
+        .agent(&w.a, "knowledge.get", json!({"id":pending_id}))
+        .await?;
+    assert!(text(&draft).contains(&format!("revises: {id}")), "{draft}");
+    let lines = lines().await?;
+    assert_eq!(lines.len(), before + 1, "{lines:?}");
+    let (actor, data) = lines.last().unwrap();
+    assert_eq!(*actor, w.b.actor_id);
+    assert_eq!(data["documentId"], json!(pending_id));
+    assert_eq!(data["previousDocumentId"], json!(pending_id));
+    assert_eq!(
+        (data["linesAdded"].as_i64(), data["linesRemoved"].as_i64()),
+        (Some(1), Some(1)),
+        "{data}"
+    );
+
+    // A wording fix applied in place to the accepted document is a line too, quoting its reason.
+    let fix = json!({"operationId":"revise-wording","id":id,"revision":w.head().await?,"amendment":json!({"rationale":"Third is spelled out.","edits":[{"old":"Third text.","new":"The third text."}]}).to_string()});
+    w.agent(&w.a, "knowledge.amend", fix).await?;
+    let (body, data): (Option<String>, Value) = sqlx::query_as("SELECT body,data FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1")
+        .bind(thread)
+        .bind(id.to_string())
+        .fetch_one(&w.state.pool)
+        .await?;
+    assert_eq!(body.as_deref(), Some("Third is spelled out."), "{data}");
+    assert_eq!(data["amended"], true, "{data}");
+
+    // An agent's file edit of accepted guidance (Chief's checkpoint) becomes its pending version:
+    // the accepted text stays, and no copy supersedes it.
+    let current = text(&w.agent(&w.a, "knowledge.get", json!({"id":id})).await?);
+    let edited = current.replace("The third text.", "The sixth text.");
+    let published = w
+        .publish(
+            &w.a,
+            "revise-by-file",
+            vec![json!({"id":id,"path":"decisions/revise.md","content":edited})],
+        )
+        .await?;
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "accepted", "{read}");
+    assert!(text(&read).contains("The third text."), "{read}");
+    let pending_edit = read["links"]["backlinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| {
+            l["rel"] == "revises"
+                && l["document"]["standing"] == "proposed"
+                && l["document"]["id"] != json!(pending_id)
+        })
+        .unwrap_or_else(|| panic!("no pending version from the file edit: {read} {published}"));
+    let edit = w
+        .agent(
+            &w.a,
+            "knowledge.get",
+            json!({"id":pending_edit["document"]["id"]}),
+        )
+        .await?;
+    assert!(text(&edit).contains("The sixth text."), "{edit}");
     Ok(())
 }
 
@@ -1065,8 +1494,12 @@ async fn linked_document_permissions(
     let mut tx = w.state.pool.begin().await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)")
         .bind(public_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Public review','Review fixture')")
-        .bind(public_thread).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Public review','Review fixture')",
+    )
+    .bind(public_thread)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$3,'thread',true,$4)")
         .bind(private_thread).bind(w.org).bind(w.project).bind(w.owner).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$4,'document',$5,$6)")
@@ -1196,7 +1629,7 @@ async fn linked_document_permissions(
     let mut tx = w.state.pool.begin().await?;
     w.state
         .authz
-        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id, "Reviewer")
+        .grant_participant_role_in_tx(&mut tx, w.org, w.project, w.owner, w.b.actor_id)
         .await?;
     tx.commit().await?;
     let mut tx = w.state.pool.begin().await?;
@@ -1316,11 +1749,19 @@ async fn graph_aware_context(w: &World, control: Uuid) -> anyhow::Result<Uuid> {
     w.publish(&w.b, "context-02-pending", vec![json!({"id":proposal,"path":"decisions/minor-units-v2.md","content":okf("Decision","Amounts use decimal strings",&format!("  status: proposed\n  supersedes: {ledger}\n"),"Proposed replacement.")})]).await?;
 
     let request = "Let finance download each invoice as a spreadsheet";
+    // The work bound to the scope asks for its context. A scope seeds only explicitly: it is
+    // the work order of one delivery, never matched by its words (context.rs,
+    // `seeds_by_relevance`).
     let owner = w
-        .agent(&w.a, "knowledge.context", json!({"request":request}))
+        .agent(
+            &w.a,
+            "knowledge.context",
+            json!({"request":request,"seeds":[scope]}),
+        )
         .await?;
     assert_eq!(owner["selection"]["complete"], json!(true), "{owner}");
-    let linked = required(&owner, ledger).expect("linked constraint with different wording");
+    let linked = required(&owner, ledger)
+        .unwrap_or_else(|| panic!("linked constraint with different wording: {owner}"));
     assert_eq!(linked["why"][0]["kind"], "link", "{linked}");
     let hop = linked["why"][0]["path"]
         .as_array()
@@ -1494,10 +1935,8 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
         "{duplicate:?}"
     );
     let unscoped = w.publish(&w.b, "learn-02-unscoped", vec![json!({"id":id(),"path":"lessons/vague.md","content":okf("Lesson","Be careful",&format!("  status: proposed\n  capture_id: other-{}\n  source: [x]\n", id()),"Be careful.")})]).await;
-    assert!(
-        matches!(unscoped, Err(AppError::Invalid(_))),
-        "{unscoped:?}"
-    );
+    // A lesson needs no applies_to: it is still selected by its words.
+    assert!(unscoped.is_ok(), "{unscoped:?}");
     let proposed =
         context::bind(&w.state, &w.a, relevant_scope, "Build the finance download").await?;
     assert!(
@@ -1506,7 +1945,7 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
     );
     assert_eq!(bound_methods(&proposed), bound_methods(&baseline));
 
-    // A person accepts the exact reviewed revision; a stale review is refused.
+    // A person accepts what they reviewed: an unrelated edit since does not stale the review.
     let reviewed = w.head().await?;
     w.publish(
         &w.a,
@@ -1514,10 +1953,8 @@ async fn learning_loop(w: &World, relevant_scope: Uuid) -> anyhow::Result<()> {
         vec![json!({"id":id(),"path":"notes/aside.md","content":"---\ntype: Note\n---\nAside.\n"})],
     )
     .await?;
-    let stale = w.decide("learn-02-stale", first, reviewed, "accept").await;
-    assert!(matches!(stale, Err(AppError::Conflict(_))), "{stale:?}");
     let accepted = w
-        .decide("learn-02-accept", first, w.head().await?, "accept")
+        .decide("learn-02-accept", first, reviewed, "accept")
         .await?;
     let head = w.head().await?;
     assert_eq!(accepted["revision"], json!(head));

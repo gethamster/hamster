@@ -67,7 +67,12 @@ impl Fixture {
         let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
         sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
             .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract')",
+        )
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
             .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state,progress,updated_at) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','running',$7,now()-interval '1 minute')")
@@ -584,6 +589,7 @@ async fn postgres_a_commenter_answering_for_a_lapsed_owner_reads_the_generic_lin
                 .fetch_one(&pool)
                 .await?;
         // A member who may read and comment, and not execute, with their own client.
+        crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, f.org).await?;
         let commenter = Uuid::new_v4();
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Commenter')")
             .bind(commenter)
@@ -694,10 +700,20 @@ async fn home_elsewhere(f: &Fixture) -> anyhow::Result<Uuid> {
 }
 
 /// Removes the owner's grants of `roles` and makes authorization read them again.
+/// Take `roles` from the owner. The owner is a Contributor, one grant holding every action,
+/// so losing only `Executor` swaps it for the custom `Editor` role, which reads and edits but
+/// does not execute; losing `Editor` as well leaves the owner no role.
 async fn drop_roles(f: &Fixture, roles: &[&str]) -> anyhow::Result<()> {
-    let roles: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
+    let mut roles: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
+    let execute_only = roles == ["Executor"];
+    roles.push("Contributor".into());
     sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND g.subject_id=$2 AND r.name=ANY($3)")
         .bind(f.org).bind(f.owner).bind(&roles).execute(&f.pool).await?;
+    if execute_only {
+        crate::authz::test_roles::seed_test_roles(&mut *f.pool.acquire().await?, f.org).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$2,'user',$3,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+            .bind(Uuid::new_v4()).bind(f.org).bind(f.owner).execute(&f.pool).await?;
+    }
     sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
         .bind(f.org)
         .execute(&f.pool)
@@ -1795,4 +1811,120 @@ async fn postgres_an_ended_session_and_a_recovery_continue_the_work_once() -> an
         assert_eq!(sent.len(), 1, "{prefix}: one continue turn: {sent:?}");
     }
     Ok(())
+}
+
+/// A thread page whose starter's role cannot be read because the identity service is down
+/// still answers: the declared previews show, none of them opens, as for a thread whose
+/// starter's grant ended.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_thread_page_reads_through_an_identity_outage() -> anyhow::Result<()> {
+    probe("team_preview_identity_outage", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) VALUES($1,NULL,$2,'thread.preview',$3)")
+            .bind(f.org)
+            .bind(f.thread)
+            .bind(json!({"port":3000,"name":"web","operationId":"p-1","start":"npm run dev","sandboxId":"tm-contract","generation":1}))
+            .execute(&pool)
+            .await?;
+        let (_environment, _token, identity) = role_provider(&f, OwnerRole::Member).await?;
+        // The identity service stops answering: its port refuses the connection.
+        identity.abort();
+        let _ = identity.await;
+        let previews = preview::list(&f.state, f.admin, f.org, f.thread).await?;
+        let shown: Vec<_> = previews
+            .iter()
+            .map(|p| (p["port"].as_i64(), &p["active"], &p["canOpen"]))
+            .collect();
+        assert_eq!(shown, [(Some(3000), &json!(false), &json!(false))]);
+        let page = status(&f.state, f.admin, f.org, f.thread).await?;
+        assert_eq!(page["previews"].as_array().map(Vec::len), Some(1));
+        Ok(())
+    })
+    .await
+}
+
+/// A running thread whose delivery session is parked on its token limit: the harness's
+/// pending request is in the transcript, so the next pass asks System to approve it.
+async fn parked_on_limit(
+    f: &Fixture,
+    harness: &crate::integrations::conversations::fake_harness::Harness,
+    runtime: &str,
+) -> anyhow::Result<()> {
+    use crate::integrations::conversations::transcripts;
+    // SAFETY: database tests run one per process; the caller's `Environment` restores these on drop.
+    unsafe {
+        std::env::set_var("STUDIO_ORGANIZATION_EXECUTION_JSON", json!({f.org.to_string():{"tenantId":"tenant","projectId":"profile","runtimeUrl":runtime,"applicationId":"system-agent","revision":"rev"}}).to_string());
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let conversation: Uuid =
+        sqlx::query_scalar("SELECT conversation_id FROM team_work WHERE thread_id=$1")
+            .bind(f.thread)
+            .fetch_one(&f.pool)
+            .await?;
+    let parked = "parked-window".to_owned();
+    sqlx::query("UPDATE agent_conversations SET runtime_url=$2,execution_tenant='tenant',execution_project='profile',application_revision='rev',harness_session_id=$3 WHERE id=$1")
+        .bind(conversation).bind(runtime).bind(&parked).execute(&f.pool).await?;
+    transcripts::bind(&f.pool, conversation, &parked, None).await?;
+    let id = format!("{parked}:limit:input:100");
+    let limit = json!({"requestId":id,"kind":"session-limit","prompt":"Continue?","action":{"kind":"tool-call","toolName":"session_limit_continuation","callId":id,"input":{"kind":"input","limit":99,"usedTokens":100}},"display":"confirmation","allowFreeform":false,"options":[{"description":"Grant a fresh token budget","id":"continue","label":"Approve","style":"primary"},{"description":"Stop now","id":"stop","label":"Stop","style":"danger"}]});
+    harness.sessions.lock().unwrap().insert(parked.clone(), vec![
+        json!({"type":"message.received","meta":{"id":format!("{parked}-message")},"data":{"message":"Use the shared Button.","turnId":0}}),
+        json!({"type":"turn.started","meta":{"id":format!("{parked}-turn")},"data":{"sequence":1,"turnId":"parked-turn"}}),
+        json!({"type":"input.requested","meta":{"id":format!("{parked}-limit")},"data":{"requests":[limit]}}),
+    ]);
+    harness.end_sessions();
+    Ok(())
+}
+
+/// A database error while a parked delivery's session is being settled leaves the thread
+/// running, and a later pass continues it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_database_error_settling_a_parked_delivery_session_leaves_the_thread_running_and_a_later_pass_continues_it()
+-> anyhow::Result<()> {
+    use crate::integrations::conversations::fake_harness::{Environment, Harness};
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let _environment = Environment::capture();
+    let harness = Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let result = probe("team_window_database_error", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        // The session ended, so it can take no approval. Recording the ended session fails.
+        parked_on_limit(&f, &harness, &runtime).await?;
+        sqlx::query("CREATE FUNCTION fixture_refuse_end() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture: the sessions table cannot be written'; END $$")
+            .execute(&pool)
+            .await?;
+        sqlx::query("CREATE TRIGGER fixture_refuse_end BEFORE UPDATE ON conversation_sessions FOR EACH ROW WHEN (NEW.state='ended') EXECUTE FUNCTION fixture_refuse_end()")
+            .execute(&pool)
+            .await?;
+        assert!(reconcile_one(&f.state).await?);
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("running", RUNNING),
+            "a database error while a parked delivery's session is being settled leaves the thread running"
+        );
+        sqlx::query("DROP TRIGGER fixture_refuse_end ON conversation_sessions")
+            .execute(&pool)
+            .await?;
+        // A pass skips a thread it observed in the last five seconds.
+        sqlx::query("UPDATE team_work SET updated_at=now()-interval '1 minute' WHERE thread_id=$1")
+            .bind(f.thread)
+            .execute(&pool)
+            .await?;
+        assert!(reconcile_one(&f.state).await?);
+        let (work, progress, _) = f.work().await?;
+        assert_eq!(
+            (work.as_str(), progress.as_str()),
+            ("queued", RUNNING),
+            "a later pass continues it"
+        );
+        Ok(())
+    })
+    .await;
+    server.abort();
+    result
 }

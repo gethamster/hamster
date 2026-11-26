@@ -68,6 +68,7 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     }
     let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
     // The commenter may comment but not execute; the viewer may only read.
+    crate::authz::test_roles::seed_test_roles(&mut tx, org).await?;
     for (member, role) in [(commenter, "Editor"), (viewer, "Viewer")] {
         sqlx::query("INSERT INTO memberships(org_id,user_id,kind) VALUES($1,$2,'member')")
             .bind(org)
@@ -88,7 +89,7 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     // `thread` has a delivery agent that takes composer messages; `other` has none.
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$3,'thread',$4),($6,$2,$3,$1,'conversation',$4)")
         .bind(thread).bind(org).bind(project).bind(owner).bind(other).bind(conversation).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Delivery','Contract'),($2,'work','Other','Contract')").bind(thread).bind(other).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Delivery','Contract'),($2,'Other','Contract')").bind(thread).bind(other).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation,isolated,application_id) VALUES($1,$2,$3,$4,$5,true,'system-agent')")
         .bind(conversation).bind(org).bind(project).bind(owner).bind(format!("team:{thread}")).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','ready')")
@@ -316,9 +317,18 @@ async fn exercise(pool: sqlx::PgPool, options: PgConnectOptions) -> anyhow::Resu
     );
 
     // A thread's opening message carries the operation ID that created the thread.
-    let create = json!({"orgId":org,"projectId":project,"idea":"Add a print button","threadKind":"work","operationId":"create-thread"});
-    let (status, opened) = send(owner, "/api/v1/threads".into(), create).await?;
-    assert_eq!(status, StatusCode::OK, "{opened}");
+    let opened = crate::workspace::create_thread_as(
+        &state,
+        owner,
+        crate::workspace::CreateThread {
+            org_id: org,
+            project_id: Some(project),
+            idea: "Add a print button".into(),
+            operation_id: "create-thread".into(),
+            attachment_ids: vec![],
+        },
+    )
+    .await?;
     assert_eq!(opened["messages"][0]["text"], "Add a print button");
     assert_eq!(opened["messages"][0]["operationId"], "create-thread");
 

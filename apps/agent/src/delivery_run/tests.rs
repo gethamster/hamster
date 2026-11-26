@@ -22,6 +22,8 @@ fn frozen_contract_resolution_prefers_project_then_environment() {
 struct Fake {
     state: Option<&'static str>,
     offered: Vec<Repository>,
+    /// The list call fails with this error instead of answering `offered`.
+    unlisted: Option<&'static str>,
     existing: Vec<PathBuf>,
     /// Checkouts that have the commit a dependency is pinned to.
     holders: Vec<&'static str>,
@@ -61,8 +63,16 @@ struct Fake {
     other_delivery_model: bool,
     /// The newest message sequence status shows before and after the session starts.
     messages: Option<(i64, i64)>,
+    /// The project asks for a preview link (status `previewLink`).
+    preview_link: bool,
+    /// Why the app of a preview did not answer, instead of declaring it.
+    preview_refusal: Option<&'static str>,
     progress: Mutex<Progress>,
     calls: Mutex<Vec<String>>,
+    /// Parts Studio already holds when an upload begins (a retried upload).
+    held_parts: Vec<u64>,
+    /// What a refresh of /sandbox/media finds new.
+    fresh_media: Vec<crate::sandbox_media::NewItem>,
 }
 
 impl Fake {
@@ -126,6 +136,7 @@ impl Effects for Fake {
         );
         Ok(
             json!({"threadId":"0c69d7a4","state":self.state.unwrap_or("running"),
+            "previewLink":self.preview_link,
             "questions":questions,"deliveries":deliveries,
             "scopeBinding":{"revision":"5b2de2a1",
                 "scope":{"title":"Fix the Release tabs","path":"scopes/fix-release-tabs.md"},
@@ -135,6 +146,9 @@ impl Effects for Fake {
     }
 
     async fn repositories(&self) -> anyhow::Result<Vec<Repository>> {
+        if let Some(error) = self.unlisted {
+            anyhow::bail!(error);
+        }
         Ok(self.offered.clone())
     }
 
@@ -259,6 +273,17 @@ impl Effects for Fake {
         }
     }
 
+    async fn preview(&self, open: crate::preview::Open) -> anyhow::Result<Value> {
+        self.log(format!(
+            "preview:{}:{}:{}:{}",
+            open.operation_id, open.port, open.name, open.start
+        ));
+        if let Some(refusal) = self.preview_refusal {
+            anyhow::bail!(refusal);
+        }
+        Ok(json!({"preview":{"port":open.port,"name":open.name,"active":true}}))
+    }
+
     async fn attach(&self, arguments: Value) -> anyhow::Result<Value> {
         self.log(format!(
             "attach:{}:{}:{}:{}:{}",
@@ -288,6 +313,43 @@ impl Effects for Fake {
             ));
         }
         Ok(json!({"screenshot":{"index":arguments["index"]}}))
+    }
+
+    async fn media(&self, arguments: Value) -> anyhow::Result<Value> {
+        let action = arguments["action"].as_str().unwrap();
+        match action {
+            "begin" => {
+                self.log(format!(
+                    "media:begin:{}:{}:{}:{}",
+                    arguments["operationId"].as_str().unwrap(),
+                    arguments["mediaType"].as_str().unwrap(),
+                    arguments["size"],
+                    arguments["caption"].as_str().unwrap_or("-"),
+                ));
+                Ok(
+                    json!({"mediaId":"m-1","state":"uploading","partBytes":1 << 20,
+                    "received": self.held_parts}),
+                )
+            }
+            "part" => {
+                use base64::Engine;
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(arguments["data"].as_str().unwrap())
+                    .unwrap();
+                self.log(format!("media:part:{}:{}", arguments["index"], bytes.len()));
+                Ok(json!({"mediaId":"m-1","state":"uploading"}))
+            }
+            "finish" => {
+                self.log("media:finish");
+                Ok(json!({"mediaId":"m-1","state":"ready"}))
+            }
+            other => anyhow::bail!("unexpected team.media action {other}"),
+        }
+    }
+
+    async fn refresh_media(&self) -> anyhow::Result<Vec<crate::sandbox_media::NewItem>> {
+        self.log("media:refresh");
+        Ok(self.fresh_media.clone())
     }
 
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value> {
@@ -340,6 +402,8 @@ fn one_repository() -> Vec<Repository> {
     vec![Repository {
         repository_id: "oss-system".into(),
         full_name: "gethamster/oss-system".into(),
+        push: None,
+        directory: None,
     }]
 }
 
@@ -372,7 +436,7 @@ async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {
         result["summary"]
             .as_str()
             .unwrap()
-            .contains("branch threads/0c69d7a4 at 149fbd3f1d61")
+            .contains("branch threads/0c69d7a4 at 149fbd3f1d61d3a722f6")
     );
     let calls = fake.calls();
     let kinds: Vec<&str> = calls
@@ -436,7 +500,7 @@ async fn the_task_names_knowledge_files_and_code_by_path_and_carries_the_request
         .find(|call| call.starts_with("start:"))
         .unwrap();
     for needle in [
-        "delivery thread 0c69d7a4",
+        "System thread 0c69d7a4",
         "/sandbox/.coding/delivery.md",
         "- Fix the Release tabs: /sandbox/knowledge/scopes/fix-release-tabs.md",
         "- Reuse routing: /sandbox/knowledge/decisions/reuse-routing.md",
@@ -589,6 +653,8 @@ fn five_repositories(names: [&str; 5]) -> Fake {
             .map(|name| Repository {
                 repository_id: (*name).into(),
                 full_name: format!("tessera/{name}"),
+                push: None,
+                directory: None,
             })
             .collect(),
         existing: vec!["/sandbox/repos/web".into()],
@@ -1144,6 +1210,8 @@ async fn a_project_with_many_repositories_asks_which_and_checks_out_only_those()
         .map(|name| Repository {
             repository_id: (*name).into(),
             full_name: format!("tessera/{name}"),
+            push: None,
+            directory: None,
         })
         .collect();
     let fake = Fake {
@@ -1193,6 +1261,304 @@ async fn a_project_with_many_repositories_asks_which_and_checks_out_only_those()
     assert!(
         error.contains("gethamster/oss-system (oss-system)"),
         "{error}"
+    );
+}
+
+/// A repository on GitHub, with GitHub's answer to whether the thread's starter can push to it.
+fn on_github(name: &str, push: Option<Push>) -> Repository {
+    Repository {
+        repository_id: name.into(),
+        full_name: format!("gethamster/{name}"),
+        push,
+        directory: None,
+    }
+}
+
+#[tokio::test]
+async fn a_starter_who_can_push_to_no_chosen_repository_is_stopped_before_the_work() {
+    // 19 November 2026: two threads on a repository the starter's GitHub account could only
+    // read did the whole job, and GitHub refused the push at the end.
+    let denied = Fake {
+        offered: vec![on_github("oss-system", Some(Push::Denied))],
+        ..Fake::default()
+    };
+    let result = run(&denied, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member who started this thread needs write access on GitHub to gethamster/oss-system."
+    );
+    assert_eq!(
+        result["next"],
+        "Ask the member with team_question and waitForAnswer true to get write access to each named repository from someone who administers it on GitHub, and to answer once they have it, then end the turn. Never simulate the work."
+    );
+    assert_eq!(
+        denied.count("checkout:") + denied.count("start:"),
+        0,
+        "{:?}",
+        denied.calls()
+    );
+
+    let unlinked = Fake {
+        offered: vec![on_github("oss-system", Some(Push::NotLinked))],
+        ..Fake::default()
+    };
+    let result = run(&unlinked, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member who started this thread has no GitHub account linked. Branches and pull requests from threads they start use their GitHub account."
+    );
+    assert_eq!(
+        result["next"],
+        "Ask the member with team_question and waitForAnswer true to link their GitHub account in Studio Settings, and to answer once it is linked, then end the turn. Never simulate the work."
+    );
+    assert_eq!(
+        unlinked.count("checkout:") + unlinked.count("start:"),
+        0,
+        "{:?}",
+        unlinked.calls()
+    );
+}
+
+#[tokio::test]
+async fn repositories_the_installation_no_longer_includes_stop_the_work_too() {
+    // GitHub's listing of the installation says the repository left it: no push can land.
+    let uncovered = Fake {
+        offered: vec![on_github("oss-system", Some(Push::NotCovered))],
+        ..Fake::default()
+    };
+    let result = run(&uncovered, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The GitHub App's installation no longer includes gethamster/oss-system."
+    );
+    assert_eq!(
+        result["next"],
+        "Ask the member with team_question and waitForAnswer true to have an admin of this instance add each named repository to the GitHub App's installation on GitHub, and to answer once it is added, then end the turn. Never simulate the work."
+    );
+    assert_eq!(uncovered.count("checkout:") + uncovered.count("start:"), 0);
+
+    let mixed = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotCovered)),
+        ],
+        ..Fake::default()
+    };
+    let result = run(&mixed, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member who started this thread needs write access on GitHub to gethamster/oss-system. The GitHub App's installation no longer includes gethamster/docs."
+    );
+    assert_eq!(
+        result["next"],
+        "Ask the member with team_question and waitForAnswer true to get write access to each repository named as needing it from someone who administers it on GitHub, to have an admin of this instance add each repository the installation no longer includes to the GitHub App's installation on GitHub, and to answer once both are done, then end the turn. Never simulate the work."
+    );
+    assert_eq!(mixed.count("checkout:") + mixed.count("start:"), 0);
+
+    // One repository the starter can push to among them still runs the work.
+    let pushable = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Write)),
+            on_github("api", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotCovered)),
+        ],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&pushable, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+}
+
+#[tokio::test]
+async fn one_repository_the_starter_can_push_to_or_an_unknown_answer_runs_the_work() {
+    let mixed = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Write)),
+            on_github("docs", Some(Push::Denied)),
+        ],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&mixed, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(mixed.count("checkout:"), 2, "{:?}", mixed.calls());
+    // The session is told which repository its starter cannot push to.
+    let started = mixed
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("start:"));
+    assert!(
+        started.as_deref().is_some_and(|start| start.contains(
+            "The code:\n- /sandbox/repos/oss-system\n- /sandbox/repos/docs\n\
+             The member who started this thread needs write access on GitHub to gethamster/docs.\n\n\
+             What was asked"
+        )),
+        "{started:?}"
+    );
+
+    let unknown = Fake {
+        offered: vec![on_github("oss-system", None)],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&unknown, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(unknown.count("checkout:oss-system"), 1);
+    let answer: Repository = serde_json::from_value(
+        json!({"repositoryId":"oss-system","fullName":"gethamster/oss-system","push":"maybe"}),
+    )
+    .unwrap();
+    assert_eq!(answer.push, Some(Push::Unknown));
+}
+
+#[tokio::test]
+async fn the_task_names_each_repository_the_starter_cannot_push_to_and_why() {
+    // One repository the starter can push to runs the work; the session is told about the
+    // others and why.
+    let fake = Fake {
+        offered: vec![
+            on_github("oss-system", Some(Push::Write)),
+            on_github("api", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotCovered)),
+        ],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let started = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("start:"));
+    assert!(
+        started.as_deref().is_some_and(|start| start.contains(
+            "- /sandbox/repos/docs\n\
+             The member who started this thread needs write access on GitHub to gethamster/api.\n\
+             The GitHub App's installation no longer includes gethamster/docs.\n\n\
+             What was asked"
+        )),
+        "{started:?}"
+    );
+    // A list answers notLinked for every GitHub repository of an unlinked starter, so it
+    // stops the work; were one beside a repository without an answer, it is named too.
+    let unanswered = on_github("web", None);
+    let unlinked = on_github("oss-system", Some(Push::NotLinked));
+    assert_eq!(
+        push_check(&[&unanswered, &unlinked]).unwrap().as_deref(),
+        Some(
+            "The member who started this thread has no GitHub account linked to push to gethamster/oss-system."
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_on_checkouts_the_starter_cannot_push_to_stops_before_the_work() {
+    // The documented follow-up checks out and restores a checkpoint before delivery_run.
+    let checked_out = Repository {
+        directory: Some("oss-system".into()),
+        ..on_github("oss-system", Some(Push::Denied))
+    };
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        offered: vec![checked_out, on_github("docs", Some(Push::Write))],
+        ..Fake::default()
+    };
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(
+        result["what"],
+        "The member who started this thread needs write access on GitHub to gethamster/oss-system."
+    );
+    assert_eq!(
+        fake.count("checkout:") + fake.count("start:"),
+        0,
+        "{:?}",
+        fake.calls()
+    );
+}
+
+#[tokio::test]
+async fn a_follow_up_whose_list_fails_still_runs_the_work() {
+    // Before the push check, a follow-up on existing checkouts never called the list, so a
+    // failing list must not stop it now.
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        unlisted: Some("Studio did not answer in time"),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
+}
+
+#[tokio::test]
+async fn the_choice_of_repositories_carries_each_push_answer() {
+    let fake = Fake {
+        offered: vec![
+            on_github("web", Some(Push::Write)),
+            on_github("api", Some(Push::Denied)),
+            on_github("docs", Some(Push::NotLinked)),
+            on_github("infra", None),
+        ],
+        ..Fake::default()
+    };
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "chooseRepositories", "{result}");
+    let answers: Vec<Option<&Value>> = result["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|repository| repository.get("push"))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            Some(&json!("write")),
+            Some(&json!("denied")),
+            Some(&json!("notLinked")),
+            None
+        ]
+    );
+    assert!(
+        fake.calls().is_empty(),
+        "nothing was checked out or started"
     );
 }
 
@@ -1435,7 +1801,7 @@ async fn the_built_in_coding_session_is_chosen_only_when_nothing_else_is_named_o
     let result = run(&fake, &named(Harness::Native), LONG).await.unwrap();
     assert_eq!(
         result["what"],
-        "The built-in coding session is not available in this thread. The member has Codex connected."
+        "The built-in coding session is not available in this thread. Codex can start: call delivery_run again without harness."
     );
     assert_eq!(fake.count("start:"), 0);
 
@@ -1780,7 +2146,7 @@ async fn a_screenshot_that_is_not_attached_is_reported_with_its_file() {
     let before = dir.path().join("before.png");
     let after = dir.path().join("after.png");
     for needle in [
-        "Screenshots that were not attached to the thread (the files stay in the sandbox):"
+        "Screenshots and media that were not attached to the thread (the files stay in the sandbox):"
             .to_owned(),
         format!(
             "- {}: Caption the item with one line of plain text, at most 200 characters.\n",
@@ -2045,7 +2411,7 @@ fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
         )
         .unwrap()
     };
-    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61, \
+    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61d3a722f6, \
                  pull request https://github.com/gethamster/oss-system/pull/7";
     let unattached: Vec<String> = (0..8)
         .map(|index| {
@@ -2091,7 +2457,7 @@ fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them()
     // 4000)`, team_work/completion.rs).
     const STUDIO: usize = 4000;
     let unattached = ["- /sandbox/.coding/screenshots/after.png: Send a PNG image.".to_owned()];
-    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61".len();
+    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61d3a722f6".len();
     let report = |places: usize| {
         Report::parse(
             &json!({"status":"delivered","summary":"Done.",
@@ -2126,7 +2492,7 @@ fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them()
             }
             let branch = "b".repeat(places - base);
             assert!(
-                with.ends_with(&format!("{branch} at 149fbd3f1d61")),
+                with.ends_with(&format!("{branch} at 149fbd3f1d61d3a722f6")),
                 "{places}"
             );
         }
@@ -2513,5 +2879,385 @@ fn the_check_progress_names_the_open_pull_request() {
     assert_eq!(
         checking(&with(Value::Null)),
         "The coding session finished. Running its checks."
+    );
+}
+
+fn with_preview(preview: Value) -> Result<Report, String> {
+    let mut report: Value = serde_json::from_str(
+        r#"{"status":"delivered","summary":"Tab clicks now stay on the tab.",
+            "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]}"#,
+    )
+    .unwrap();
+    report["preview"] = preview;
+    Report::parse(&report.to_string())
+}
+
+#[tokio::test]
+async fn a_preview_link_opens_only_when_asked_and_never_holds_up_completion() {
+    // Foundry, 12 November 2026: a model-driven walkthrough and preview step spent 150 model
+    // calls and the thread never completed. The preview is now one step in code, after the
+    // checks, that a project opts into; it costs no turn and its failure is only named.
+    let web = json!({"port":3000,"name":"web","start":"cd /sandbox/app && npm run dev"});
+    for (asked, entry, refusal, expected) in [
+        (
+            true,
+            web.clone(),
+            None,
+            Some("preview:round-1:preview:1:3000:web:cd /sandbox/app && npm run dev"),
+        ),
+        (
+            true,
+            web.clone(),
+            Some("Nothing answered on port 3000 within 60s"),
+            Some("preview:"),
+        ),
+        (true, Value::Null, None, None),
+        (
+            true,
+            json!({"port":80,"name":"web","start":"x"}),
+            None,
+            None,
+        ),
+        (false, web.clone(), None, None),
+    ] {
+        let fake = Fake {
+            offered: one_repository(),
+            preview_link: asked,
+            preview_refusal: refusal,
+            ..Fake::default()
+        }
+        .with_sessions(&["idle"])
+        .with_reports(vec![with_preview(entry.clone())])
+        .with_checks(&[true]);
+        let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+            .await
+            .unwrap();
+        let case = format!("asked {asked}, {entry}, {refusal:?}: {result}");
+        assert_eq!(result["state"], "completed", "{case}");
+        assert_eq!(fake.count("start"), 1, "no extra session turn: {case}");
+        let previews: Vec<String> = fake
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("preview:"))
+            .collect();
+        match expected {
+            Some(call) => {
+                assert_eq!(previews.len(), 1, "{case}");
+                assert!(previews[0].starts_with(call), "{case}");
+            }
+            None => assert!(previews.is_empty(), "{case}"),
+        }
+        let next = result["next"].as_str().unwrap();
+        match (asked, refusal, expected) {
+            (false, ..) => {
+                assert!(result.get("previewProblem").is_none(), "{case}");
+                assert!(!next.contains("Preview"), "{case}");
+            }
+            (true, None, Some(_)) => {
+                assert_eq!(result["preview"]["port"], 3000, "{case}");
+                assert!(next.contains("Preview link"), "{case}");
+            }
+            _ => {
+                assert!(result["previewProblem"].is_string(), "{case}");
+                assert!(next.contains("none was opened"), "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_task_names_the_preview_only_when_the_project_asks() {
+    let status = |asked: Option<bool>| {
+        let mut status = json!({"threadId":"t","scopeBinding":{}});
+        if let Some(asked) = asked {
+            status["previewLink"] = json!(asked);
+        }
+        status
+    };
+    assert!(task(&status(Some(true)), &[], None, None).contains("preview link"));
+    for absent in [Some(false), None] {
+        assert!(!task(&status(absent), &[], None, None).contains("preview"));
+    }
+}
+
+#[test]
+fn the_task_carries_lessons_to_know_with_their_text_and_says_nothing_without_them() {
+    let with = json!({"threadId":"t","scopeBinding":{"lessons":[{"title":"Exports time out — page them",
+        "path":"lessons/exports.md","excerpt":"Page the ledger query.\nIt times out past 10k rows."}]}});
+    let text = task(&with, &[], None, None);
+    assert!(text.contains("Lessons to know"), "{text}");
+    assert!(
+        text.contains("- Exports time out — page them (/sandbox/knowledge/lessons/exports.md):"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  Page the ledger query.\n  It times out past 10k rows."),
+        "{text}"
+    );
+    // An older binding has no lessons: the task is as before.
+    let without = task(&json!({"threadId":"t","scopeBinding":{}}), &[], None, None);
+    assert!(!without.contains("Lessons"), "{without}");
+}
+
+#[test]
+fn the_completion_carries_the_title_and_repositories_as_fields() {
+    let report = |title: Value| {
+        Report::parse(
+            &json!({"status":"delivered","title":title,"summary":"Added the counter.",
+                "repositories":[{"path":"/sandbox/repos/todo-app/","branch":"threads/a","commit":"cfdc469ce747"},
+                    {"path":"/sandbox/app","branch":"threads/a","commit":"0123456",
+                     "pullRequest":"https://github.com/o/app/pull/2"}],
+                "checks":[{"directory":"/sandbox/repos/todo-app","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap()
+    };
+    let delivered = report(json!(" Open todo count\nsecond line"));
+    assert_eq!(card_title(&delivered).as_deref(), Some("Open todo count"));
+    assert_eq!(
+        json!(card_repositories(&delivered)),
+        json!([{"name":"todo-app","branch":"threads/a","commit":"cfdc469ce747","pullRequest":null},
+               {"name":"app","branch":"threads/a","commit":"0123456","pullRequest":"https://github.com/o/app/pull/2"}])
+    );
+    // A value Studio would refuse is left out, so it never refuses the completion.
+    let odd = Report::parse(
+        &json!({"status":"delivered","summary":"S","repositories":[
+            {"path":"/sandbox/repos/a","branch":"b","commit":"0123456","pullRequest":""},
+            {"path":"/sandbox/repos/c","branch":"b","commit":"not-hex"}],
+            "checks":[{"directory":"/sandbox/repos/a","argv":["true"]}]})
+        .to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        json!(card_repositories(&odd)),
+        json!([{"name":"a","branch":"b","commit":"0123456","pullRequest":null}])
+    );
+    assert_eq!(card_title(&report(Value::Null)), None);
+    assert_eq!(card_title(&report(json!("  "))), None);
+    let long = card_title(&report(json!("word ".repeat(40)))).unwrap();
+    assert!(
+        long.chars().count() <= TITLE_CHARS && long.ends_with('…'),
+        "{long}"
+    );
+}
+
+/// The completion summary names the whole commit, at 40 and 64 characters, so a caller can use
+/// it without a second lookup.
+#[test]
+fn the_summary_carries_the_whole_commit_at_both_lengths() {
+    for length in [40, 64] {
+        let commit = "0123456789abcdef".repeat(4)[..length].to_owned();
+        let report = Report::parse(
+            &json!({"status":"delivered","summary":"Done.",
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":commit,"pullRequest":null}],
+                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
+            .to_string(),
+        )
+        .unwrap();
+        let text = summary(&report, &[]);
+        assert!(
+            text.contains(&format!("branch threads/0c69d7a4 at {commit}")),
+            "{text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_video_in_the_report_reaches_the_thread_in_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut video = b"\0\0\0\x20ftypisom".to_vec();
+    video.resize((5 << 20) / 2, 7);
+    std::fs::write(dir.path().join("flow.mp4"), &video).unwrap();
+    let report = Report::parse(
+        &json!({"status":"delivered","summary":"The login flow works.",
+            "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}],
+            "media":[
+                {"path":dir.path().join("flow.mp4"),"caption":"Signing in, start to end"},
+                {"path":dir.path().join("missing.webm"),"caption":"Not saved"}]})
+        .to_string(),
+    );
+    let fake = Fake {
+        offered: one_repository(),
+        screenshots: Some(dir.path().into()),
+        // A retried upload: Studio already holds the first part.
+        held_parts: vec![0],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![report])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Record the flow.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let media: Vec<&String> = calls.iter().filter(|c| c.starts_with("media:")).collect();
+    assert_eq!(
+        media,
+        [
+            &format!(
+                "media:begin:round-1:media:1:0:video/mp4:{}:Signing in, start to end",
+                video.len()
+            ),
+            &format!("media:part:1:{}", 1 << 20),
+            &format!("media:part:2:{}", video.len() - (2 << 20)),
+            "media:finish",
+        ],
+        "{calls:?}"
+    );
+    let summary = result["summary"].as_str().unwrap();
+    assert!(
+        summary.contains("Screenshots and media that were not attached"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("missing.webm: could not read"),
+        "{summary}"
+    );
+}
+
+#[tokio::test]
+async fn a_steer_tells_the_session_about_new_media() {
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        fresh_media: vec![crate::sandbox_media::NewItem {
+            media_id: uuid::Uuid::nil(),
+            kind: "video".into(),
+            caption: "The bug, recorded".into(),
+            path: Some("/sandbox/media/items/00000000-0000-0000-0000-000000000000.mp4".into()),
+        }],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        operation_id: "round-1".into(),
+        attempt_id: Some("att-1".into()),
+        turns: 1,
+        ..Progress::default()
+    };
+    let result = run(&fake, &input("round-2", Some("See the recording.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let steer = calls.iter().find(|c| c.starts_with("steer:")).unwrap();
+    assert!(steer.contains("See the recording."), "{steer}");
+    assert!(
+        steer.contains("New media on this thread is in /sandbox/media"),
+        "{steer}"
+    );
+    assert!(
+        steer.contains(r#"video "The bug, recorded": /sandbox/media/items/"#),
+        "{steer}"
+    );
+}
+
+/// Foundry, 25 November 2026: oss-system was checked out, the round named oss-verdict too,
+/// and nothing checked it out. A named repository is now checked out beside the others, and
+/// the thread's running session is told where it is.
+#[tokio::test]
+async fn a_round_that_names_another_repository_checks_it_out_beside_the_existing_ones() {
+    let checked_out = Repository {
+        directory: Some("oss-system".into()),
+        ..on_github("oss-system", None)
+    };
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        offered: vec![checked_out, on_github("oss-verdict", None)],
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        attempt_id: Some("att-1".into()),
+        harness: Some(Harness::Codex),
+        ..Progress::default()
+    };
+    let round = Input {
+        repositories: vec!["oss-verdict".into()],
+        ..input("round-2", Some("Use oss-verdict too."))
+    };
+    let result = run(&fake, &round, LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    assert_eq!(fake.count("checkout:oss-verdict"), 1, "{:?}", fake.calls());
+    assert_eq!(fake.count("checkout:oss-system"), 0, "{:?}", fake.calls());
+    assert!(
+        fake.calls().iter().any(|call| call.starts_with("steer:")
+            && call.contains(
+                "Repositories now checked out for this thread:\n- /sandbox/repos/oss-verdict"
+            )),
+        "{:?}",
+        fake.calls()
+    );
+
+    // A repository the thread cannot access is refused, and nothing is checked out.
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        offered: one_repository(),
+        ..Fake::default()
+    };
+    let round = Input {
+        repositories: vec!["elsewhere".into()],
+        ..input("round-1", Some("Use it."))
+    };
+    let error = run(&fake, &round, LONG).await.unwrap_err();
+    assert!(format!("{error:#}").contains("cannot access"), "{error:#}");
+    assert_eq!(fake.count("checkout:"), 0, "{:?}", fake.calls());
+}
+
+/// Cursor is off ([`CURSOR_ON`]): a connected Cursor is never chosen, so the built-in
+/// session stays the fallback, and a round that names Cursor is told to use another.
+#[tokio::test(start_paused = true)]
+async fn cursor_is_never_chosen_while_it_is_off() {
+    // `Fake::connected` stands in for the sandbox, so filter as the sandbox does.
+    let subscriptions: Vec<Harness> = [Harness::Cursor, Harness::Native]
+        .into_iter()
+        .filter(|harness| CURSOR_ON || *harness != Harness::Cursor)
+        .collect();
+    assert_eq!(subscriptions, [Harness::Native]);
+    let named = |harness| Input {
+        harness: Some(harness),
+        ..input("round-1", Some("Fix the tabs."))
+    };
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Native]),
+        ..Fake::default()
+    };
+    let result = run(&fake, &named(Harness::Cursor), LONG).await.unwrap();
+    assert_eq!(
+        result["what"],
+        "Cursor coding sessions are turned off for now. The built-in coding session can start: call delivery_run again without harness."
+    );
+    assert_eq!(fake.count("start:"), 0);
+
+    // A thread whose session ran on Cursor starts its next round on another harness.
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        subscriptions: Some(vec![Harness::Codex, Harness::Native]),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    *fake.progress.lock().unwrap() = Progress {
+        attempt_id: Some("att-0".into()),
+        harness: Some(Harness::Cursor),
+        ..Progress::default()
+    };
+    run(&fake, &input("round-2", Some("Try again.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(fake.count("cancel:att-0"), 1, "{:?}", fake.calls());
+    assert_eq!(
+        fake.count("start:round-2:start:1:Codex:"),
+        1,
+        "{:?}",
+        fake.calls()
     );
 }

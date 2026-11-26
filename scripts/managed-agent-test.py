@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""The oss-verdict artifact input of the managed Agent build and the sandbox agent that carries it."""
+import hashlib
+import importlib.util
+import io
+import json
+from pathlib import Path
+import struct
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+managed = load('managed_agent', ROOT / 'scripts/managed-agent.py')
+bundle = load('sandbox_bundle', ROOT / 'apps/agent/scripts/sandbox_bundle.py')
+ELF = b'\x7fELF\x02\x01\x01' + bytes(11) + struct.pack('<HH', 2, 62) + bytes(44)
+
+
+def supplied(root, *, platform='linux/amd64', state='succeeded', passed=True, binary=ELF):
+    """An artifact-input directory holding one oss-verdict build, as the worker stages it."""
+    artifacts = root / 'oss-verdict/artifacts'
+    artifacts.mkdir(parents=True)
+    (artifacts / 'oss-verdict').write_bytes(ELF)
+    (artifacts / 'LICENSE').write_text('license\n')
+    rows = [{'name': name, 'sha256': hashlib.sha256(data).hexdigest(), 'size': len(data)}
+            for name, data in (('oss-verdict', binary), ('LICENSE', b'license\n'))]
+    receipt = {'build': {'id': 'build-1', 'state': state, 'source': {'commit_sha': 'a' * 40, 'tree_sha': 'b' * 40},
+                         'configuration': {'platform': platform, 'required_checks': ['test']}},
+               'result': {'outcome': {'status': 'succeeded', 'artifacts': rows,
+                                      'checks': [{'name': 'test', 'passed': passed, 'evidence_sha256': 'c' * 64}]}}}
+    (root / 'oss-verdict/receipt.json').write_text(json.dumps(receipt))
+    return root
+
+
+class VerdictInput(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name, value in (('system', 'Linux'), ('machine', 'x86_64')):
+            patch = mock.patch.object(managed.platform, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_a_build_given_no_input_delivers_none(self):
+        self.assertIsNone(managed.verdict(None))
+        self.assertIsNone(managed.verdict(self.root))
+
+    def test_a_verified_input_is_identified_by_its_commit_receipt_and_files(self):
+        found = managed.verdict(supplied(self.root))
+        self.assertEqual(found['directory'], self.root / 'oss-verdict/artifacts')
+        self.assertEqual(found['identity']['commit'], 'a' * 40)
+        self.assertEqual(found['identity']['files']['oss-verdict'], hashlib.sha256(ELF).hexdigest())
+        self.assertRegex(found['identity']['receipt_sha256'], '^[a-f0-9]{64}$')
+
+    def test_another_platform_a_failed_build_a_failed_check_and_changed_bytes_are_refused(self):
+        for case in ({'platform': 'linux/arm64'}, {'state': 'failed'}, {'passed': False}, {'binary': ELF + b'x'}):
+            with self.subTest(case), tempfile.TemporaryDirectory() as directory:
+                with self.assertRaises(ValueError):
+                    managed.verdict(supplied(Path(directory), **case))
+
+
+class SandboxAgent(unittest.TestCase):
+    def build(self, verdict):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        agent = root / 'agent'
+        (agent / 'sandbox/app').mkdir(parents=True)
+        (agent / 'sandbox/contract').write_text('1\n')
+        (agent / 'sandbox/entry.sh').write_text('#!/bin/sh\n')
+        (agent / 'sandbox/app/README.md').write_text('app\n')
+        for role in ('delivery', 'discovery'):
+            for name in ('compile', 'discovery'):
+                (root / role / name).mkdir(parents=True)
+                (root / role / name / 'definition').write_text(role + name)
+        (root / 'system-agent').write_bytes(ELF)
+        bundle.build(root / 'system-agent', agent, root / 'delivery', root / 'discovery',
+                     'openai', 'model', root / 'out', verdict)
+        bundle.verify(root / 'out')
+        with tarfile.open(fileobj=io.BytesIO((root / 'out/agent.tar.gz').read_bytes()), mode='r:gz') as tar:
+            return {member.name: member for member in tar.getmembers() if member.isfile()}
+
+    def test_the_bundle_carries_the_executable_and_its_license_only_when_given(self):
+        self.assertFalse({'bin/oss-verdict', 'licenses/oss-verdict/LICENSE'} & set(self.build(None)))
+        with tempfile.TemporaryDirectory() as directory:
+            members = self.build(supplied(Path(directory)) / 'oss-verdict/artifacts')
+        self.assertEqual(members['bin/oss-verdict'].mode, 0o555)
+        self.assertEqual(members['licenses/oss-verdict/LICENSE'].mode, 0o444)
+
+    def test_an_input_without_its_license_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            artifacts = supplied(Path(directory)) / 'oss-verdict/artifacts'
+            (artifacts / 'LICENSE').unlink()
+            with self.assertRaises(ValueError):
+                self.build(artifacts)
+
+
+if __name__ == '__main__':
+    unittest.main()

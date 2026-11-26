@@ -64,7 +64,7 @@ pub(super) async fn page(
         Vec::new()
     };
     if projects.is_empty() && creatable.is_empty() {
-        const NO_PROJECT: &str = "You aren't in a project yet. An organization admin has to add you to one before you can connect an agent.";
+        const NO_PROJECT: &str = "You aren't in a project yet. An admin of this instance has to add you to one before you can connect an agent.";
         if metadata {
             return Ok((StatusCode::FORBIDDEN, Json(json!({"error":NO_PROJECT}))).into_response());
         }
@@ -90,6 +90,7 @@ pub(super) async fn page(
         "userName":identity.get::<String,_>("name"),
         "projects":projects.iter().map(|project| json!({"id":project["id"],"name":project["name"],"orgId":project["orgId"]})).collect::<Vec<_>>(),
         "createProjectIn":creatable,
+        "git":git_oauth::consent_view(&request,&state),
         "request":request,"csrfToken":identity.get::<String,_>("csrf_token")
     })).into_response();
     response

@@ -29,11 +29,15 @@ macro_rules! people_decide {
     };
 }
 
+mod access;
 mod capabilities;
 pub mod events;
-mod feedback;
+pub(crate) mod feedback;
+pub(crate) mod hosted_feedback;
 pub(crate) mod links;
 mod mcp_apps;
+mod media;
+mod media_reads;
 mod models;
 mod overview;
 mod people;
@@ -45,6 +49,8 @@ mod source;
 mod source_export;
 pub(crate) mod telemetry;
 mod tools;
+mod variables;
+pub(crate) use mcp_apps::DECIDE_ON_REQUEST_AUDIT;
 #[cfg(test)]
 pub(crate) use tools::THREAD_LIST_UNTRUSTED;
 pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};
@@ -52,7 +58,9 @@ pub(crate) use tools::{FORBIDDEN_RECOVERY, project_path};
 pub const METADATA_PATH: &str = "/.well-known/oauth-protected-resource/mcp";
 const ROOT_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
 const SCOPE: &str = "system:access";
-const BODY_MAX_BYTES: usize = 1024 * 1024;
+/// Room for `create media`'s inline fallback: one 1 MiB image as base64 (about 1.4 MB) and
+/// its call.
+const BODY_MAX_BYTES: usize = 1536 * 1024;
 
 /// The caller's verified grant for one HTTP request, and its revocation guard until a tool
 /// takes it. Nothing outlives the request: every request authenticates again.
@@ -101,7 +109,7 @@ fn service(state: AppState) -> StreamableHttpService<server::SystemMcp, NeverSes
 fn challenge(public_origin: &str, invalid_token: bool) -> String {
     let origin = public_origin.trim_end_matches('/');
     let error = if invalid_token {
-        ", error=\"invalid_token\""
+        ", error=\"invalid_token\", error_description=\"The sign-in is not valid or has expired. A connection lasts 30 days and does not renew. Sign in to this server again.\""
     } else {
         ""
     };

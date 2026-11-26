@@ -3,23 +3,23 @@
 //! never runs Chief itself. State is read from Studio's stored transcript (ADR 0008),
 //! in the invocation shape MCP clients already understand.
 use super::*;
+use crate::system_mcp::links;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::time::Duration;
+use studio_core::turn_failure::TurnFailure;
 use tokio::time::Instant;
 
 mod liveness;
 pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
-/// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
-/// tool-call timeout common MCP clients use, so a long turn returns `working` and the
-/// client continues with `read discovery/<invocationId>`.
+/// How long a `create discovery` ask, or a read of a working ask, holds the call open for the
+/// turn to settle, whether or not the client receives progress: below the 60 s tool-call
+/// timeout common MCP clients use (progress does not extend it in every client), so a long
+/// turn returns `working` and the client follows with `read discovery/<invocationId>`, which
+/// waits again.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
-/// How long a held `create discovery` ask waits when the client asked for progress: a
-/// notification on each step and harness heartbeat keeps the stream alive, so long turns
-/// still answer in the same call instead of falling back to `read discovery/<invocationId>` polling.
-pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
 /// Longest a held `create discovery` ask goes without re-checking its grant and stored status
 /// while the agent is quiet. Turn events re-check at once.
 pub(super) const ASK_REVALIDATE: Duration = Duration::from_secs(10);
@@ -47,6 +47,11 @@ fn operations(project: Uuid, key: &str) -> AppResult<(String, String)> {
     );
     let base = format!("mcp-invocation-{}", &digest[..32]);
     Ok((base.clone(), format!("{base}-start")))
+}
+
+/// The creation operation of the conversation a new ask with `key` starts in `project`.
+pub(crate) fn creation_operation(project: Uuid, key: &str) -> AppResult<String> {
+    operations(project, key).map(|(create, _)| create)
 }
 
 fn message(args: &Value) -> AppResult<String> {
@@ -117,6 +122,22 @@ async fn owned(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Uuid>
     }
     scoped(state, grant, id).await?;
     Ok(id)
+}
+
+/// The member's own ask started in Studio's chat, read for the chat bridge's events only: not
+/// an MCP invocation, so `chief.get` still refuses it to MCP clients. Isolated and delivery
+/// (`team:`) conversations are never read this way.
+pub(crate) async fn studio_ask(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Value> {
+    let mine: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent_conversations WHERE id=$1 AND creator_id=$2 AND NOT isolated AND creation_operation NOT LIKE 'mcp-invocation-%' AND creation_operation NOT LIKE 'team:%')")
+        .bind(id)
+        .bind(grant.actor_id)
+        .fetch_one(&state.pool)
+        .await?;
+    if !mine {
+        return Err(AppError::NotFound);
+    }
+    scoped(state, grant, id).await?;
+    invocation(state, grant, id, None).await
 }
 
 /// Each response as (request ID, answer, idempotent operation ID).
@@ -344,19 +365,14 @@ async fn continuation(
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
-/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's text is
-/// the sentence of a refusal Studio coded for the person, or a fixed line: the event's
-/// `message` is the agent's, and may be a provider's upstream text.
+/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's error is
+/// its typed failure (`TurnFailure`): the message says what failed and what to do, and
+/// `failure` carries the code, whether sending again can help and the error id. The event's
+/// own `message` is the agent's, may be a provider's upstream text, and is never shown.
 pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
-    if let Some(failed) = turn
-        .iter()
-        .rev()
-        .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
-    {
-        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
-            .unwrap_or("Chief couldn't finish this request.");
-        return ("failed", Some(json!({"code":-32000,"message":text})));
+    if let Some(failed) = TurnFailure::latest(turn) {
+        return ("failed", Some(failed_error(&failed)));
     }
     if !requests.is_empty() {
         return ("input_required", None);
@@ -369,6 +385,16 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         Some(reply) if waiting => ("completed", Some(reply["data"]["message"].clone())),
         _ => ("working", None),
     }
+}
+
+/// The failure of a failed ask whose turn says nothing Studio can read.
+fn unknown() -> TurnFailure {
+    TurnFailure::from_event(&json!({"type":"turn.failed"})).expect("a failed turn")
+}
+
+/// A failed ask's `error`: the failure's sentence with its error id, and its machine fields.
+pub(super) fn failed_error(failed: &TurnFailure) -> Value {
+    json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
 /// What a working turn has done so far, so a client that gets `working` back still learns
@@ -391,27 +417,114 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         .take(3)
         .collect();
     recent.reverse();
-    let summary = match (!turn.is_empty(), recent.last()) {
-        (false, _) => "Chief has the ask and is starting.".to_owned(),
-        (true, None) => "Chief is thinking about the ask.".to_owned(),
-        (true, Some(last)) => {
-            format!("Chief is working: {steps} step(s) done, most recently {last}.")
-        }
+    let mut summary = match (!turn.is_empty(), recent.last()) {
+        (false, _) => "Chief has your ask and is starting on it.".to_owned(),
+        (true, None) => "Chief is thinking about your ask.".to_owned(),
+        (true, Some(last)) if steps == 0 => format!("Chief is {}.", activity(last)),
+        (true, Some(last)) => format!(
+            "Chief is {}, {steps} {} in.",
+            activity(last),
+            if steps == 1 { "step" } else { "steps" }
+        ),
     };
+    summary.push_str(&so_far(turn));
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
+}
+
+/// What a tool the agent runs is doing, in plain words.
+fn activity(tool: &str) -> String {
+    match tool.trim_start_matches("system_") {
+        "orient" => "reading your project to get oriented".into(),
+        "load_skill" => "reading its guide for this kind of work".into(),
+        "context" | "knowledge_context" | "decisions_list" | "decision_record" => {
+            "checking your team's existing decisions".into()
+        }
+        "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
+        "knowledge_files" => "reading and publishing your project's knowledge".into(),
+        "write_file" | "edit_file" => "drafting documents".into(),
+        "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
+        "memory_search" => "checking team memory".into(),
+        "research_list" => "looking through earlier research".into(),
+        "research_search" | "research_fetch" | "research_read" => "researching on the web".into(),
+        "people_list" | "teammate_prepare" => "checking who is on your team".into(),
+        "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
+        "repositories_list" | "repository_checkout" => "looking at your code".into(),
+        "team_question" | "ask_question" => "preparing a question for you".into(),
+        "create_thread" => "starting a thread for the work".into(),
+        "bash" => "working in its workspace".into(),
+        "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
+        other => format!("using its {} tool", other.replace('_', " ")),
+    }
+}
+
+/// The documents and threads the turn produced so far, as a sentence: empty when none.
+fn so_far(turn: &[Value]) -> String {
+    use crate::integrations::conversations::summary::{Output, outputs};
+    let produced = outputs(turn);
+    let titles: Vec<&str> = produced
+        .iter()
+        .filter_map(|o| match o {
+            Output::Document { title, .. } => Some(title.as_str()),
+            Output::Thread(_) => None,
+        })
+        .collect();
+    let threads = produced.len() - titles.len();
+    let mut parts = Vec::new();
+    if !titles.is_empty() {
+        let shown = titles
+            .iter()
+            .take(4)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = titles.len().saturating_sub(4);
+        parts.push(match (titles.len(), more) {
+            (1, _) => format!("1 document ({shown})"),
+            (n, 0) => format!("{n} documents ({shown})"),
+            (n, more) => format!("{n} documents ({shown} and {more} more)"),
+        });
+    }
+    match threads {
+        0 => {}
+        1 => parts.push("started 1 thread".into()),
+        n => parts.push(format!("started {n} threads")),
+    }
+    match parts.as_slice() {
+        [] => String::new(),
+        [only] if threads > 0 && titles.is_empty() => format!(" So far it has {only}."),
+        [docs] => format!(" So far it has published {docs}."),
+        [docs, started] => format!(" So far it has published {docs} and {started}."),
+        _ => String::new(),
+    }
+}
+
+/// How long the ask has run, and how long asks like it usually take.
+fn elapsed(asked_at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    let minutes = (now - asked_at).num_minutes();
+    let ran = match minutes {
+        m if m < 1 => "under a minute".to_owned(),
+        1 => "about a minute".to_owned(),
+        m => format!("about {m} minutes"),
+    };
+    let usual = if minutes < 5 {
+        "Asks like this usually take 2 to 5 minutes."
+    } else {
+        "This one is taking longer than most; it has not failed."
+    };
+    format!(" It has worked for {ran}. {usual}")
 }
 
 /// What a turn that failed had done before it stopped: its steps, its most recent tools and
 /// how many delivery threads it started. A failed ask is not an ask that never ran, and a
 /// client that reads only "failed" asks again and starts the work a second time.
-fn stopped(turn: &[Value]) -> (Value, Vec<Value>) {
+fn stopped(turn: &[Value], origin: &str) -> (Value, Vec<Value>) {
     let mut report = progress(turn);
     let steps = report["stepsCompleted"].as_u64().unwrap_or(0);
-    let started = started_threads(turn);
+    let started = started_threads(turn, origin);
     let threads = match started.len() {
         0 => String::new(),
-        1 => " It had started 1 delivery thread.".to_owned(),
-        count => format!(" It had started {count} delivery threads."),
+        1 => " It had started 1 thread.".to_owned(),
+        count => format!(" It had started {count} threads."),
     };
     report["summary"] = json!(match (
         steps,
@@ -430,15 +543,21 @@ fn stopped(turn: &[Value]) -> (Value, Vec<Value>) {
 }
 
 /// Delivery threads a turn started, from the results of its `create_thread` calls. The IDs
-/// and states are Studio's own, not agent-written text.
-fn started_threads(turn: &[Value]) -> Vec<Value> {
+/// and states are Studio's own, not agent-written text, and each link is built here from
+/// Studio's origin: Chief is never left to compose one.
+fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
     turn.iter()
         .filter(|e| e["type"] == "action.result")
         .filter_map(|e| {
             let result = &e["data"]["result"];
             let thread = result["output"]["threadId"].as_str()?;
-            (result["toolName"] == "create_thread")
-                .then(|| json!({"threadId": thread, "state": result["output"]["state"]}))
+            (result["toolName"] == "create_thread").then(|| {
+                let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+                if let Ok(id) = Uuid::parse_str(thread) {
+                    started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
+                }
+                started
+            })
         })
         .collect()
 }
@@ -474,23 +593,29 @@ fn published(turn: &[Value]) -> Vec<Value> {
 
 /// A failed ask's fields: its error with the recovery that fits what the turn had done, what it
 /// had done (`progress`), what it published, and the delivery threads it started.
-fn failure(turn: &[Value], error: Option<Value>) -> serde_json::Map<String, Value> {
-    let (report, started) = stopped(turn);
+fn failure(turn: &[Value], origin: &str, error: Option<Value>) -> serde_json::Map<String, Value> {
+    let (report, started) = stopped(turn, origin);
     let mut fields = serde_json::Map::new();
     fields.insert("status".into(), json!("failed"));
     fields.insert(
         "error".into(),
-        error.unwrap_or_else(
-            || json!({"code":-32000,"message":"Chief couldn't finish this request."}),
-        ),
+        error.unwrap_or_else(|| failed_error(&unknown())),
     );
     fields.insert("progress".into(), report);
     fields.insert("published".into(), json!(published(turn)));
     if !started.is_empty() {
         fields.insert("startedThreads".into(), json!(started));
     }
-    let recovery = done_recovery(&Value::Object(fields.clone()), "its turn failed")
-        .unwrap_or_else(|| ASK_AGAIN.to_owned());
+    let fresh_try_fails = fields["error"]["failure"]["retryable"] == false;
+    let recovery =
+        done_recovery(&Value::Object(fields.clone()), "its turn failed").unwrap_or_else(|| {
+            if fresh_try_fails {
+                NOT_RETRYABLE
+            } else {
+                ASK_AGAIN
+            }
+            .to_owned()
+        });
     fields["error"]["recovery"] = json!(recovery);
     fields
 }
@@ -533,17 +658,20 @@ fn done_recovery(ask: &Value, how: &str) -> Option<String> {
 
 /// For a turn that failed after Chief had worked on the ask.
 const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
+/// For a turn that failed before Chief did anything, where the same ask fails the same way.
+const NOT_RETRYABLE: &str = r#"Chief did no work on this ask, and asking again fails the same way until the cause in error.message is fixed. Tell the person error.message as written. Ask again (create discovery?key=<key>) with a new key only after they say it is fixed."#;
 /// For a turn that failed before Chief did anything.
 const ASK_AGAIN: &str = r#"Chief did no work on this ask. Ask again (create discovery?key=<key>) with a new key, or follow up in the same conversation (message discovery/<invocationId>?key=<key>)."#;
 
 /// The final reply as a result object. A caller that wants JSON asks for it in the body and
-/// parses `text` itself.
-fn result(reply: Value) -> Value {
+/// parses `text` itself. A Studio link in it on another origin is one the model composed, so
+/// it leaves on Studio's own origin (`links::pin_origin`).
+fn result(reply: Value, origin: &str) -> Value {
     let text = reply
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| reply.to_string());
-    json!({ "text": text })
+    json!({ "text": links::pin_origin(&text, origin) })
 }
 
 /// One ask's status. `operation` names the ask's delivery when a key is retried; otherwise
@@ -615,9 +743,48 @@ pub(crate) async fn invocation(
         "invocationId": id,
         "createdAt": liveness::asked_at(ask, created).to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
     });
+    // Questions from a session that ended: no longer answerable, listed until dismissed.
+    let ended =
+        super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
+    // The turn stopped on a question that has since ended: nothing runs and nothing waits, so
+    // the ask is finished; its reason says why and what to do, instead of reading as working.
+    let parked_on_ended = requests.is_empty()
+        && ended.iter().any(|q| {
+            q["ending"] != "session_ended"
+                && events.iter().any(|e| {
+                    e["type"] == "input.requested"
+                        && e["data"]["requests"]
+                            .as_array()
+                            .is_some_and(|r| r.iter().any(|r| r["requestId"] == q["requestId"]))
+                })
+        });
+    let ended_reason = ended.first().map(|q| {
+        format!(
+            "{} {}",
+            q["reason"].as_str().unwrap_or_default(),
+            q["step"].as_str().unwrap_or_default()
+        )
+    });
+    if !ended.is_empty() {
+        value["endedQuestions"] = json!(
+            ended
+                .into_iter()
+                .map(|mut q| {
+                    let request = q["requestId"].as_str().unwrap_or_default().to_owned();
+                    q["dismissWith"] = json!({"tool":"update","arguments":{"path":format!("discovery/{id}/requests/{request}/dismissal")}});
+                    q
+                })
+                .collect::<Vec<_>>()
+        );
+    }
     match status(events, &requests) {
+        _ if parked_on_ended => {
+            value["status"] = json!("completed");
+            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["published"] = json!(published(events));
+        }
         ("failed", error) => {
-            for (field, content) in failure(events, error) {
+            for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
             }
         }
@@ -632,10 +799,10 @@ pub(crate) async fn invocation(
         }
         ("completed", reply) => {
             value["status"] = json!("completed");
-            value["result"] = result(reply.unwrap_or(Value::Null));
+            value["result"] = result(reply.unwrap_or(Value::Null), state.config.origin());
             value["published"] = json!(published(events));
             // The delivery runs on after this answer: the client offers updates now.
-            let started = started_threads(events);
+            let started = started_threads(events, state.config.origin());
             if !started.is_empty() {
                 value["startedThreads"] = json!(started);
             }
@@ -654,6 +821,14 @@ pub(crate) async fn invocation(
                     stalled,
                 } => {
                     let mut report = progress(events);
+                    if !facts.queued {
+                        let line = format!(
+                            "{}{}",
+                            report["summary"].as_str().unwrap_or_default(),
+                            elapsed(facts.asked_at, chrono::Utc::now())
+                        );
+                        report["summary"] = json!(line);
+                    }
                     if facts.queued {
                         report["summary"] = json!(match &facts.delivery {
                             Some((_, at)) => liveness::workspace_starting_summary(
@@ -675,6 +850,55 @@ pub(crate) async fn invocation(
         }
     }
     Ok(value)
+}
+
+/// A held call that ends with the ask still working tells the person where it stands and
+/// how to get the answer: its progress in plain words, the read that follows it, and whether
+/// the answer is also pushed to this connection (`receiving`) or how to set that up.
+pub(super) fn with_follow(mut value: Value, receiving: bool) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    let Some(id) = value["invocationId"].as_str().map(str::to_owned) else {
+        return value;
+    };
+    let progress = value["progress"]["summary"]
+        .as_str()
+        .unwrap_or("Chief is working on your ask.")
+        .to_owned();
+    value["follow"] = json!({
+        "progress": progress,
+        "read": format!("discovery/{id}"),
+        "detail": FOLLOW,
+        "updates": if receiving { RECEIVING } else { NOT_RECEIVING },
+    });
+    value
+}
+
+/// What a client does with an ask still working when the call returns.
+const FOLLOW: &str = "Tell the person follow.progress in your own plain words, and that they can \
+    ask you again or you can follow the ask to get the result. Do not ask again. To follow it, read \
+    follow.read: the read waits up to about 50 seconds and returns as soon as the ask completes, \
+    fails or asks a question, with fresh progress while it is still working.";
+/// The answer is pushed to this connection as well.
+const RECEIVING: &str =
+    "This connection receives updates: the answer also arrives there when it is ready.";
+/// This connection receives no pushed updates: one line on how to set them up.
+const NOT_RECEIVING: &str = "This connection receives no pushed updates, so the person hears the \
+    answer only when you follow the ask. Offer once to set up updates: read help and follow its \
+    steps for setting up message delivery (a webhook or an events subscription).";
+
+/// Whether `grant`'s connection receives `discovery.updated` events by webhook or subscription.
+pub(super) async fn receives_updates(state: &AppState, grant: &Grant) -> bool {
+    match crate::system_mcp::events::store::held(&state.pool, grant.id).await {
+        Ok(held) => held
+            .iter()
+            .any(|(event, _, _)| event == crate::system_mcp::events::DISCOVERY_UPDATED),
+        Err(error) => {
+            tracing::warn!(%error, "could not read this connection's update receivers");
+            false
+        }
+    }
 }
 
 /// What the live read of an ask's session saw since the last step.
@@ -779,6 +1003,29 @@ where
     current
 }
 
+/// Longest a held ask goes without sending progress. It is well below the 300 s that some
+/// clients (Claude Code) wait for a result or progress before they abort the call.
+pub(crate) const KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// Runs `work`, calling `beat` every `KEEP_ALIVE` until it ends, so a held ask reports
+/// progress through each part that sends none of its own: the first send and read, the
+/// opening of the live read, and long runs of events from one tool.
+pub(crate) async fn keep_alive<T, B, BF>(work: impl Future<Output = T>, mut beat: B) -> T
+where
+    B: FnMut() -> BF,
+    BF: Future<Output = ()>,
+{
+    let mut work = std::pin::pin!(work);
+    let mut tick = tokio::time::interval_at(Instant::now() + KEEP_ALIVE, KEEP_ALIVE);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            out = &mut work => return out,
+            _ = tick.tick() => beat().await,
+        }
+    }
+}
+
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
@@ -797,7 +1044,7 @@ pub(super) async fn execute(
                     continuation(state, grant, &json!({ "invocationId": earlier }), &send).await?
                 }
                 None => {
-                    super::super::conversations::ensure(
+                    let id = super::super::conversations::ensure(
                         state,
                         grant.actor_id,
                         grant.org_id,
@@ -805,7 +1052,14 @@ pub(super) async fn execute(
                         Some(grant.project_id),
                         &create,
                     )
-                    .await?
+                    .await?;
+                    super::super::conversations::summary::started_by_agent(
+                        &state.pool,
+                        id,
+                        grant.id,
+                    )
+                    .await?;
+                    id
                 }
             };
             scoped(state, grant, conversation).await?;
@@ -867,6 +1121,43 @@ pub(super) async fn execute(
             Err(error) => Err(error),
         },
         "chief.waiting" => waiting(state, grant).await,
+        "chief.list" => {
+            let filter = super::super::conversations::summary::Filter {
+                words: super::super::conversations::summary::Filter::words(args["q"].as_str()),
+                started_by: args["startedBy"].as_str().map(str::to_owned),
+                waiting: args["waiting"] == "true",
+                limit: args["limit"].as_i64().unwrap_or(25),
+            };
+            crate::intelligence::presentation::end_stale_questions(
+                state,
+                grant.actor_id,
+                grant.org_id,
+            )
+            .await;
+            let conversations = super::super::conversations::summary::list(
+                &state.pool,
+                grant.org_id,
+                grant.project_id,
+                grant.actor_id,
+                &filter,
+                state.config.origin(),
+            )
+            .await?;
+            Ok(json!({ "conversations": conversations }))
+        }
+        "chief.dismiss" => {
+            let id = owned(state, grant, args).await?;
+            let request = args["requestId"]
+                .as_str()
+                .ok_or_else(|| AppError::Invalid("requestId is required.".into()))?;
+            super::super::conversations::questions::dismiss(
+                &state.pool,
+                id,
+                request,
+                grant.actor_id,
+            )
+            .await
+        }
         "chief.update" => {
             let owner_answers = answers(args, None)?;
             match owned(state, grant, args).await {
@@ -946,9 +1237,17 @@ pub(super) async fn execute(
             ) {
                 return Ok(current);
             }
-            Err(AppError::Conflict(
-                r#"Cancelling a running Discovery ask is not supported yet; poll read discovery/<invocationId> until it finishes."#.into(),
-            ))
+            // The route's general recovery (read it again, then retry) would loop: a retry is
+            // refused the same way until the ask finishes.
+            Err(AppError::ConflictWithRecovery {
+                message:
+                    "This ask is still running. A running Discovery ask cannot be stopped yet."
+                        .into(),
+                recovery: format!(
+                    "Do not retry the cancel. Wait for the ask to finish: read discovery/{id}. \
+                     To change its course, send a follow-up after it finishes: message discovery/{id}?key=<key>."
+                ),
+            })
         }
         _ => Err(AppError::Invalid("Unsupported Chief operation.".into())),
     }
@@ -957,6 +1256,25 @@ pub(super) async fn execute(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Foundry, 23 November 2026: an ask to amend a large accepted document held the call
+    /// with no result and no progress, and Claude Code aborted it after 300 s on each try.
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_with_no_events_still_sends_progress_before_300_s() {
+        let beats = std::cell::Cell::new(Vec::new());
+        let started = Instant::now();
+        keep_alive(tokio::time::sleep(Duration::from_secs(300)), || {
+            let mut seen = beats.take();
+            seen.push(started.elapsed());
+            beats.set(seen);
+            async {}
+        })
+        .await;
+        let beats = beats.take();
+        assert_eq!(beats.first(), Some(&KEEP_ALIVE));
+        assert!(beats.windows(2).all(|w| w[1] - w[0] <= KEEP_ALIVE));
+        assert!(Duration::from_secs(300) - *beats.last().unwrap() <= KEEP_ALIVE);
+    }
 
     /// Foundry, 11 November 2026: an ask ran 29 steps and started a delivery thread, then a
     /// model call was cut off. The client was told only "failed" with the model error's text
@@ -974,27 +1292,69 @@ mod tests {
             json!({"type":"turn.failed","data":{"message":"A model call was interrupted before it finished and was not repeated, so this turn stopped."}}),
         ];
         assert_eq!(status(&turn, &[]).0, "failed");
-        let (report, started) = stopped(&turn);
+        let (report, started) = stopped(&turn, "https://studio.example");
         assert_eq!(report["stepsCompleted"], 2);
         assert_eq!(
             report["summary"],
-            "Chief stopped after 2 step(s), most recently create_thread. It had started 1 delivery thread."
+            "Chief stopped after 2 step(s), most recently create_thread. It had started 1 thread."
         );
         assert_eq!(
             started,
-            vec![json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued"})]
+            vec![
+                json!({"threadId":"13bd2396-7067-497c-9191-b55055d70eae","state":"queued","studioUrl":"https://studio.example/#thread=13bd2396-7067-497c-9191-b55055d70eae"})
+            ]
         );
         // A turn that failed before any step started nothing, and says so.
-        let (report, started) = stopped(&[
-            json!({"type":"message.received"}),
-            json!({"type":"turn.failed","data":{"message":"boom"}}),
-        ]);
+        let (report, started) = stopped(
+            &[
+                json!({"type":"message.received"}),
+                json!({"type":"turn.failed","data":{"message":"boom"}}),
+            ],
+            "https://studio.example",
+        );
         assert_eq!(
             report["summary"],
             "Chief stopped before it completed a step."
         );
         assert!(started.is_empty());
         assert!(CONTINUE.contains("do not ask again") && ASK_AGAIN.contains("Ask again"));
+    }
+
+    /// A thread a turn started carries the link Studio builds from its configured origin,
+    /// whatever that origin is, and none when the ID is not a thread ID.
+    #[test]
+    fn a_started_thread_carries_a_link_from_the_configured_origin() {
+        let id = "13bd2396-7067-497c-9191-b55055d70eae";
+        let turn = [
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":id,"state":"queued"}}}}),
+            json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":"../x","state":"queued"}}}}),
+        ];
+        for origin in [
+            "https://acme.example",
+            "http://127.0.0.1:17310",
+            "http://localhost:3000",
+        ] {
+            let started = started_threads(&turn, origin);
+            assert_eq!(started[0]["studioUrl"], format!("{origin}/#thread={id}"));
+            assert!(started[1].get("studioUrl").is_none());
+        }
+    }
+
+    /// A reply's Studio link on the wrong host leaves on Studio's origin; the rest of the
+    /// reply is untouched.
+    #[test]
+    fn a_reply_never_links_a_studio_page_on_another_host() {
+        let id = "5762b87d-ca6c-4753-bea9-5a0d96b50a00";
+        let origin = "https://foundry.example";
+        let text = format!(
+            "Thread: https://invented.example/#thread={id}. Right: {origin}/#thread={id}. Docs: https://docs.example/#thread=notes and https://other.example/page."
+        );
+        assert_eq!(
+            result(json!(text), origin)["text"],
+            format!(
+                "Thread: {origin}/#thread={id}. Right: {origin}/#thread={id}. Docs: https://docs.example/#thread=notes and https://other.example/page."
+            )
+        );
     }
 
     /// A capture's card says "saved" only from what the turn published: each changed document
@@ -1052,6 +1412,7 @@ mod tests {
                 publication("r1", &["a"]),
                 failed.clone(),
             ],
+            "https://studio.example",
             error(),
         );
         assert_eq!(after_publishing["status"], "failed");
@@ -1072,10 +1433,15 @@ mod tests {
                 json!({"type":"step.completed"}),
                 failed.clone(),
             ],
+            "https://studio.example",
             error(),
         );
         assert_eq!(worked["error"]["recovery"], CONTINUE);
-        let before_anything = failure(&[json!({"type":"message.received"}), failed], error());
+        let before_anything = failure(
+            &[json!({"type":"message.received"}), failed],
+            "https://studio.example",
+            error(),
+        );
         assert_eq!(before_anything["published"], json!([]));
         assert_eq!(before_anything["error"]["recovery"], ASK_AGAIN);
     }
@@ -1117,63 +1483,175 @@ mod tests {
         let progress = progress(&events);
         assert_eq!(progress["stepsCompleted"], 2);
         assert_eq!(progress["recentTools"], json!(["orient", "create_thread"]));
-        assert!(
-            progress["summary"]
-                .as_str()
-                .unwrap()
-                .contains("create_thread")
+        assert_eq!(
+            progress["summary"],
+            "Chief is starting a thread for the work, 2 steps in."
         );
         assert_eq!(
             super::progress(&[])["summary"],
-            "Chief has the ask and is starting."
+            "Chief has your ask and is starting on it."
         );
+        let first = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"name":"orient"}}),
+        ];
+        assert_eq!(
+            super::progress(&first)["summary"],
+            "Chief is reading your project to get oriented."
+        );
+        // What the turn published so far is named, so the person knows what is coming.
+        let published = |path: &str| json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"changed":[{"id":uuid::Uuid::new_v4().to_string(),"path":path}]}}}}});
+        let drafting = vec![
+            json!({"type":"message.received"}),
+            published("decisions/water-by-bed.md"),
+            published("notes/harvest-window.md"),
+            json!({"type":"action.input.appended","data":{"name":"knowledge_files"}}),
+            json!({"type":"step.completed"}),
+        ];
+        assert_eq!(
+            super::progress(&drafting)["summary"],
+            "Chief is reading and publishing your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
+        );
+    }
+
+    #[test]
+    fn elapsed_names_how_long_it_ran_and_what_is_usual() {
+        let now = chrono::Utc::now();
+        assert_eq!(
+            elapsed(now - chrono::Duration::seconds(20), now),
+            " It has worked for under a minute. Asks like this usually take 2 to 5 minutes."
+        );
+        assert_eq!(
+            elapsed(now - chrono::Duration::minutes(3), now),
+            " It has worked for about 3 minutes. Asks like this usually take 2 to 5 minutes."
+        );
+        assert!(elapsed(now - chrono::Duration::minutes(9), now).contains("longer than most"));
+    }
+
+    /// A working ask says where it stands and how to follow it, and nudges toward updates only
+    /// when this connection has no receiver for them.
+    #[test]
+    fn a_working_ask_says_where_it_stands_and_how_to_hear_the_answer() {
+        let working = json!({"invocationId":"i","status":"working","progress":{"summary":"Chief is reading files, 3 steps in."}});
+        let silent = with_follow(working.clone(), false);
+        assert_eq!(
+            silent["follow"]["progress"],
+            "Chief is reading files, 3 steps in."
+        );
+        assert_eq!(silent["follow"]["read"], "discovery/i");
+        assert!(
+            silent["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("read help")
+        );
+        let pushed = with_follow(working, true);
+        assert!(
+            !pushed["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("read help")
+        );
+        assert!(
+            pushed["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("also arrives")
+        );
+        let done = json!({"invocationId":"i","status":"completed"});
+        assert!(with_follow(done, false).get("follow").is_none());
     }
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
         // The sequence a Chief turn records when its model call fails. The ask's error is
-        // never the event's message (here a provider's upstream text), only a coded
-        // refusal's sentence or a fixed line.
+        // never the event's message (here a provider's upstream text): it is the typed
+        // failure's sentence, with its code, whether sending again helps and its error id.
         let failed = |data: Value| {
             status(
                 &[
                     json!({"type":"message.received"}),
                     json!({"type":"step.started"}),
                     json!({"type":"step.failed","data":data.clone()}),
-                    json!({"type":"turn.failed","data":data}),
+                    json!({"type":"turn.failed","meta":{"id":"01JDXV"},"data":data}),
                     json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
                 ],
                 &[],
             )
         };
+        let (state, error) = failed(json!({"code":"MODEL_CALL_FAILED",
+            "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"}));
+        assert_eq!(state, "failed");
+        let error = error.unwrap();
+        assert_eq!(error["code"], -32000);
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED",
-                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
-            (
-                "failed",
-                Some(json!({"code":-32000,"message":"Chief couldn't finish this request."}))
-            )
+            error["message"],
+            "A model call failed. The work before it stands. Send a message to continue. (Error 01JDXV)"
         );
+        assert_eq!(error["failure"]["code"], "model_call_failed");
+        assert_eq!(error["failure"]["errorId"], "01JDXV");
+        // Foundry, 25 November 2026: Studio could not admit the call. The ask says Studio
+        // failed, that sending it again will not help, and carries the error id.
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED",
+            "message":"Hosted model broker is unavailable.",
+            "failure":{"code":"model_call_not_started","effect":"none","retryable":false,
+                "reason":"The model call did not start.","next":"Send a message."}}));
+        let error = error.unwrap();
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Studio could not start the model call, so the model was not asked.")
+        );
+        assert_eq!(error["failure"]["retryable"], false);
         let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
-        let ask_error =
-            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
+            "details":{"personFacingReason":refused.code(),"retryable":true}}));
+        let error = error.unwrap();
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
-                "details":{"personFacingReason":refused.code(),"retryable":true}})),
-            ask_error(refused.sentence())
+            error["message"],
+            format!("{} (Error 01JDXV)", refused.sentence())
         );
+        assert_eq!(error["failure"]["code"], refused.code());
         // A failed session carries the reason the same way.
         let session = [
             json!({"type":"message.received"}),
             json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
                 "details":{"personFacingReason":refused.code()}}}),
         ];
-        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
-        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
-            ask_error(refused.sentence())
+            status(&session, &[]).1.unwrap()["message"],
+            refused.sentence()
         );
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()}));
+        assert!(
+            error.unwrap()["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(refused.sentence())
+        );
+    }
+
+    /// A failure that fails the same way again tells the agent not to ask again blindly.
+    #[test]
+    fn a_failure_that_will_not_pass_on_retry_says_so() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "failure":{"code":"model_call_not_started","retryable":false}}}),
+        ];
+        let (_, error) = status(&turn, &[]);
+        let fields = failure(&turn, "https://studio.example", error);
+        assert_eq!(fields["error"]["recovery"], NOT_RETRYABLE);
+        let retryable = [
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "failure":{"code":"model_reply_empty","retryable":true}}}),
+        ];
+        let (_, error) = status(&retryable, &[]);
+        let fields = failure(&retryable, "https://studio.example", error);
+        assert_eq!(fields["error"]["recovery"], ASK_AGAIN);
     }
 
     #[test]
@@ -1300,7 +1778,7 @@ mod tests {
         assert_eq!(state, "failed");
         assert_eq!(
             error.unwrap()["message"],
-            "Chief couldn't finish this request."
+            "Chief stopped before it finished. Send a message to continue."
         );
     }
 
@@ -1331,7 +1809,7 @@ mod tests {
         ];
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
-            "Chief couldn't finish this request."
+            "Chief stopped before it finished. Send a message to continue."
         );
     }
 
@@ -1529,7 +2007,6 @@ mod tests {
     #[test]
     fn the_held_ask_stays_below_client_tool_timeouts() {
         assert!(ASK_WAIT < Duration::from_secs(60) && ASK_REVALIDATE < ASK_WAIT);
-        assert!(ASK_WAIT_WITH_PROGRESS > ASK_WAIT);
     }
 
     #[test]
@@ -1548,9 +2025,12 @@ mod tests {
 
     #[test]
     fn results_are_the_reply_text() {
-        assert_eq!(result(json!("plain")), json!({"text":"plain"}));
         assert_eq!(
-            result(json!("{\"ok\":1}")),
+            result(json!("plain"), "https://studio.example"),
+            json!({"text":"plain"})
+        );
+        assert_eq!(
+            result(json!("{\"ok\":1}"), "https://studio.example"),
             json!({"text":"{\"ok\":1}"}),
             "a reply that looks like JSON stays text, whatever the body asked for"
         );

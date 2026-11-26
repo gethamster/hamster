@@ -97,6 +97,9 @@ to place the agent bundle the release packaged beside the owner
 (`<package>/sandbox/agent.tar.gz`, built by `apps/agent/scripts/sandbox_bundle.py`)
 in `/sandbox/.system-agent`, read-only, verifies every file against the bundle
 digest and the contract, and runs the delivered entry (`apps/agent/sandbox/entry.sh`).
+When the Agent build was given an `oss-verdict` artifact input, the bundle also holds
+that executable at `/sandbox/.system-agent/bin/oss-verdict`. It is not on the
+validation `PATH`, so a scope names it by that full path.
 The bundle stays in `/sandbox` across restarts and is uploaded again only when the
 installed digest differs. A restarted or replacement sandbox therefore always runs the
 agent installed now, and a new or woken thread starts with it at once. A running thread
@@ -349,6 +352,11 @@ A person's `team.retry`, `team.answer`, `team.message` or composer message, Chie
 `team.source.list` and `team.source.checkout` each hold the organization's authorization
 row, which every agent send also takes, so after taking it the request waits at most 5
 seconds for any thread row.
+`team.source.submit` lets the running generation submit its own thread's pushed head of an
+Our Git repository for Source review, as the thread's owner with their `git_write`, through the
+same callback relay; the sandbox never calls the Studio Source API itself.
+`team.source.list` asks GitHub whether the thread's starter can push to each GitHub
+repository it lists only after it releases those rows, so a slow GitHub never holds them.
 When a dispatch holds the thread's environment or delivery longer (it holds both while it
 sends), the request is refused as busy (503) with nothing kept, and the same call with the
 same key can be made again; the preview's open page waits through it. A retry of failed
@@ -394,7 +402,7 @@ and crash-after-send recovery, external channels and Studio acceptance are unrun
 Minions journal no committed-runtime observations and have no observation spool:
 they hold no broker authority, so Studio reads their committed inputs from the session.
 
-The Discovery workspace and delivery thread images use the same `system-agent`
+The Discovery workspace and delivery sandbox images use the same `system-agent`
 executable. Its prepared binding selects the corresponding isolated authored
 role: `workspace` uses Discovery and `thread` uses Delivery. For offline
 compilation or inspection, set `SYSTEM_AGENT_ROLE=delivery`; runtime selection

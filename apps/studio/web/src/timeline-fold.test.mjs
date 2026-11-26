@@ -1,0 +1,89 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mergeJoins, timelineEvents, timeSpan } from './thread-timeline.mjs';
+import { foldRuns, foldSummary } from './timeline-fold.mjs';
+
+// Foundry, 24 November 2026: Edwin's "Slack ambient engagement" thread (cfe07b07). Every change
+// had a raised line and a merged or rejected line, each result its own line, and the join its
+// own line, so the proposal, its acceptance and the shared image were lost among them.
+const change = (id, branch, subject, raisedAt, state, at, extra = {}) => ({
+  id: `submission:${id}`, repository: 'gethamster/oss-system', branch, subject, raisedAt, state, requestedBy: 'Edwin Chow', headSha: `${id}0000`, ...extra,
+  ...(state === 'merged' ? { approvedBy: 'Edwin Chow', approvedAt: at } : state === 'rejected' ? { rejectedBy: 'Edwin Chow', rejectedAt: at } : { updatedAt: at }),
+});
+const note = (type, title) => `---\ntype: ${type}\ntitle: ${title}\n---\n`;
+const edwin = {
+  id: 'cfe07b07', projectId: 'p', title: 'Slack ambient engagement', members: [],
+  localSessions: [{ memberId: 'ed', name: 'Edwin Chow', repository: 'gethamster/oss-system', branch: 'chowed/rabbitfish', at: '2026-11-23T21:40:14Z' }],
+  teamWork: { sourceChanges: [
+    change('7d1a1116', 'feat/studio-slack-ambient-shadow', 'feat(studio): log Slack ambient decisions in trial mode', '2026-11-23T05:58:45Z', 'rejected', '2026-11-23T18:37:04Z'),
+    change('23c857c8', 'feat/model-broker-typesafe', 'feat(model-broker): decision calls go through the broker', '2026-11-23T06:56:41Z', 'merged', '2026-11-23T06:56:50Z'),
+    change('8f33a543', 'feat/studio-slack-ambient-post', 'feat(studio): every channel takes part', '2026-11-23T18:09:16Z', 'merged', '2026-11-23T18:12:26Z'),
+    change('ea6eb895', 'feat/studio-slack-bot-engagement', 'feat(studio): Jev decisions through the broker', '2026-11-23T18:09:22Z', 'merged', '2026-11-23T18:13:19Z'),
+    change('9c0ecab2', 'feat/slack-ambient-modes', 'feat(chat): per-channel ambient modes', '2026-11-23T20:27:22Z', 'merged', '2026-11-23T20:31:52Z'),
+    change('48fd2750', 'chowed/rabbitfish', 'feat(model-broker): Jev decision calls go through OpenRouter', '2026-11-23T21:43:08Z', 'held', '2026-11-24T00:05:10Z'),
+    change('7ee7aeeb', 'chowed/cooldown-ambient', 'feat(studio): per-channel cooldown', '2026-11-24T00:01:46Z', 'merged', '2026-11-24T01:12:56Z'),
+  ] },
+  records: { artifacts: [
+    { id: 'f', fileId: 'f', title: 'Slack and Teams bots', path: 'features/slack.md', content: note('feature', 'Slack and Teams bots'), publishedAt: '2026-11-23T20:21:44Z', publishedBy: 'Edwin Chow' },
+    { id: 'r1', fileId: 'r1', title: 'Jev decision calls through OpenRouter', path: 'results/jev-openrouter.md', content: note('result', 'Jev decision calls through OpenRouter'), publishedAt: '2026-11-23T21:43:23Z', publishedBy: 'Edwin Chow' },
+    { id: 'r2', fileId: 'r2', title: 'Credit-gated (chowed/rabbitfish)', path: 'results/jev-gate.md', content: note('result', 'Credit-gated'), publishedAt: '2026-11-23T23:06:56Z', publishedBy: 'Edwin Chow' },
+    { id: 'd', fileId: 'd', title: 'Jev through own broker', path: 'decisions/own-broker.md', content: note('decision', 'Jev through own broker'), publishedAt: '2026-11-24T01:06:08Z', publishedBy: 'Edwin Chow', acceptedAt: '2026-11-24T01:12:56Z', acceptedBy: 'Edwin Chow' },
+  ] },
+};
+
+test('each change is one line at its latest event, saying how it ended', () => {
+  const lines = timelineEvents(edwin).filter(event => event.kind === 'change');
+  assert.deepEqual(lines.map(line => [line.text, line.status, line.at, line.since !== null]), [
+    ['Edwin Chow merged', null, '2026-11-23T06:56:50Z', true],
+    ['Edwin Chow merged', null, '2026-11-23T18:12:26Z', true],
+    ['Edwin Chow merged', null, '2026-11-23T18:13:19Z', true],
+    ['Edwin Chow dropped', null, '2026-11-23T18:37:04Z', true],
+    ['Edwin Chow merged', null, '2026-11-23T20:31:52Z', true],
+    ['Edwin Chow', 'Awaiting review · it conflicts with its base branch', '2026-11-24T00:05:10Z', true],
+    ['Edwin Chow merged', null, '2026-11-24T01:12:56Z', true],
+  ]);
+  assert.ok(lines.every(line => line.system));
+});
+
+test('result notes ride on the change they name or their author raised last', () => {
+  const events = timelineEvents(edwin);
+  assert.ok(!events.some(event => event.result), 'no result has its own line');
+  const held = events.find(event => event.key === 'change:submission:48fd2750');
+  assert.deepEqual(held.results.map(result => result.title), ['Jev decision calls through OpenRouter', 'Credit-gated (chowed/rabbitfish)']);
+  // A result about no change stays a line.
+  const alone = timelineEvents({ ...edwin, teamWork: null }).filter(event => event.result);
+  assert.equal(alone.length, 2);
+});
+
+test('a join merges into the person\'s first action after it, and stays a line until then', () => {
+  const { events } = mergeJoins(timelineEvents(edwin), []);
+  assert.ok(!events.some(event => event.join));
+  const first = events.find(event => event.joined);
+  assert.equal(first.key, 'change:submission:48fd2750');
+  assert.equal(first.joined, 'Joined from a local session on gethamster/oss-system chowed/rabbitfish');
+  // A message they wrote first carries it instead.
+  const said = mergeJoins(timelineEvents(edwin), [{ id: 'm', author: 'Edwin Chow', at: '2026-11-23T21:41:00Z', metadata: null }]);
+  assert.equal(said.messages[0].metadata, 'Joined from a local session on gethamster/oss-system chowed/rabbitfish');
+  // Nothing done yet: the join is its own line.
+  const fresh = { ...edwin, teamWork: null, records: { artifacts: [] } };
+  assert.equal(mergeJoins(timelineEvents(fresh), []).events.filter(event => event.join).length, 1);
+});
+
+test('four or more system lines between full-size items fold into one summary', () => {
+  const now = new Date('2026-11-24T02:00:00Z');
+  const events = mergeJoins(timelineEvents(edwin), []).events;
+  const items = foldRuns(events.map(event => ({ event, at: event.at })));
+  const folds = items.filter(item => item.fold);
+  // Changes through the feature note fold; the proposal, its acceptance and what follows do not.
+  assert.equal(folds.length, 1);
+  assert.equal(folds[0].fold.entries.length, 7);
+  assert.match(foldSummary(folds[0].fold.entries.map(entry => entry.event), now), /^Edwin Chow: 4 changes merged, 1 dropped, 1 awaiting review, 2 results, 1 note · /);
+  // Three in a row stay as they are.
+  assert.equal(foldRuns(events.slice(0, 3).map(event => ({ event }))).filter(item => item.fold).length, 0);
+});
+
+test('a span says a shared day and AM or PM once', () => {
+  const now = new Date('2026-11-24T12:00:00');
+  assert.equal(timeSpan('2026-11-24T07:09:00', '2026-11-24T07:12:00', now).replace(/\s/g, ' '), '7:09 → 7:12 AM');
+  assert.equal(timeSpan('2026-11-23T21:43:00', '2026-11-24T00:05:00', now).replace(/\s/g, ' '), 'Nov 23, 9:43 PM → 12:05 AM');
+});

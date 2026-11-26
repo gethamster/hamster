@@ -13,7 +13,7 @@ const page=await browser.newPage({viewport:{width:1280,height:900}});
 page.setDefaultTimeout(10000);
 const errors=[];page.on('pageerror',error=>errors.push(error.message));
 const reply=(route,value)=>route.fulfill({status:200,contentType:'application/json',body:JSON.stringify(value)}).catch(()=>{});
-const summary=index=>({id:`t${index}`,orgId:'org-1',projectId:'project-1',project:'Studio',version:1,runId:null,threadKind:'work',parentThreadIds:[],title:`Thread ${index}`,brief:'',summary:'',phase:'discovery',revision:0,stage:'Working',state:'Working',pinned:false,viewerId:'owner',teamWork:{attention:{stage:'Working',state:'Working',waitingFor:null}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]}});
+const summary=index=>({id:`t${index}`,orgId:'org-1',projectId:'project-1',project:'Studio',version:1,runId:null,title:`Thread ${index}`,brief:'',summary:'',phase:'discovery',revision:0,stage:'Working',state:'Working',pinned:false,viewerId:'owner',teamWork:{attention:{stage:'Working',state:'Working',waitingFor:null}},lastMessage:null,discussions:[],records:{artifacts:[],prototypes:[]}});
 const detail=id=>{const {lastMessage:_,...fields}=summary(Number(id.slice(1)));return {...fields,messages:[{id:'m1',authorId:'owner',author:'Owner',text:`Detail of ${id}`,at:'2026-11-07T10:00:00Z'}],members:[{id:'owner',name:'Owner'}],permissions:{},records:{artifacts:[],prototypes:[],releases:[],approvals:[]},discussions:[],knowledgeProposals:[],acceptedKnowledge:[],conversationId:null};};
 const TOTAL=120, lists=[], details=[];
 // `failPages`: the status a page after the first answers with, or false.

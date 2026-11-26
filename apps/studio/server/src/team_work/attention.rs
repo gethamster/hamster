@@ -4,6 +4,8 @@
 //! human action is required and the viewer is someone who can take it;
 //! queued, starting and running work reads as in progress.
 use super::*;
+use asked::Asked;
+use studio_core::PRODUCT_NAME;
 
 const IN_PROGRESS: &str = "Execution in progress";
 /// What the agent tells the person while a thread's agent works with nothing for them to do.
@@ -19,7 +21,8 @@ struct Signals {
     /// The starter can run a coding session: the hosted model is available, or they have a
     /// coding subscription.
     can_code: bool,
-    /// Knowledge files brought to this thread and still awaiting a decision, by ID.
+    /// Knowledge files brought to this thread and still awaiting a decision, by ID: a proposal
+    /// decided away from the thread keeps its row but waits for nobody (`PROPOSAL_DECIDED`).
     proposals: Vec<Uuid>,
     environment: Option<String>,
     lost_reason: Option<String>,
@@ -32,10 +35,15 @@ struct Signals {
     /// Ended work whose change is merged (`team_work::CHANGE_MERGED`); work that has not
     /// ended is never asked, so it is false.
     change_merged: bool,
+    /// The thread's changes still open (pending, held, approved) and its merged changes raised
+    /// from branches, the latest per repository and branch. A delivery's own merge is `change_merged`.
+    changes: Vec<outside_attention::OutsideChange>,
     execution: Value,
     serving: bool,
     continuation: bool,
     last_turn: Option<String>,
+    /// Who this thread's waits ask, filled in after the stored signals are read.
+    asked: Asked,
 }
 
 struct Delivery {
@@ -47,10 +55,11 @@ struct Delivery {
 }
 
 static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use crate::knowledge_files::acceptance::PROPOSAL_DECIDED as DECIDED;
     format!(
         "SELECT w.thread_id,w.state,w.progress,w.actor_id,\
  EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind IN ('claude','codex') AND pc.state<>'revoked') AS legacy_subscribed,w.org_id,\
- ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id ORDER BY p.file_id) AS proposals,\
+ ARRAY(SELECT p.file_id FROM knowledge_file_proposals p WHERE p.thread_id=w.thread_id AND NOT {DECIDED} ORDER BY p.file_id) AS proposals,\
  e.phase,e.lost_reason,e.wake_requested_at IS NOT NULL AS wake_requested,\
  w.conversation_id,c.harness_session_id,e.generation,\
  (SELECT md5(actor_id::text||':'||operation_id::text) FROM team_delivery_retries WHERE thread_id=w.thread_id ORDER BY created_at DESC,actor_id DESC,operation_id DESC LIMIT 1) AS retry_id,\
@@ -60,7 +69,8 @@ static SIGNALS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
  q.id AS question_id,q.question,q.respondent_id,\
  d.id AS delivery_id,d.state AS delivery_state,d.attempts,d.failure_code,d.next_attempt_at,\
  (SELECT id FROM team_deliveries WHERE thread_id=w.thread_id AND state<>'withdrawn' ORDER BY sequence DESC LIMIT 1) AS last_delivery_id,\
- CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged \
+ CASE WHEN w.state IN {ENDED} THEN {CHANGE_MERGED} END AS change_merged,\
+ (SELECT COALESCE(jsonb_agg(jsonb_build_object('state',l.state,'by',l.requested_by)),'[]'::jsonb) FROM (SELECT DISTINCT ON (repository_id,source_branch) state,requested_by,source_branch FROM source_submissions WHERE thread_id=w.thread_id ORDER BY repository_id,source_branch,created_at DESC,id DESC) l WHERE l.state IN ('pending','held','approved') OR (l.state='merged' AND l.source_branch IS NOT NULL)) AS changes \
  FROM team_work w \
  LEFT JOIN team_delivery_environments e ON e.thread_id=w.thread_id \
  LEFT JOIN agent_conversations c ON c.id=w.conversation_id \
@@ -156,10 +166,12 @@ async fn signals(
                 delivery,
                 last_delivery: r.get("last_delivery_id"),
                 change_merged: r.get::<Option<bool>, _>("change_merged") == Some(true),
+                changes: outside_attention::changes_from(&r.get::<Value, _>("changes")),
                 execution: json!({"conversationId":r.get::<Uuid,_>("conversation_id"),"sessionId":r.get::<Option<String>,_>("harness_session_id"),"retryId":r.get::<Option<String>,_>("retry_id"),"generation":r.get::<Option<i64>,_>("generation")}),
                 serving: r.get("serving"),
                 continuation: r.get("continuation"),
                 last_turn: r.get("last_turn"),
+                asked: Asked::default(),
             },
         );
     }
@@ -175,9 +187,25 @@ pub(crate) async fn projections_in_tx(
     std::collections::HashMap<Uuid, Value>,
     std::collections::HashMap<Uuid, Value>,
 )> {
-    let facts = signals(conn, threads).await?;
+    let mut facts = signals(conn, threads).await?;
+    let people = asked::load(conn, threads).await?;
+    for (thread, s) in facts.iter_mut() {
+        s.asked = people.asked(*thread, &s.proposals);
+    }
     let now = chrono::Utc::now();
-    Ok(facts
+    let without_work: Vec<Uuid> = threads
+        .iter()
+        .copied()
+        .filter(|thread| !facts.contains_key(thread))
+        .collect();
+    let mut outside = outside_attention::outside(conn, &without_work).await?;
+    for (thread, o) in outside.iter_mut() {
+        o.asked = people.asked(*thread, &o.proposals);
+    }
+    let (mut attention, activity): (
+        std::collections::HashMap<Uuid, Value>,
+        std::collections::HashMap<Uuid, Value>,
+    ) = facts
         .into_iter()
         .map(|(thread, facts)| {
             (
@@ -185,7 +213,13 @@ pub(crate) async fn projections_in_tx(
                 (thread, derive_activity(&facts, now)),
             )
         })
-        .unzip())
+        .unzip();
+    // A thread with no delegated work reads as its outside changes and knowledge; it has no
+    // activity of its own.
+    attention.extend(outside.into_iter().filter_map(|(thread, outside)| {
+        outside_attention::derive_outside(&outside, viewer).map(|value| (thread, value))
+    }));
+    Ok((attention, activity))
 }
 
 /// Backend outcomes and required execution questions participate in the same precedence.
@@ -244,7 +278,9 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
     let (kind, reason) = if ended(&s.state) {
         (
             "terminal",
-            if s.change_merged {
+            if s.change_merged
+                || (s.state == "completed" && s.changes.iter().any(|c| c.state == "merged"))
+            {
                 "merged"
             } else {
                 s.state.as_str()
@@ -305,21 +341,30 @@ fn derive_activity(s: &Signals, observed_at: chrono::DateTime<chrono::Utc>) -> V
     json!({"kind":kind,"reason":reason,"execution":s.execution,"observedAt":observed_at})
 }
 
-/// A required human action by `actor` (anyone authorized when `None`).
+/// A required human action by the people `asked` (anyone when none are recorded). The viewer
+/// reads "Needs you" when asked, and otherwise a wait on the people asked.
 fn action(
     viewer: Uuid,
-    actor: Option<Uuid>,
+    asked: &[Uuid],
     stage: &str,
     other_stage: &str,
     mut waiting: Value,
 ) -> Value {
     waiting["actionRequired"] = json!(true);
-    waiting["actorId"] = json!(actor);
-    if actor.is_none_or(|actor| actor == viewer) {
+    waiting["actorId"] = json!(asked.first());
+    waiting["actorIds"] = json!(asked);
+    if asked.is_empty() || asked.contains(&viewer) {
         json!({"stage":stage,"state":"Needs you","waitingFor":waiting})
     } else {
         json!({"stage":other_stage,"state":"Working","waitingFor":waiting})
     }
+}
+
+/// The first reason that asks the viewer, else the first reason: a wait on someone else must not
+/// hide one that needs the viewer.
+fn pick(reasons: Vec<Value>) -> Option<Value> {
+    let asks = reasons.iter().position(|r| r["state"] == "Needs you");
+    reasons.into_iter().nth(asks.unwrap_or(0))
 }
 
 fn progress(stage: &str, mut waiting: Value) -> Value {
@@ -331,28 +376,29 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     // Stopped and failed work refuse an answer (`team.answer`): a stopped thread's open
     // question waits for nobody, and a failed one's waits for a retry, which the failed
     // attention below asks for.
+    let mut asks = Vec::new();
     if let Some((id, question, respondent)) = s
         .question
         .as_ref()
         .filter(|_| s.state != "stopped" && s.state != "failed")
     {
-        return action(
+        asks.push(action(
             viewer,
-            Some(*respondent),
+            &[*respondent],
             "Question for you",
             "Waiting for an answer",
             json!({"kind":"question","message":question,"questionId":id,"respondentId":respondent}),
-        );
+        ));
     }
     if !s.proposals.is_empty() {
         let count = s.proposals.len();
-        return action(
+        asks.push(action(
             viewer,
-            None,
+            &s.asked.proposals,
             "Review needed",
             "Review needed",
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":s.proposals}),
-        );
+        ));
     }
     // A member may approve a change whose session failed (Foundry, 12 November 2026: the
     // agent pushed and validated its change, then its last turn ran out of model budget).
@@ -363,7 +409,18 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     // completed work whose change is merged after it completed. `progressBeforeMerge`: the
     // progress of failed or completed work was written before the merge and is its last;
     // a stop's progress already says why the work ended (`end_in_tx`).
-    if ended(&s.state) && s.change_merged {
+    // Completed work is Done only when no change raised on the thread is still open: a merge of one
+    // change of several is not the end. An open change reads as it waits on its owner or viewer.
+    if s.state == "completed"
+        && let Some(open) = outside_attention::open_change(&s.changes, viewer, &s.asked.thread)
+    {
+        asks.push(open);
+    }
+    if let Some(reason) = pick(asks) {
+        return reason;
+    }
+    let merged_outside = s.changes.iter().any(|c| c.state == "merged");
+    if ended(&s.state) && (s.change_merged || (s.state == "completed" && merged_outside)) {
         return json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":s.state != "stopped"});
     }
     if s.state == "completed" {
@@ -375,7 +432,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if !s.can_code {
         return action(
             viewer,
-            Some(s.starter),
+            &[s.starter],
             "Connect a coding subscription",
             "Waiting for a coding subscription",
             json!({"kind":"coding_subscription","message":"This thread cannot run yet: the member who started it has no coding subscription connected. That member asks their agent in the chat to connect their coding subscription. The thread continues on its own once it is connected."}),
@@ -384,7 +441,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if s.state == "failed" {
         return action(
             viewer,
-            None,
+            &s.asked.thread,
             "Execution failed",
             "Execution failed",
             json!({"kind":"failed","message":format!("{} An authorized teammate can retry it.", non_empty(&s.progress, "The delivery session failed.")),"deliveryId":s.last_delivery}),
@@ -393,7 +450,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if let Some(d) = s.delivery.as_ref().filter(|d| d.state == "exhausted") {
         return action(
             viewer,
-            None,
+            &s.asked.thread,
             "Execution needs attention",
             "Execution needs attention",
             json!({"kind":"retry","message":format!("Message delivery stopped after {} attempts. An authorized teammate can retry it.", d.attempts),"deliveryId":d.id,"attempts":d.attempts,"failureCode":d.failure_code,"exhausted":true}),
@@ -403,7 +460,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if s.state == "blocked" || blocked_delivery.is_some() {
         return action(
             viewer,
-            None,
+            &s.asked.thread,
             "Execution needs attention",
             "Execution needs attention",
             json!({"kind":"blocked","message":non_empty(&s.progress, "Delivery is blocked."),"deliveryId":blocked_delivery.map(|d| d.id),"failureCode":blocked_delivery.and_then(|d| d.failure_code.clone())}),
@@ -425,7 +482,7 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
     if s.state == "ready" {
         return action(
             viewer,
-            Some(s.starter),
+            &[s.starter],
             "Waiting for your message",
             "Waiting for a message",
             json!({"kind":"message","message":"The delivery agent finished its turn without completing and is waiting for a message."}),
@@ -440,10 +497,14 @@ fn derive(s: &Signals, viewer: Uuid) -> Value {
 fn parked(s: &Signals) -> Option<String> {
     let (tries, cause) = super::minion::stopped_restarting(s.lost_reason.as_deref()?)?;
     Some(if s.wake_requested {
-        "Supabuild is trying to restart the delivery environment again, as you asked.".to_owned()
+        concat!(
+            studio_core::product_name!(),
+            " is trying to restart the delivery environment again, as you asked."
+        )
+        .to_owned()
     } else {
         format!(
-            "Supabuild stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to restart the delivery environment after {tries} tries. The last cause was: {cause}. Send a message or retry the thread to try again. If it fails again, the people who run the installation must fix it."
         )
     })
 }
@@ -459,7 +520,7 @@ fn environment(s: &Signals) -> Option<Value> {
         "starting" => "Waiting for the delivery environment to start. A new environment usually takes about 2 minutes, most of it downloading the thread image. Tell the person that; if it takes over 4 minutes, tell them it is taking longer than usual. It has not finished.".to_owned(),
         "lost" if parked(s).is_some() => parked(s).unwrap_or_default(),
         // The owner's reason stays in `lostReason` below, never in the sentence a person reads.
-        "lost" => "The delivery environment stopped serving; Supabuild is recovering it.".to_owned(),
+        "lost" => concat!("The delivery environment stopped serving; ", studio_core::product_name!(), " is recovering it.").to_owned(),
         "suspended" if s.wake_requested || queued => {
             "Waking the paused delivery environment.".to_owned()
         }
@@ -478,6 +539,13 @@ fn non_empty<'a>(text: &'a str, fallback: &'a str) -> &'a str {
         text
     }
 }
+
+#[path = "asked.rs"]
+mod asked;
+#[path = "outside_attention.rs"]
+mod outside_attention;
+/// The timeline entries that show work on a thread.
+pub(crate) use outside_attention::{LIVE_JOIN, WORK_KINDS, open_work};
 
 #[cfg(test)]
 #[path = "attention_tests.rs"]

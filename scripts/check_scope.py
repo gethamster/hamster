@@ -76,6 +76,8 @@ COMPILED_MARKDOWN_TREES = (
     'apps/agent/delivery',
     'apps/agent/extensions',
     'apps/studio/server/src',
+    # Studio embeds the agent kit's skill and serves it (`apps/studio/server/src/agent_kit.rs`).
+    'apps/studio/agent-kit/skills',
 )
 
 # Markdown outside those trees that a test reads. A test in sandbox-access
@@ -135,7 +137,7 @@ def ignored(path):
     """Paths this workflow does not compile or execute."""
     if compiled_markdown(path):
         return False
-    if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/skills/')):
+    if path.endswith('.md') or path.startswith(('docs/', '.agents/', '.claude/', '.codex/')):
         return True
     return path.startswith('.github/') and path != '.github/workflows/check.yml'
 
@@ -166,7 +168,8 @@ def affected(path):
         # job only tests system libs, which do not depend on it.
         jobs.update(('system_runtime', 'studio_runtime', 'studio_database', 'sandbox_access'))
     if (under(path, 'apps/studio/server') or under(path, 'apps/studio/scripts')
-            or path == 'apps/studio/web/chatgpt-view-version'):
+            or path == 'apps/studio/web/chatgpt-view-version'
+            or under(path, 'apps/studio/agent-kit')):
         jobs.update(('studio_runtime', 'studio_database'))
     elif under(path, 'apps/studio/web'):
         jobs.add('studio_runtime')

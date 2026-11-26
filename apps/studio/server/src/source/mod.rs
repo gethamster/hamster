@@ -14,21 +14,26 @@ mod bundle;
 mod catalog;
 mod git;
 mod imports;
+mod landing;
 mod merge;
 pub use merge::run;
-mod changes;
+pub(crate) mod change_title;
+pub(crate) mod changes;
 pub(crate) mod github;
 mod github_observer;
 mod our_git;
 pub(crate) use our_git::ensure_our_git_profile;
+pub use our_git::listening_on;
 mod project_source;
 mod providers;
+pub(crate) mod raise;
 pub(crate) mod readiness;
 mod revisions;
 mod selection;
 pub(crate) use changes::{
     ThreadChange, approve_as_member, change_as_member, changes_as_member, github_thread_merge,
-    reject_as_member, submit_as_member, thread_changes,
+    keep_branch_heads, keep_change_counts, raise_as_member, reject_as_member, submit_as_member,
+    submit_thread_head, thread_changes,
 };
 pub(crate) use project_source::{ProjectSource, project_sources, project_sources_in};
 mod status;

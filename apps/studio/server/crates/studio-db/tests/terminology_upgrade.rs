@@ -96,6 +96,10 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
         assert_eq!(retained_snapshot_records(&pool).await?, before, "upgrade preserves identities, source bindings, historical images, trials and transcript/audit evidence");
         let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM projects WHERE archived_at IS NOT NULL").fetch_one(&pool).await?;
         assert_eq!(archived, 0, "the upgrade archives no retained project");
+        let suspended: i64 = sqlx::query_scalar("SELECT count(*) FROM memberships WHERE suspended_at IS NOT NULL").fetch_one(&pool).await?;
+        assert_eq!(suspended, 0, "the upgrade suspends no active member");
+        let revision: i64 = sqlx::query_scalar("SELECT auth_revision FROM organizations WHERE id='00000000-0000-4000-8000-000000000002'").fetch_one(&pool).await?;
+        assert_eq!(revision, 2, "0162 gives the roleless member access back once");
         let after_receipts: Vec<(i64, Vec<u8>)> = sqlx::query_as("SELECT version,checksum FROM _sqlx_migrations WHERE version<114 ORDER BY version").fetch_all(&pool).await?;
         assert_eq!(receipts, after_receipts, "historical migration receipts remain unchanged");
         let requests: i64 = sqlx::query_scalar("SELECT count(*) FROM project_dependency_preparations").fetch_one(&pool).await?;
@@ -110,7 +114,19 @@ async fn snapshot_history_upgrade_preserves_project_thread_sources_and_evidence(
 
 /// Columns later migrations added to a compared table. The modeled previous schema lacks
 /// them, so they are left out of the row JSON; each is asserted separately where it matters.
-const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[("projects", "archived_at")];
+const ADDED_AFTER_PREVIOUS_SCHEMA: &[(&str, &str)] = &[
+    ("projects", "archived_at"),
+    ("projects", "preview_links"),
+    ("team_work", "ended_by"),
+    ("memberships", "suspended_at"),
+];
+
+/// Columns the upgrade changes or removes on purpose, left out of the row JSON; a changed one
+/// is asserted separately. 0183 drops the thread type: a thread is a thread.
+const CHANGED_BY_UPGRADE: &[(&str, &str)] = &[
+    ("organizations", "auth_revision"),
+    ("workspace_threads", "thread_kind"),
+];
 
 async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(String, String)>> {
     let mut records = Vec::new();
@@ -135,6 +151,7 @@ async fn retained_snapshot_records(pool: &sqlx::PgPool) -> anyhow::Result<Vec<(S
         // The identifiers are a fixed allowlist; row JSON compares every stored field.
         let added: Vec<&str> = ADDED_AFTER_PREVIOUS_SCHEMA
             .iter()
+            .chain(CHANGED_BY_UPGRADE)
             .filter(|(owner, _)| *owner == table)
             .map(|(_, column)| *column)
             .collect();

@@ -1,18 +1,17 @@
-import { repositoryLabel } from './repository-label.mjs';
 import { useMemo, useState, type ReactNode } from 'react';
 import { Columns3, GitBranch, GitPullRequest, Table2 } from 'lucide-react';
-import { Button } from './components/ui/button';
-import { Badge } from './components/ui/badge';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow, TableTitle, TableTitleText } from './components/ui/table';
+import { Item, ItemContent, ItemMedia, ItemTitle } from './components/ui/item';
 import { ListToolbar } from './components/ListToolbar';
 import { ListDisplay } from './components/ListDisplay';
-import { ListRow } from './components/ListRow';
 import { SearchInput } from './components/SearchInput';
 import { EmptyList } from './components/EmptyList';
 import { useListLayout } from './components/useListLayout';
 import { LoadingPulse } from './components/LoadingPulse';
 import { changeLabels } from './change-labels.mjs';
+import { releaseTitle } from './change-title.mjs';
 import { navigateReleases, type ReleaseChange } from './release-changes';
+import { ChangeStatus } from './release-parts';
 
 const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'In progress', states: ['available', 'draft'] },
@@ -21,10 +20,15 @@ const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'Approved', states: ['approved', 'merging'] },
   { title: 'Completed', states: ['merged', 'closed', 'rejected'] },
 ];
-const sourceLabels = { our_git: 'Our Git', github: 'GitHub' };
+const sourceLabels = { our_git: 'Built-in Git', github: 'GitHub' };
 
-export function ChangeCollection({ changes, loading, error, projectId, orgId, actions }: {
-  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode;
+function ChangeIcon({ change }: { change: ReleaseChange }) {
+  const Icon = change.provider === 'github' ? GitPullRequest : GitBranch;
+  return <Icon size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />;
+}
+
+export function ChangeCollection({ changes, loading, error, projectId, orgId, actions, selectedId }: {
+  changes: ReleaseChange[]; loading: boolean; error: boolean; projectId: string; orgId: string; actions?: ReactNode; selectedId?: string | null;
 }) {
   const [query, setQuery] = useState('');
   const [statuses, setStatuses] = useState<string[]>([]);
@@ -33,12 +37,10 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const matches = useMemo(() => changes.filter(change => (!statuses.length || statuses.includes(change.state))
     && (!sources.length || sources.includes(change.provider))
-    && [change.title, change.repository, change.branch, change.baseBranch, change.author, change.headSha, changeLabels[change.state]]
+    && [change.title, change.threadTitle, change.description, change.repository, change.branch, change.baseBranch, change.author, change.headSha, changeLabels[change.state]]
       .some(value => value?.toLocaleLowerCase().includes(normalizedQuery))), [changes, statuses, sources, normalizedQuery]);
   const open = (change: ReleaseChange) => navigateReleases(projectId, { change: change.id, file: null });
-  const status = (change: ReleaseChange) => <Badge variant={change.state === 'held' ? 'destructive' : 'secondary'}>{changeLabels[change.state]}</Badge>;
-  const icon = (change: ReleaseChange) => change.provider === 'github' ? <GitPullRequest size={16} /> : <GitBranch size={16} />;
-  return <div className="release-collection">
+  return <div className="flex min-h-0 min-w-0 flex-1 flex-col">
     <ListToolbar search={<SearchInput label="Search changes" value={query} onChange={setQuery} />} filters={[
       { ariaLabel: 'Filter change status', singularLabel: 'Status', pluralLabel: 'Statuses', values: statuses, onChange: setStatuses,
         options: Object.entries(changeLabels).map(([value, label]) => ({ value, label })) },
@@ -48,18 +50,49 @@ export function ChangeCollection({ changes, loading, error, projectId, orgId, ac
       viewLabel="Change view" views={[{ value: 'table', label: 'Table', icon: Table2 }, { value: 'grid', label: 'Kanban', icon: Columns3 }]} /></>} />
     {loading ? <LoadingPulse label="Loading changes…" />
       : !matches.length ? (!error || changes.length > 0) && <EmptyList message={changes.length ? 'No changes match your filters.' : 'No source changes to review.'} />
-      : layout === 'grid' ? <div className="release-board" aria-label="Changes by status">{stages.filter(stage => matches.some(change => stage.states.includes(change.state))).map(stage => <section className="release-board-column" key={stage.title} aria-label={stage.title}>
-        <h2>{stage.title}</h2>
-        {matches.filter(change => stage.states.includes(change.state)).map(change => <div className="release-board-card" key={change.id} title={change.title}><ListRow icon={icon(change)} title={change.title}
-          subtitle={[repositoryLabel(change.repository), change.author].filter(Boolean).join(' · ')} onClick={() => open(change)} />
-          <div className="release-board-meta">{status(change)}<code title={change.headSha}>{change.headSha.slice(0, 7)}</code></div></div>)}
-      </section>)}</div>
-      : <Table aria-label="Changes" className="release-table" surface="plain"><TableHeader><TableRow><TableHead>Change</TableHead><TableHead>Status</TableHead><TableHead>Source</TableHead><TableHead>Author</TableHead></TableRow></TableHeader>
-        <TableBody>{matches.map(change => <TableRow key={change.id} onClick={() => open(change)}>
-          <TableCell><Button variant="ghost" className="release-table-title" onClick={event => { event.stopPropagation(); open(change); }}>{icon(change)}<span>{change.title}</span></Button>
-            <div className="release-table-meta" title={change.repository}>{repositoryLabel(change.repository)}</div></TableCell>
-          <TableCell>{status(change)}</TableCell><TableCell><span className="release-branch" title={`${change.branch} → ${change.baseBranch}`}>{change.branch} → {change.baseBranch}</span><code className="release-table-meta" title={change.headSha}>{change.headSha.slice(0, 7)}</code></TableCell>
-          <TableCell>{change.author || '—'}</TableCell>
-        </TableRow>)}</TableBody></Table>}
+      : layout === 'grid' ? <ChangeBoard changes={matches} onOpen={open} />
+      : <ChangeTable changes={matches} onOpen={open} selectedId={selectedId} />}
+  </div>;
+}
+
+/** Changes use the same name-and-status table as Knowledge; review details live in the open pane. */
+function ChangeTable({ changes, onOpen, selectedId }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void; selectedId?: string | null }) {
+  return <Table aria-label="Changes" surface="plain" className="table-fixed">
+    <TableHeader><TableRow>
+      <TableHead>Name</TableHead><TableHead className="w-36 @2xl/table:w-40">Status</TableHead>
+    </TableRow></TableHeader>
+    <TableBody>{changes.map(change => {
+      const named = releaseTitle(change);
+      return <TableRow key={change.id} className="list-row cursor-pointer" data-state={selectedId === change.id ? 'selected' : undefined} onClick={() => onOpen(change)}>
+        <TableCell>
+          <TableTitle className="list-row-title" data-change-id={change.id} aria-current={selectedId === change.id ? 'true' : undefined}
+            title={named.title} dir="auto" onClick={event => { event.stopPropagation(); onOpen(change); }}>
+            <ChangeIcon change={change} /><TableTitleText>{named.title}</TableTitleText>
+          </TableTitle>
+        </TableCell>
+        <TableCell><ChangeStatus state={change.state} /></TableCell>
+      </TableRow>;
+    })}</TableBody>
+  </Table>;
+}
+
+/** The changes by stage, one column each, scrolling sideways when the columns do not fit. */
+function ChangeBoard({ changes, onOpen }: { changes: ReleaseChange[]; onOpen: (change: ReleaseChange) => void }) {
+  return <div className="flex min-w-0 gap-3 overflow-x-auto overscroll-x-contain pb-3" aria-label="Changes by status">
+    {stages.filter(stage => changes.some(change => stage.states.includes(change.state))).map(stage => <section key={stage.title} aria-label={stage.title}
+      className="flex min-w-72 flex-1 flex-col gap-2 rounded-lg bg-surface-panel p-2">
+      <h2 className="m-0 px-1 py-0.5 text-xs font-medium text-muted-foreground">{stage.title}</h2>
+      {changes.filter(change => stage.states.includes(change.state)).map(change => {
+        const named = releaseTitle(change);
+        return <Item key={change.id} variant="outline" size="sm" className="list-row items-start bg-background p-3 text-left hover:bg-hover-solid"
+          title={named.title} data-change-id={change.id} render={<button type="button" onClick={() => onOpen(change)} />}>
+          <ItemMedia className="h-5 w-5"><ChangeIcon change={change} /></ItemMedia>
+          <ItemContent className="min-w-0 gap-1">
+            <ItemTitle className="list-row-title line-clamp-none w-full wrap-anywhere" dir="auto">{named.title}</ItemTitle>
+          </ItemContent>
+          <div className="basis-full pl-7.5"><ChangeStatus state={change.state} /></div>
+        </Item>;
+      })}
+    </section>)}
   </div>;
 }

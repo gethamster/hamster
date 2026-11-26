@@ -158,7 +158,6 @@
 }
 .workspace-nav.mobile-navigation-drawer .nav-brand { margin: 0; }
 .workspace-nav.mobile-navigation-drawer .nav-content { flex: 1; }
-.workspace-nav.mobile-navigation-drawer .nav-title-row .nav-new-thread { display: none; }
 @media (max-width: 800px) {
   .has-navigation:has(.workspace-nav) {
     padding-left: 0;
@@ -184,6 +183,7 @@
     margin: 0;
     padding: 0 var(--space-1_5);
   }
+  :root:has(.has-navigation > .workspace-nav) { --navigation-top: var(--space-12); }
   .has-navigation:has(.workspace-nav) .page-shell { --navigation-top: var(--space-12); }
 }
 .mobile-navigation-header > button,

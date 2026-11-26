@@ -74,13 +74,17 @@ fn draft(title: &str, message: &str) -> AppResult<String> {
 
 /// Publishes the request's scope and returns its file ID once accepted.
 /// Refuses with a conflict naming the proposal when it awaits acceptance.
-/// `key` identifies the delegation (its conversation and operation ID).
+/// `key` identifies the request: a delegation's conversation and operation ID, or a
+/// Signals incident's start operation. The acceptance is recorded under `channel`:
+/// `Studio` when a member asked Chief, `System` when a Signals incident starts work with
+/// nobody present.
 pub(crate) async fn accepted(
     state: &AppState,
     grant: &Grant,
     key: &str,
     title: &str,
     message: &str,
+    channel: Channel,
 ) -> AppResult<Uuid> {
     let identity = Identity::of(key);
     let path = format!(
@@ -138,7 +142,7 @@ pub(crate) async fn accepted(
             action: "accept".into(),
             rationale: AUTOMATIC.into(),
         },
-        Channel::Studio,
+        channel,
     )
     .await?;
     Ok(identity.file)

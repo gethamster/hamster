@@ -1,7 +1,7 @@
 //! Small bounded admission guard before provider calls and authentication database work.
 use axum::{
     Json,
-    extract::{ConnectInfo, Request},
+    extract::Request,
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -10,7 +10,6 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
-    net::SocketAddr,
     sync::{Mutex, OnceLock},
     time::{Duration, Instant},
 };
@@ -38,11 +37,24 @@ const DOCUMENT_FETCH: Budget = Budget {
     client: 10,
     global: 60,
 };
-// Repository traffic is independent of interactive sign-in. All edge requests
-// arrive over loopback, so use the presented credential as the per-client key.
+// Repository traffic is independent of interactive sign-in. Clients behind one
+// address (an office, or every client behind a proxy Studio does not run) share
+// it, so the presented credential is the per-client key; without one, the client
+// address is.
 const GIT: Budget = Budget {
     client: 1200,
     global: 12000,
+};
+/// The device sign-in: new codes from one client address, and codes one member tries on the
+/// approval page. A user code has 20^8 values and lives 10 minutes, so ten tries a minute
+/// cannot find another person's code.
+const DEVICE: Budget = Budget {
+    client: 10,
+    global: 120,
+};
+const DEVICE_LOOKUP: Budget = Budget {
+    client: 10,
+    global: 600,
 };
 struct Counter {
     started: Instant,
@@ -69,6 +81,8 @@ static AUTHENTICATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static REGISTRATION_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static GIT_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 static DOCUMENT_FETCH_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+static DEVICE_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+static DEVICE_LOOKUP_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
 fn admit(limits: &OnceLock<Mutex<Limits>>, budget: &Budget, key: String) -> bool {
     let now = Instant::now();
     let limits = limits.get_or_init(|| {
@@ -123,6 +137,25 @@ pub(crate) async fn registration(request: Request, next: Next) -> Response {
     )
     .await
 }
+pub(crate) async fn device(request: Request, next: Next) -> Response {
+    limit(
+        request,
+        next,
+        &DEVICE_LIMITS,
+        &DEVICE,
+        false,
+        "Too many Git sign-in codes were asked for. Try again in a minute.",
+    )
+    .await
+}
+/// Whether the member may try one more user code on the device approval page now.
+pub(crate) fn admit_device_lookup(user: uuid::Uuid) -> bool {
+    admit(
+        &DEVICE_LOOKUP_LIMITS,
+        &DEVICE_LOOKUP,
+        format!("user:{user}"),
+    )
+}
 /// Whether Studio may fetch one more client metadata document from `host` now.
 pub(crate) fn admit_document_fetch(host: &str) -> bool {
     admit(
@@ -141,6 +174,33 @@ pub(super) async fn git(request: Request, next: Next) -> Response {
         "Too many Git requests. Try again shortly.",
     )
     .await
+}
+/// Failed Git token checks from one client address: after this many in a minute, every Git
+/// token from that address is refused until the minute ends.
+const GIT_FAILURES: Budget = Budget {
+    client: 20,
+    global: 600,
+};
+static GIT_FAILURE_LIMITS: OnceLock<Mutex<Limits>> = OnceLock::new();
+/// Whether `client` used up its failed Git token checks for this minute.
+pub(crate) fn git_failures_exceeded(client: &str) -> bool {
+    let now = Instant::now();
+    let Some(limits) = GIT_FAILURE_LIMITS.get() else {
+        return false;
+    };
+    let Ok(limits) = limits.lock() else {
+        return true;
+    };
+    let global = now.duration_since(limits.global.started) < WINDOW
+        && limits.global.requests >= GIT_FAILURES.global;
+    global
+        || limits.clients.get(client).is_some_and(|counter| {
+            now.duration_since(counter.started) < WINDOW && counter.requests >= GIT_FAILURES.client
+        })
+}
+/// Counts one failed Git token check from `client`.
+pub(crate) fn record_git_failure(client: &str) {
+    admit(&GIT_FAILURE_LIMITS, &GIT_FAILURES, client.to_owned());
 }
 async fn limit(
     request: Request,
@@ -164,8 +224,8 @@ async fn limit(
             "credential:{}",
             hex::encode(Sha256::digest(value.as_bytes()))
         )
-    } else if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<SocketAddr>>() {
-        format!("socket:{}", peer.ip())
+    } else if let Some(client) = studio_core::http::client_address(&request) {
+        format!("client:{client}")
     } else if let Some(cookie) = request.headers().get(header::COOKIE) {
         // A fallback for in-process routers; the global cap prevents arbitrary-cookie churn.
         if cookie.as_bytes().len() > 8192 {
@@ -192,3 +252,7 @@ async fn limit(
         .insert(header::CACHE_CONTROL, "no-store".parse().unwrap());
     response
 }
+
+#[cfg(test)]
+#[path = "limits_tests.rs"]
+mod tests;

@@ -22,6 +22,11 @@ pub struct Subscription {
     pub auth_header: Option<String>,
     pub observed_through: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
+    /// `client` (events/subscribe), `studio` (Settings) or `chat` (a linked chat member's
+    /// direct-message prompts, `super::chat`).
+    pub origin: String,
+    /// Its receiver takes events in batches (`super::batch`); false when it opted out.
+    pub batch: bool,
 }
 
 pub struct New<'a> {
@@ -34,6 +39,10 @@ pub struct New<'a> {
     pub expires_at: Option<DateTime<Utc>>,
     /// The states a new subscription starts from, recorded without delivery.
     pub seen: &'a Seen,
+    /// `client` or `chat`; Studio-configured webhooks are written by `replace_studio`.
+    pub origin: &'a str,
+    /// The receiver takes events in batches.
+    pub batch: bool,
 }
 
 /// What a new `decision.requested` subscription starts from: the states it records without
@@ -66,8 +75,8 @@ pub async fn upsert(pool: &PgPool, new: New<'_>) -> AppResult<bool> {
     }
     // `xmax = 0` only on a row this statement inserted, not on one it updated. SET reads the
     // row's values from before the update.
-    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO UPDATE SET secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
-        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at)
+    let created: bool = sqlx::query_scalar("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,expires_at,origin,batch) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(id) DO UPDATE SET batch=EXCLUDED.batch,secret=EXCLUDED.secret,previous_secret=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN mcp_event_subscriptions.secret ELSE mcp_event_subscriptions.previous_secret END,rotated_at=CASE WHEN mcp_event_subscriptions.secret<>EXCLUDED.secret THEN now() ELSE mcp_event_subscriptions.rotated_at END,expires_at=EXCLUDED.expires_at,updated_at=now() RETURNING (xmax = 0)")
+        .bind(new.id).bind(new.grant_id).bind(new.event).bind(new.arguments).bind(new.url).bind(new.secret).bind(new.expires_at).bind(new.origin).bind(new.batch)
         .fetch_one(&mut *tx).await?;
     if created {
         record_seen(&mut tx, new.id, new.seen).await?;
@@ -241,7 +250,7 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
         .await?;
     add_message_events(pool).await?;
     let now: DateTime<Utc> = sqlx::query_scalar("SELECT now()").fetch_one(pool).await?;
-    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at FROM mcp_event_subscriptions ORDER BY grant_id,id")
+    let rows = sqlx::query("SELECT id,grant_id,event,arguments,url,secret,previous_secret,auth_header,observed_through,created_at,origin,batch FROM mcp_event_subscriptions ORDER BY grant_id,id")
         .fetch_all(pool)
         .await?;
     let subscriptions = rows
@@ -257,31 +266,41 @@ pub async fn live(pool: &PgPool) -> AppResult<(DateTime<Utc>, Vec<Subscription>)
             auth_header: row.get("auth_header"),
             observed_through: row.get("observed_through"),
             created_at: row.get("created_at"),
+            origin: row.get("origin"),
+            batch: row.get("batch"),
         })
         .collect();
     Ok((now, subscriptions))
 }
 
-/// Teammates' messages always reach a Studio-configured webhook. One saved before
-/// `message.updated` existed gets its subscription here, under the webhook's URL, header and
-/// secret, and starts from the member's oldest waiting message.
+/// Teammates' messages, and what happens on the threads a member follows, always reach a
+/// Studio-configured webhook. One saved before `message.updated` or `thread.activity` existed
+/// gets its subscription here, under the webhook's URL, header and secret; a message one
+/// starts from the member's oldest waiting message, a thread one from now.
 async fn add_message_events(pool: &PgPool) -> AppResult<()> {
-    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header FROM mcp_event_subscriptions s \
+    for event in [super::MESSAGE_UPDATED, super::THREAD_ACTIVITY] {
+        add_studio_event(pool, event).await?;
+    }
+    Ok(())
+}
+
+async fn add_studio_event(pool: &PgPool, event: &str) -> AppResult<()> {
+    let missing = sqlx::query("SELECT DISTINCT ON (s.grant_id) s.grant_id,s.url,s.secret,s.auth_header,s.batch FROM mcp_event_subscriptions s \
         WHERE s.origin='studio' AND NOT EXISTS(SELECT 1 FROM mcp_event_subscriptions m WHERE m.grant_id=s.grant_id AND m.origin='studio' AND m.event=$1) \
         AND (SELECT count(*) FROM mcp_event_subscriptions n WHERE n.grant_id=s.grant_id)<$2 \
         ORDER BY s.grant_id,s.id")
-        .bind(super::MESSAGE_UPDATED)
+        .bind(event)
         .bind(PER_GRANT)
         .fetch_all(pool)
         .await?;
     let origin = serde_json::json!({"origin": "studio"});
     for row in missing {
         let (grant_id, url): (Uuid, String) = (row.get("grant_id"), row.get("url"));
-        let id = super::subscription_id(grant_id, &url, super::MESSAGE_UPDATED, &origin);
+        let id = super::subscription_id(grant_id, &url, event, &origin);
         let mut tx = pool.begin().await?;
-        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now()) ON CONFLICT(id) DO NOTHING")
-            .bind(&id).bind(grant_id).bind(super::MESSAGE_UPDATED).bind(&url)
-            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header"))
+        let added = sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now(),$7) ON CONFLICT(id) DO NOTHING")
+            .bind(&id).bind(grant_id).bind(event).bind(&url)
+            .bind(row.get::<String, _>("secret")).bind(row.get::<Option<String>, _>("auth_header")).bind(row.get::<bool, _>("batch"))
             .execute(&mut *tx).await?;
         if added.rows_affected() == 1 {
             start_from_waiting_messages(&mut tx, &id).await?;
@@ -299,6 +318,8 @@ pub struct StudioWebhook<'a> {
     pub events: &'a [&'a str],
     /// What its `decision.requested` subscription starts from.
     pub seen: &'a Seen,
+    /// It takes events in batches.
+    pub batch: bool,
 }
 
 /// Replace the grant's Studio-configured webhook (`None` removes it). Durable: it ends with
@@ -338,8 +359,8 @@ pub async fn replace_studio(
         let origin = serde_json::json!({"origin": "studio"});
         for event in webhook.events {
             let id = super::subscription_id(grant_id, webhook.url, event, &origin);
-            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now())")
-                .bind(&id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header)
+            sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin,auth_header,expires_at,last_delivery_at,batch) VALUES($1,$2,$3,'{}',$4,$5,'studio',$6,NULL,now(),$7)")
+                .bind(&id).bind(grant_id).bind(event).bind(webhook.url).bind(webhook.secret).bind(webhook.auth_header).bind(webhook.batch)
                 .execute(&mut *tx).await?;
             if *event == super::DECISION_REQUESTED {
                 record_seen(&mut tx, &id, webhook.seen).await?;
@@ -357,33 +378,45 @@ pub struct StudioView {
     pub url: String,
     pub authorization: bool,
     pub events: Vec<String>,
+    /// It takes events in batches.
+    pub batch: bool,
     /// The latest delivery across its events, and its error if it failed.
     pub last_delivery_at: Option<DateTime<Utc>>,
     pub last_delivery_error: Option<String>,
 }
 
 pub async fn studio(pool: &PgPool, grant_id: Uuid) -> AppResult<Option<StudioView>> {
-    type Row = (String, bool, String, Option<DateTime<Utc>>, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
+    type Row = (
+        String,
+        bool,
+        String,
+        Option<DateTime<Utc>>,
+        Option<String>,
+        bool,
+    );
+    let rows: Vec<Row> = sqlx::query_as("SELECT url,auth_header IS NOT NULL,event,last_delivery_at,last_delivery_error,batch FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='studio' ORDER BY last_delivery_at DESC NULLS LAST,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?;
-    Ok(rows.first().map(|(url, authorization, _, at, error)| {
-        let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
-        events.sort();
-        StudioView {
-            url: url.clone(),
-            authorization: *authorization,
-            events,
-            last_delivery_at: *at,
-            last_delivery_error: error.clone(),
-        }
-    }))
+    Ok(rows
+        .first()
+        .map(|(url, authorization, _, at, error, batch)| {
+            let mut events: Vec<String> = rows.iter().map(|row| row.2.clone()).collect();
+            events.sort();
+            StudioView {
+                url: url.clone(),
+                authorization: *authorization,
+                events,
+                batch: *batch,
+                last_delivery_at: *at,
+                last_delivery_error: error.clone(),
+            }
+        }))
 }
 
 /// Every subscription the grant holds, for `read help`: (event, origin, URL).
 pub async fn held(pool: &PgPool, grant_id: Uuid) -> AppResult<Vec<(String, String, String)>> {
-    Ok(sqlx::query_as("SELECT event,origin,url FROM mcp_event_subscriptions WHERE grant_id=$1 AND (expires_at IS NULL OR expires_at>now()) ORDER BY origin,event")
+    Ok(sqlx::query_as("SELECT event,origin,url FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin<>'chat' AND (expires_at IS NULL OR expires_at>now()) ORDER BY origin,event")
         .bind(grant_id)
         .fetch_all(pool)
         .await?)
@@ -472,7 +505,10 @@ pub async fn changed_invocations(
     projects: &[Uuid],
     only: Option<Uuid>,
     since: DateTime<Utc>,
+    own: bool,
 ) -> AppResult<Vec<Changed>> {
+    // `own` also admits the member's own asks started anywhere, such as Studio's chat, but
+    // never a delivery's `team:` conversation. Only the chat bridge asks for it.
     // An ask changes when an event is copied, a message is delivered or its session ends,
     // and once more when its silence reaches `LOST_AFTER` and `read discovery/<invocationId>`
     // reports it lost, measured as that read measures it. The newest event and session are
@@ -483,14 +519,15 @@ pub async fn changed_invocations(
         CROSS JOIN LATERAL (SELECT GREATEST((SELECT e.recorded_at FROM conversation_events e WHERE e.conversation_id=c.id ORDER BY e.generation DESC,e.harness_index DESC LIMIT 1),(SELECT max(o.updated_at) FROM backend_operations o WHERE o.org_id=c.org_id AND o.actor_id=c.creator_id AND o.resource_id=c.id AND o.action='agent_message' AND o.state<>'rejected'),c.created_at) AS active, \
             (SELECT s.ended_at FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS ended) f \
         CROSS JOIN LATERAL (SELECT GREATEST(f.active,f.ended,(SELECT max(i.replied_at) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$1),CASE WHEN f.active+make_interval(mins=>$7)<=now() THEN f.active+make_interval(mins=>$7) END) AS at) changed \
-        WHERE c.org_id=$2 AND c.project_id=ANY($3) AND ((c.creator_id=$1 AND c.creation_operation LIKE 'mcp-invocation-%') OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
-        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost)
+        WHERE c.org_id=$2 AND c.project_id=ANY($3) AND ((c.creator_id=$1 AND (c.creation_operation LIKE 'mcp-invocation-%' OR ($8 AND c.creation_operation NOT LIKE 'team:%'))) OR EXISTS(SELECT 1 FROM intelligence_events r WHERE r.org_id=c.org_id AND r.resource_id=c.id AND r.producer='studio:teammate-outreach' AND r.direction='observe' AND r.kind='teammate.mcp-route' AND r.payload->>'respondentId'=$1::text AND (r.payload->>'expiresAt')::timestamptz>now() AND NOT EXISTS(SELECT 1 FROM intelligence_events x WHERE x.org_id=r.org_id AND x.producer=r.producer AND x.direction='observe' AND x.kind='teammate.cancelled' AND x.operation_id='teammate.cancelled:'||r.id::text))) AND ($4::uuid IS NULL OR c.id=$4) AND changed.at>$5 ORDER BY changed.at LIMIT $6")
+        .bind(grant.actor_id).bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64).bind(lost).bind(own)
         .fetch_all(pool).await?)
 }
 
-/// Delivery threads in `projects` whose stored team-work state, or whose Our Git submission
+/// Threads in `projects` whose stored team-work state, or whose Our Git submission
 /// (submitted, approved, merged or held), changed since `since`, oldest change first across
-/// those projects.
+/// those projects. A submission counts even when the thread has no delivery: a change raised
+/// on a record of an idea still waits for approval.
 pub async fn changed_threads(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
@@ -498,7 +535,7 @@ pub async fn changed_threads(
     only: Option<Uuid>,
     since: DateTime<Utc>,
 ) -> AppResult<Vec<Changed>> {
-    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT w.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=ANY($2) AND s.project_id=w.project_id AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
+    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE p.org_id=$1 AND s.project_id=ANY($2) AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
         .bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
         .fetch_all(pool).await?)
 }

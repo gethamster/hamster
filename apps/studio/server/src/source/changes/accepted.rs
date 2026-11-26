@@ -24,6 +24,8 @@ fn project_revision(row: &Value) -> Change {
     Change {
         id: format!("revision:{}", text("id")),
         provider: text("provider"),
+        thread_title: None,
+        description: None,
         title: if text("reference").contains(":import:") {
             "Imported source"
         } else {
@@ -47,6 +49,7 @@ fn project_revision(row: &Value) -> Change {
         can_reject: false,
         latest_change_id: None,
         held_reason: None,
+        merge: None,
         checks: Vec::new(),
         files: None,
         diff: None,

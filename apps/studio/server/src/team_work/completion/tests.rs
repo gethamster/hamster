@@ -84,13 +84,16 @@ async fn fixture(state: &AppState, issuer: &str) -> anyhow::Result<Fixture> {
         .bind(project).bind(org).bind(actor).bind(thread).bind(conversation).execute(&mut *tx).await?;
     state
         .authz
-        .grant_participant_role_in_tx(&mut tx, org, project, actor, reader, "Editor")
+        .grant_participant_role_in_tx(&mut tx, org, project, actor, reader)
         .await?;
     state
         .authz
         .grant_owner_in_tx(&mut tx, org, thread, actor)
         .await?;
-    sqlx::query("INSERT INTO workspace_threads(id,thread_kind,title,brief) VALUES($1,'work','Result','Result')").bind(thread).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Result','Result')")
+        .bind(thread)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Result',$5,now()+interval '1 hour')")
         .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,'result-test')")
@@ -145,7 +148,7 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
     match super::super::native(state, &context, "team.complete", stale).await {
         Err(AppError::Conflict(message)) => {
             assert!(
-                message.contains("Rerun validation in the recovered environment"),
+                message.contains("Rerun validation in the recovered delivery sandbox"),
                 "{message}"
             )
         }
@@ -576,4 +579,56 @@ async fn completes_with_role_sync(state: &AppState, issuer: &str) -> anyhow::Res
             anyhow::bail!("team.complete waited on its own organization row: {sessions:?}")
         }
     }
+}
+
+#[test]
+fn delivered_reads_the_optional_title_and_repositories() {
+    // An agent that sends neither completes as before.
+    assert_eq!(
+        delivered(&json!({})).unwrap(),
+        json!({"title": null, "details": null, "repositories": []})
+    );
+    let args = json!({"title": " Open todo counter ", "details": "Shows N left.", "repositories": [
+        {"name": "todo-app", "branch": "threads/a", "commit": "cfdc469ce747", "pullRequest": "https://github.com/o/todo-app/pull/10"},
+        {"name": "api", "branch": "threads/a", "commit": "0123456"},
+    ]});
+    assert_eq!(
+        delivered(&args).unwrap(),
+        json!({"title": "Open todo counter", "details": "Shows N left.", "repositories": [
+            {"name": "todo-app", "branch": "threads/a", "commit": "cfdc469ce747", "pullRequest": "https://github.com/o/todo-app/pull/10"},
+            {"name": "api", "branch": "threads/a", "commit": "0123456", "pullRequest": null},
+        ]})
+    );
+    for bad in [
+        json!({"title": "two\nlines"}),
+        json!({"title": "x".repeat(121)}),
+        json!({"details": "x".repeat(4001)}),
+        json!({"repositories": [{"name": "a", "branch": "b", "commit": "not-hex"}]}),
+        json!({"repositories": [{"name": "a", "branch": "b", "commit": "0123456", "pullRequest": "http://x"}]}),
+        json!({"repositories": [{"branch": "b", "commit": "0123456"}]}),
+    ] {
+        assert!(delivered(&bad).is_err(), "{bad}");
+    }
+}
+
+/// A delivery sandbox's change takes the session's details first, else its summary, cut at a
+/// line end to 1,000 characters with an ellipsis.
+#[test]
+fn a_delivery_describes_its_change_in_at_most_1000_characters() {
+    assert_eq!(change_description(None, None), None);
+    assert_eq!(
+        change_description(Some("  "), Some(" Summary ")).as_deref(),
+        Some("Summary")
+    );
+    assert_eq!(
+        change_description(Some("Details"), Some("Summary")).as_deref(),
+        Some("Details")
+    );
+    let long = format!("{}\n{}", "a".repeat(700), "b".repeat(700));
+    let cut = change_description(None, Some(&long)).unwrap();
+    assert_eq!(cut, format!("{}…", "a".repeat(700)));
+    let one_line = "c".repeat(1500);
+    let cut = change_description(Some(&one_line), None).unwrap();
+    assert_eq!(cut.chars().count(), 1000);
+    assert!(cut.ends_with('…'));
 }

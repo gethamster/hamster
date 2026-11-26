@@ -321,6 +321,8 @@ async fn delivery_repair(pool: PgPool) -> anyhow::Result<()> {
                 secret: &format!("whsec_{}", "e".repeat(48)),
                 expires_at: None,
                 seen: &store::Seen::default(),
+                origin: "client",
+                batch: false,
             },
         )
         .await?,
@@ -410,6 +412,7 @@ async fn accepted_repair(state: &AppState, vertex: &Vertex, client: bool) -> any
             url: url.clone(),
             authorization: Some("Bearer old-receiver-token".into()),
             events: vec![MESSAGE_UPDATED.into()],
+            batch: None,
         },
         &Sender::loopback(),
     )

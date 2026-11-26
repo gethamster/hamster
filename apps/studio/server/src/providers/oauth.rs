@@ -7,7 +7,10 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -492,11 +495,19 @@ async fn callback(
         Err(error) => Phase::Error(safe_error(&error)),
     };
     let message = if success {
-        "Connected. You can close this tab and return to Supabuild."
+        concat!(
+            "Connected. You can close this tab and return to ",
+            studio_core::product_name!(),
+            "."
+        )
     } else {
-        "Sign-in could not be completed. Return to Supabuild and try again."
+        concat!(
+            "Sign-in could not be completed. Return to ",
+            studio_core::product_name!(),
+            " and try again."
+        )
     };
-    let mut response = Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Provider sign-in</title><p>{message}</p></html>")).into_response();
+    let mut response = Html(format!("<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>Provider sign-in</title><p>{message}</p><script>{POPUP_DONE}</script></html>")).into_response();
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         "no-store".parse().expect("static header"),
@@ -507,12 +518,18 @@ async fn callback(
     );
     response.headers_mut().insert(
         header::CONTENT_SECURITY_POLICY,
-        "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
-            .parse()
-            .expect("static header"),
+        format!(
+            "default-src 'none'; script-src 'sha256-{}'; frame-ancestors 'none'; base-uri 'none'",
+            STANDARD.encode(Sha256::digest(POPUP_DONE))
+        )
+        .parse()
+        .expect("static header"),
     );
     Ok(response)
 }
+/// Inside the Studio authorization popup (`web/src/authorization-window.mjs`), tells the page that
+/// opened it that sign-in ended and closes; opened as a full tab, it does nothing.
+const POPUP_DONE: &str = "const k='studio.authorizationPopup';if(sessionStorage.getItem(k)){sessionStorage.removeItem(k);new BroadcastChannel('studio-authorization').postMessage('done');close();}";
 fn safe_error(error: &AppError) -> String {
     match error {
         AppError::Invalid(message)

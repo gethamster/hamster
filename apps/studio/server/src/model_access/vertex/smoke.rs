@@ -327,8 +327,15 @@ async fn postgres_platform_connection_outlives_every_administrator() -> anyhow::
         let scope = super::super::smoke::conversation(&state, actor, org).await?;
         let first = execute(&state, &cfg, "budget.reserve", &brokered_reserve(&scope)).await?;
         lapse_unclaimed_permits(&pool).await?;
-        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Organization administrator'")
+        sqlx::query("DELETE FROM authz_grants g USING authz_roles r WHERE r.id=g.role_id AND r.org_id=g.org_id AND g.org_id=$1 AND r.name='Admin'")
             .bind(org)
+            .execute(&pool)
+            .await?;
+        // The member keeps working access as a Contributor, which cannot administer.
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(Uuid::new_v4())
+            .bind(org)
+            .bind(actor)
             .execute(&pool)
             .await?;
         sqlx::query("UPDATE organizations SET auth_revision=auth_revision+1 WHERE id=$1")
@@ -410,6 +417,44 @@ async fn postgres_brokered_first_reserve_adds_the_derived_connection() -> anyhow
             connection_rows(&pool, org).await?,
             vec![(derived, "active".to_owned(), true, 1, None)]
         );
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// The agent's policy read behind a lock held elsewhere answers 503 in about 25 s, inside
+/// the agent's 30 s cutoff (local stack, 2026-11-26: it waited past the cutoff).
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_policy_read_behind_a_held_lock_answers_busy_in_time() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_policy_lock_wait", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let args = json!({"scope":scope});
+        execute(&state, &cfg, "budget.policy", &args).await?;
+        let mut held = pool.begin().await?;
+        sqlx::query("LOCK TABLE model_aggregate_budgets IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await?;
+        let started = std::time::Instant::now();
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            execute(&state, &cfg, "budget.policy", &args),
+        )
+        .await
+        .expect("the policy read stops waiting on its own")
+        .expect_err("the lock is still held");
+        assert!(matches!(refused, AppError::Unavailable(_)), "{refused:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(28));
+        held.rollback().await?;
+        execute(&state, &cfg, "budget.policy", &args).await?;
         anyhow::Ok(())
     }
     .await;
@@ -818,8 +863,8 @@ async fn postgres_concurrent_first_calls_share_the_derived_connection() -> anyho
     outcome
 }
 
-/// Chief (system), the discovery specialists and the delivery steward reserve through the
-/// same derived connection; their role changes only which Settings choice applies.
+/// Chief reserves through the derived connection for every packaged model. A scope that
+/// names another agent or a parent session is refused: System has no child sessions.
 #[tokio::test]
 #[ignore = "requires isolated TEST_DATABASE_URL"]
 async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<()> {
@@ -848,14 +893,15 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
         let actor = id(&session["user"], "id")?;
         let derived = connections::platform_connection_id(&cfg.admission.tenant, org, PROVIDER);
         let system = super::super::smoke::conversation(&state, actor, org).await?;
-        let specialist = |name: &str| {
-            let mut scope = system.clone();
-            scope["sessionId"] = json!(Uuid::new_v4().to_string());
-            scope["parentSessionId"] = system["rootSessionId"].clone();
-            scope["parentCallId"] = json!(format!("call-{name}"));
-            scope["specialist"] = json!(name);
-            scope
-        };
+        let mut child = system.clone();
+        child["sessionId"] = json!(Uuid::new_v4().to_string());
+        child["parentSessionId"] = system["rootSessionId"].clone();
+        child["parentCallId"] = json!("call-child");
+        child["specialist"] = json!("another-agent");
+        assert!(matches!(
+            crate::intelligence::budgets::scoped(&state, &child).await,
+            Err(AppError::Forbidden)
+        ));
         for model in studio_core::model_access_vertex_config::MODELS {
             let cfg = Config {
                 binding: Binding {
@@ -864,33 +910,21 @@ async fn postgres_brokered_reserve_serves_every_model_role() -> anyhow::Result<(
                 },
                 ..cfg.clone()
             };
-            for scope in [
-                system.clone(),
-                specialist("researcher"),
-                specialist("delivery-steward"),
-            ] {
-                let (scoped, context) =
-                    crate::intelligence::budgets::scoped(&state, &scope).await?;
-                let choice = crate::provider_models::selected(
-                    &scoped,
-                    &context,
-                    scope["specialist"].as_str(),
-                )
-                .await?;
-                assert!(choice.is_none(), "no Settings choice applies to {scope}");
-                let mut request = brokered_reserve(&scope);
-                request["modelId"] = json!(model);
-                let permit = execute(&state, &cfg, "budget.reserve", &request).await?;
-                assert_eq!(permit["connectionId"], json!(derived), "{scope}");
-                let binding: Value = sqlx::query_scalar(
-                    "SELECT provider_binding FROM model_connections WHERE id=$1",
-                )
-                .bind(derived)
-                .fetch_one(&pool)
-                .await?;
-                assert_eq!(binding["model_id"], model);
-                lapse_unclaimed_permits(&pool).await?;
-            }
+            let scope = &system;
+            let (scoped, context) = crate::intelligence::budgets::scoped(&state, scope).await?;
+            let choice = crate::provider_models::selected(&scoped, &context).await?;
+            assert!(choice.is_none(), "no Settings choice applies to {scope}");
+            let mut request = brokered_reserve(scope);
+            request["modelId"] = json!(model);
+            let permit = execute(&state, &cfg, "budget.reserve", &request).await?;
+            assert_eq!(permit["connectionId"], json!(derived), "{scope}");
+            let binding: Value =
+                sqlx::query_scalar("SELECT provider_binding FROM model_connections WHERE id=$1")
+                    .bind(derived)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(binding["model_id"], model);
+            lapse_unclaimed_permits(&pool).await?;
         }
         anyhow::Ok(())
     }

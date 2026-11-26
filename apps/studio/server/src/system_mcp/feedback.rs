@@ -1,12 +1,11 @@
-//! `submit_feedback`: an agent's report of a problem with Studio's own tools, recorded for the
-//! people who run this Studio installation; on a self-hosted install, that is its own
-//! operators, not the vendor. The agent calls it itself when a tool fails, misleads it or lacks
-//! what the task needs, or when the person asks to send feedback. Each report is a
-//! `mcp_feedback` row naming the grant that sent it; an optional screenshot goes to knowledge
-//! object storage. When an operator names a maintenance project, the report is also queued for
-//! Discovery there. The image arrives as base64 with its MIME type, the shape of an MCP image
-//! content block, since tool arguments are JSON and hosts cannot attach files to them.
-use super::{mcp_apps, tools};
+//! Tool feedback from `create feedback/tools` or its unlisted `submit_feedback` alias, and a person's words about Supabuild itself from `create feedback/supabuild`.
+//! Each report is recorded under the sending grant in `mcp_feedback`. An optional screenshot
+//! goes to knowledge object storage. An active maintenance project receives the report locally;
+//! otherwise, a managed installation can queue a bounded copy of its description for its operator.
+use super::{
+    hosted_feedback::{About, TEXT_CHARS, TEXT_JSON_BYTES},
+    mcp_apps, tools,
+};
 use crate::{
     AppState,
     agent_access::Grant,
@@ -23,16 +22,23 @@ use sqlx::PgConnection;
 use std::sync::LazyLock;
 use uuid::Uuid;
 
+pub(crate) mod maintenance;
 mod project;
 
-pub(super) use project::record as record_project;
+pub(super) use project::{
+    append as append_project, read as read_project, record as record_project,
+};
+pub(super) const LIST_OPERATION: &str = "feedback.project.list";
+pub(super) const GET_OPERATION: &str = "feedback.project.get";
+pub(super) const ENTRY_OPERATION: &str = "feedback.project.entry";
 pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
 /// `create feedback/tools`: the same report as `submit_feedback`, by path. `submit_feedback`
 /// is no longer listed; a client that still calls it is served for now.
 pub(super) const TOOLS_OPERATION: &str = "feedback.tools.submit";
+/// `create feedback/supabuild`: a person's words about Supabuild itself.
+pub(super) const SUPABUILD_OPERATION: &str = "feedback.supabuild.submit";
 const INTAKE_PRODUCER: &str = "studio:signals.feedback";
 const INTAKE_KIND: &str = "signals.feedback.received";
-const MAINTENANCE_PROJECT_ENV: &str = "STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID";
 
 pub const NAME: &str = "submit_feedback";
 /// The `agent.operation` audit label of a report, outside the `external_agents` catalogue.
@@ -42,6 +48,7 @@ pub const IMAGE_MAX_BYTES: usize = 512 * 1024;
 /// Reports one person may send in an hour, across their connections.
 pub const PER_HOUR: i64 = 20;
 const TEXT_MAX: usize = 4000;
+const KEPT_HERE: &str = "This report is saved on this installation only. Nobody else has it.";
 const CLIENT_MAX: usize = 128;
 /// What kind of problem a report is, as Clerk's and Sentry's feedback tools classify them.
 const KINDS: [&str; 4] = ["broken", "confusing", "missing", "idea"];
@@ -60,9 +67,9 @@ fn input_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "kind": {"type":"string","enum":KINDS,"description":"broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: Supabuild lacks something the task needs. idea: anything else the person or you would improve."},
+            "kind": {"type":"string","enum":KINDS,"description":concat!("broken: a tool failed or returned something wrong. confusing: a result or a tool's description misled you. missing: ", studio_core::product_name!(), " lacks something the task needs. idea: anything else the person or you would improve.")},
             "body": {"type":"string","minLength":1,"maxLength":TEXT_MAX,"pattern":"\\S","description":"What happened, in plain words: what you called it with, what it did, and why that blocked or misled you."},
-            "tool": {"type":"string","maxLength":200,"description":"The Supabuild tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability."},
+            "tool": {"type":"string","maxLength":200,"description":concat!("The ", studio_core::product_name!(), " tool the report is about, with its path if any, for example read threads/<threadId>. Omit it for a missing capability.")},
             "expected": text("What you expected the tool to do instead."),
             "error": text("The error the tool returned, word for word, if any."),
             "image": {
@@ -93,6 +100,13 @@ struct Input {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SupabuildInput {
+    kind: String,
+    body: String,
+}
+
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct ImageInput {
     data: String,
@@ -107,6 +121,7 @@ struct Image {
 
 /// One checked report, before it is recorded.
 pub struct Report {
+    about: About,
     kind: String,
     body: String,
     tool: Option<String>,
@@ -183,12 +198,82 @@ pub fn request(arguments: &Value) -> Result<Report, Value> {
     }
     let optional = |text: Option<String>| text.filter(|text| !text.trim().is_empty());
     let mut report = Report {
+        about: About::Tool,
         kind: input.kind,
         body: input.body,
         tool: optional(input.tool),
         expected: optional(input.expected),
         error: optional(input.error),
         image,
+        digest: String::new(),
+    };
+    report.digest = report.fingerprint();
+    Ok(report)
+}
+
+/// A person's words about Supabuild itself: kind and body only. The body must reach the people
+/// who run this installation as written, so it takes the hosted receiver's limits up front and is
+/// refused, never cut, when it is longer or holds characters the relay would drop.
+pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
+    const CALL: &str = "create feedback/supabuild";
+    static INPUT: LazyLock<Option<jsonschema::Validator>> = LazyLock::new(|| {
+        mcp_apps::compile(
+            CALL,
+            &json!({
+                "type": "object",
+                "properties": {
+                    "kind": {"type":"string","enum":KINDS},
+                    "body": {"type":"string","minLength":1,"maxLength":TEXT_CHARS,"pattern":"\\S"}
+                },
+                "required": ["kind", "body"],
+                "additionalProperties": false
+            }),
+        )
+    });
+    if arguments["body"]
+        .as_str()
+        .is_some_and(|body| body.trim().is_empty())
+    {
+        return Err(mcp_apps::invalid(
+            CALL,
+            concat!(
+                "body is empty. Say what the person said about ",
+                studio_core::product_name!(),
+                "."
+            ),
+        ));
+    }
+    let input: SupabuildInput = mcp_apps::checked(CALL, INPUT.as_ref(), arguments)?;
+    if input.body.contains('\0') {
+        return Err(mcp_apps::invalid(
+            CALL,
+            "Text fields can't contain NUL characters.",
+        ));
+    }
+    if input
+        .body
+        .chars()
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+    {
+        return Err(mcp_apps::invalid(
+            CALL,
+            "body can't contain control characters other than line feeds (LF) and tabs. A CRLF line break is refused: send LF. Send the person's words as plain text.",
+        ));
+    }
+    if serde_json::to_vec(&input.body).map_or(true, |text| text.len() > TEXT_JSON_BYTES) {
+        return Err(mcp_apps::invalid(
+            CALL,
+            "body is too long to send as written: at most 5,000 bytes as a JSON string, counting quotes and escapes. Ask the person for a shorter report, or send the most important part.",
+        ));
+    }
+    let mut report = Report {
+        about: About::Product,
+        kind: input.kind,
+        body: input.body,
+        tool: None,
+        expected: None,
+        error: None,
+        image: None,
         digest: String::new(),
     };
     report.digest = report.fingerprint();
@@ -218,6 +303,8 @@ fn starts_as(mime_type: &str, bytes: &[u8]) -> bool {
 
 impl Report {
     /// Every field the sender wrote, with the image's own digest: equal for a retried report.
+    /// `about` is not part of it, so a tool report keeps the digest it had before `about` existed;
+    /// replay and the hourly count compare `about` as a column instead.
     fn fingerprint(&self) -> String {
         let image = self
             .image
@@ -235,29 +322,36 @@ impl Report {
     }
 }
 
+pub(super) enum EntryPoint {
+    Canonical,
+    Legacy,
+    Supabuild,
+}
+
 /// Record the report as the grant's: the earlier row for an identical report from the same
 /// person and project in the last day, a refusal past `PER_HOUR`, or a new row with its image
 /// stored first. The same problem reported again a day later is a new report.
-pub async fn record(
+pub(super) async fn record(
     state: &AppState,
     grant: &Grant,
     client: Option<&Implementation>,
     report: Report,
 ) -> AppResult<Value> {
-    let maintenance = match studio_core::env::var(MAINTENANCE_PROJECT_ENV) {
-        Ok(value) => match Uuid::parse_str(value.trim()) {
-            Ok(id) => Some(id),
-            Err(_) => {
-                tracing::warn!("Invalid Studio feedback maintenance project ID");
-                None
-            }
-        },
-        Err(_) => None,
-    };
-    record_tool_report(state, grant, client, report, maintenance).await
+    record_report(state, grant, client, report, maintenance_project_id()).await
 }
 
-async fn record_tool_report(
+#[cfg(test)]
+tokio::task_local! { pub(super) static TEST_MAINTENANCE_PROJECT: Option<Uuid>; }
+
+pub(super) fn maintenance_project_id() -> Option<Uuid> {
+    #[cfg(test)]
+    if let Ok(project) = TEST_MAINTENANCE_PROJECT.try_with(|project| *project) {
+        return project;
+    }
+    crate::config::feedback_maintenance_project()
+}
+
+async fn record_report(
     state: &AppState,
     grant: &Grant,
     client: Option<&Implementation>,
@@ -267,26 +361,33 @@ async fn record_tool_report(
     let mut tx = state.pool.begin().await?;
     lock_reporter(&mut tx, grant.actor_id).await?;
     let existing: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM mcp_feedback WHERE actor_id=$1 AND project_id=$2 AND digest=$3 AND created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
+        "SELECT id FROM mcp_feedback WHERE actor_id=$1 AND project_id=$2 AND digest=$3 AND about=$4 AND created_at > now() - interval '1 day' ORDER BY created_at DESC LIMIT 1",
     )
     .bind(grant.actor_id)
     .bind(grant.project_id)
     .bind(&report.digest)
+    .bind(report.about.as_str())
     .fetch_optional(&mut *tx)
     .await?;
     if let Some(id) = existing {
+        let delivery = recorded_delivery(&mut *tx, grant, id).await?;
         tx.commit().await?;
-        return Ok(receipt(id, true));
+        return Ok(create_receipt(delivery.receipt(id), report.about, true));
     }
     let recent: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM mcp_feedback WHERE actor_id=$1 AND created_at > now() - interval '1 hour'",
+        "SELECT count(*) FROM mcp_feedback WHERE actor_id=$1 AND about=$2 AND created_at > now() - interval '1 hour'",
     )
     .bind(grant.actor_id)
+    .bind(report.about.as_str())
     .fetch_one(&mut *tx)
     .await?;
     if recent >= PER_HOUR {
+        let subject = match report.about {
+            About::Tool => "these tools",
+            About::Product => studio_core::PRODUCT_NAME,
+        };
         return Err(AppError::TooMany(format!(
-            "You have sent {PER_HOUR} feedback reports in the last hour."
+            "You have sent {PER_HOUR} reports about {subject} in the last hour."
         )));
     }
     let image_type = report.image.as_ref().map(|image| image.mime_type);
@@ -304,9 +405,9 @@ async fn record_tool_report(
         }
     };
     let clipped = |text: &str| text.chars().take(CLIENT_MAX).collect::<String>();
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO mcp_feedback(org_id,project_id,actor_id,grant_id,client_id,client_name,client_version,kind,tool,body,expected,error,image_ref,image_type,digest)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING id",
+    let (id, recorded_at): (Uuid, chrono::DateTime<chrono::Utc>) = sqlx::query_as(
+        "INSERT INTO mcp_feedback(org_id,project_id,actor_id,grant_id,client_id,client_name,client_version,kind,tool,body,expected,error,image_ref,image_type,digest,about)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id, created_at",
     )
     .bind(grant.org_id)
     .bind(grant.project_id)
@@ -323,14 +424,95 @@ async fn record_tool_report(
     .bind(&image_ref)
     .bind(image_type)
     .bind(&report.digest)
+    .bind(report.about.as_str())
     .fetch_one(&mut *tx)
     .await?;
-    if let Some(project) = maintenance {
-        enqueue_tool_report(&mut tx, project, id, &report).await?;
-    }
+    let local = if let Some(project) = maintenance {
+        enqueue_maintenance_report(&mut tx, project, id, &report).await?
+    } else {
+        false
+    };
+    let delivery = if local {
+        maintenance_receipt(id, false)
+    } else {
+        let queued = if crate::tenant_activity::hosted_feedback::configured()
+            && let Some(wire) = hosted_report(
+                id,
+                recorded_at,
+                &report,
+                crate::platform_telemetry::source_revision(),
+            )? {
+            crate::tenant_activity::hosted_feedback::enqueue(
+                &mut tx,
+                grant.org_id,
+                grant.project_id,
+                &wire,
+            )
+            .await?
+        } else {
+            false
+        };
+        transport_receipt(id, queued.then_some("queued"))
+    };
     tx.commit().await?;
     tracing::info!(feedback_id = %id, kind = %report.kind, tool = ?report.tool, client_id = %grant.client_id, "System MCP feedback recorded");
-    Ok(receipt(id, false))
+    Ok(create_receipt(delivery, report.about, false))
+}
+
+fn hosted_report(
+    id: Uuid,
+    recorded_at: chrono::DateTime<chrono::Utc>,
+    report: &Report,
+    source_revision: Option<String>,
+) -> AppResult<Option<super::hosted_feedback::WireReport>> {
+    use super::hosted_feedback::{ReportKind, WireReport};
+    let outbound = [
+        Some(report.body.as_str()),
+        report.tool.as_deref(),
+        source_revision.as_deref(),
+    ];
+    if outbound
+        .into_iter()
+        .flatten()
+        .any(|text| text.contains('\0'))
+    {
+        return Ok(None);
+    }
+    let kind = match report.kind.as_str() {
+        "broken" => ReportKind::Broken,
+        "confusing" => ReportKind::Confusing,
+        "missing" => ReportKind::Missing,
+        "idea" => ReportKind::Idea,
+        _ => return Err(AppError::Invalid("Unknown feedback kind.".into())),
+    };
+    let mut text: String = report
+        .body
+        .chars()
+        .filter(|ch| matches!(ch, '\n' | '\t') || !ch.is_control())
+        .take(TEXT_CHARS)
+        .collect();
+    let mut bytes = 2;
+    for (at, ch) in text.char_indices() {
+        // JSON escapes these four as two bytes each.
+        bytes += ch.len_utf8() + usize::from(matches!(ch, '\"' | '\\' | '\n' | '\t'));
+        if bytes > TEXT_JSON_BYTES {
+            text.truncate(at);
+            break;
+        }
+    }
+    Ok(Some(WireReport {
+        version: 1,
+        report_id: id,
+        recorded_at,
+        source_revision,
+        operation: report.tool.as_deref().and_then(tools::reported_template),
+        kind,
+        reported_text: text,
+        about: match report.about {
+            About::Product => Some(About::Product),
+            About::Tool => None,
+        },
+    }))
 }
 
 async fn lock_reporter(conn: &mut PgConnection, actor: Uuid) -> AppResult<()> {
@@ -343,40 +525,63 @@ async fn lock_reporter(conn: &mut PgConnection, actor: Uuid) -> AppResult<()> {
     Ok(())
 }
 
-async fn enqueue_tool_report(
+pub(super) async fn active_maintenance_org(
+    conn: &mut PgConnection,
+    project: Uuid,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT p.org_id FROM projects p JOIN resources r
+         ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project'
+         WHERE p.id=$1 AND p.archived_at IS NULL FOR SHARE OF p FOR KEY SHARE OF r",
+    )
+    .bind(project)
+    .fetch_optional(conn)
+    .await?)
+}
+
+pub(crate) async fn is_active_maintenance(
+    conn: &mut PgConnection,
+    org: Uuid,
+    project: Uuid,
+) -> AppResult<bool> {
+    Ok(maintenance_project_id() == Some(project)
+        && active_maintenance_org(conn, project).await? == Some(org))
+}
+
+async fn enqueue_maintenance_report(
     conn: &mut PgConnection,
     project: Uuid,
     id: Uuid,
     report: &Report,
-) -> AppResult<()> {
-    let organization: Option<Uuid> = sqlx::query_scalar(
-        "SELECT p.org_id FROM projects p
-         JOIN resources r ON r.id=p.id AND r.org_id=p.org_id AND r.kind='project'
-         WHERE p.id=$1 FOR KEY SHARE OF p, r",
-    )
-    .bind(project)
-    .fetch_optional(&mut *conn)
-    .await?;
-    let Some(organization) = organization else {
+) -> AppResult<bool> {
+    let Some(organization) = active_maintenance_org(conn, project).await? else {
         tracing::warn!("Studio feedback maintenance project is unavailable");
-        return Ok(());
+        return Ok(false);
     };
 
-    // Keep the reporter's project, client, tool arguments, and screenshot in the original
-    // report. Discovery in the maintenance project receives the description for its audience.
+    // Keep original source context out of the maintenance project's report.
+    let operation = format!("studio-feedback:{id}");
+    let evidence = json!({
+        "feedbackId": id,
+        "body": report.body,
+        "kind": report.kind,
+        "about": report.about.as_str(),
+        "operation": report.tool.as_deref().and_then(tools::reported_template),
+        "sourceRevision": crate::platform_telemetry::source_revision(),
+    });
     enqueue_in_tx(
         conn,
         organization,
         &Envelope {
             resource_id: project,
-            producer: INTAKE_PRODUCER.into(),
-            operation_id: format!("studio-feedback:{id}"),
-            direction: "inbox".into(),
-            kind: INTAKE_KIND.into(),
+            producer: maintenance::PRODUCER.into(),
+            operation_id: operation.clone(),
+            direction: "observe".into(),
+            kind: maintenance::KIND.into(),
             payload: json!({
-                "title": "Supabuild tool feedback",
-                "summary": "A report about a Supabuild tool.",
-                "evidence": {"feedbackId": id, "body": report.body, "kind": report.kind}
+                "title": report.about.title(),
+                "summary": report.about.summary(),
+                "evidence": evidence,
             }),
             connection_id: None,
             provider_message_id: None,
@@ -385,19 +590,221 @@ async fn enqueue_tool_report(
         },
     )
     .await?;
-    Ok(())
+    enqueue_in_tx(
+        conn,
+        organization,
+        &discovery_intake(project, operation, report.about, evidence),
+    )
+    .await?;
+    Ok(true)
 }
 
-fn receipt(id: Uuid, replayed: bool) -> Value {
-    json!({
-        "feedbackId": id,
-        "replayed": replayed,
-        "message": "Recorded for the people who run this Supabuild installation: one report covers this problem. Carry on with the task.",
-    })
+/// The same report for the maintenance project's Discovery queue, beside its Feedback list
+/// entry. Discovery only suggests a thread from it; a person still starts the work.
+pub(super) fn discovery_intake(
+    project: Uuid,
+    operation_id: String,
+    about: About,
+    evidence: Value,
+) -> Envelope {
+    Envelope {
+        resource_id: project,
+        producer: INTAKE_PRODUCER.into(),
+        operation_id,
+        direction: "inbox".into(),
+        kind: INTAKE_KIND.into(),
+        payload: json!({
+            "title": about.title(),
+            "summary": about.summary(),
+            "evidence": evidence,
+        }),
+        connection_id: None,
+        provider_message_id: None,
+        thread_key: None,
+        body_digest: None,
+    }
+}
+
+/// What the assistant tells about a report. A tool report was the assistant's own, so it
+/// carries on; a product report was the person's, so the assistant tells them where it went.
+/// Only a status that can still change points to `read feedback/<feedbackId>`.
+fn create_receipt(mut receipt: Value, about: About, replayed: bool) -> Value {
+    let (place, changing) = match (receipt["destination"].as_str(), receipt["status"].as_str()) {
+        (Some("maintenance"), Some("started")) => (
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report in their maintenance project, and have started work on it."
+            ),
+            false,
+        ),
+        (Some("maintenance"), _) => (
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report in their maintenance project. They decide whether to start work."
+            ),
+            false,
+        ),
+        (Some("hosted_operators"), Some("queued")) => (
+            concat!(
+                "This report is waiting to be sent to the people who run this ",
+                studio_core::product_name!(),
+                " installation. Delivery is not confirmed."
+            ),
+            true,
+        ),
+        (Some("hosted_operators"), Some("delivered")) => (
+            concat!(
+                "The people who run this ",
+                studio_core::product_name!(),
+                " installation have this report."
+            ),
+            false,
+        ),
+        (Some("hosted_operators"), Some("not_confirmed")) => (
+            concat!(
+                studio_core::product_name!(),
+                " cannot confirm that the people who run this ",
+                studio_core::product_name!(),
+                " installation have this report."
+            ),
+            true,
+        ),
+        _ => (KEPT_HERE, false),
+    };
+    let next = match about {
+        About::Tool => " Carry on with the task.",
+        About::Product => " Tell the person where it went, and that a report gets no reply.",
+    };
+    let status = if changing {
+        " Read feedback/<feedbackId> in the same project for its status."
+    } else {
+        ""
+    };
+    let help = local_help(&receipt, about).map_or(String::new(), |help| format!(" {help}"));
+    receipt["replayed"] = json!(replayed);
+    receipt["message"] = json!(format!("{place}{next}{help}{status}"));
+    receipt
+}
+
+/// What the person needs when their own report about Supabuild stays on this installation and
+/// nobody else has it: where to ask for help. `read feedback/<feedbackId>` gives the same
+/// sentence, so a hosted report the relay refused for good says it too.
+fn local_help(receipt: &Value, about: About) -> Option<&'static str> {
+    (about == About::Product && receipt["destination"] == "installation").then_some(concat!(
+        "Also tell them: \"For help, contact the people who run this ",
+        studio_core::product_name!(),
+        " installation.\""
+    ))
+}
+
+fn transport_receipt(id: Uuid, transport: Option<&str>) -> Value {
+    let (destination, status) = match transport {
+        Some("queued" | "leased") => ("hosted_operators", "queued"),
+        Some("complete") => ("hosted_operators", "delivered"),
+        Some("unknown") => ("hosted_operators", "not_confirmed"),
+        _ => ("installation", "saved"),
+    };
+    json!({"feedbackId":id,"destination":destination,"status":status})
+}
+
+fn maintenance_receipt(id: Uuid, started: bool) -> Value {
+    let status = if started { "started" } else { "available" };
+    json!({"feedbackId":id,"destination":"maintenance","status":status})
+}
+
+#[derive(sqlx::FromRow)]
+struct RecordedDelivery {
+    project: Option<Uuid>,
+    organization: Option<Uuid>,
+    thread: Option<Uuid>,
+    transport: Option<String>,
+    about: String,
+}
+
+impl RecordedDelivery {
+    fn receipt(&self, id: Uuid) -> Value {
+        if self.project.is_some() {
+            maintenance_receipt(id, self.thread.is_some())
+        } else {
+            transport_receipt(id, self.transport.as_deref())
+        }
+    }
+
+    fn about(&self) -> About {
+        if self.about == About::Product.as_str() {
+            About::Product
+        } else {
+            About::Tool
+        }
+    }
+}
+
+pub(super) async fn read_report(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    match read_project(state, grant, args).await {
+        Err(AppError::NotFound) => {}
+        outcome => return outcome,
+    }
+    let id = args["feedbackId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or(AppError::NotFound)?;
+    let delivery = recorded_delivery(&state.pool, grant, id).await?;
+    let mut receipt = delivery.receipt(id);
+    if let Some(help) = local_help(&receipt, delivery.about()) {
+        receipt["message"] = json!(format!("{KEPT_HERE} {help}"));
+    }
+    if let (Some(project), Some(org), Some(thread)) =
+        (delivery.project, delivery.organization, delivery.thread)
+    {
+        match crate::agent_access::grant_in(state, grant, &project.to_string()).await {
+            Ok((_, covered)) if covered.id == project => {
+                if crate::signal_discovery::visible_thread(state, grant.actor_id, org, Some(thread))
+                    .await?
+                    .is_some()
+                {
+                    receipt["threadId"] = json!(thread);
+                }
+            }
+            Ok(_) | Err(AppError::Forbidden | AppError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(receipt)
+}
+
+async fn recorded_delivery<'conn>(
+    db: impl sqlx::PgExecutor<'conn>,
+    grant: &Grant,
+    id: Uuid,
+) -> AppResult<RecordedDelivery> {
+    use crate::tenant_activity::hosted_feedback::{KIND, OUTBOX_PRODUCER};
+    sqlx::query_as(
+        "SELECT e.resource_id AS project,e.org_id AS organization,
+                (e.receipt->>'threadId')::uuid AS thread,o.state AS transport,f.about
+         FROM mcp_feedback f LEFT JOIN intelligence_events e
+           ON e.operation_id=$5 AND e.producer=$6 AND e.kind=$7 AND e.direction='observe'
+         LEFT JOIN intelligence_events o ON o.org_id=f.org_id AND o.resource_id=f.project_id
+           AND o.operation_id=f.id::text AND o.producer=$8 AND o.kind=$9 AND o.direction='outbox'
+         WHERE f.id=$1 AND f.actor_id=$2 AND f.org_id=$3 AND f.project_id=$4",
+    )
+    .bind(id)
+    .bind(grant.actor_id)
+    .bind(grant.org_id)
+    .bind(grant.project_id)
+    .bind(format!("studio-feedback:{id}"))
+    .bind(maintenance::PRODUCER)
+    .bind(maintenance::KIND)
+    .bind(OUTBOX_PRODUCER)
+    .bind(KIND)
+    .fetch_optional(db)
+    .await?
+    .ok_or(AppError::NotFound)
 }
 
 /// A recorded report, or its refusal with the codes, statuses and masking the path tools use.
-pub fn outcome(outcome: AppResult<Value>) -> Value {
+pub(super) fn outcome(outcome: AppResult<Value>, entry_point: EntryPoint) -> Value {
     let error = match outcome {
         Ok(receipt) => return tools::result(receipt, false),
         Err(error) => error,
@@ -405,10 +812,25 @@ pub fn outcome(outcome: AppResult<Value>) -> Value {
     let (status, message) = tools::failure(error);
     let code = tools::code(status);
     let recovery = match code {
-        "rate_limited" => "Carry on with the task without sending more feedback for now.",
-        "unavailable" | "internal" => {
-            "The report may not have been recorded. Call submit_feedback again with the same input: an identical report is recorded once."
-        }
+        "rate_limited" => match entry_point {
+            EntryPoint::Supabuild => {
+                "Tell the person this report was not recorded. They can send it again later."
+            }
+            EntryPoint::Canonical | EntryPoint::Legacy => {
+                "Carry on with the task without sending more feedback for now."
+            }
+        },
+        "unavailable" | "internal" => match entry_point {
+            EntryPoint::Canonical => {
+                "The report may not have been recorded. Call create feedback/tools again with the same input: an identical report is recorded once."
+            }
+            EntryPoint::Legacy => {
+                "The report may not have been recorded. Call submit_feedback again with the same input: an identical report is recorded once."
+            }
+            EntryPoint::Supabuild => {
+                "The report may not have been recorded. Call create feedback/supabuild again with the same input: an identical report is recorded once."
+            }
+        },
         "unauthorized" => "Reconnect the System connector to sign in again.",
         _ => "Correct the input as the message describes and call again.",
     };

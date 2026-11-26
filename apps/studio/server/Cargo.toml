@@ -34,6 +34,7 @@ subtle = "2"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
 tracing = "0.1"
+tracing-subscriber = "0.3"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 
 [workspace.lints.rust]
@@ -68,6 +69,7 @@ serde_yaml = "0.9"
 cap-std = "4"
 anyhow.workspace = true
 async-trait = "0.1"
+adam-channel-slack = { git = "https://github.com/gethamster/adam.git", rev = "2bd39dd71f738416b9bc8f1ae140841a14aca8ff" }
 axum.workspace = true
 base64.workspace = true
 casbin.workspace = true
@@ -78,6 +80,7 @@ getrandom.workspace = true
 hex.workspace = true
 hmac.workspace = true
 http-body = "1"
+httpdate = "1"
 jsonschema = { version = "0.57", default-features = false }
 regex = "1"
 rmcp = { version = "3.8", default-features = false, features = ["server", "transport-streamable-http-server"] }
@@ -96,7 +99,7 @@ tonic.workspace = true
 tower.workspace = true
 tower-http = { version = "0.6", features = ["fs", "trace", "limit", "request-id"] }
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
 url.workspace = true
 uuid.workspace = true
 studio-core.workspace = true
@@ -104,7 +107,7 @@ studio-db.workspace = true
 studio-identity.workspace = true
 ring = "0.17"
 zeroize = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 
 [dev-dependencies]
 prost.workspace = true
@@ -113,6 +116,7 @@ system-github-authority = { path = "../../../packages/github-authority", feature
 system-identity = { workspace = true, features = ["test-util"] }
 studio-identity = { workspace = true, features = ["test-util"] }
 system-sandbox-access = { path = "../../../packages/sandbox-access", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

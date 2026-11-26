@@ -86,7 +86,17 @@ async fn ask(
     key: &str,
     wait: Duration,
 ) -> anyhow::Result<(Value, Duration, Vec<Option<String>>)> {
-    let reports = Arc::new(Mutex::new(Vec::new()));
+    ask_reporting(state, grant, key, wait, Arc::default()).await
+}
+
+/// `ask`, with its progress reports visible to the caller while the ask runs.
+async fn ask_reporting(
+    state: &AppState,
+    grant: &Grant,
+    key: &str,
+    wait: Duration,
+    reports: Arc<Mutex<Vec<Option<String>>>>,
+) -> anyhow::Result<(Value, Duration, Vec<Option<String>>)> {
     let guard = agent_access::operation_guard(state, grant.id).await?;
     let started = Instant::now();
     let seen = reports.clone();
@@ -106,6 +116,28 @@ async fn ask(
     let elapsed = started.elapsed();
     let reports = reports.lock().unwrap().clone();
     Ok((result, elapsed, reports))
+}
+
+/// One `read discovery/<invocationId>` as MCP runs it; returns the result and how long it took.
+async fn read_held(
+    state: &AppState,
+    grant: &Grant,
+    invocation: &Value,
+    wait: Duration,
+) -> anyhow::Result<(Value, Duration)> {
+    let guard = agent_access::operation_guard(state, grant.id).await?;
+    let started = Instant::now();
+    let result = call(
+        state,
+        guard,
+        grant,
+        "chief.get",
+        invocation,
+        wait,
+        |_, _| async {},
+    )
+    .await?;
+    Ok((result, started.elapsed()))
 }
 
 /// The `nth` session the harness created, once the ask's message reached it.
@@ -160,8 +192,17 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let agent = harness.clone();
     let ready_pool = pool.clone();
     let route = format!("{runtime}/sandboxes/test/");
+    let progress: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let starting = progress.clone();
     let turn = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // Ready only after the ask saw the cold workspace, however slow its first try was.
+        while !starting
+            .lock()
+            .unwrap()
+            .contains(&Some("Chief is starting.".into()))
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         sqlx::query("UPDATE team_workspaces SET phase='active',generation=1 WHERE project_id=$1")
             .bind(grant.project_id)
             .execute(&ready_pool)
@@ -195,12 +236,21 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let bounded_before = harness
         .bounded_reads
         .load(std::sync::atomic::Ordering::SeqCst);
-    let (result, elapsed, reports) =
-        ask(&state, &grant, "held-answer", Duration::from_secs(10)).await?;
+    let (result, elapsed, reports) = ask_reporting(
+        &state,
+        &grant,
+        "held-answer",
+        Duration::from_secs(10),
+        progress,
+    )
+    .await?;
     turn.await?;
     assert_eq!(result["status"], "completed", "{result}");
     assert_eq!(result["result"], json!({"text":"Ship on Friday."}));
-    assert!(reports.contains(&Some("Chief is starting.".into())));
+    assert!(
+        reports.contains(&Some("Chief is starting.".into())),
+        "{reports:?}"
+    );
     assert!(
         elapsed < Duration::from_secs(3),
         "answered as the turn settled: {elapsed:?}"
@@ -235,16 +285,86 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(result["status"], "working", "{result}");
     assert!(elapsed < Duration::from_millis(3200), "{elapsed:?}");
     assert!(!reports.is_empty(), "heartbeats keep progress flowing");
-    // The send's status read catches up twice (transcript, then native input requests); a
-    // quiet turn adds nothing to that, where one re-read per second would have added more.
+    // The send's status read catches up twice (transcript, then native input requests), and
+    // the progress the call returns is read once more at the end; a quiet turn adds nothing
+    // to that, where one re-read per second would have added more.
     assert_eq!(
         harness
             .bounded_reads
             .load(std::sync::atomic::Ordering::SeqCst)
             - bounded_before,
-        2,
+        4,
         "a quiet turn is not polled"
     );
+    assert_eq!(
+        result["follow"]["read"],
+        json!(format!(
+            "discovery/{}",
+            result["invocationId"].as_str().unwrap()
+        )),
+        "an ask still working names how to follow it: {result}"
+    );
+    assert!(
+        result["follow"]["progress"]
+            .as_str()
+            .is_some_and(|line| line.starts_with("Chief ") && line.contains("It has worked for")),
+        "a plain progress line with how long it ran: {result}"
+    );
+    assert!(
+        result["follow"]["updates"]
+            .as_str()
+            .is_some_and(|line| line.contains("read help")),
+        "a connection with no receiver is told how to set one up: {result}"
+    );
+
+    // Following that ask waits for it: a read that finds it still working at the deadline
+    // returns `working` again, and one whose turn settles meanwhile answers at once.
+    let silent = json!({"invocationId": result["invocationId"]});
+    let (followed, elapsed) =
+        read_held(&state, &grant, &silent, Duration::from_millis(700)).await?;
+    assert_eq!(followed["status"], "working", "{followed}");
+    assert!(
+        elapsed >= Duration::from_millis(600),
+        "the read held: {elapsed:?}"
+    );
+    assert!(followed["follow"].is_object(), "{followed}");
+    // Once this connection receives discovery.updated, the nudge gives way to "it arrives there".
+    sqlx::query("INSERT INTO mcp_event_subscriptions(id,grant_id,event,arguments,url,secret,origin) VALUES($1,$2,'discovery.updated','{}','https://example.com/hook','whsec_fixture','studio')")
+        .bind(format!("sub_{}", Uuid::new_v4().simple()))
+        .bind(grant.id)
+        .execute(&pool)
+        .await?;
+    let (followed, _) = read_held(&state, &grant, &silent, Duration::from_millis(300)).await?;
+    let updates = followed["follow"]["updates"].as_str().unwrap_or_default();
+    assert!(
+        updates.contains("also arrives") && !updates.contains("read help"),
+        "{followed}"
+    );
+    let agent = harness.clone();
+    let settle = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        agent.emit(
+            "session-2",
+            json!({"type":"message.completed","data":{"message":"Still Friday."}}),
+        );
+        agent.emit(
+            "session-2",
+            json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
+        );
+    });
+    let (followed, elapsed) = read_held(&state, &grant, &silent, Duration::from_secs(10)).await?;
+    settle.await?;
+    assert_eq!(followed["status"], "completed", "{followed}");
+    assert_eq!(followed["result"], json!({"text":"Still Friday."}));
+    assert!(followed.get("follow").is_none(), "{followed}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "answered as the turn settled: {elapsed:?}"
+    );
+    // A settled ask reads at once.
+    let (again, elapsed) = read_held(&state, &grant, &silent, Duration::from_secs(10)).await?;
+    assert_eq!(again["status"], "completed", "{again}");
+    assert!(elapsed < Duration::from_secs(1), "{elapsed:?}");
 
     // The sandbox is replaced mid-ask: the ask fails as soon as the loss is seen.
     let agent = harness.clone();
@@ -291,7 +411,7 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
     };
     let owner = member(&state).await?;
     let mut connections = Vec::new();
-    for role in [Some("Viewer"), Some("Viewer"), None] {
+    for role in [Some("Read only"), Some("Read only"), None] {
         let actor = Uuid::new_v4();
         let mut tx = pool.begin().await?;
         sqlx::query("INSERT INTO users(id,name) VALUES($1,'Discovery member')")
@@ -495,7 +615,10 @@ async fn ownership_boundaries(pool: sqlx::PgPool) -> anyhow::Result<()> {
                         (&result, expected),
                         (Err(AppError::Forbidden), "forbidden")
                             | (Err(AppError::NotFound), "not_found")
-                            | (Err(AppError::Conflict(_)), "conflict")
+                            | (
+                                Err(AppError::Conflict(_) | AppError::ConflictWithRecovery { .. }),
+                                "conflict"
+                            )
                     ),
                     "{label}: {result:?}"
                 );

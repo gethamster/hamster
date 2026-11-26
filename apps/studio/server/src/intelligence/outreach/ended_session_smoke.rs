@@ -110,7 +110,6 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             specialist: None,
         },
         false,
-        false,
         None,
     )
     .await?;

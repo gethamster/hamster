@@ -77,18 +77,12 @@ async fn deliver(
     settings: &Settings,
     report: &Report,
 ) -> anyhow::Result<()> {
-    let key = tokio::fs::read_to_string(&settings.key_file).await?;
-    let key = key.trim();
-    anyhow::ensure!(
-        (32..=256).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic()),
-        "managed tenant activity key is malformed"
-    );
     let url = settings
         .origin
         .join(&format!("/api/tenant-activity/{}", settings.tenant))?;
-    let mut response = client
-        .post(url)
-        .bearer_auth(key)
+    let mut response = settings
+        .authenticated_post(client, url)
+        .await?
         .json(report)
         .send()
         .await?;

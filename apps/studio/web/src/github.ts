@@ -31,7 +31,15 @@ export const loadGitHubAccount = (signal?: AbortSignal) => request<GitHubAccount
 export const linkGitHubAccount = () => request<{ redirectUrl: string }>('/api/v1/github/account/link', { method: 'POST' });
 export const unlinkGitHubAccount = () => request<void>('/api/v1/github/account', { method: 'DELETE' });
 export const loadGitHubOrganization = (org: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/github`, { signal });
-export const connectGitHubInstallations = (org: string) => request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
+/** What a member who manages one project's repositories may choose from, with only that project's selection. */
+export const loadGitHubProject = (org: string, project: string, signal?: AbortSignal) => request<GitHubOrganizationData>(`${admin(org)}/projects/${project}/github`, { signal });
+/** Set while a connect this page started is out at GitHub, so the callback it returns by is known not to be an assistant's. */
+const installationsStartedHereKey = 'studio.githubInstallationsStartedHere';
+export async function connectGitHubInstallations(org: string) {
+  const started = await request<{ redirectUrl: string }>(`${admin(org)}/github/installations`, { method: 'POST' });
+  sessionStorage.setItem(installationsStartedHereKey, '1');
+  return started;
+}
 export const disconnectGitHubInstallation = (org: string, installation: number) => request<void>(`${admin(org)}/github/installations/${installation}`, { method: 'DELETE' });
 export const selectProjectRepositories = (org: string, project: string, repositories: { installationId: number; repositoryId: number; baseBranch?: string }[]) =>
   request<{ projectId: string; repositories: string[] }>(`${admin(org)}/projects/${project}/repositories`, { method: 'PUT', body: JSON.stringify({ repositories }) });
@@ -40,11 +48,13 @@ export const selectProjectRepositories = (org: string, project: string, reposito
 const callbackParams = ['githubConnected', 'githubScope', 'githubApp', 'githubAppError'];
 
 /** The callback's result, read once and removed from the address bar. */
-export function takeGitHubCallbackResult(): { connected: boolean; organization: boolean; appCreated: boolean; appError: string | null } | null {
+export function takeGitHubCallbackResult(): { connected: boolean; organization: boolean; startedHere: boolean; appCreated: boolean; appError: string | null } | null {
   if (!gitHubCallbackPending()) return null;
   const params = new URLSearchParams(window.location.search);
+  const startedHere = sessionStorage.getItem(installationsStartedHereKey) !== null;
+  sessionStorage.removeItem(installationsStartedHereKey);
   const result = {
-    connected: params.has('githubConnected'), organization: params.get('githubScope') === 'organization',
+    connected: params.has('githubConnected'), organization: params.get('githubScope') === 'organization', startedHere,
     appCreated: params.get('githubApp') === 'created', appError: params.get('githubAppError'),
   };
   callbackParams.forEach(name => params.delete(name));
@@ -54,9 +64,10 @@ export function takeGitHubCallbackResult(): { connected: boolean; organization: 
 }
 
 /** The settings page a pending callback returns to. */
-export const gitHubCallbackPage = (): 'github' | 'integrations' => {
+export const gitHubCallbackPage = (): 'personal-source' | 'organization-source' | 'instance-source' => {
   const params = new URLSearchParams(window.location.search);
-  return params.get('githubScope') === 'organization' || params.has('githubApp') || params.has('githubAppError') ? 'integrations' : 'github';
+  if (params.has('githubApp') || params.has('githubAppError')) return 'instance-source';
+  return params.get('githubScope') === 'organization' ? 'organization-source' : 'personal-source';
 };
 
 export const gitHubCallbackPending = () => {
@@ -86,7 +97,7 @@ export async function createGitHubApp(organization: string | null) {
 
 /** What happened to the App setup after GitHub returned, by the code Studio landed on. `expired` and `refused` changed nothing. `connected`: someone connected GitHub meanwhile, and almost always GitHub made no App, because it makes one only when the code is exchanged. Any other code: Studio cannot tell which App is in use, so the message never says to delete one. */
 export const gitHubAppErrorMessage = (code: string) => ({
-  expired: 'That App setup expired. To start again, select Create your own App.',
-  refused: 'GitHub did not accept the new App. The App in use did not change. To start again, select Create your own App.',
-  connected: 'GitHub was connected while you created the App, so the App in use did not change. Disconnect GitHub for everyone, then select Create your own App again.',
-}[code] ?? 'Studio could not confirm the App setup. Reload this page to see which App is in use.');
+  expired: 'That app setup expired. To start again, select Create your own app.',
+  refused: 'GitHub did not accept the new app. The app in use did not change. To start again, select Create your own app.',
+  connected: 'GitHub was connected while you created the app, so the app in use did not change. Disconnect GitHub for everyone, then select Create your own app again.',
+}[code] ?? 'Studio could not confirm the app setup. Reload this page to see which app is in use.');

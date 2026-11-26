@@ -1,6 +1,8 @@
-//! Setup an agent can do itself: connect GitHub installations, start a Claude, Codex or
-//! Cursor sign-in and take the pasted code, and create a project. Browser steps that Studio
-//! cannot finish post `setup.updated` to this member's agent webhook when one is connected.
+//! Setup an agent can do itself: connect GitHub installations, link the member's own
+//! GitHub account, start a Claude, Codex or Cursor sign-in and take the pasted code, and
+//! create a project. Browser steps that Studio cannot finish post `setup.updated` to this
+//! member's agent webhook when one is connected, as does an incident on the member's
+//! Signals hand-off that started no work or opened its issue's next thread.
 use crate::{
     AppState,
     agent_access::Grant,
@@ -9,13 +11,25 @@ use crate::{
     webhooks::{Delivery, Secret, Sender},
 };
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 pub const GITHUB_CONNECT: &str = "github.connect";
+/// Any member links their own GitHub account; it never connects an installation.
+pub const GITHUB_LINK: &str = "github.link";
 pub const SUBSCRIPTION_START: &str = "providers.subscription.start";
 pub const SUBSCRIPTION_CODE: &str = "providers.subscription.code";
 pub const SUBSCRIPTION_STATUS: &str = "providers.subscription.status";
 pub const PROJECT_CREATE: &str = "projects.create";
+/// The operations [`execute`] runs: the server's dispatch and the setup eval share this list.
+pub const OPERATIONS: [&str; 6] = [
+    GITHUB_CONNECT,
+    GITHUB_LINK,
+    SUBSCRIPTION_START,
+    SUBSCRIPTION_CODE,
+    SUBSCRIPTION_STATUS,
+    PROJECT_CREATE,
+];
 
 pub(super) async fn execute(
     state: &AppState,
@@ -28,6 +42,7 @@ pub(super) async fn execute(
             require_admin(state, grant).await?;
             crate::github::begin_install(state, grant.actor_id, grant.org_id, true).await
         }
+        GITHUB_LINK => crate::github::begin_link(state, grant.actor_id, grant.org_id).await,
         SUBSCRIPTION_START => {
             crate::providers::start_for_member(
                 state,
@@ -150,7 +165,7 @@ fn project_receipt(
         let url = format!("{}/#settings/agents", state.config.origin());
         receipt["addProjectUrl"] = json!(url);
         receipt["note"] = json!(format!(
-            "This connection does not cover this project. Only the person can add it to this connection, in Supabuild with their own sign-in. Send them {url}, then read projects."
+            "This connection does not cover this project. Only the person can add it to this connection, in {PRODUCT_NAME} with their own sign-in. Send them {url}, then read projects."
         ));
     }
     receipt
@@ -164,7 +179,34 @@ type Receiver = (String, Vec<String>, bool, String, Option<String>);
 /// same retries as other events, and records each outcome as that webhook's latest delivery
 /// (`read webhook`), so the agent can tell the person without being told it is done.
 pub async fn notify(state: &AppState, member: Uuid, step: &str, ok: bool, detail: &str) {
-    notify_in_organization(state, member, None, step, ok, detail, None).await;
+    let summary = summary(step, ok, detail);
+    notify_in_organization(state, member, None, step, ok, detail, &summary, None).await;
+}
+
+/// The step that tells the member an incident hand-off runs as when an
+/// incident's work did not start, or when its fix's hold ran out. Its detail is the notice.
+pub(crate) const SIGNALS_HANDOFF: &str = "signalsHandoff";
+
+/// Posts a hand-off notice only to the member's agent connections in the hand-off's own
+/// organization: the incident is that organization's, so no other one hears of it.
+pub(crate) async fn notify_signals_handoff(
+    state: &AppState,
+    member: Uuid,
+    org: Uuid,
+    notice: &str,
+) {
+    let summary = summary(SIGNALS_HANDOFF, false, notice);
+    notify_in_organization(
+        state,
+        member,
+        Some(org),
+        SIGNALS_HANDOFF,
+        false,
+        notice,
+        &summary,
+        None,
+    )
+    .await;
 }
 
 pub(crate) async fn notify_github(
@@ -185,7 +227,78 @@ pub(crate) async fn notify_github_current(
     detail: &str,
     current: Option<&crate::github::device::Notification>,
 ) {
-    notify_in_organization(state, member, org, "github", ok, detail, current).await;
+    let summary = summary("github", ok, detail);
+    notify_in_organization(state, member, org, "github", ok, detail, &summary, current).await;
+}
+
+/// A member's own GitHub account is linked: names the account, in every organization the
+/// member's agents act in, so the person can tell whether the approval was theirs.
+pub(crate) async fn notify_github_link(
+    state: &AppState,
+    member: Uuid,
+    linked: &crate::github::LinkedAccount,
+) {
+    let detail = linked.sentence();
+    let summary = format!("{detail} {READ_SOURCE}");
+    notify_in_organization(state, member, None, "github", true, &detail, &summary, None).await;
+}
+
+/// Whoever approves a code becomes its member's account. Each other active member who
+/// linked `linked`'s account is told who linked it too, in every organization they share
+/// with `member`, whenever a link (personal or install) makes it this member's account.
+/// Only through their assistant's events: a member with no connected assistant is not told.
+pub(crate) async fn notify_github_owners(
+    state: &AppState,
+    member: Uuid,
+    linked: &crate::github::LinkedAccount,
+) {
+    let (name, others) = match crate::github::also_linked_by(&state.pool, member, linked).await {
+        Ok(found) => found,
+        Err(error) => {
+            // The link stands; its credential is already stored.
+            tracing::warn!(%error, %member, "a linked GitHub account's other holders were not told");
+            return;
+        }
+    };
+    let detail = linked.also_linked(&name);
+    let summary = format!("{detail} {TELL_THE_OWNER}");
+    for (owner, shared) in others {
+        notify_in_organization(
+            state,
+            owner,
+            Some(shared),
+            "github",
+            true,
+            &detail,
+            &summary,
+            None,
+        )
+        .await;
+    }
+}
+
+/// What the agent of a member whose GitHub account another member linked does.
+const TELL_THE_OWNER: &str =
+    "Tell the person. If they did not approve it, they tell an admin of this instance.";
+
+/// A GitHub step did not finish. A member's own link says so as a link: it connects nothing.
+pub(crate) async fn notify_github_failed(
+    state: &AppState,
+    member: Uuid,
+    org: Option<Uuid>,
+    personal: bool,
+    detail: &str,
+    current: Option<&crate::github::device::Notification>,
+) {
+    let summary = if personal {
+        format!("The GitHub account was not linked: {detail}")
+    } else {
+        summary("github", false, detail)
+    };
+    notify_in_organization(
+        state, member, org, "github", false, detail, &summary, current,
+    )
+    .await;
 }
 
 async fn notify_in_organization(
@@ -195,6 +308,7 @@ async fn notify_in_organization(
     step: &str,
     ok: bool,
     detail: &str,
+    summary: &str,
     current: Option<&crate::github::device::Notification>,
 ) {
     // A Studio webhook hears every setup step; a client's MCP Events subscription only
@@ -204,7 +318,7 @@ async fn notify_in_organization(
          FROM mcp_event_subscriptions s JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.revoked_at IS NULL \
          AND ($2::uuid IS NULL OR c.org_id=$2) \
-         AND (s.origin='studio' OR s.event='setup.updated') \
+         AND (s.origin='studio' OR s.event='setup.updated') AND s.origin<>'chat' \
          AND (s.expires_at IS NULL OR s.expires_at>now()) ORDER BY s.url, s.origin='studio' DESC, s.id",
     )
     .bind(member)
@@ -226,17 +340,16 @@ async fn notify_in_organization(
             _ => receivers.push((url, vec![id], studio, secret, authorization)),
         }
     }
-    let summary = summary(step, ok, detail);
     #[cfg(not(test))]
     let sender = Sender::default();
     #[cfg(test)]
     let sender = Sender::for_config(&state.config);
     // Concurrently: a dead receiver's retries must not hold back a live one.
-    futures::future::join_all(receivers.into_iter().map(|receiver| {
-        deliver(
-            state, &sender, receiver, step, ok, detail, &summary, current,
-        )
-    }))
+    futures::future::join_all(
+        receivers
+            .into_iter()
+            .map(|receiver| deliver(state, &sender, receiver, step, ok, detail, summary, current)),
+    )
     .await;
 }
 
@@ -263,7 +376,7 @@ async fn deliver(
             "ok": ok,
             "detail": detail,
             "summary": summary,
-            "readWith": {"tool": "read", "arguments": {"path": "source"}},
+            "readWith": {"tool": "read", "arguments": {"path": if step == SIGNALS_HANDOFF { "incidents" } else { "source" }}},
         }
     })
     .to_string();
@@ -314,19 +427,20 @@ async fn deliver(
     }
 }
 
+const READ_SOURCE: &str = "Read source for anything still missing.";
+
 /// What the agent tells the person: the outcome in their words, not the step's code name.
 fn summary(step: &str, ok: bool, detail: &str) -> String {
     let what = match step {
         "github" => "GitHub",
         "codingSubscription" => "Your coding subscription",
         "repositories" => "The project's repositories",
+        SIGNALS_HANDOFF => return detail.to_owned(),
         other => other,
     };
     match (ok, step) {
-        (true, "repositories") => {
-            format!("{what} are chosen: {detail}. Read source for anything still missing.")
-        }
-        (true, _) => format!("{what} is connected. Read source for anything still missing."),
+        (true, "repositories") => format!("{what} are chosen: {detail}. {READ_SOURCE}"),
+        (true, _) => format!("{what} is connected. {READ_SOURCE}"),
         (false, _) => format!("{what} did not connect: {detail}"),
     }
 }

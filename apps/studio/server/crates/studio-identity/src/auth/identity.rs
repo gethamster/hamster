@@ -1,5 +1,7 @@
 //! Headless identity-provider transport and provider-independent session authority.
 use super::*;
+#[path = "identity_join.rs"]
+mod join;
 #[path = "identity_signin.rs"]
 mod signin;
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header, jwk::JwkSet};
@@ -26,6 +28,14 @@ const IDENTITY_REQUEST_REJECTED: &str =
 /// name is set to the name as typed, so "Member" never shows after it.
 pub(super) fn member_profile(name: &str) -> Value {
     json!({"givenName": name, "familyName": "Member", "displayName": name})
+}
+/// The name of a person Studio creates an identity for: the name given, without surrounding
+/// spaces, or else the part of their email address before the `@`. Sign-up and invitations
+/// both name a person by it.
+pub fn member_name<'a>(name: Option<&'a str>, email: &'a str) -> &'a str {
+    name.map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| email.split('@').next().unwrap_or(email))
 }
 /// The methods that let a person sign in on their own: the identity service's own rule for
 /// whether a user may still be invited (`UserV2InviteWriteModel.CreationAllowed` counts only
@@ -89,22 +99,13 @@ impl IdentityConfig {
     fn permits_owner_setup(&self) -> bool {
         !self.hosted || (self.bootstrap_subject.is_none() && self.setup_token_file.is_some())
     }
-
-    /// Whether this installation owns private-link invitations rather than an account site.
-    pub fn permits_private_invitations(
-        &self,
-        federation: &super::federation::config::FederationConfig,
-    ) -> bool {
-        !self.hosted
-            || (self.permits_owner_setup()
-                && federation.mode != super::federation::config::Mode::Tenant
-                && federation.dashboard_origin.is_none()
-                && env::var_os("STUDIO_FEDERATION_DASHBOARD_ORIGIN").is_none()
-                && env::var_os("STUDIO_ZITADEL_UPSTREAM_IDP_ID").is_none())
-    }
 }
 
-pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = "Local password sign-in is disabled in this installation's identity provider. Enable local authentication before creating a private-link invitation. Or invite an existing SSO identity by its user ID.";
+pub const PRIVATE_PASSWORD_INVITATIONS_DISABLED: &str = concat!(
+    "Local password sign-in is disabled in this installation's identity provider, so ",
+    studio_core::product_name!(),
+    " cannot create a new account. Invite the email address of an existing account, or enable local authentication."
+);
 
 fn local_authentication_allowed(policy: &Value) -> bool {
     policy["allowLocalAuthentication"]
@@ -112,20 +113,50 @@ fn local_authentication_allowed(policy: &Value) -> bool {
         .or_else(|| policy["allowUsernamePassword"].as_bool())
         .unwrap_or(false)
 }
+/// What `retire_former_owners` removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RetiredOwners {
+    /// Installation authority rows (`identity_administrators`).
+    pub installation_authority: i64,
+    /// Grants with source `bootstrap`.
+    pub bootstrap_grants: i64,
+}
 /// Centrally provisioned hosted instances retain only their bootstrap owner's
 /// installation authority. Operator-commissioned recovery administrators remain
 /// authoritative while setup is configured and no bootstrap owner is configured.
-pub async fn retire_former_owners(pool: &sqlx::PgPool, config: &IdentityConfig) -> AppResult<u64> {
+/// Where the account site sets roles (`role_sync`), the same people also lose every
+/// grant with source `bootstrap`, in every organization of the instance.
+pub async fn retire_former_owners(
+    pool: &sqlx::PgPool,
+    config: &IdentityConfig,
+    role_sync: bool,
+) -> AppResult<RetiredOwners> {
     if !config.hosted {
-        return Ok(0);
+        return Ok(RetiredOwners::default());
     }
-    Ok(sqlx::query("DELETE FROM identity_administrators a USING external_identities e WHERE a.identity_id=e.id AND e.issuer=$1 AND e.subject IS DISTINCT FROM $2 AND NOT ($3 AND e.recovery)")
+    let retire = "WITH former AS (SELECT id,user_id FROM external_identities \
+            WHERE issuer=$1 AND subject IS DISTINCT FROM $2 AND NOT ($3 AND recovery)), \
+        bootstrap AS (DELETE FROM authz_grants g USING former f \
+            WHERE $4 AND g.subject_type='user' AND g.subject_id=f.user_id \
+            AND g.source='bootstrap' RETURNING g.org_id), \
+        changed AS (UPDATE organizations SET auth_revision=auth_revision+1 \
+            WHERE id IN (SELECT org_id FROM bootstrap) RETURNING id,auth_revision), \
+        invalidated AS (INSERT INTO authz_invalidation_outbox(org_id,revision) \
+            SELECT id,auth_revision FROM changed), \
+        authority AS (DELETE FROM identity_administrators a USING former f \
+            WHERE a.identity_id=f.id RETURNING a.identity_id) \
+        SELECT (SELECT count(*) FROM authority),(SELECT count(*) FROM bootstrap)";
+    let (installation_authority, bootstrap_grants) = sqlx::query_as(retire)
         .bind(&config.issuer)
         .bind(config.bootstrap_subject.as_deref())
         .bind(config.permits_owner_setup())
-        .execute(pool)
-        .await?
-        .rows_affected())
+        .bind(role_sync)
+        .fetch_one(pool)
+        .await?;
+    Ok(RetiredOwners {
+        installation_authority,
+        bootstrap_grants,
+    })
 }
 /// An installation administrator holds the configured issuer's administrator binding
 /// and signed in to this session through that identity.
@@ -200,6 +231,8 @@ enum IdentityRequestKind {
     PasswordReset,
     /// An emailed invitation's code being verified.
     InviteCode,
+    /// The password write that follows a verified, and so spent, invitation code.
+    InvitePassword,
 }
 
 /// The identity service's answer when no email provider is active. A caller without
@@ -207,16 +240,16 @@ enum IdentityRequestKind {
 const NO_ACTIVE_EMAIL_PROVIDER: &str = "QUERY-fwofw";
 const ACTIVE_EMAIL_PROVIDER: &str = "EMAIL_PROVIDER_ACTIVE";
 
-fn error_detail_ids(bytes: &[u8]) -> Vec<String> {
-    let error: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
-    let details = error["details"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    details
-        .iter()
-        .filter_map(|detail| detail["id"].as_str().map(str::to_owned))
-        .collect()
+fn has_error_detail(bytes: &[u8], matches_id: impl FnMut(&str) -> bool) -> bool {
+    let Ok(error) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    error["details"].as_array().is_some_and(|details| {
+        details
+            .iter()
+            .filter_map(|detail| detail["id"].as_str())
+            .any(matches_id)
+    })
 }
 
 fn names_existing_account(bytes: &[u8]) -> bool {
@@ -230,9 +263,7 @@ fn names_existing_account(bytes: &[u8]) -> bool {
 const DEAD_RESET_CODE: [&str; 3] = ["CODE-woT0xc", "CODE-QvUQ4P", "COMMAND-2M9fs"];
 
 fn names_dead_reset_code(bytes: &[u8]) -> bool {
-    error_detail_ids(bytes)
-        .iter()
-        .any(|id| DEAD_RESET_CODE.contains(&id.as_str()))
+    has_error_detail(bytes, |id| DEAD_RESET_CODE.contains(&id))
 }
 
 /// The identity service's one id for an invitation code it will not take, whether wrong, used
@@ -254,29 +285,53 @@ const SIGN_IN_UNAVAILABLE: &str = "Sign-in is unavailable. Try again in a few mi
 /// answer, the check is an outage, as the sign-in policy read reports one; any other refusal,
 /// such as a caller without permission, is the request refused.
 fn email_provider_failure(status: u16, bytes: &[u8]) -> AppError {
-    let details = error_detail_ids(bytes);
-    tracing::warn!(status, details = ?details, "Identity email provider check failed");
-    let no_provider = details.iter().any(|id| id == NO_ACTIVE_EMAIL_PROVIDER);
-    if status == StatusCode::NOT_FOUND.as_u16() && no_provider {
+    if status == StatusCode::NOT_FOUND.as_u16()
+        && has_error_detail(bytes, |id| id == NO_ACTIVE_EMAIL_PROVIDER)
+    {
         return AppError::NotFound;
     }
-    if status == StatusCode::TOO_MANY_REQUESTS.as_u16() || status >= 500 {
-        return AppError::Unavailable(SIGN_IN_UNAVAILABLE.into());
-    }
-    AppError::Invalid(IDENTITY_REQUEST_REJECTED.into())
+    let (classification, error) = match status {
+        429 | 500.. => (
+            "unavailable",
+            AppError::Unavailable(SIGN_IN_UNAVAILABLE.into()),
+        ),
+        _ => (
+            "refused",
+            AppError::Invalid(IDENTITY_REQUEST_REJECTED.into()),
+        ),
+    };
+    tracing::warn!(
+        status,
+        classification,
+        "Identity email provider check failed"
+    );
+    error
+}
+
+/// Once its code is spent, an invitation's link is dead whatever stopped the password write.
+/// The warning tells a refusal (a misconfigured service account, a policy) from an outage;
+/// `status` is absent when no answer came back.
+fn invite_password_failure(status: Option<u16>) -> AppError {
+    let classification = match status {
+        Some(429 | 500..) | None => "unavailable",
+        Some(_) => "refused",
+    };
+    tracing::warn!(
+        status,
+        classification,
+        "Invitation password write failed after its code was spent"
+    );
+    AppError::InvitationLinkDead
 }
 
 /// What the identity service's refusal of a `kind` request means for its caller.
 fn identity_failure(kind: IdentityRequestKind, status: u16, bytes: &[u8]) -> AppError {
     use IdentityRequestKind as Kind;
     match (kind, status) {
+        (Kind::InvitePassword, _) => invite_password_failure(Some(status)),
         (Kind::EmailProvider, _) => email_provider_failure(status, bytes),
         (Kind::PasswordReset, 400 | 409) if names_dead_reset_code(bytes) => AppError::ResetCodeDead,
-        (Kind::InviteCode, 400 | 409)
-            if error_detail_ids(bytes)
-                .iter()
-                .any(|id| id == DEAD_INVITE_CODE) =>
-        {
+        (Kind::InviteCode, 400 | 409) if has_error_detail(bytes, |id| id == DEAD_INVITE_CODE) => {
             AppError::InvitationLinkDead
         }
         (Kind::ExternalCreation, 400 | 409) if names_existing_account(bytes) => {
@@ -779,6 +834,28 @@ impl ZitadelClient {
         .await?;
         Ok(())
     }
+    /// Have the identity service email `subject`, at the address it holds, a link to this
+    /// instance's join page that carries `token`: `/#join=<user>:<token>`. The identity service
+    /// sends it as a passkey registration link whose text reads as the invitation (see
+    /// `invitation_mail`); its own registration code is not part of the link and Studio never
+    /// uses it. The address's verified status is not touched. Only the mailbox receives the
+    /// token.
+    pub async fn email_join_link(
+        &self,
+        subject: &str,
+        public_origin: &str,
+        token: &str,
+    ) -> AppResult<()> {
+        super::invitation_mail::ensure_text(self, &instance_name()).await?;
+        let link = format!("{public_origin}/#join={{{{.UserID}}}}:{token}");
+        self.request(
+            HttpMethod::POST,
+            &format!("/v2/users/{}/passkeys/registration_link", segment(subject)?),
+            Some(json!({"sendLink": {"urlTemplate": link}})),
+        )
+        .await?;
+        Ok(())
+    }
     pub async fn password_policy(&self) -> AppResult<Value> {
         let value = self
             .send_typed(
@@ -905,11 +982,12 @@ impl ZitadelClient {
             bytes.extend_from_slice(&chunk);
         }
         if !status.is_success() {
+            use IdentityRequestKind as Kind;
             if status == StatusCode::BAD_REQUEST && authenticator_code_rejection(&bytes) {
                 return Err(AppError::AuthenticatorCode);
             }
             if matches!(status.as_u16(), 400 | 409)
-                && !matches!(kind, IdentityRequestKind::PasswordLogin)
+                && !matches!(kind, Kind::PasswordLogin | Kind::InvitePassword)
                 && let Some(message) = password_complexity_rejection(&bytes)
             {
                 return Err(AppError::PasswordPolicy(message.into()));
@@ -1285,6 +1363,7 @@ pub fn router() -> Router<AppState> {
         .route("/auth/mfa/enroll", post(mfa_enroll))
         .route("/auth/recovery/start", post(recovery_start))
         .route("/auth/recovery/finish", post(recovery_finish))
+        .route("/auth/join", post(join::hold))
         .route("/auth/providers/{id}", post(provider_begin))
         .route("/auth/providers/callback", get(provider_callback))
 }
@@ -1381,7 +1460,7 @@ async fn password_login(
             value_string(&v, "/sessionToken")?,
             i.auth_request.as_deref(),
             &i.login_token,
-            return_path,
+            Destination::Given(return_path),
         )
         .await,
     )
@@ -1421,13 +1500,13 @@ async fn register(s: &AppState, z: &ZitadelClient, i: SignupInput) -> AppResult<
         return Err(AppError::Forbidden);
     }
     let email = email_address(&i.email)?;
-    let name = i
-        .name
-        .as_deref()
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| email.split('@').next().unwrap_or(&email));
-    if name.len() > 200 || i.password.is_empty() || i.password.len() > 1024 {
+    let name = member_name(i.name.as_deref(), &email);
+    if name.chars().count() > 200 {
+        return Err(AppError::Invalid(
+            "Enter a name of at most 200 characters.".into(),
+        ));
+    }
+    if i.password.is_empty() || i.password.len() > 1024 {
         return Err(AppError::Invalid("Enter an email and password.".into()));
     }
     // Only the first owner receives installation authority. Later signups own
@@ -1567,7 +1646,7 @@ async fn passkey_finish(
             value_string(&v, "/sessionToken")?,
             flow.get::<Option<String>, _>("auth_request").as_deref(),
             &i.login_token,
-            flow.get::<Option<String>, _>("return_path").as_deref(),
+            Destination::Given(flow.get::<Option<String>, _>("return_path").as_deref()),
         )
         .await,
     )
@@ -1604,6 +1683,10 @@ pub(super) async fn ensure_identity(
     sqlx::query("INSERT INTO external_identities(id,user_id,issuer,subject,recovery) VALUES($1,$2,$3,$4,$5)").bind(Uuid::new_v4()).bind(id).bind(issuer).bind(subject).bind(recovery).execute(&mut *conn).await?;
     Ok(id)
 }
+/// The live invitations a sign-in as `$2` admits: every one that needs no mailed link, and
+/// the proof-required one minted with the join token whose hash (`$3`) this sign-in carries.
+const ADMITTING: &str = "issuer=$1 AND subject=$2 AND revoked_at IS NULL \
+    AND (expires_at IS NULL OR expires_at>now()) AND (NOT proof_required OR join_token_hash=$3)";
 pub(super) async fn complete(
     s: &AppState,
     z: &ZitadelClient,
@@ -1619,9 +1702,41 @@ pub(super) async fn complete(
         session_token,
         auth_request,
         login_token,
-        None,
+        Destination::Given(None),
     )
     .await
+}
+/// Where a completed sign-in sends the browser.
+#[derive(Clone, Copy)]
+enum Destination<'a> {
+    Given(Option<&'a str>),
+    /// The live destination this browser's sign-in saved, spent by the transaction that
+    /// issues its session or records its second-factor flow.
+    Pending,
+}
+impl<'a> Destination<'a> {
+    async fn take(
+        self,
+        tx: &mut sqlx::PgConnection,
+        login_token: &str,
+    ) -> AppResult<Option<std::borrow::Cow<'a, str>>> {
+        let path: Option<String> = match self {
+            Self::Given(path) => return Ok(path.map(std::borrow::Cow::Borrowed)),
+            Self::Pending => {
+                sqlx::query_scalar(
+                    "DELETE FROM browser_logins \
+                     WHERE binding_hash = $1 AND expires_at > now() AND return_path IS NOT NULL \
+                     RETURNING return_path",
+                )
+                .bind(hash(login_token))
+                .fetch_optional(tx)
+                .await?
+            }
+        };
+
+        signin::return_path(path.as_deref())?;
+        Ok(path.map(std::borrow::Cow::Owned))
+    }
 }
 async fn complete_at(
     s: &AppState,
@@ -1630,9 +1745,11 @@ async fn complete_at(
     session_token: &str,
     auth_request: Option<&str>,
     login_token: &str,
-    return_path: Option<&str>,
+    destination: Destination<'_>,
 ) -> AppResult<Response> {
-    let return_path = signin::return_path(return_path)?;
+    if let Destination::Given(path) = destination {
+        signin::return_path(path)?;
+    }
     let result = z.get_session(session_id).await?;
     let session = &result["session"];
     if session["expirationDate"]
@@ -1684,7 +1801,23 @@ async fn complete_at(
         && session.pointer("/factors/totp").is_none()
     {
         let flow = random()?;
-        sqlx::query("INSERT INTO identity_login_flows(id_hash,binding_hash,provider_session_id,provider_session_token,auth_request,return_path) VALUES($1,$2,$3,$4,$5,$6)").bind(hash(&flow)).bind(hash(login_token)).bind(session_id).bind(session_token).bind(auth_request).bind(return_path).execute(&s.pool).await?;
+        let mut tx = s.pool.begin().await?;
+        let return_path = destination.take(&mut tx, login_token).await?;
+        sqlx::query(
+            "INSERT INTO identity_login_flows \
+             (id_hash, binding_hash, provider_session_id, provider_session_token, \
+              auth_request, return_path) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(hash(&flow))
+        .bind(hash(login_token))
+        .bind(session_id)
+        .bind(session_token)
+        .bind(auth_request)
+        .bind(return_path.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
         return Ok(response(
             StatusCode::ACCEPTED,
             json!({"mfaRequired":true,"mfaEnrollmentRequired":!enrolled_totp,"flowId":flow,"expiresIn":300,"returnPath":return_path}),
@@ -1718,6 +1851,9 @@ async fn complete_at(
         }
     }
     let tenant_role = super::tenant_roles::current(z, sub).await?;
+    // A proof-required invitation admits only with the mailed join token this browser holds
+    // for this account. The transaction below matches it again and deletes what it admits.
+    let carried = join::carried_token(s, z, login_token, sub).await?;
 
     let mut tx = s.pool.begin().await?;
     sqlx::query("SELECT pg_advisory_xact_lock(170329416)")
@@ -1732,7 +1868,14 @@ async fn complete_at(
     .await?;
     let recovery = known.as_ref().is_some_and(|r| r.get::<bool, _>("recovery"));
     let bootstrap = z.config.bootstrap_subject.as_deref() == Some(sub);
-    let invitations=sqlx::query("SELECT org_id FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).fetch_all(&mut *tx).await?;
+    let invitations =
+        format!("SELECT id,org_id,invited_by FROM identity_invitations WHERE {ADMITTING}");
+    let invitations = sqlx::query(&invitations)
+        .bind(&z.config.issuer)
+        .bind(sub)
+        .bind(&carried)
+        .fetch_all(&mut *tx)
+        .await?;
     let new_local_account = !z.config.hosted
         && known.is_none()
         && !bootstrap
@@ -1779,18 +1922,22 @@ async fn complete_at(
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1 AND issuer=$2 ON CONFLICT DO NOTHING").bind(user).bind(&z.config.issuer).execute(&mut *tx).await?;
     }
     super::tenant_roles::synchronize(s, &mut tx, user, tenant_role).await?;
+    let mut admitted = Vec::new();
     for inv in invitations {
-        let org = inv.get::<Uuid, _>("org_id");
-        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(org)
-            .bind(user)
-            .execute(&mut *tx)
-            .await?;
-        s.authz
-            .grant_invited_member_in_tx(&mut tx, org, user)
-            .await?;
+        if admit_invited(s, &mut tx, &inv, user).await? {
+            admitted.push(inv.get::<Uuid, _>("id"));
+        }
     }
-    sqlx::query("DELETE FROM identity_invitations WHERE issuer=$1 AND subject=$2 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now())").bind(&z.config.issuer).bind(sub).execute(&mut *tx).await?;
+    // An invitation whose organization still holds the person suspended stays pending.
+    sqlx::query(&format!(
+        "DELETE FROM identity_invitations WHERE {ADMITTING} AND id=ANY($4)"
+    ))
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(&carried)
+    .bind(&admitted)
+    .execute(&mut *tx)
+    .await?;
     let active: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM memberships WHERE user_id=$1 AND active)")
             .bind(user)
@@ -1808,8 +1955,26 @@ async fn complete_at(
     let token = random()?;
     let csrf = random()?;
     let id = Uuid::new_v4();
-    sqlx::query("INSERT INTO browser_sessions(id,user_id,session_hash,csrf_token,login_kind,expires_at,identity_id,provider_session_id,provider_verified_at,authentication_time) SELECT $1,$2,$3,$4,$5,to_timestamp($9),id,$6,now(),now() FROM external_identities WHERE user_id=$2 AND issuer=$7 AND subject=$8")
-      .bind(id).bind(user).bind(hash(&token)).bind(csrf).bind(if recovery{"recovery"}else{"oidc"}).bind(session_id).bind(&z.config.issuer).bind(sub).bind(expires as f64).execute(&s.pool).await?;
+    let mut tx = s.pool.begin().await?;
+    let return_path = destination.take(&mut tx, login_token).await?;
+    sqlx::query(
+        "INSERT INTO browser_sessions \
+         (id, user_id, session_hash, csrf_token, login_kind, expires_at, identity_id, \
+          provider_session_id, provider_verified_at, authentication_time) \
+         SELECT $1, $2, $3, $4, $5, to_timestamp($9), id, $6, now(), now() \
+         FROM external_identities WHERE user_id = $2 AND issuer = $7 AND subject = $8",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(hash(&token))
+    .bind(csrf)
+    .bind(if recovery { "recovery" } else { "oidc" })
+    .bind(session_id)
+    .bind(&z.config.issuer)
+    .bind(sub)
+    .bind(expires as f64)
+    .execute(&mut *tx)
+    .await?;
     let mut r = response(
         StatusCode::OK,
         json!({"userId":user,"redirectUrl":return_path}),
@@ -1821,7 +1986,43 @@ async fn complete_at(
         &token,
         expires - chrono::Utc::now().timestamp(),
     )?;
+    tx.commit().await?;
     Ok(r)
+}
+/// Admits `user` to the invitation's organization and answers whether they are an active
+/// member there now: already active, restored, or newly added. A membership suspended
+/// before the invitation was issued is restored as its sender would restore it from People;
+/// a sender who may not leaves the suspension in place, and the log says why.
+async fn admit_invited(
+    s: &AppState,
+    tx: &mut sqlx::PgConnection,
+    invitation: &sqlx::postgres::PgRow,
+    user: Uuid,
+) -> AppResult<bool> {
+    let id = invitation.get::<Uuid, _>("id");
+    let org = invitation.get::<Uuid, _>("org_id");
+    let sender = invitation.get::<Uuid, _>("invited_by");
+    let restore = crate::authz::restore_invited_in_tx(s, tx, id, sender, org, user).await?;
+    if let crate::authz::InvitedRestore::Refused(reason) = restore {
+        tracing::warn!(
+            organization = %org,
+            invitation = %id,
+            reason,
+            "Invitation did not restore a suspended member"
+        );
+    }
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+        .bind(org)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    s.authz.grant_invited_member_in_tx(tx, org, user).await?;
+    let active = "SELECT active FROM memberships WHERE org_id=$1 AND user_id=$2";
+    Ok(sqlx::query_scalar(active)
+        .bind(org)
+        .bind(user)
+        .fetch_one(&mut *tx)
+        .await?)
 }
 async fn finish_auth_request(
     z: &ZitadelClient,
@@ -2112,7 +2313,7 @@ async fn oidc_callback_inner(
         "",
         None,
         &binding,
-        return_path.as_deref(),
+        Destination::Given(return_path.as_deref()),
     )
     .await?;
     redirect_completion(completed).await
@@ -2270,7 +2471,7 @@ async fn provider_callback_inner(
         value_string(&session, "/sessionToken")?,
         row.get::<Option<String>, _>("auth_request").as_deref(),
         &binding,
-        return_path.as_deref(),
+        Destination::Given(return_path.as_deref()),
     )
     .await
     .inspect_err(|_| {
@@ -2460,7 +2661,7 @@ async fn mfa_finish(
             value_string(&v, "/sessionToken")?,
             row.get::<Option<String>, _>("auth_request").as_deref(),
             &i.login_token,
-            row.get::<Option<String>, _>("return_path").as_deref(),
+            Destination::Given(row.get::<Option<String>, _>("return_path").as_deref()),
         )
         .await,
     )
@@ -2498,6 +2699,7 @@ struct RecoveryFinish {
     #[serde(default)]
     invite: bool,
 }
+
 /// A completed recovery proves the member's address, as an invitation does: its reset code
 /// was emailed there or issued by an identity administrator. An invitation link carries its
 /// own email code; a recovery link does not, and an invitation's email code can expire before
@@ -2552,14 +2754,13 @@ fn invitation_password_refusal(policy: &Value, password: &str) -> Option<&'stati
 /// then the first password is set with the service account's authority in a second call.
 /// The service's API takes the code and the password only in separate calls (its combined
 /// command is reached only from its own login pages), so the policy is checked here first.
-/// A failed policy read spends nothing.
+/// A failed policy read or a password that misses a current requirement spends nothing.
 async fn accept_invite_code(
     z: &ZitadelClient,
     id: &str,
     code: &str,
     password: &str,
 ) -> AppResult<()> {
-    // Only this path checks locally: the code is spent before the password is set.
     let policy = z.password_policy().await?;
     if let Some(refusal) = invitation_password_refusal(&policy, password) {
         return Err(AppError::PasswordPolicy(refusal.into()));
@@ -2572,12 +2773,18 @@ async fn accept_invite_code(
         IdentityRequestKind::InviteCode,
     )
     .await?;
-    z.request(
+    z.send_typed(
         HttpMethod::POST,
         &format!("/v2/users/{id}/password"),
         Some(json!({"newPassword": {"password": password, "changeRequired": false}})),
+        true,
+        IdentityRequestKind::InvitePassword,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        AppError::InvitationLinkDead => error,
+        _ => invite_password_failure(None),
+    })?;
     Ok(())
 }
 async fn recovery_finish(
@@ -2593,7 +2800,8 @@ async fn recovery_finish(
         // is revoked, expired or consumed, its code admits nobody.
         let pending: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM identity_invitations WHERE issuer=$1 AND subject=$2 \
-             AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()))",
+             AND NOT proof_required AND revoked_at IS NULL \
+             AND (expires_at IS NULL OR expires_at>now()))",
         )
         .bind(&z.config.issuer)
         .bind(&i.subject)
@@ -2605,35 +2813,57 @@ async fn recovery_finish(
         accept_invite_code(&z, &id, &i.code, &i.password).await?;
     } else {
         z.reset_password(&id, &i.code, &i.password).await?;
-        verify_recovered_email(&z, &id, i.email_code).await?;
+        // The password is changed and the code spent: a failure of the email check here, or
+        // of the recovery audit entry below, does not fail the reset. A failure to create
+        // the session, including the sign-in audit entry inside that step, still answers
+        // with its error.
+        if let Err(error) = verify_recovered_email(&z, &id, i.email_code).await {
+            tracing::warn!(%error, "Email not verified after a completed password reset");
+        }
     }
     let session=z.request(HttpMethod::POST,"/v2/sessions",Some(json!({"checks":{"user":{"userId":id},"password":{"password":i.password}},"lifetime":super::identity_sessions::LIFETIME}))).await?;
-    let result = complete(
+    // Whatever the link, only the browser that opened a sign-in in the last ten minutes, such
+    // as an agent's approval, holds a pending destination; it returns there once.
+    let result = complete_at(
         &s,
         &z,
         value_string(&session, "/sessionId")?,
         value_string(&session, "/sessionToken")?,
         None,
         &i.login_token,
+        Destination::Pending,
     )
     .await;
-    if let Some(user) = sqlx::query_scalar::<_, Uuid>(
+    if let Err(error) = audit_recovery(&s, &z, &i.subject, result.is_ok()).await {
+        tracing::warn!(%error, "Audit entry for a completed recovery not written");
+    }
+    signin::response(result)
+}
+/// Records a finished recovery for the Studio user `subject` signs in as, if there is one.
+async fn audit_recovery(
+    s: &AppState,
+    z: &ZitadelClient,
+    subject: &str,
+    signed_in: bool,
+) -> AppResult<()> {
+    let user = sqlx::query_scalar::<_, Uuid>(
         "SELECT user_id FROM external_identities WHERE issuer=$1 AND subject=$2",
     )
     .bind(&z.config.issuer)
-    .bind(&i.subject)
+    .bind(subject)
     .fetch_optional(&s.pool)
-    .await?
-    {
-        audit_identity(
-            &s,
-            user,
-            "identity.recovery.complete",
-            json!({"outcome":if result.is_ok(){"success"}else{"failure"}}),
-        )
-        .await?;
-    }
-    signin::response(result)
+    .await?;
+    let Some(user) = user else {
+        return Ok(());
+    };
+    let outcome = if signed_in { "success" } else { "failure" };
+    audit_identity(
+        s,
+        user,
+        "identity.recovery.complete",
+        json!({"outcome": outcome}),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -3094,6 +3324,15 @@ mod creation_tests {
         );
         server.abort();
         Ok(())
+    }
+    #[test]
+    fn a_person_without_a_given_name_is_named_by_their_address() {
+        let email = "cloak+1119@example.test";
+        for missing in [None, Some(""), Some("   ")] {
+            assert_eq!(member_name(missing, email), "cloak+1119", "{missing:?}");
+        }
+        assert_eq!(member_name(Some("Ada Lovelace"), email), "Ada Lovelace");
+        assert_eq!(member_name(Some("  Ada  "), email), "Ada");
     }
     #[test]
     fn federation_fills_missing_display_names_without_changing_identity_authority() {

@@ -115,8 +115,7 @@ pub(super) async fn overview(
         item["studioUrl"] = json!(crate::system_mcp::links::document(
             state.config.origin(),
             project,
-            &id,
-            None
+            &id
         ));
         item["deliveryContext"] = linked_deliveries(state, &viewer, &item).await?;
         let group = if !pending {
@@ -129,13 +128,31 @@ pub(super) async fn overview(
         groups.get_mut(group).expect("known group").push(item);
     }
 
+    // A question whose work moved on ends before anything counts it as waiting.
+    crate::intelligence::presentation::end_stale_questions(state, actor, org).await;
     // Candidate IDs only. The stored question view rechecks ownership or the live private route and
     // projects only that recipient's requests; never serialize another person's ask.
-    let candidates = sqlx::query("SELECT DISTINCT c.id,c.creator_id FROM agent_conversations c JOIN intelligence_native_inputs i ON i.conversation_id=c.id WHERE c.org_id=$1 AND c.project_id=$2 AND c.creation_operation LIKE 'mcp-invocation-%' AND i.state='pending' AND (c.creator_id=$3 OR i.respondent_id=$3) ORDER BY c.id")
+    let candidates = sqlx::query(&format!("SELECT DISTINCT c.id,c.creator_id FROM agent_conversations c JOIN intelligence_native_inputs i ON i.conversation_id=c.id WHERE c.org_id=$1 AND c.project_id=$2 AND c.creation_operation LIKE 'mcp-invocation-%' AND i.state='pending' AND (c.creator_id=$3 OR i.respondent_id=$3) AND NOT {} ORDER BY c.id", crate::integrations::conversations::questions::DISMISSED))
         .bind(org).bind(project).bind(actor).fetch_all(&state.pool).await?;
     let mut unavailable = Vec::new();
     for candidate in candidates {
         let id: Uuid = candidate.get("id");
+        // A question whose session ended can no longer be answered: it is listed as ended, with
+        // its dismissal, never as waiting for a recovery.
+        let ended =
+            crate::integrations::conversations::questions::ended(&state.pool, id, actor).await?;
+        for question in &ended {
+            let request_id = question["requestId"].as_str().unwrap_or_default();
+            groups.get_mut("mine").expect("known group").push(json!({
+                "id":format!("{id}/{request_id}"),"kind":"question","state":"ended",
+                "invocationId":id,"requestId":request_id,"title":question["prompt"],"prompt":question["prompt"],
+                "question":question["question"],"ending":question["ending"],
+                "summary":question["reason"],"step":question["step"],
+                "readWith":call("read",format!("discovery/{id}")),
+                "followUpWith":call("message",format!("discovery/{id}?key=<key>")),
+                "dismissWith":call("update",format!("discovery/{id}/requests/{request_id}/dismissal")),
+            }));
+        }
         let ask = match &viewer {
             Viewer::External(g) => external_requests(state, g, id).await,
             Viewer::Native(c) => native_requests(state, c, project, id).await,
@@ -153,7 +170,7 @@ pub(super) async fn overview(
                         .chain(c.audience.iter())
                         .all(|actor| *actor == creator),
                 };
-                if owner_only {
+                if owner_only && ended.is_empty() {
                     unavailable.push(json!({"invocationId":id,"kind":"question",
                         "reason":"Recorded questions await recovery of their Discovery session.",
                         "readWith":call("read",format!("discovery/{id}"))}));

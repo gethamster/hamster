@@ -19,6 +19,14 @@
 }
 .page-content[data-align="start"] { margin-inline: 0 auto; }
 
+/* The shell or pane supplies the available height; content owns its internal layout. */
+.page-content[data-fill] {
+  display: flex;
+  flex: 1;
+  min-height: var(--page-content-height, 0px);
+  flex-direction: column;
+}
+
 /* Panes and the settings dialog have no page card around them, so they pad themselves. */
 :is(.workspace-panes, .settings-panel) .page-content[data-spacing="responsive"] {
   padding: clamp(0px, 2%, var(--space-8));

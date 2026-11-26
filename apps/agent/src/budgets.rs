@@ -78,7 +78,7 @@ pub(crate) fn signals_discovery(auth: &adam_protocol::SessionAuthContext) -> boo
 
 /// The signed job only receives one bounded analysis. Removing tools from the
 /// request and their events from the response keeps the native sandbox read-only.
-fn confine_signals_model(request: &mut ModelRequest) -> bool {
+fn confine_signals_model(request: &mut ModelRequest, provider: &str) -> bool {
     let active = adam::context::load_context().ok().is_some_and(|context| {
         let guard = context.lock();
         guard.get(&SESSION_KEY).is_some_and(|session| {
@@ -91,11 +91,26 @@ fn confine_signals_model(request: &mut ModelRequest) -> bool {
         })
     });
     if active {
-        request.tools.clear();
-        request.tool_choice = None;
-        request.max_output_tokens = Some(request.max_output_tokens.unwrap_or(1_800).min(1_800));
+        bound_signals_request(request, provider);
     }
     active
+}
+
+/// Reasoning counts as output, so the analysis reasons at most at Low and its answer still
+/// fits the 1,800 tokens it may write. Anthropic's budget-based models think for 4,096
+/// tokens at Low and refuse a thinking budget at or above the output limit, so there the
+/// analysis reasons at most at Minimal, a 1,024-token budget.
+fn bound_signals_request(request: &mut ModelRequest, provider: &str) {
+    request.tools.clear();
+    request.tool_choice = None;
+    request.max_output_tokens = Some(request.max_output_tokens.unwrap_or(1_800).min(1_800));
+    let anthropic = provider == "anthropic.messages";
+    match request.reasoning {
+        Some(adam::Reasoning::None | adam::Reasoning::Minimal) => {}
+        Some(adam::Reasoning::Low) if !anthropic => {}
+        _ if anthropic => request.reasoning = Some(adam::Reasoning::Minimal),
+        _ => request.reasoning = Some(adam::Reasoning::Low),
+    }
 }
 
 fn signals_stream(stream: ModelStream, confined: bool) -> ModelStream {
@@ -137,12 +152,23 @@ struct Policy {
     #[serde(default)]
     deadline_unix_ms: u64,
 }
-/// Adam labels `ModelError::Config` as a missing provider key. Generic admission,
-/// accounting and hosted broker failures use `Other`; recognized Studio admission
+/// A model call that did not start: Studio did not admit it, or the agent could not send
+/// it. Adam labels `ModelError::Config` as a missing provider key, so generic admission,
+/// accounting and hosted broker failures use this instead; recognized Studio admission
 /// refusals use `AdmissionRefused` and carry their person-facing reason separately.
-/// Neither retries within the call; a conversation parks the turn for the user.
+///
+/// The error states its effect, `none`: nothing reached the provider. It is not retryable
+/// here, because the agent already waited where waiting helps (`wait_out_unavailability`),
+/// and a second layer that also waits multiplies the delay. So Adam's harness neither
+/// retries nor reissues it: a conversation parks the turn for the person, and a task run
+/// fails with the failure as its output.
 pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
-    ModelError::other(value.to_string())
+    ModelError::call_failed(
+        value.to_string(),
+        adam_protocol::FailureEffect::None,
+        false,
+        None,
+    )
 }
 /// The agent's own sentence for a model call Studio did not admit, when Studio's answer is
 /// not a refusal for the person.
@@ -307,8 +333,32 @@ async fn policy(
     )
     .map_err(error)
 }
-fn output_is_text(output: &ToolResultOutput) -> bool {
-    !matches!(output,ToolResultOutput::Content{value} if value.iter().any(|p|!matches!(p,ToolResultContentPart::Text{..})))
+/// A tool result is measured when every part's bytes are in the request: text, or an
+/// inline file or image (base64), as a user's own image is. A file by URL or provider
+/// reference, or one carrying provider options, is not.
+fn output_is_inline(output: &ToolResultOutput) -> bool {
+    let ToolResultOutput::Content { value } = output else {
+        return true;
+    };
+    value.iter().all(|part| match part {
+        ToolResultContentPart::Text { .. } => true,
+        ToolResultContentPart::Media {
+            data,
+            provider_options: None,
+            ..
+        }
+        | ToolResultContentPart::FileData {
+            data,
+            provider_options: None,
+            ..
+        } => !data.contains("://") && !adam_protocol::attachments::has_internal_ref_scheme(data),
+        ToolResultContentPart::File {
+            data,
+            provider_options: None,
+            ..
+        } => inline(data),
+        _ => false,
+    })
 }
 /// A user's file or image counts toward the byte bound only when its bytes are in the
 /// request (inline bytes, base64 or a `data:` URL). A URL or internal reference would let
@@ -348,7 +398,7 @@ pub(crate) fn request_bytes(
                     output,
                     provider_executed,
                     ..
-                } => *provider_executed != Some(true) && output_is_text(output),
+                } => *provider_executed != Some(true) && output_is_inline(output),
                 AssistantContentPart::ToolCall {
                     provider_executed, ..
                 } => *provider_executed != Some(true),
@@ -357,7 +407,7 @@ pub(crate) fn request_bytes(
                 | AssistantContentPart::ToolApprovalRequest { .. } => true,
             }),
             ModelMessage::Tool { content, .. } => content.iter().all(|p| match p {
-                ToolContentPart::ToolResult { output, .. } => output_is_text(output),
+                ToolContentPart::ToolResult { output, .. } => output_is_inline(output),
                 ToolContentPart::ToolApprovalResponse { .. } => true,
             }),
             _ => true,
@@ -497,7 +547,10 @@ impl LanguageModel for BudgetedModel {
     }
     fn stream(&self, mut request: ModelRequest) -> BoxFuture<'_, ModelResult<ModelStream>> {
         earlier_files_as_names(&mut request);
-        let confined = confine_signals_model(&mut request);
+        // Before anything validates, hashes or sends the request: the output its model
+        // selection asks for is this agent's own option and not a provider's.
+        crate::model_broker::apply_selected_output(&mut request);
+        let confined = confine_signals_model(&mut request, self.inner.provider());
         Box::pin(async move {
             let mut timing = timing::Call::start(
                 self.inner.provider(),
@@ -834,8 +887,83 @@ struct StreamState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_signals_analysis_reasons_at_most_at_low_within_its_output() {
+        let mut unstated = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+        bound_signals_request(&mut unstated, "openai.responses");
+        assert_eq!(unstated.reasoning, Some(adam::Reasoning::Low));
+        assert_eq!(unstated.max_output_tokens, Some(1_800));
+        let mut high = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+        high.reasoning = Some(adam::Reasoning::High);
+        high.max_output_tokens = Some(16_384);
+        bound_signals_request(&mut high, "openai.responses");
+        assert_eq!(high.reasoning, Some(adam::Reasoning::Low));
+        assert_eq!(high.max_output_tokens, Some(1_800));
+        let mut minimal = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+        minimal.reasoning = Some(adam::Reasoning::Minimal);
+        bound_signals_request(&mut minimal, "openai.responses");
+        assert_eq!(minimal.reasoning, Some(adam::Reasoning::Minimal));
+    }
+    #[test]
+    fn a_signals_analysis_on_a_budget_based_anthropic_model_thinks_within_its_output() {
+        use adam::model::{model_auth::transport::ModelAuth, providers::AnthropicModel};
+        let model = AnthropicModel::new("claude-haiku-4-5", ModelAuth::ApiKey("fixture".into()));
+        for stated in [
+            None,
+            Some(adam::Reasoning::Low),
+            Some(adam::Reasoning::High),
+        ] {
+            let mut request = ModelRequest::new(vec![ModelMessage::user_text("hello")]);
+            request.reasoning = stated;
+            bound_signals_request(&mut request, model.provider());
+            assert_eq!(request.reasoning, Some(adam::Reasoning::Minimal));
+            let body = model.build_body(&request).unwrap();
+            let budget = body["thinking"]["budget_tokens"].as_u64().unwrap();
+            assert_eq!(body["max_tokens"], json!(1_800));
+            assert!(
+                budget < 1_800,
+                "thinking budget {budget} must stay below max_tokens"
+            );
+        }
+    }
     fn request_bytes(request: &ModelRequest) -> ModelResult<Vec<u8>> {
         super::request_bytes(request, None)
+    }
+    /// The output a model selection asks for travels in this agent's own namespace of the
+    /// provider options. It is the request's limit by the time the request is validated,
+    /// where any other provider option is refused.
+    #[test]
+    fn a_selections_output_is_the_requests_limit_before_the_request_is_validated() {
+        let mut selection = adam::ModelSelection::from(adam::StaticModel::Id("mock/model".into()));
+        crate::model_broker::ask_for_output(&mut selection, 32_768);
+        let carried = |selection: &adam::ModelSelection| ModelRequest {
+            provider_options: selection
+                .model_options
+                .clone()
+                .and_then(|options| options.provider_options)
+                .map(|options| {
+                    options
+                        .into_iter()
+                        .map(|(namespace, values)| (namespace, serde_json::Value::Object(values)))
+                        .collect()
+                }),
+            ..ModelRequest::new(vec![ModelMessage::user_text("hello")])
+        };
+        let mut request = carried(&selection);
+        assert!(
+            request_bytes(&request).is_err(),
+            "the raw option is not a provider's"
+        );
+        crate::model_broker::apply_selected_output(&mut request);
+        assert_eq!(request.max_output_tokens, Some(32_768));
+        assert!(request.provider_options.is_none());
+        assert!(request_bytes(&request).is_ok());
+        // A limit the request names itself wins, and the option still leaves the request.
+        let mut named = carried(&selection);
+        named.max_output_tokens = Some(1_800);
+        crate::model_broker::apply_selected_output(&mut named);
+        assert_eq!(named.max_output_tokens, Some(1_800));
+        assert!(request_bytes(&named).is_ok());
     }
     /// The native (unbrokered) path reads Studio's answer as the brokered path does
     /// (`studio_error`): a coded refusal keeps its reason, an earlier Studio's sentence passes
@@ -863,7 +991,18 @@ mod tests {
             ),
         ] {
             let error = studio_error(refused(status, message, None));
-            assert!(matches!(error, ModelError::Other(_)), "{status}: {error:?}");
+            // Nothing reached the provider, and the same call does not succeed now.
+            assert!(
+                matches!(
+                    error,
+                    ModelError::CallFailed {
+                        effect: adam_protocol::FailureEffect::None,
+                        retryable: false,
+                        ..
+                    }
+                ),
+                "{status}: {error:?}"
+            );
             assert_eq!(error.to_string(), RESERVATION_FAILED, "{status}");
             assert!(
                 !format!("{error:?}").contains(message),
@@ -934,6 +1073,30 @@ mod tests {
             static_prefix_hash(&request(vec![tool("read")], "changed")).unwrap(),
             base
         );
+    }
+    #[test]
+    fn a_tool_result_image_counts_only_when_its_bytes_are_inline() {
+        let with = |part: serde_json::Value| {
+            let output: ToolResultOutput = serde_json::from_value(
+                json!({"type":"content","value":[{"type":"text","text":"caption"}, part]}),
+            )
+            .unwrap();
+            ModelRequest::new(vec![ModelMessage::Tool {
+                content: vec![ToolContentPart::ToolResult {
+                    tool_call_id: "call".into(),
+                    tool_name: "media_files".into(),
+                    output,
+                    provider_options: None,
+                }],
+                provider_options: None,
+            }])
+        };
+        let inline = with(json!({"type":"media","data":"AAAA","mediaType":"image/jpeg"}));
+        assert!(request_bytes(&inline).is_ok());
+        let by_url = with(
+            json!({"type":"media","data":"https://example.test/a.jpg","mediaType":"image/jpeg"}),
+        );
+        assert!(request_bytes(&by_url).is_err());
     }
     #[test]
     fn safety_identifier_is_unavailable_without_verified_auth() {

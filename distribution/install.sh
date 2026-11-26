@@ -97,7 +97,6 @@ catalog, track, target, platform, origin = sys.argv[1:]
 try:
     entry = json.loads(Path(catalog).read_bytes())["tracks"][track]
     artifact = entry["components"]["system-helper"]["artifacts"][target]
-    version = entry["release_id"]
 except (KeyError, TypeError, ValueError) as error:
     raise SystemExit(
         f"install: track {track!r} has no build for {platform}; no other platform will be substituted"
@@ -105,7 +104,6 @@ except (KeyError, TypeError, ValueError) as error:
 uri, checksum, size = artifact.get("uri"), artifact.get("sha256"), artifact.get("bytes")
 name = uri.rsplit("/", 1)[-1] if isinstance(uri, str) else ""
 if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", name)
-        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}", version)
         or not re.fullmatch(r"[0-9a-f]{64}", checksum or "")
         or type(size) is not int or not 0 < size <= 2 * 1024**3):
     raise SystemExit("install: signed track entry has invalid bootstrap artifact metadata")
@@ -117,7 +115,14 @@ if uri.startswith(origin + '/'):
         raise SystemExit('install: artifact escaped the public release origin')
     url = uri
 else:
-    url = f"{origin}/releases/{version}/{name}"
+    # A GitHub release asset is read where the CLI reads it and the mirror writes it:
+    # releases/{tag}/{name} on the public origin. The repositories and the tag and file
+    # name shape are the CLI's (`github_asset` and `identifier` in host_update/model.rs).
+    asset = re.fullmatch(r'https://github\.com/gethamster/(?:oss-)?system/releases/download/([^/]+)/([^/]+)', uri)
+    identifier = r'[A-Za-z0-9](?:[A-Za-z0-9._-]{0,126}[A-Za-z0-9])?'
+    if asset is None or not re.fullmatch(identifier, asset[1]) or not re.fullmatch(identifier, asset[2]):
+        raise SystemExit('install: artifact escaped the public release origin')
+    url = f"{origin}/releases/{asset[1]}/{asset[2]}"
 print(f"{url}\n{checksum}\n{size}\n{name}")
 PYTHON
 

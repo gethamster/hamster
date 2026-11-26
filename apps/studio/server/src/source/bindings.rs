@@ -3,9 +3,12 @@ use super::{Provider, RepositoryBinding, project_source::project_sources_in};
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    github::GitHubApp,
 };
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Row};
+use std::{collections::HashMap, sync::Arc};
+use system_github_authority::Outcome;
 use uuid::Uuid;
 
 type Repositories = Vec<RepositoryBinding>;
@@ -138,6 +141,33 @@ fn path<'a>(binding: &'a RepositoryBinding, paths: &'a Map<String, Value>) -> &'
         .unwrap_or_else(|| basename(binding))
 }
 
+/// The thread's running environment generation, which alone may act for it: a thread
+/// that is over, or a generation a newer one replaced, is refused.
+pub(crate) async fn require_live_generation(
+    tx: &mut PgConnection,
+    thread: Uuid,
+    generation: i64,
+    project: Uuid,
+) -> AppResult<()> {
+    let live: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments e
+         JOIN team_work w ON w.thread_id=e.thread_id
+         WHERE e.thread_id=$1 AND e.generation=$2 AND w.project_id=$3
+           AND e.phase IN ('starting','active','suspend_requested')
+           AND w.state NOT IN ('failed','completed','stopped'))",
+    )
+    .bind(thread)
+    .bind(generation)
+    .bind(project)
+    .fetch_one(&mut *tx)
+    .await?;
+    if live {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden)
+    }
+}
+
 /// Recheck the current checkout and its readers before the Git helper supplies
 /// a credential, including while the owner is reconciling provider attachments.
 pub(crate) async fn authorize_remote(
@@ -156,21 +186,7 @@ pub(crate) async fn authorize_remote(
         .authz
         .check_in_tx(&mut tx, actor, org, thread, "execute")
         .await?;
-    let live_generation: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM team_delivery_environments e
-         JOIN team_work w ON w.thread_id=e.thread_id
-         WHERE e.thread_id=$1 AND e.generation=$2 AND w.project_id=$3
-           AND e.phase IN ('starting','active','suspend_requested')
-           AND w.state NOT IN ('failed','completed','stopped'))",
-    )
-    .bind(thread)
-    .bind(generation)
-    .bind(project)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !live_generation {
-        return Err(AppError::Forbidden);
-    }
+    require_live_generation(&mut tx, thread, generation, project).await?;
     let (recorded, _) = recorded(&mut tx, thread).await?;
     let binding = recorded
         .iter()
@@ -288,6 +304,82 @@ async fn available(
     Ok(allowed)
 }
 
+/// How long `team.source.list` waits for GitHub's push answers. The delivery agent gives up
+/// on Studio after 75 seconds and does not repeat this call, the list may first wait 5
+/// seconds for each thread row it locks, and one GitHub request alone may take 20.
+pub(super) const PUSH_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// GitHub's own answer, by repository id, to whether the thread's starter can push to
+/// each GitHub repository in `allowed`. Nothing is asked, and the App is not learned,
+/// when none is on GitHub. Any error, or no answer within [`PUSH_ANSWER_LIMIT`], is logged
+/// and answers nothing, so the list never fails because of the check.
+pub(super) async fn starter_pushes<F, Learned>(
+    state: &AppState,
+    app: F,
+    org: Uuid,
+    project: Uuid,
+    starter: Uuid,
+    allowed: &[RepositoryBinding],
+) -> HashMap<String, Outcome>
+where
+    F: FnOnce() -> Learned,
+    Learned: Future<Output = AppResult<Arc<GitHubApp>>>,
+{
+    let on_github: Vec<u64> = allowed
+        .iter()
+        .filter(|binding| binding.provider == Provider::Github)
+        .filter_map(|binding| binding.repository_id.parse().ok())
+        .collect();
+    if on_github.is_empty() {
+        return HashMap::new();
+    }
+    let asked = super::github::pushes(state, app, org, project, starter, &on_github);
+    let answered = tokio::time::timeout(PUSH_ANSWER_LIMIT, asked)
+        .await
+        .unwrap_or_else(|_| {
+            Err(AppError::Unavailable(format!(
+                "no answer within {} seconds",
+                PUSH_ANSWER_LIMIT.as_secs()
+            )))
+        });
+    answered.unwrap_or_else(|error| {
+        tracing::warn!(%project, %error, "GitHub did not answer whether the thread's starter can push");
+        HashMap::new()
+    })
+}
+
+/// The repositories `team.source.list` offers, each GitHub one with the starter's
+/// `push` answer when GitHub gave one, and each one this thread checked out (`checked_out`)
+/// with the `directory` of its checkout, named as [`path`] names it.
+pub(super) fn listed(
+    allowed: &[RepositoryBinding],
+    pushes: &HashMap<String, Outcome>,
+    checked_out: &[RepositoryBinding],
+    paths: &Map<String, Value>,
+) -> Vec<Value> {
+    allowed
+        .iter()
+        .map(|binding| {
+            let mut entry = json!({
+                "repositoryId":binding.repository_id,"fullName":binding.full_name,
+                "provider":binding.provider,
+                "baseBranch":binding.base_branch
+            });
+            let push = pushes.get(&binding.repository_id);
+            if let (Provider::Github, Some(push)) = (&binding.provider, push) {
+                entry["push"] = json!(push);
+            }
+            if let Some(recorded) = checked_out
+                .iter()
+                .find(|recorded| recorded.repository_id == binding.repository_id)
+            {
+                entry["directory"] = json!(path(recorded, paths));
+            }
+            entry
+        })
+        .collect()
+}
+
 pub(crate) async fn thread_source(
     state: &AppState,
     context: &crate::intelligence::ExecutionContext,
@@ -296,6 +388,32 @@ pub(crate) async fn thread_source(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    thread_source_with(
+        state,
+        context,
+        generation,
+        thread,
+        operation,
+        args,
+        GitHubApp::current,
+    )
+    .await
+}
+
+/// [`thread_source`], learning the GitHub App from `app` only when GitHub is asked.
+pub(super) async fn thread_source_with<F, Learned>(
+    state: &AppState,
+    context: &crate::intelligence::ExecutionContext,
+    generation: i64,
+    thread: Uuid,
+    operation: &str,
+    args: &Value,
+    app: F,
+) -> AppResult<Value>
+where
+    F: FnOnce() -> Learned,
+    Learned: Future<Output = AppResult<Arc<GitHubApp>>>,
+{
     let Some(project) = context.project_id else {
         return Ok(json!({"repositories":[]}));
     };
@@ -356,18 +474,10 @@ pub(crate) async fn thread_source(
     let allowed = available(state, &mut tx, context, project).await?;
     let (mut repositories, mut paths) = recorded(&mut tx, thread).await?;
     let Some(id) = checkout_id else {
-        let result = allowed
-            .iter()
-            .map(|binding| {
-                json!({
-                    "repositoryId":binding.repository_id,"fullName":binding.full_name,
-                    "provider":binding.provider,
-                    "baseBranch":binding.base_branch
-                })
-            })
-            .collect::<Vec<_>>();
         tx.commit().await?;
-        return Ok(json!({"repositories":result}));
+        // GitHub is asked only after the organization lock is released.
+        let pushes = starter_pushes(state, app, org, project, context.actor_id, &allowed).await;
+        return Ok(json!({"repositories":listed(&allowed, &pushes, &repositories, &paths)}));
     };
     let selected = allowed
         .into_iter()
@@ -550,11 +660,7 @@ pub(super) async fn allowed_to_attach(
 /// provider. A linked GitHub account wins so commits mirrored from Our Git to
 /// GitHub attribute to the same person; otherwise their Studio identity.
 pub(crate) async fn git_author(tx: &mut PgConnection, actor: Uuid) -> AppResult<Value> {
-    let github: Option<(i64, String)> =
-        sqlx::query_as("SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1")
-            .bind(actor)
-            .fetch_optional(&mut *tx)
-            .await?;
+    let github = crate::github::linked_account(&mut *tx, actor).await?;
     if let Some((id, login)) = github {
         return Ok(
             json!({"name": login, "email": format!("{id}+{login}@users.noreply.github.com")}),

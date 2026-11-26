@@ -29,8 +29,22 @@ operator listeners to loopback and does not configure production ingress.
 
 ## Studio setup
 
-Connect the project to its existing backend tenant/project and Signals operator
-grant. In Settings, pick the project in the **Project** section's switcher, open
+A project connected to a backend tenant/project uses that connection's Signals
+operator grant. A project with no connection uses this instance's own Signals
+connection, the `system-operations` entry of `STUDIO_BACKEND_CREDENTIALS_JSON`, when
+that entry belongs to the project's organization: its Signals project is the Studio
+project's UUID under the entry's tenant, so each project reads only its own telemetry.
+Once such a project issues its first application credential, Studio keeps that scope
+(`project_telemetry_scopes`), so a repository connected later does not move its
+telemetry away from the credentials already writing there. Telemetry, Incidents and
+the incident hand-off stay on that kept scope, but a Delivery thread's findings and
+their resolutions still use the connected repository's own Signals project, so such
+a project's Signals data can sit in two Signals projects. Nothing moves the project
+off its kept scope.
+Trace, metric and error rows name no project, so isolation between projects that
+share this instance's tenant depends on Signals answering each read with the
+requested project's own reader.
+In Settings, pick the project in the **Project** section's switcher, open
 Telemetry, add an application with its environment, and save the configuration
 immediately. Tokens are shown once. Both HTTP and gRPC configurations use
 standard `OTEL_EXPORTER_OTLP_*` variables.
@@ -46,25 +60,104 @@ credential unissued and reports an error. Existing producers remain usable.
 Signals has Traces, Metrics, and Incidents tabs. Traces searches retained spans
 and opens the waterfall, including inference timing attributes. Metrics charts
 OpenTelemetry series and distributions from the project's registered sources.
-Incidents links to evidence, the Discovery Thread, and any verified publication
-or deployment of its approved source revision in the affected environment.
+Incidents links to evidence and the later Discovery thread for that issue.
+When an approved Our Git merge matches a source revision on the incident,
+Incidents can show the thread recorded on the merge and that thread's brief.
+The match does not prove who authored the change, why it shipped, or what
+caused the incident. Without a verified match, no merge thread is shown. A nearby
+change or the Discovery thread is not a substitute. A verified publication or
+deployment stays on the thread it belongs to. Projects whose repository is on
+GitHub show no verified merge.
 Operator closure records a reason independently of measured recovery.
 
-Enable native Discovery with private `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`,
-an array of exact `{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}`
-bindings. Use a live project grant whose member can create project Threads.
-Studio begins at the project's committed Signals event cursor. It starts one
-Thread per subsequent incident and queues suggestions for project feedback,
-opt-in metric rules, and trace or metric selections sent through **Investigate**.
+A member who manages a project's access, and may create its Threads and run its
+agents, turns native Discovery on in Settings > Telemetry > **Incident hand-off**.
+Chief then works as that member, through a connection Studio holds for them and
+lists in Settings > Agents as **Incident hand-off**, as it does for a member who
+asks from Slack. A connection lasts 30 days and never renews, so Studio makes the
+next one once the current one has less than 15 days left, and only while the
+member is active and may still read the project, create its Threads and run its
+agents. A member who is deactivated or can no longer read the project, create its
+Threads or run its agents stops the hand-off on the next pass. Turning it off drops
+the project's event cursor, ends incidents still waiting for analysis and ends
+the connection, unless Thread work was started under it. A replaced or turned-off
+connection that Thread work was started under stays listed until it lapses, so
+that work's retries and previews keep working. Once it is on, any member who
+presses **Investigate** runs Chief as the member who turned it on. An operator
+can also set it with private
+`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`, an array of exact
+`{"project_id":"<Studio UUID>","grant_id":"<agent grant UUID>"}` bindings, which
+wins for the projects it names and cannot be changed in Settings. Studio reads both
+on every pass, so neither needs a restart. The card says **Stopped**, and why, when
+the member no longer has the access the hand-off needs, when its connection was
+revoked or has ended, or when Signals does not answer the project's event head
+within 3 seconds; its new incidents are then not analyzed. An operator's hand-off
+reports its own connection and Signals the same way.
+Studio begins at the project's committed Signals event cursor. It records each
+incident on its issue's thread, and later incidents of that issue join the same
+thread (with Start work on, until its change merges; below). Joining does not change the thread's opening text. Studio keeps the
+outcome of each analysis, including when it could not complete one. The incident
+page shows that saved outcome: work recommended, insufficient evidence, could
+not complete, or not recorded. The Discovery thread opens with the analysis,
+not the brief attached to an earlier recorded merge. Chief's analysis of an
+incident gets the error groups Signals stored when it opened (for an application
+incident, its route, error types, releases, source revisions, and trace IDs) and
+the same shipping verdict as the incident page: the verified merge, or unknown.
+Releases and revisions are the application's own claims. The hand-off starts no
+work unless **Start work** is on.
+
+**Start work** is off by default. The member who turned the hand-off on turns it
+on or off on the same card, since work starts as them. Turning the
+hand-off off and on again, or another member taking it over, leaves it off. An
+operator's hand-off has no Start work. With it on, an incident starts work on its issue's thread when Chief's
+analysis recommends work, Signals still has the incident open, and the thread has
+no work yet: a thread holds one piece of work. The start uses the steps Chief's
+delegation uses: a scope drafted from the incident, accepted as the hand-off
+member with their approve permission and recorded as the system's
+acceptance, the knowledge bound to it, then the work. The member also needs edit.
+An incident that reports Discovery's own failure starts nothing: Studio's
+platform telemetry under the `discovery` service on `analysis.complete` or
+`signals.advance`, the two operations Signals Discovery reports its failures under.
+Other `discovery` incidents, such as a failed Chief turn, start work like any
+other. Who approves and merges the change does not change.
+
+With Start work on, later incidents of an issue join its newest thread until that
+thread's own change is merged; then the next incident opens the issue's next
+thread, since a thread holds one piece of work. When every
+failing source revision on that incident is an Our Git merge Studio recorded
+before the fix, on the fix's repository and branch, the fix has not reached the
+failing instances yet, and the incident joins the merged thread instead. That
+hold lasts 24 hours from the merge; after it, the incident opens the next thread
+and the hand-off member is told. Without Start work, every incident of an issue
+joins its newest thread, merged or not. The member is also told when a start is refused
+because they lack edit or approve, or when it cannot start within 2 hours of the
+incident arriving; the incident keeps its thread without work. Studio tells them
+through their agent connections' webhooks in the project's organization
+(`setup.updated`, step `signalsHandoff`).
+
+The hand-off also queues suggestions for project feedback, opt-in metric
+rules, and trace or metric selections sent
+through **Investigate**.
 Members with project create permission can start a suggested Thread. Revoking
 the connection pauses its jobs. A replacement grant consumes new events under
 its own identity.
 
 The System MCP `create` path `feedback?key=...` records feedback for the caller's
 project. An optional `traceId` links to evidence verified in that project.
-Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an exact restricted Studio project
-UUID to send new reports from `submit_feedback` to that project's Discovery queue.
+Set `STUDIO_FEEDBACK_MAINTENANCE_PROJECT_ID` to an active, restricted Studio project
+UUID to show new tool and product reports under **Feedback** in that project's **Suggested Threads**.
+It does not need a Signals binding or a model. A member with project create permission
+can start a Thread from a report. Set `STUDIO_HOSTED_FEEDBACK_SENDERS_JSON` as well
+to receive tool and product feedback relayed from other installations by those tenant managers.
 See [the MCP feedback contract](../apps/studio/docs/agent-workflow-protocol.md).
+
+Each report in that project, including one relayed from another installation, is also
+queued for the project's Discovery, like project feedback. When the project has Discovery
+on (a member's **Incident hand-off**, or an entry in
+`STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`), Discovery analyzes it and proposes a suggested
+Thread; otherwise the queued report waits and **Feedback** still lists it. Neither starts
+work: a member starts the Thread. A report can then be started twice, once from
+**Feedback** and once from its suggestion; both carry the same `feedbackId`.
 
 ## Platform Operations in Foundry
 

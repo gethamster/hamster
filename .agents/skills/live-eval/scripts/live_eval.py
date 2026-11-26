@@ -7,6 +7,8 @@ scratch scenario file. Standard library only.
                                             sign in, run OAuth, cache the MCP token
   live_eval.py call <tool> '<json args>'    one tools/call; prints structuredContent
   live_eval.py run <scenario.py> [args...]  run a scenario with the `ev` API (see SKILL.md)
+  live_eval.py media <file> --target thread:<id> --caption '<one line>' [--side before|after --pair P]
+                                            put a capture on a stack target as media; prints its id and link
 
 The slot comes from SUPABUILD_DEV_SLOT (default 0). Tokens are cached under the slot's
 state directory, never in the checkout, with private permissions.
@@ -283,10 +285,57 @@ class Eval:
         settled = {"completed", "done", "failed", "waiting", "blocked", "needs_input"}
         return self.wait(f"threads/{thread}", lambda r: str(r.get("status", r.get("state", ""))).lower() in settled, timeout)
 
+    def share(self, file, caption: str, target: str, side: str | None = None, pair: str | None = None) -> dict:
+        """Put a capture on `target` (`thread:<id>`, `change:<id>`) as media; the item plus `link`."""
+        item = share_media(self.mcp, Path(file), caption, target, self.key(media_key(file)), side, pair)
+        log("media", item["id"], item.get("state", ""), item["link"])
+        return item
+
     def expect(self, condition: bool, label: str, detail=None):
         log("PASS" if condition else "FAIL", label, "" if condition or detail is None else json.dumps(detail)[:600])
         if not condition:
             self.failures.append(label)
+
+
+MEDIA_TYPES = (
+    (b"\x89PNG\r\n\x1a\n", 0, "image/png"),
+    (b"\xff\xd8\xff", 0, "image/jpeg"),
+    (b"GIF8", 0, "image/gif"),
+    (b"WEBP", 8, "image/webp"),
+    (b"ftyp", 4, "video/mp4"),
+    (b"\x1a\x45\xdf\xa3", 0, "video/webm"),
+)
+
+
+def media_type(data: bytes) -> str:
+    for magic, offset, kind in MEDIA_TYPES:
+        if data[offset : offset + len(magic)] == magic:
+            return kind
+    raise EvalError("not a PNG, JPEG, GIF, WebP, MP4 or WebM file")
+
+
+def media_key(file: Path) -> str:
+    return "media-" + "".join(c if c.isalnum() or c in "._-" else "-" for c in Path(file).stem)[:60]
+
+
+def share_media(mcp: Mcp, file: Path, caption: str, target: str, key: str, side: str | None = None, pair: str | None = None) -> dict:
+    """Create a media item on `target`, upload `file` to its one-time link, and return the item
+    with `link`, its signed-in Studio address for citing in reports."""
+    data = Path(file).read_bytes()
+    query = {"key": key, "type": media_type(data), "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "target": target}
+    query.update({name: value for name, value in (("side", side), ("pair", pair)) if value})
+    created = mcp.call("create", {"path": "media?" + urllib.parse.urlencode(query, safe="/:,"), "body": caption})
+    if created["isError"]:
+        raise EvalError(f"create media failed: {json.dumps(created)[:400]}")
+    item = created["media"]
+    if created.get("uploadUrl"):
+        request = urllib.request.Request(created["uploadUrl"], data=data, method="PUT", headers={"Content-Type": query["type"]})
+        try:
+            with urllib.request.urlopen(request, timeout=300) as response:
+                item = json.loads(response.read())["media"]
+        except urllib.error.HTTPError as error:
+            raise EvalError(f"upload returned {error.code}: {error.read()[:300]!r}") from error
+    return {**item, "link": f"{mcp.record['origin']}/api/v1/media/{item['id']}"}
 
 
 def log(*parts):
@@ -312,7 +361,8 @@ def main(argv=None) -> int:
     connecting = commands.add_parser("connect")
     calling = commands.add_parser("call")
     running = commands.add_parser("run")
-    for command in (connecting, calling, running):
+    sharing = commands.add_parser("media")
+    for command in (connecting, calling, running, sharing):
         command.add_argument("--teammate", action="store_true", help="act as the seeded teammate, not the founder")
         command.add_argument("--project", help="project id (default: the account's first project)")
     connecting.add_argument("--fresh", action="store_true", help="ignore the cached token")
@@ -320,6 +370,12 @@ def main(argv=None) -> int:
     calling.add_argument("arguments", nargs="?", default="{}")
     running.add_argument("scenario", type=Path)
     running.add_argument("rest", nargs=argparse.REMAINDER)
+    sharing.add_argument("file", type=Path)
+    sharing.add_argument("--target", required=True, help="thread:<id>, change:<id> or release:<build id>")
+    sharing.add_argument("--caption", required=True, help="one line of at most 200 characters")
+    sharing.add_argument("--side", choices=["before", "after"])
+    sharing.add_argument("--pair")
+    sharing.add_argument("--key", help="idempotency key (default: one per file and run)")
     args = parser.parse_args(argv)
     try:
         if args.command == "status":
@@ -333,6 +389,11 @@ def main(argv=None) -> int:
         mcp = Mcp(args.teammate, args.project)
         if args.command == "call":
             print(json.dumps(mcp.call(args.tool, json.loads(args.arguments)), indent=2))
+            return 0
+        if args.command == "media":
+            key = args.key or f"{media_key(args.file)}-{secrets.token_hex(4)}"
+            item = share_media(mcp, args.file, args.caption, args.target, key, args.side, args.pair)
+            print(json.dumps({"id": item["id"], "state": item.get("state"), "link": item["link"]}))
             return 0
         ev = Eval(mcp)
         sys.argv = [str(args.scenario), *args.rest]

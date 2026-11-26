@@ -1,10 +1,14 @@
 //! Studio-owned Signals analysis jobs and the links from their evidence to Threads.
+mod handoff;
+#[cfg(test)]
+mod handoff_tests;
 mod worker;
 
 use crate::{
     AppState, agent_access,
     auth::CurrentUser,
     error::{AppError, AppResult},
+    system_mcp::feedback::maintenance,
     workspace,
 };
 use axum::{
@@ -12,13 +16,14 @@ use axum::{
     extract::{Path, State},
     http::header,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
+pub(crate) use handoff::CLIENT as HANDOFF_CLIENT;
 pub use worker::start;
 
 pub(crate) const CONVERSATION_PREFIX: &str = "signals-discovery:";
@@ -35,6 +40,44 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/v1/organizations/{org}/projects/{project}/telemetry/suggestions/{id}/start",
             post(start_suggestion),
         )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback",
+            get(list_feedback),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff",
+            get(handoff::read)
+                .put(handoff::turn_on)
+                .delete(handoff::turn_off),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/handoff/start-work",
+            put(handoff::set_start_work),
+        )
+        .route(
+            "/api/v1/organizations/{org}/projects/{project}/telemetry/feedback/{id}/start",
+            post(start_feedback),
+        )
+}
+
+async fn list_feedback(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project)): Path<(Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        maintenance::list(&state, user.user_id, org, project).await?,
+    ))
+}
+
+async fn start_feedback(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path((org, project, id)): Path<(Uuid, Uuid, Uuid)>,
+) -> AppResult<Response> {
+    Ok(private(
+        maintenance::start(&state, user.user_id, org, project, id).await?,
+    ))
 }
 
 /// Discovery's suggested threads from the project's Signals evidence, newest first.
@@ -169,8 +212,8 @@ pub(crate) async fn investigate(
         ));
     }
     state.authz.check(actor, org, project, "execute").await?;
-    let grant_id = worker::grants()
-        .map_err(AppError::Internal)?
+    let grant_id = worker::grants(state)
+        .await?
         .get(&project)
         .copied()
         .ok_or_else(|| {
@@ -214,24 +257,48 @@ pub(crate) async fn investigate(
     projection_for(state, actor, &job).await
 }
 
-pub(crate) async fn incident_thread(
+pub(crate) struct IncidentLink {
+    pub thread_id: Option<Uuid>,
+    /// Saved `analysis_outcome`, or `unknown` when this incident has none.
+    pub analysis_outcome: &'static str,
+}
+
+pub(crate) async fn incident_link(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
     project: Uuid,
     incident: Uuid,
-) -> AppResult<Option<Uuid>> {
+) -> AppResult<IncidentLink> {
     state.authz.check(actor, org, project, "read").await?;
-    let id = sqlx::query_scalar(
-        "SELECT thread_id FROM signals_discovery_jobs WHERE org_id=$1 AND project_id=$2 AND incident_id=$3",
+    let row = sqlx::query(
+        "SELECT thread_id, analysis_outcome
+         FROM signals_discovery_jobs
+         WHERE org_id=$1 AND project_id=$2 AND incident_id=$3
+           AND kind='incident'",
     )
     .bind(org)
     .bind(project)
     .bind(incident)
     .fetch_optional(&state.pool)
-    .await?
-    .flatten();
-    visible_thread(state, actor, org, id).await
+    .await?;
+    let (thread, stored) = match row {
+        Some(row) => (
+            row.get::<Option<Uuid>, _>("thread_id"),
+            row.get::<Option<String>, _>("analysis_outcome"),
+        ),
+        None => (None, None),
+    };
+    let analysis_outcome = match stored.as_deref() {
+        Some("suggested") => "suggested",
+        Some("insufficient_evidence") => "insufficient_evidence",
+        Some("failed") => "failed",
+        _ => "unknown",
+    };
+    Ok(IncidentLink {
+        thread_id: visible_thread(state, actor, org, thread).await?,
+        analysis_outcome,
+    })
 }
 
 pub(crate) async fn incident_for_thread(
@@ -242,7 +309,9 @@ pub(crate) async fn incident_for_thread(
 ) -> AppResult<Option<Uuid>> {
     Ok(sqlx::query_scalar(
         "SELECT incident_id FROM signals_discovery_jobs
-         WHERE org_id=$1 AND project_id=$2 AND thread_id=$3 AND kind='incident'",
+         WHERE org_id=$1 AND project_id=$2 AND thread_id=$3 AND kind='incident'
+         ORDER BY (reference->>'observedAt')::timestamptz DESC NULLS LAST,
+                  incident_id DESC NULLS LAST LIMIT 1",
     )
     .bind(org)
     .bind(project)
@@ -269,6 +338,7 @@ struct Job {
     created_at: chrono::DateTime<chrono::Utc>,
     start_actor_id: Option<Uuid>,
     thread_id: Option<Uuid>,
+    analysis_outcome: Option<String>,
 }
 
 struct NewJob<'a> {
@@ -324,7 +394,7 @@ async fn load_job(state: &AppState, id: Uuid) -> AppResult<Job> {
     )
 }
 
-async fn visible_thread(
+pub(crate) async fn visible_thread(
     state: &AppState,
     actor: Uuid,
     org: Uuid,
@@ -356,31 +426,9 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
     if !job_visible(state, job).await? {
         return Err(AppError::NotFound);
     }
-    let reference = if let Some(incident) = job.incident_id {
-        format!("Signals incident {incident}")
-    } else {
-        format!("Signals suggestion {}", job.id)
-    };
-    let mut idea = format!("{}\n\n{}\n\n{}", job.title, job.summary, reference);
-    if let Some(context) = worker::fleet_thread_context(&job.reference) {
-        idea.push_str("\n\n");
-        idea.push_str(&context);
-    }
-    let thread = workspace::create_thread_in_context(
-        state,
-        actor,
-        workspace::CreateThread {
-            org_id: job.org_id,
-            project_id: Some(job.project_id),
-            idea,
-            thread_kind: "work".to_owned(),
-            parent_thread_ids: vec![],
-            operation_id: format!("signals-thread:{}", job.id),
-            attachment_ids: vec![],
-        },
-        Some(job.project_id),
-    )
-    .await?;
+    let request = thread_request(job);
+    let thread =
+        workspace::create_thread_in_context(state, actor, request, Some(job.project_id)).await?;
     let thread = workspace::payload_id(&thread, "id")?;
     sqlx::query(
         "UPDATE signals_discovery_jobs SET state='started',thread_id=$2 WHERE id=$1 AND
@@ -391,6 +439,288 @@ async fn start_thread(state: &AppState, job: &Job, actor: Uuid) -> AppResult<()>
     .execute(&state.pool)
     .await?;
     Ok(())
+}
+
+fn thread_request(job: &Job) -> workspace::CreateThread {
+    let reference = if let Some(incident) = job.incident_id {
+        format!("Signals incident {incident}")
+    } else {
+        format!("Signals suggestion {}", job.id)
+    };
+    let mut idea = format!("{}\n\n{}\n\n{}", job.title, job.summary, reference);
+    if let Some(context) = worker::fleet_thread_context(&job.reference) {
+        idea.push_str("\n\n");
+        idea.push_str(&context);
+    }
+    if idea.len() > workspace::IDEA_MAX {
+        let mut end = workspace::IDEA_MAX;
+        while !idea.is_char_boundary(end) {
+            end -= 1;
+        }
+        idea.truncate(end);
+    }
+    workspace::CreateThread {
+        org_id: job.org_id,
+        project_id: Some(job.project_id),
+        idea,
+        operation_id: format!("signals-thread:{}", job.id),
+        attachment_ids: vec![],
+    }
+}
+
+/// How long after the issue's thread merged its change a recurrence waits on that thread
+/// while Signals shows the failing instances still run code from before the merge.
+const FIX_HOLD: chrono::TimeDelta = chrono::TimeDelta::hours(24);
+
+/// Most work Start work keeps open in a project at once. A deploy that breaks many routes
+/// opens an incident for each, and each would start its own work; past this the member is
+/// told and starts the rest themselves. An installation runs three thread sandboxes at once
+/// by default, so more open work would only wait in that queue.
+const OPEN_WORK_LIMIT: i64 = 3;
+
+/// Records an incident on its Signals issue's thread and, with the hand-off's Start work on,
+/// starts work there. Returns what the hand-off member must be told, if anything.
+///
+/// The issue's newest thread takes each recurrence. With Start work on, it does so only until
+/// that thread's own change merges, since a thread holds one piece of work: the next
+/// recurrence then opens the issue's next thread, unless Signals shows every failing
+/// instance on a revision merged before that change: the fix has not reached them, so the
+/// recurrence joins the merged thread, for up to [`FIX_HOLD`] after the merge. Past it, the
+/// next thread opens and the member is told.
+///
+/// Work starts when Chief suggested it, Signals still has the incident open, the incident is
+/// not this worker's own failure ([`discovery_failure`]), the thread has no work yet, and the
+/// project has under [`OPEN_WORK_LIMIT`] incidents' work open. A start held back by that
+/// limit, refused by the member's rights, or failing until the job's age limit tells the
+/// member and leaves the thread without work. A retry reuses the job's thread.
+async fn record_incident(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    job: &Job,
+) -> AppResult<Option<String>> {
+    let start_work: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM signals_discovery_settings
+         WHERE project_id=$1 AND grant_id=$2 AND start_work)",
+    )
+    .bind(job.project_id)
+    .bind(grant.id)
+    .fetch_one(&state.pool)
+    .await?;
+    let wants_work = start_work && job.analysis_outcome.as_deref() == Some("suggested");
+    let issue = job.reference["findingId"]
+        .as_str()
+        .filter(|id| !id.is_empty());
+    let newest = match (job.thread_id, issue) {
+        (None, Some(issue)) if start_work => newest_issue_thread(&state.pool, job, issue).await?,
+        _ => None,
+    };
+    let merged = match newest {
+        Some(thread) => crate::team_work::change_merged(&state.pool, thread).await?,
+        None => false,
+    };
+    let incident = match (wants_work || merged).then_some(()) {
+        Some(()) => match worker::incident_record(state, job).await {
+            Err(error) if merged && job.created_at + worker::MAX_JOB_AGE > chrono::Utc::now() => {
+                return Err(error);
+            }
+            read => Some(read),
+        },
+        None => None,
+    };
+    let fix_merged_at = match (newest.filter(|_| merged), &incident) {
+        (Some(thread), Some(Ok(record))) => {
+            crate::telemetry::fix_not_deployed(state, job.project_id, thread, record).await?
+        }
+        _ => None,
+    };
+    let held = fix_merged_at.is_some_and(|at| chrono::Utc::now() < at + FIX_HOLD);
+    let start = wants_work
+        && !matches!(&incident, Some(Ok(record))
+            if record["status"] != "open" || discovery_failure(record));
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("signals-issue-thread:{}", job.project_id))
+        .execute(&mut *tx)
+        .await?;
+    let pending: bool = sqlx::query_scalar(
+        "SELECT state='thread_pending' FROM signals_discovery_jobs WHERE id=$1 FOR UPDATE",
+    )
+    .bind(job.id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !pending {
+        return Ok(None);
+    }
+    let mut notice = None;
+    let thread = if let Some(thread) = job.thread_id {
+        thread
+    } else {
+        let current = match issue {
+            Some(issue) => newest_issue_thread(&mut *tx, job, issue).await?,
+            None => None,
+        };
+        let join = match current {
+            Some(thread) if current == newest => (!merged || held).then_some(thread),
+            Some(thread) if start_work => {
+                (!crate::team_work::change_merged(&mut *tx, thread).await?).then_some(thread)
+            }
+            Some(thread) => Some(thread),
+            None => None,
+        };
+        match join {
+            Some(thread) => {
+                state
+                    .authz
+                    .check_in_tx(
+                        &mut tx,
+                        grant.actor_id,
+                        job.org_id,
+                        job.project_id,
+                        "create",
+                    )
+                    .await?;
+                thread
+            }
+            None => {
+                let thread = workspace::create_thread_in_tx(
+                    state,
+                    &mut tx,
+                    grant.actor_id,
+                    thread_request(job),
+                    Some(job.project_id),
+                    Some(&job.title),
+                )
+                .await?;
+                if fix_merged_at.is_some() && current == newest {
+                    notice = Some(format!(
+                        "The fix merged on the Signals issue's thread {} still had not reached \
+                         the failing instances {} hours after it merged, so incident {} opened \
+                         the issue's next thread {thread}.",
+                        newest.unwrap_or(thread),
+                        FIX_HOLD.num_hours(),
+                        job.incident_id.unwrap_or(job.id),
+                    ));
+                }
+                thread
+            }
+        }
+    };
+    sqlx::query(
+        "UPDATE signals_discovery_jobs SET thread_id=$2,
+         state=CASE WHEN $3 THEN state ELSE 'started' END WHERE id=$1",
+    )
+    .bind(job.id)
+    .bind(thread)
+    .bind(start)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    if !start {
+        return Ok(notice);
+    }
+
+    // Counted and started under one lock, so passes on other workers cannot both take the
+    // last place. A retry's own work is not counted against it.
+    let mut room = state.pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(format!("signals-start-work:{}", job.project_id))
+        .execute(&mut *room)
+        .await?;
+    let open: i64 = sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM team_work WHERE project_id=$1 AND thread_id<>$2
+         AND start_operation LIKE 'signals-incident:%' AND state NOT IN {}",
+        crate::team_work::ENDED
+    ))
+    .bind(job.project_id)
+    .bind(thread)
+    .fetch_one(&mut *room)
+    .await?;
+    let started = match incident {
+        _ if open >= OPEN_WORK_LIMIT => Ok(None),
+        Some(Err(error)) => Err(error),
+        _ => crate::team_work::start_in_thread(
+            state,
+            grant,
+            thread,
+            &format!("signals-incident:{}", job.id),
+            &job.title,
+            &thread_request(job).idea,
+        )
+        .await
+        .map(Some),
+    };
+    room.commit().await?;
+    let refused = match started {
+        Ok(None) => Some(format!(
+            "the project already has {OPEN_WORK_LIMIT} incidents' work open, the most Start \
+             work keeps open at once"
+        )),
+        Ok(Some(crate::team_work::ThreadStart::MemberLacks(permission))) => Some(format!(
+            "you lack the {permission} permission on the project, which starting work needs"
+        )),
+        Ok(Some(_)) => None,
+        Err(error) if job.created_at + worker::MAX_JOB_AGE > chrono::Utc::now() => {
+            return Err(error);
+        }
+        Err(error) => {
+            tracing::warn!(job = %job.id, project = %job.project_id, %error,
+                "Signals Discovery stopped trying to start this incident's work");
+            Some(format!(
+                "it could not start within {} hours of the incident arriving",
+                worker::MAX_JOB_AGE.num_hours()
+            ))
+        }
+    };
+    sqlx::query(
+        "UPDATE signals_discovery_jobs SET state='started' WHERE id=$1 AND state='thread_pending'",
+    )
+    .bind(job.id)
+    .execute(&state.pool)
+    .await?;
+    let refused = refused.map(|why| {
+        format!(
+            "Signals incident {} recommended work on thread {thread}, but no work started: \
+             {why}. Start it on that thread, or turn Start work off.",
+            job.incident_id.unwrap_or(job.id),
+        )
+    });
+    Ok(match (notice, refused) {
+        (Some(notice), Some(refused)) => Some(format!("{notice} {refused}")),
+        (notice, refused) => notice.or(refused),
+    })
+}
+
+/// The newest thread of the incident's Signals issue, if it has one.
+async fn newest_issue_thread(
+    conn: impl sqlx::PgExecutor<'_>,
+    job: &Job,
+    issue: &str,
+) -> AppResult<Option<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "SELECT j.thread_id FROM signals_discovery_jobs j JOIN resources r ON r.id=j.thread_id
+         WHERE j.org_id=$1 AND j.project_id=$2 AND j.kind='incident'
+             AND j.reference->>'findingId'=$3
+         ORDER BY r.created_at DESC,r.id DESC LIMIT 1",
+    )
+    .bind(job.org_id)
+    .bind(job.project_id)
+    .bind(issue)
+    .fetch_optional(conn)
+    .await?)
+}
+
+/// Whether a Signals incident record reports this worker's own failure: Studio's platform
+/// telemetry under the `discovery` service, on one of the two operations the worker
+/// reports failures under (`signals.advance` in `worker::run_one`, `analysis.complete` in
+/// `worker::settle`). Other `discovery` operations, such as Chief's own turns, are not.
+fn discovery_failure(incident: &Value) -> bool {
+    let evidence = &incident["evidence"];
+    evidence["service"] == "discovery"
+        && matches!(
+            evidence["fleet"]["operation"].as_str(),
+            Some(worker::ANALYSIS_OPERATION | worker::ADVANCE_OPERATION)
+        )
 }
 
 /// Recheck stored jobs before exposing evidence or resuming work after a policy change.

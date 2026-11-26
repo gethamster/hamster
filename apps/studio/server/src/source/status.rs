@@ -21,7 +21,7 @@ pub(super) async fn get(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, user.user_id, org, org, "manage_org")
+        .check_in_tx(&mut tx, user.user_id, org, project, "git_merge")
         .await?;
     let project_exists: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM projects WHERE id=$1 AND org_id=$2 FOR SHARE")
@@ -79,7 +79,19 @@ pub(super) async fn get(
             result["connection"] = connection.clone();
         }
         result["provider"] = json!("our_git");
-        result["repositories"] = json!(repositories);
+        // Where a member clones and pushes each repository.
+        let origin = state.config.origin();
+        result["repositories"] = json!(
+            repositories
+                .iter()
+                .map(|binding| {
+                    let mut repository = json!(binding);
+                    repository["cloneUrl"] =
+                        json!(super::readiness::clone_url(origin, &binding.full_name));
+                    repository
+                })
+                .collect::<Vec<_>>()
+        );
         result["connections"] = json!(connections);
         return Ok(Json(result));
     }

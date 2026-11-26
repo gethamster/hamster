@@ -30,25 +30,63 @@ pub(super) async fn issue(
     Ok(([(header::CACHE_CONTROL, "no-store")], axum::Json(value)).into_response())
 }
 
-async fn forward(path: &str, body: Option<&Value>) -> AppResult<Value> {
+/// The hosted broker; Standalone and local dev name their own with `STUDIO_VERTEX_BROKER_URL`.
+const BROKER_ORIGIN: &str = "https://model-broker.platform-models.svc.cluster.local";
+
+/// The broker origin, checked: `https` with any host, or `http` only to a literal loopback
+/// address (local dev; the broker does not terminate TLS). A trailing `/` is dropped so the
+/// path joins cleanly. `None` for any other value.
+fn broker_origin(value: Option<&str>) -> Option<(String, bool)> {
+    let origin = value.unwrap_or(BROKER_ORIGIN).trim_end_matches('/');
+    let url = url::Url::parse(origin).ok()?;
+    if url.path() != "/" || url.query().is_some() || !url.username().is_empty() {
+        return None;
+    }
+    let loopback = match url.host()? {
+        url::Host::Ipv4(ip) => ip.is_loopback(),
+        url::Host::Ipv6(ip) => ip.is_loopback(),
+        url::Host::Domain(_) => false,
+    };
+    match url.scheme() {
+        "https" => Some((origin.to_owned(), false)),
+        "http" if loopback => Some((origin.to_owned(), true)),
+        _ => None,
+    }
+}
+
+/// A request to the model broker with Studio's broker authority, over the platform CA
+/// (`STUDIO_VERTEX_BROKER_CA_FILE`), or plain to a loopback broker.
+pub(crate) fn broker(path: &str) -> AppResult<reqwest::RequestBuilder> {
     let authority =
         studio_core::env::var("STUDIO_VERTEX_BROKER_AUTHORITY").map_err(|_| AppError::Forbidden)?;
-    let ca = std::fs::read("/etc/platform/ca.crt").map_err(|_| AppError::Forbidden)?;
+    let (origin, plain) = broker_origin(
+        studio_core::env::var("STUDIO_VERTEX_BROKER_URL")
+            .ok()
+            .as_deref(),
+    )
+    .ok_or(AppError::Forbidden)?;
     let mut client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(10));
-    for certificate in
-        reqwest::Certificate::from_pem_bundle(&ca).map_err(|_| AppError::Forbidden)?
-    {
-        client = client.add_root_certificate(certificate);
+    if !plain {
+        let ca_file = studio_core::env::var("STUDIO_VERTEX_BROKER_CA_FILE")
+            .unwrap_or_else(|_| "/etc/platform/ca.crt".into());
+        let ca = std::fs::read(ca_file).map_err(|_| AppError::Forbidden)?;
+        for certificate in
+            reqwest::Certificate::from_pem_bundle(&ca).map_err(|_| AppError::Forbidden)?
+        {
+            client = client.add_root_certificate(certificate);
+        }
     }
     let client = client.build().map_err(|_| AppError::Forbidden)?;
-    let request = client
-        .post(format!(
-            "https://model-broker.platform-models.svc.cluster.local{path}"
-        ))
-        .bearer_auth(authority);
+    Ok(client
+        .post(format!("{origin}{path}"))
+        .bearer_auth(authority))
+}
+
+async fn forward(path: &str, body: Option<&Value>) -> AppResult<Value> {
+    let request = broker(path)?;
     let request = if let Some(body) = body {
         request.json(body)
     } else {
@@ -125,4 +163,40 @@ pub(crate) fn usage(span: &Value) {
             tracing::warn!("Model usage reporting failed");
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::broker_origin;
+
+    #[test]
+    fn the_broker_origin_is_https_or_loopback_http() {
+        let ok = |v: Option<&str>| broker_origin(v).unwrap();
+        assert_eq!(
+            ok(None),
+            (
+                "https://model-broker.platform-models.svc.cluster.local".into(),
+                false
+            )
+        );
+        assert_eq!(
+            ok(Some("https://127.0.0.1:17324/")),
+            ("https://127.0.0.1:17324".into(), false)
+        );
+        assert_eq!(
+            ok(Some("http://127.0.0.1:18324")),
+            ("http://127.0.0.1:18324".into(), true)
+        );
+        assert!(ok(Some("http://[::1]:9")).1);
+        for bad in [
+            "http://broker.example.com",
+            "http://localhost:1",
+            "ftp://127.0.0.1",
+            "https://h/x",
+            "https://u@h",
+            "not a url",
+        ] {
+            assert!(broker_origin(Some(bad)).is_none(), "{bad}");
+        }
+    }
 }

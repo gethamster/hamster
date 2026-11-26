@@ -7,7 +7,14 @@
   },
   "source_argument": "source-identity",
   "inputs_argument": "source-inputs",
+  "source_inputs": {
+    "sdk": {
+      "repository": "https://github.com/gethamster/adam.git",
+      "lock": "apps/agent/Cargo.lock"
+    }
+  },
   "variables_argument": "variables",
+  "artifact_inputs_argument": "artifact-inputs",
   "publication": {
     "function": "publish-agent",
     "variables_argument": "variables",

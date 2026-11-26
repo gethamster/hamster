@@ -1,0 +1,323 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
+import { branchTitle, subjectTitle } from './change-title.mjs';
+
+const members = [{ id: 'jh', name: 'Jeremiah Harvey', role: 'owner' }, { id: 'max', name: 'Max', role: 'member' }];
+// Foundry, 22 November 2026: the thread Max annotated. Chief opened it, a delivery sandbox bound a
+// checkout and paused, and four branches Jeremiah raised were merged.
+const progress = 'gethamster/oss-system (repository ID b7aee483-5fff-4c8d-a441-552a65b39a80) is checked out on Delivery thread 8969c4dc-6277-44c4-8856-cf45e1119ec2 on branch threads/8969c4dc-6277-44c4-8856-cf45e1119ec2. Base branch main resolves to 68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2, which is the commit the prepared correction sits on. The worktree is clean against it. No code, commit, test, build, configuration change or Source submission was made, and no prepared commit was applied.';
+const work = {
+  state: 'completed', progress, updatedAt: '2026-11-21T13:40:00Z',
+  attention: { stage: 'Execution complete', state: 'Done', waitingFor: null },
+  workspace: { phase: 'suspended', generation: 1, observedAt: '2026-11-21T13:45:00Z' },
+  startImages: [{ sandboxId: 'sb-1', source: 'thread-image', reason: 'standard-image', dependencyPreparation: { status: 'installing_normally' }, at: '2026-11-21T13:18:00Z' }],
+  results: [{ fileId: 'r1', at: '2026-11-21T13:39:00Z', delivered: { title: 'Bind oss-system checkout at main for the feedback receiver correction', details: null, repositories: [] }, validationRuns: [{ command: ['cargo', 'test'], exitCode: 0 }, { command: ['system', 'terminology-check'], exitCode: 0 }] }],
+  questions: [
+    { id: 'q1', question: 'Push the thread branch?', respondentId: 'jh', answer: 'Yes, push it.', answeredBy: 'jh', answeredAt: '2026-11-21T13:30:00Z' },
+    { id: 'q2', question: 'Close the thread?', respondentId: 'jh', answer: null, answeredBy: null, answeredAt: null },
+  ],
+  sourceChanges: [
+    { id: 'submission:a', repository: 'gethamster/oss-system', state: 'merged', sourceBranch: 'feat/instance-sends-product-reports', raisedBy: 'Jeremiah Harvey', approvedBy: 'Max', raisedAt: '2026-11-21T14:00:00Z', approvedAt: '2026-11-21T15:00:00Z', subject: 'An instance sends its product reports' },
+    { id: 'submission:b', repository: 'gethamster/oss-system', state: 'rejected', sourceBranch: 'fix/old', raisedBy: 'Jeremiah Harvey', raisedAt: '2026-11-21T14:05:00Z', rejectedAt: '2026-11-21T14:10:00Z' },
+  ],
+};
+const thread = {
+  id: 't', projectId: 'p', title: 'Bind checkout', members, teamWork: work,
+  origin: { conversationId: 'c1', at: '2026-11-21T13:17:00Z', by: 'Jeremiah Harvey' },
+  localSessions: [{ memberId: 'max', name: 'Max', repository: 'gethamster/oss-system', branch: 'maxtuzz/x', at: '2026-11-21T16:00:00Z' }],
+  records: { artifacts: [{ id: 'a1', title: 'Feedback receiver note', path: 'notes/f.md', at: '2026-11-21T13:50:00Z' }] },
+};
+
+test('the timeline tells the thread from its start, in time order, with an open question last', () => {
+  const events = timelineEvents(thread);
+  assert.deepEqual(events.map(event => [event.kind, event.text ?? null, event.change ?? null]), [
+    ['origin', "Started from Jeremiah Harvey's conversation with Chief", null],
+    ['sandbox', 'Delivery sandbox started', null],
+    ['question', undefined ?? null, null],
+    ['result', 'Delivery finished: Bind oss-system checkout at main for the feedback receiver correction', null],
+    ['sandbox', 'Delivery sandbox paused', null],
+    ['knowledge', 'Published a document', 'Feedback receiver note'],
+    ['change', 'Dropped', 'Old'],
+    ['change', 'Max merged', 'An instance sends its product reports'],
+    ['person', 'Max joined from a local session on gethamster/oss-system maxtuzz/x', null],
+    ['question', undefined ?? null, null],
+  ]);
+  const [answered, open] = events.filter(event => event.kind === 'question');
+  assert.equal(answered.answeredBy, 'Jeremiah Harvey');
+  assert.equal(open.waitingFor, 'Jeremiah Harvey');
+  assert.equal(events[0].conversationId, 'c1');
+  assert.equal(events[1].detail, 'Started on the standard thread image · installing dependencies normally');
+  // A delivery's own checks are kept; System's are not.
+  assert.deepEqual(events[3].checks, [{ command: 'cargo test', passed: true }]);
+  assert.equal(events.find(event => event.key === 'change:submission:a').href, '#releases?project=p&change=submission%3Aa');
+});
+
+test('a fresh thread has no timeline, and a reader who cannot read the Chief conversation gets no link', () => {
+  assert.deepEqual(timelineEvents({ id: 't', members, records: { artifacts: [] }, teamWork: null }), []);
+  const [origin] = timelineEvents({ ...thread, teamWork: null, localSessions: [], records: { artifacts: [] }, origin: { conversationId: null, at: '2026-11-21T13:17:00Z', by: null } });
+  assert.deepEqual([origin.text, origin.conversationId], ['Started from a conversation with Chief', null]);
+});
+
+test('lines sit before the first message newer than them; an open question goes last', () => {
+  const messages = [{ at: '2026-11-21T13:17:30Z' }, { at: '2026-11-21T13:35:00Z' }];
+  const placed = timelinePlacements(messages, timelineEvents(thread));
+  assert.deepEqual(placed.map(entry => entry.index), [0, 1, 1, 2, 2, 2, 2, 2, 2, 2]);
+  // Chief's opening message and the start share a time; the start still comes first.
+  assert.equal(timelinePlacements([{ at: '2026-11-21T13:16:00Z' }], timelineEvents(thread))[0].index, 0);
+});
+
+test('the delivery sandbox reads as a short status and a plain summary; the report keeps its ids', () => {
+  assert.equal(sandboxStatus(work), 'Finished · paused, draft saved');
+  assert.equal(sandboxStatus({ state: 'stopped', workspace: { phase: 'suspended' } }), 'Stopped');
+  const { summary, report } = sandboxSummary(work);
+  assert.equal(summary, 'Bind oss-system checkout at main for the feedback receiver correction');
+  assert.match(report, /68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2/);
+  assert.equal(report.split('\n\n').length, 2, 'Four sentences read as two paragraphs');
+  // Without a delivered title the summary is the report's first sentence, ids made short.
+  const working = sandboxSummary({ ...work, state: 'running' });
+  assert.equal(working.summary, 'gethamster/oss-system is checked out on Delivery thread 8969c4dc on branch threads/8969c4dc.');
+  assert.equal(shortenIds('at 68d0e372313a2ae5f3021a73a6cb3b3e3d951ef2.'), 'at 68d0e37.');
+  assert.equal(paragraphs('One.\nTwo.'), 'One.\nTwo.');
+  assert.deepEqual(sandboxSummary({ state: 'queued', progress: '' }), { summary: null, report: null });
+});
+
+test('a change title drops the commit type, and a branch reads as words', () => {
+  assert.equal(subjectTitle('fix(web)!: keep the draft'), 'Keep the draft');
+  assert.equal(subjectTitle('Merge branch main'), 'Merge branch main');
+  assert.equal(branchTitle('feat/hosted-feedback-receiver-trusts-the-manager-identity'), 'Hosted feedback receiver trusts the manager identity');
+});
+
+test('a proposal brought to the thread shows when it was proposed and who accepted it', () => {
+  const proposal = { fileId: 'f9', revision: 'r9', current: false, applicability: '', proposedAt: '2026-11-21T13:20:00Z', acceptedAt: '2026-11-21T13:25:00Z', acceptedBy: 'Max',
+    file: { id: 'f9', path: 'decisions/declined-card.md', content: '---\ntitle: Declined card shows the reason\n---\n' } };
+  const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [] }, teamWork: null, knowledgeProposals: [proposal] });
+  assert.deepEqual(events.map(event => [event.text, event.change, event.href]), [
+    ['Proposed a document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9'],
+    ['Max accepted the document', 'Declined card shows the reason', '#knowledge&project=p&doc=f9'],
+  ]);
+});
+
+// Foundry, 22 November 2026: a local session on thread 50c9f105 published a lesson, a result and a
+// decision proposal, and the thread showed none of them.
+test('knowledge a member put on the thread reads as who published or proposed it, and its acceptance', () => {
+  const note = (type, title, status) => `---\ntype: ${type}\ntitle: ${title}\n${status ? `supabuild:\n  status: ${status}\n` : ''}---\n`;
+  const artifacts = [
+    { id: 'l', fileId: 'l', title: 'Proposals stay off their thread', path: 'notes/lessons/proposals.md', content: note('note', 'Proposals stay off their thread'), at: '2026-11-22T20:40:00Z', attachedBy: 'Max' },
+    { id: 'd', fileId: 'd', title: 'Knowledge goes on its thread', path: 'decisions/knowledge-on-thread.md', content: note('decision', 'Knowledge goes on its thread', 'accepted'), at: '2026-11-22T20:50:00Z', attachedBy: 'Max', acceptedAt: '2026-11-22T21:00:00Z', acceptedBy: 'Ada' },
+    { id: 'r', fileId: 'r', title: 'Result: thread timeline', path: 'notes/results/oss-system--x.md', content: note('note', 'Result: thread timeline'), at: '2026-11-22T21:40:00Z', attachedBy: null },
+  ];
+  // The decision's own proposal is not told again.
+  const proposal = { fileId: 'd', revision: 'r1', current: false, applicability: '', proposedAt: '2026-11-22T20:50:00Z', acceptedAt: '2026-11-22T21:00:00Z', acceptedBy: 'Ada', file: { id: 'd', path: 'decisions/knowledge-on-thread.md', content: note('decision', 'Knowledge goes on its thread', 'proposed') } };
+  const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts }, teamWork: null, knowledgeProposals: [proposal] });
+  assert.deepEqual(events.map(event => [event.text, event.change]), [
+    ['Max published a lesson', 'Proposals stay off their thread'],
+    ['Max proposed a decision', 'Knowledge goes on its thread'],
+    ['Ada accepted the decision', 'Knowledge goes on its thread'],
+    ['Published a result', 'Result: thread timeline'],
+  ]);
+});
+
+// Foundry, 23 November 2026 (thread 2796b5ad): the media decision was proposed at 22:59 UTC and
+// accepted at 00:00 UTC, then put on the thread at 00:22 UTC. The page said "proposed" at the
+// time it was put on the thread, after its acceptance.
+test('knowledge put on the thread later is dated by its own history, and says when it was added', () => {
+  const content = '---\ntype: decision\ntitle: Media is one stored item\nsupabuild:\n  status: accepted\n---\n';
+  const decision = { id: 'm', fileId: 'm', title: 'Media is one stored item', path: 'decisions/media.md', content,
+    at: '2026-11-23T00:22:31Z', attachedAt: '2026-11-23T00:22:31Z', attachedBy: 'Max', publishedAt: '2026-11-22T22:59:00Z', publishedBy: 'Max',
+    acceptedAt: '2026-11-23T00:00:12Z', acceptedBy: 'Max' };
+  const events = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [decision] }, teamWork: null });
+  assert.deepEqual(events.map(event => [event.at, event.text, Boolean(event.quiet)]), [
+    ['2026-11-22T22:59:00Z', 'Max proposed a decision', false],
+    ['2026-11-23T00:00:12Z', 'Max accepted the decision', false],
+    ['2026-11-23T00:22:31Z', 'Max added the decision to this thread', true],
+  ]);
+  // Put on the thread as it was published: no separate line.
+  const together = { ...decision, attachedAt: '2026-11-22T22:59:20Z', at: '2026-11-22T22:59:20Z' };
+  assert.equal(timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [together] }, teamWork: null }).filter(event => event.quiet).length, 0);
+});
+
+test("Chief's opening line goes when it restates the title, and joins the start line when it says more", () => {
+  const origin = { conversationId: null, at: '2026-11-22T22:48:00Z', by: 'Max' };
+  const line = text => ({ id: 'o', authorId: 'max', author: 'Max', text, at: '2026-11-22T22:48:01Z', operationId: 'delegate-thread:media' });
+  const written = { id: 'w', authorId: 'max', author: 'Max', text: 'Media on threads, changes and releases', at: '2026-11-22T22:50:00Z', operationId: 'web:1' };
+  const thread = messages => ({ id: 't', title: 'Media on threads, changes and releases', members, records: { artifacts: [] }, teamWork: null, origin, messages });
+  // The same words as the title, whatever the case or a closing stop: gone, and nothing joins the start line.
+  const same = thread([line('media on threads, changes and releases.'), written]);
+  assert.deepEqual(shownMessages(same, same.messages).map(message => message.id), ['w']);
+  assert.equal(timelineEvents(same)[0].opening, null);
+  // More than the title: it moves onto the start line.
+  const more = thread([line('Media on threads, changes and releases: images and short videos, one stored item.')]);
+  assert.deepEqual(shownMessages(more, more.messages), []);
+  assert.equal(timelineEvents(more)[0].opening, 'Media on threads, changes and releases: images and short videos, one stored item.');
+  // Without a start line to carry it, a line that says more stays a message.
+  const unplaced = { ...more, origin: null };
+  assert.deepEqual(shownMessages(unplaced, unplaced.messages).map(message => message.id), ['o']);
+  // A message a person wrote first is never dropped, even with the title's words.
+  const person = thread([written]);
+  assert.deepEqual(shownMessages(person, person.messages).map(message => message.id), ['w']);
+  assert.equal(openingMessage(person), null);
+});
+
+// "A thread carries its conversation": the exchange Edwin and Max had from their own agents,
+// the revision it led to, a review request and a removal, as the thread page shows them.
+const talked = {
+  id: 't2', projectId: 'p', title: 'Retry policy', members, viewerId: 'max', teamWork: null, records: { artifacts: [] },
+  knowledgeProposals: [{ fileId: 'd1', revision: 'r1', proposedAt: '2026-11-24T09:00:00Z', file: { path: 'decisions/retry.md', content: '---\ntype: decision\ntitle: Retry twice\n---\n' } }],
+  conversation: [
+    { entryId: 'e1', kind: 'proposal', at: '2026-11-24T09:00:00Z', summary: 'Max brought the proposal “Retry twice” to the thread, waiting on Edwin', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: {} },
+    { entryId: 'e2', kind: 'message', at: '2026-11-24T09:05:00Z', summary: 'Edwin messaged Max', body: 'Why twice? See [media:11111111-2222-3333-4444-555555555555]', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], data: {} },
+    { entryId: 'e3', kind: 'message', at: '2026-11-24T09:06:00Z', summary: 'Max replied to Edwin', body: 'Three is fine.', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], data: { replyTo: 'm1' } },
+    { entryId: 'e4', kind: 'revision', at: '2026-11-24T09:07:00Z', summary: 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { from: 1, to: 2, changed: '1 lines added, 1 removed; changed: Decision', respondsTo: { by: 'Edwin' } } },
+    { entryId: 'e5', kind: 'review_requested', at: '2026-11-24T09:08:00Z', summary: 'Max asked Edwin to review the change “Retries”', body: 'Quick look?', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'change', id: 'submission:x', title: 'Retries' }, data: {} },
+    { entryId: 'e5b', kind: 'shared', at: '2026-11-24T09:08:30Z', summary: 'Max shared “Retry notes” with Edwin', body: 'FYI', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'document', id: 'd2', title: 'Retry notes' }, data: {} },
+    { entryId: 'e6', kind: 'participant_removed', at: '2026-11-24T09:09:00Z', summary: 'Max removed Edwin from the thread', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'member', id: 'ed', name: 'Edwin' }, data: {} },
+    { entryId: 'e7', kind: 'decision', at: '2026-11-24T09:10:00Z', summary: 'Max rejected the proposal “Retry twice”', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1' }, body: 'Superseded by v3.', data: { action: 'reject' } },
+  ],
+};
+
+test('Close and Reopen show on the thread with who and why; other outcomes stay off it', () => {
+  const closed = { ...talked, conversation: [
+    { entryId: 'o1', kind: 'outcome', at: '2026-11-24T10:00:00Z', summary: 'Edwin closed the thread as finished: Shipped', by: { memberId: 'ed', name: 'Edwin' }, to: [], data: { state: 'closed', closedAs: 'finished', reason: 'Shipped' } },
+    { entryId: 'o2', kind: 'outcome', at: '2026-11-24T11:00:00Z', summary: 'Edwin reopened the thread: Bug came back', by: { memberId: 'ed', name: 'Edwin' }, to: [], data: { state: 'reopened', reason: 'Bug came back' } },
+    { entryId: 'o3', kind: 'outcome', at: '2026-11-24T12:00:00Z', summary: 'Edwin marked the thread finished', by: { memberId: 'ed', name: 'Edwin' }, to: [], data: { state: 'finished' } },
+  ] };
+  const lines = timelineEvents(closed).filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(lines.map(event => [event.actor, event.text]), [
+    ['Edwin', 'Edwin closed the thread as finished: Shipped'],
+    ['Edwin', 'Edwin reopened the thread: Bug came back'],
+  ]);
+});
+
+test('a proposal brought to the thread names who brought it and who it waits on', () => {
+  const proposed = timelineEvents(talked).find(event => event.key.startsWith('proposal:d1'));
+  assert.equal(proposed.text, 'Max proposed a decision');
+  assert.equal(proposed.detail, 'Waiting on Edwin');
+});
+
+test('conversation lines are attributed and say what changed', () => {
+  const lines = timelineEvents(talked).filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(lines.map(event => [event.kind, event.text]), [
+    ['conversation', 'Max revised the proposal “Retry twice”: v1 → v2, answering Edwin'],
+    ['conversation', 'Max asked Edwin to review the change “Retries”'],
+    ['conversation', 'Max shared “Retry notes” with Edwin'],
+    ['person', 'Max removed Edwin from the thread'],
+    ['conversation', 'Max rejected the proposal “Retry twice”'],
+  ]);
+  assert.equal(lines[0].detail, '1 lines added, 1 removed; changed: Decision · In answer to Edwin');
+  assert.equal(lines[1].quote, 'Quick look?');
+  assert.equal(lines[2].quote, 'FYI');
+  assert.equal(lines[4].quote, 'Superseded by v3.');
+});
+
+test('a revision line that carries its two versions opens on its changes', () => {
+  const versions = { revision: 'r2', documentId: 'p1', previousRevision: 'r1', previousDocumentId: 'p1' };
+  const opened = { ...talked, conversation: talked.conversation.map(entry => entry.entryId === 'e4' ? { ...entry, data: { ...entry.data, ...versions } } : entry) };
+  const line = timelineEvents(opened).find(event => event.key === 'entry:e4');
+  assert.equal(revisionEntryId(line.artifactId), 'e4');
+  assert.deepEqual(revisionVersions(opened.conversation.find(entry => entry.entryId === 'e4')),
+    { documentId: 'p1', revision: 'r2', previousDocumentId: 'p1', previousRevision: 'r1' });
+  // A line recorded before lines carried their versions has nothing to open.
+  assert.equal(timelineEvents(talked).find(event => event.key === 'entry:e4').artifactId, null);
+  assert.equal(revisionEntryId('d1'), null);
+});
+
+test('a teammate exchange on the thread reads as bubbles: the viewer\'s own on the right', () => {
+  const [asked, answered] = exchangeMessages(talked);
+  assert.deepEqual([asked.author, asked.outgoing, asked.metadata], ['Edwin', false, 'To Max']);
+  assert.equal(asked.text, 'Why twice? See');
+  assert.deepEqual(asked.mediaIds, ['11111111-2222-3333-4444-555555555555']);
+  assert.deepEqual([answered.author, answered.outgoing, answered.metadata], ['Max', true, 'Reply to Edwin']);
+});
+
+test('a rejected change names who dropped it', () => {
+  const rejected = timelineEvents(thread).find(event => event.key === 'change:submission:b');
+  assert.equal(rejected.text, 'Dropped');
+  const named = timelineEvents({ ...thread, teamWork: { ...work, sourceChanges: [{ ...work.sourceChanges[1], rejectedBy: 'Max' }] } })
+    .find(event => event.key === 'change:submission:b');
+  assert.equal(named.text, 'Max dropped');
+});
+
+test('a comment on the thread is a bubble with its images', () => {
+  const commented = { ...talked, conversation: [
+    ...talked.conversation,
+    { entryId: 'c1', kind: 'comment', at: '2026-11-24T09:20:00Z', summary: 'Max commented on the thread with an image', body: 'Shipped behind a flag.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: { mediaIds: ['m-1'] } },
+    { entryId: 'c2', kind: 'comment', at: '2026-11-24T09:21:00Z', summary: 'Edwin added an image to the thread', body: null, by: { memberId: 'ed', name: 'Edwin' }, to: [], about: null, data: { mediaIds: ['m-2'] } },
+  ] };
+  const bubbles = exchangeMessages(commented).filter(message => message.id.startsWith('entry:c'));
+  assert.deepEqual(bubbles.map(b => [b.author, b.outgoing, b.text, b.metadata, b.mediaIds]), [
+    ['Max', true, 'Shipped behind a flag.', null, ['m-1']],
+    ['Edwin', false, '', null, ['m-2']],
+  ]);
+  const lines = timelineEvents(commented).map(event => event.key);
+  assert.ok(!lines.includes('entry:c1') && !lines.includes('entry:c2'), 'thread comments are not lines');
+});
+
+// Andrew comments on a proposal and Max's local session folds it into a revision: "Picked up by"
+// sits under Andrew's bubble, never as a line of its own.
+test('which agents acted on a comment shows under its bubble', () => {
+  const thread = { viewerId: 'max', conversation: [
+    { entryId: 'c', kind: 'comment', at: '2026-11-26T09:00:00Z', body: 'Retry three times, not two.', by: { memberId: 'andrew', name: 'Andrew' }, to: [], about: null, data: {},
+      pickedUp: [
+        { entryId: 'p1', agent: 'local-session', as: "Max's local session", at: '2026-11-26T09:05:00Z' },
+        { entryId: 'p2', agent: 'chief', as: 'Chief, for Max', at: 'not a time' },
+      ] },
+    { entryId: 'd', kind: 'comment', at: '2026-11-26T09:10:00Z', body: 'Thanks.', by: { memberId: 'max', name: 'Max' }, to: [], about: null, data: {}, pickedUp: [] },
+  ] };
+  const [andrew, max] = exchangeMessages(thread);
+  assert.deepEqual(andrew.pickedUp.map(p => p.as), ["Max's local session"]);
+  assert.equal(max.pickedUp, undefined);
+});
+
+// Foundry, 24 November 2026: a comment on one of Edwin's changes showed as a line with a long
+// indented quote, not as the bubble people's words use.
+test('a comment on a change or a proposal, and a reply, are bubbles with what they are about above them', () => {
+  const thread = { projectId: 'p', viewerId: 'max', conversation: [
+    { entryId: 'q', kind: 'message', at: '2026-11-24T09:00:00Z', body: 'Why twice?\nThe Frankfurt ones flake.', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], about: { kind: 'message', id: 'msg-1' }, data: {} },
+    { entryId: 'a', kind: 'message', at: '2026-11-24T09:05:00Z', body: 'Three, then.', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], about: { kind: 'message', id: 'msg-2' }, data: { replyTo: 'msg-1' } },
+    { entryId: 'c', kind: 'comment', at: '2026-11-24T09:10:00Z', body: 'What: amend.\nBehaviour: same.', by: { memberId: 'ed', name: 'Edwin' }, to: [], about: { kind: 'change', id: 'submission:x', title: 'Amend a knowledge document' }, data: {} },
+    { entryId: 'd', kind: 'comment', at: '2026-11-24T09:11:00Z', body: 'Looks right.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'doc-1', title: 'Retry three times' }, data: {} },
+  ] };
+  const bubbles = exchangeMessages(thread);
+  assert.deepEqual(bubbles.map(bubble => [bubble.author, bubble.outgoing, bubble.about ?? null]), [
+    ['Edwin', false, null],
+    ['Max', true, { kind: 'message', text: 'Edwin: Why twice?', href: null, targetId: 'entry:q', artifactId: null }],
+    ['Edwin', false, { kind: 'change', text: 'Amend a knowledge document', href: '#releases?project=p&change=submission%3Ax', targetId: null, artifactId: null }],
+    ['Max', true, { kind: 'document', text: 'Retry three times', href: '#knowledge&project=p&doc=doc-1', targetId: null, artifactId: null }],
+  ]);
+  assert.equal(timelineEvents({ ...thread, members, records: { artifacts: [] }, teamWork: null }).length, 0, 'no comment is a line');
+});
+
+// Max, 25 November 2026: a proposal on the thread opens in the thread's side panel, not on another page.
+test('a comment about a document on the thread carries its artifact, so its pill opens it in the side panel', () => {
+  const comment = { entryId: 'd', kind: 'comment', at: '2026-11-24T09:11:00Z', body: 'Looks right.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'doc-1', title: 'Retry three times' }, data: {} };
+  const on = { projectId: 'p', viewerId: 'max', records: { artifacts: [{ id: 'artifact-1', documentId: 'doc-1', fileId: 'file-1' }] }, conversation: [comment] };
+  assert.equal(exchangeMessages(on)[0].about.artifactId, 'artifact-1');
+  const elsewhere = { ...on, records: { artifacts: [] } };
+  assert.equal(exchangeMessages(elsewhere)[0].about.artifactId, null);
+  assert.equal(exchangeMessages(elsewhere)[0].about.href, '#knowledge&project=p&doc=doc-1');
+});
+
+test('a stopped or failed delivery says who stopped it and why, from its conversation entry', () => {
+  const ended = (state, conversation) => timelineEvents({ id: 't', projectId: 'p', teamWork: { state, updatedAt: '2026-11-25T10:00:00Z' }, conversation })
+    .find(event => event.key === `end:${state}`);
+  const stopped = ended('stopped', [{ entryId: 'e1', kind: 'outcome', at: '2026-11-25T09:59:00Z', by: { memberId: 'max', name: 'Max' }, data: { state: 'stopped', reason: 'Superseded by the retry thread.' }, summary: 'Max stopped the delivery: Superseded by the retry thread' }]);
+  assert.equal(stopped.text, 'Max stopped the delivery: Superseded by the retry thread');
+  assert.equal(stopped.actor, 'Max');
+  assert.equal(stopped.at, '2026-11-25T09:59:00Z');
+  const failed = ended('failed', [{ entryId: 'e2', kind: 'outcome', at: '2026-11-25T10:00:00Z', by: null, data: { state: 'failed', reason: 'The model budget is used up.' }, summary: 'Delivery failed: The model budget is used up' }]);
+  assert.equal(failed.text, 'Delivery failed: The model budget is used up');
+  assert.equal(ended('failed', []).text, 'Delivery failed');
+});
+
+test('a merged change says where Releases took it: live in an environment, or published', () => {
+  const change = { id: 'submission:f', state: 'merged', approvedBy: 'Max', approvedAt: '2026-11-26T01:36:10Z', raisedAt: '2026-11-26T01:35:00Z', headSha: 'a', branch: 'frankfurt' };
+  const thread = (conversation) => ({ id: 't', projectId: 'p', title: 'T', teamWork: { sourceChanges: [change] }, conversation });
+  const line = (conversation) => timelineEvents(thread(conversation)).find(event => event.kind === 'change');
+  assert.equal(line([]).status, null);
+  const merged = { kind: 'change', at: '2026-11-26T01:36:10Z', about: { kind: 'change', id: 'submission:f' }, data: { state: 'merged' } };
+  assert.equal(line([merged, { ...merged, data: { state: 'published' } }]).status, 'Published');
+  assert.equal(line([{ ...merged, data: { state: 'merged', release: { state: 'deployed', environment: 'production' } } }]).status, 'Live in production');
+  assert.equal(line([{ kind: 'folded', entries: [merged, { ...merged, data: { state: 'deployed', environment: '' } }] }]).status, 'Live');
+});

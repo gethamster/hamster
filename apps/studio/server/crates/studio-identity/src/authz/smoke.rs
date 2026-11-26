@@ -55,7 +55,7 @@ async fn postgres_policy_smoke() -> anyhow::Result<()> {
     authz.check_in_tx(&mut tx, member, org, doc, "edit").await?;
     assert!(matches!(
         authz
-            .check_in_tx(&mut tx, member, org, doc, "release")
+            .check_in_tx(&mut tx, member, org, doc, "manage_access")
             .await,
         Err(AppError::Forbidden)
     ));
@@ -273,11 +273,9 @@ async fn postgres_policy_owner_scale() -> anyhow::Result<()> {
         .bind(newcomer)
         .execute(&mut *tx)
         .await?;
-    for role in ["Organization administrator", "Content steward"] {
-        authz
-            .internal_grant(&mut tx, org, org, newcomer, role, "bootstrap", true)
-            .await?;
-    }
+    authz
+        .internal_grant(&mut tx, org, org, newcomer, "Admin", "bootstrap", true)
+        .await?;
     let (thread, first) = (Uuid::new_v4(), Uuid::new_v4());
     for (resource, creator) in [(thread, owner), (first, newcomer)] {
         sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4)").bind(resource).bind(org).bind(project).bind(creator).execute(&mut *tx).await?;
@@ -464,13 +462,7 @@ async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
         .await?;
     authz
         .internal_grant(
-            &mut tx,
-            other_org,
-            other_org,
-            issuer,
-            "Content steward",
-            "explicit",
-            true,
+            &mut tx, other_org, other_org, issuer, "Admin", "explicit", true,
         )
         .await?;
     assert!(
@@ -504,7 +496,7 @@ async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
     }
     let authority = Uuid::new_v4();
     let expiry = chrono::Utc::now() + chrono::Duration::minutes(1);
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) SELECT $1,$2,$2,'user',$3,id,'allow',true,$4 FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(authority).bind(org).bind(issuer).bind(expiry).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at) SELECT $1,$2,$2,'user',$3,id,'allow',true,$4 FROM authz_roles WHERE org_id=$2 AND name='Admin'").bind(authority).bind(org).bind(issuer).bind(expiry).execute(&mut *tx).await?;
     let delegated = Uuid::new_v4();
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(delegated).bind(org).bind(doc).bind(recipient).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$4,ARRAY['read','delegate'])").bind(delegated).bind(org).bind(issuer).bind(doc).execute(&mut *tx).await?;
@@ -568,7 +560,7 @@ async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
         .bind(issuer)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$2,'group',$3,id,'allow',true FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(Uuid::new_v4()).bind(org).bind(group).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$2,'group',$3,id,'allow',true FROM authz_roles WHERE org_id=$2 AND name='Admin'").bind(Uuid::new_v4()).bind(org).bind(group).execute(&mut *tx).await?;
     authz
         .check_in_tx(&mut tx, recipient, org, doc, "read")
         .await?;
@@ -589,7 +581,7 @@ async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
     );
     for (subject, delegator) in [(issuer, recipient), (recipient, issuer)] {
         let grant = Uuid::new_v4();
-        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$2,'user',$3,id,'allow',true FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(grant).bind(org).bind(subject).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable) SELECT $1,$2,$2,'user',$3,id,'allow',true FROM authz_roles WHERE org_id=$2 AND name='Admin'").bind(grant).bind(org).bind(subject).execute(&mut *tx).await?;
         sqlx::query("INSERT INTO authz_grant_lineage(grant_id,org_id,issuer_id,authority_resource_id,required_actions) VALUES($1,$2,$3,$2,ARRAY['read','delegate'])").bind(grant).bind(org).bind(delegator).execute(&mut *tx).await?;
     }
     assert!(
@@ -602,15 +594,7 @@ async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
         "mutual grants cannot preserve authority after their original source is revoked"
     );
     authz
-        .internal_grant(
-            &mut tx,
-            org,
-            org,
-            guest,
-            "Content steward",
-            "explicit",
-            true,
-        )
+        .internal_grant(&mut tx, org, org, guest, "Admin", "explicit", true)
         .await?;
     assert!(
         matches!(
@@ -656,7 +640,7 @@ async fn policy_boundaries(pool: PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'group',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Reviewer'").bind(Uuid::new_v4()).bind(org).bind(doc).bind(reviewers).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,expires_at) SELECT $1,$2,$2,'user',$3,id,'allow',now()-interval '1 minute' FROM authz_roles WHERE org_id=$2 AND name='Release manager'").bind(Uuid::new_v4()).bind(org).bind(editor).execute(&mut *tx).await?;
     let ends = chrono::Utc::now() + chrono::Duration::minutes(5);
-    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) SELECT $1,$2,$2,'user',$3,id,'allow',true,$4,'expiring' FROM authz_roles WHERE org_id=$2 AND name='Content steward'").bind(Uuid::new_v4()).bind(org).bind(issuer).bind(ends).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,delegable,expires_at,source) SELECT $1,$2,$2,'user',$3,id,'allow',true,$4,'expiring' FROM authz_roles WHERE org_id=$2 AND name='Admin'").bind(Uuid::new_v4()).bind(org).bind(issuer).bind(ends).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Viewer'").bind(Uuid::new_v4()).bind(org).bind(issuer).execute(&mut *tx).await?;
     let views = [
         authz.clone(),
@@ -908,17 +892,9 @@ async fn postgres_org_admin_assigns_roles_smoke() -> anyhow::Result<()> {
         .await?;
     sqlx::query("INSERT INTO resources(id,org_id,parent_id,kind,private,creator_id) VALUES($1,$2,$2,'thread',true,$3)").bind(private).bind(org).bind(owner).execute(&mut *tx).await?;
     seed_roles(&mut tx, org).await?;
-    // A later administrator: manage_org only, not delegable (as role sync and the Access page grant it).
+    // A later administrator: the Admin tier, not delegable (as role sync and the Access page grant it).
     authz
-        .internal_grant(
-            &mut tx,
-            org,
-            org,
-            admin,
-            "Organization administrator",
-            "smoke",
-            false,
-        )
+        .internal_grant(&mut tx, org, org, admin, "Admin", "smoke", false)
         .await?;
     let every_role: Vec<String> = ACTIONS
         .iter()
@@ -933,22 +909,14 @@ async fn postgres_org_admin_assigns_roles_smoke() -> anyhow::Result<()> {
         ceiling, None,
         "admin-issued grants must not expire at issue time"
     );
-    assert!(
-        matches!(
-            authz.check_in_tx(&mut tx, admin, org, org, "read").await,
-            Err(AppError::Forbidden)
-        ),
-        "admin gains no ordinary read"
-    );
-    assert!(
-        matches!(
-            authz
-                .require_delegation_in_tx(&mut tx, admin, org, org, &["manage_org".into()])
-                .await,
-            Err(AppError::Forbidden)
-        ),
-        "making admins still needs delegable manage_org"
-    );
+    authz
+        .check_in_tx(&mut tx, admin, org, org, "read")
+        .await
+        .expect("the Admin tier holds every action, including read");
+    authz
+        .require_delegation_in_tx(&mut tx, admin, org, org, &["manage_org".into()])
+        .await
+        .expect("an Admin tier holder delegates manage_org without a delegable grant");
     assert!(
         matches!(
             authz
@@ -986,13 +954,9 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
         "manage_org",
         "delegate",
     ];
-    const ROLES: [(&str, &[&str]); 8] = [
+    const ROLES: [(&str, &[&str]); 9] = [
         (
-            "Organization administrator",
-            &["manage_org", "manage_access", "delegate"],
-        ),
-        (
-            "Content steward",
+            "Admin",
             &[
                 "read",
                 "create",
@@ -1006,9 +970,27 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
                 "git_write",
                 "git_merge",
                 "manage_access",
+                "manage_org",
                 "delegate",
             ],
         ),
+        (
+            "Contributor",
+            &[
+                "read",
+                "create",
+                "comment",
+                "edit",
+                "review",
+                "approve",
+                "execute",
+                "release",
+                "git_read",
+                "git_write",
+                "git_merge",
+            ],
+        ),
+        ("Read only", &["read", "comment", "git_read"]),
         ("Viewer", &["read"]),
         ("Commenter", &["read", "comment"]),
         ("Editor", &["read", "comment", "edit", "create"]),
@@ -1104,15 +1086,15 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
     .await?;
     seed_roles(&mut tx, org).await?;
     let stored_admin_actions: Vec<String> = sqlx::query_scalar(
-        "SELECT actions FROM authz_roles WHERE org_id=$1 AND name='Organization administrator' AND builtin",
+        "SELECT actions FROM authz_roles WHERE org_id=$1 AND name='Admin' AND builtin AND tier=3",
     )
     .bind(org)
     .fetch_one(&mut *tx)
     .await?;
     assert_eq!(
         stored_admin_actions,
-        vec!["manage_org".to_string()],
-        "Organization administrator stores manage_org only; manage_access and delegate are effective org-root implications, not stored role actions"
+        ACTIONS_TO_CHECK.map(String::from).to_vec(),
+        "the Admin tier stores every action"
     );
     let mut actors = Vec::with_capacity(ROLES.len() + ROLES.len() - 1);
     for (role, allowed_actions) in ROLES {
@@ -1240,7 +1222,7 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
             .into_iter()
             .take(if root_pass { 1 } else { 3 })
         });
-        let boundaries = if root_pass && role == "Organization administrator" {
+        let boundaries = if root_pass && role == "Admin" {
             admin_boundaries.as_slice()
         } else {
             &[]
@@ -1284,17 +1266,19 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
         }
     }
     let mut tx = pool.begin().await?;
-    for (resource, target_scope, action, wording) in [
+    for (resource, target_scope, action, expected, wording) in [
         (
             org,
             "organization",
             "manage_org",
-            "making admins still needs delegable manage_org",
+            true,
+            "an Admin tier holder delegates manage_org",
         ),
         (
             private,
             "private child",
             "read",
+            false,
             "private resources block admin authority",
         ),
     ] {
@@ -1306,7 +1290,7 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
             Err(AppError::Forbidden) => false,
             Err(error) => {
                 anyhow::bail!(
-                    "Organization administrator/{action}/Rust delegation: organization-root grant on {org}, target {target_scope} {resource}: {error}"
+                    "Admin/{action}/Rust delegation: organization-root grant on {org}, target {target_scope} {resource}: {error}"
                 );
             }
         };
@@ -1319,15 +1303,15 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
                 .fetch_one(&mut *tx)
                 .await
                 .map_err(|error| {
-                    anyhow::anyhow!("Organization administrator/{action}/SQL authz_permission_valid delegation: organization-root grant on {org}, target {target_scope} {resource}: {error}")
+                    anyhow::anyhow!("Admin/{action}/SQL authz_permission_valid delegation: organization-root grant on {org}, target {target_scope} {resource}: {error}")
                 })?;
         for (entry, actual) in [
             ("Rust require_delegation_in_tx", rust),
             ("SQL authz_permission_valid delegation", sql),
         ] {
-            if actual {
+            if actual != expected {
                 mismatches.push(format!(
-                    "Organization administrator/{action}/{entry}: organization-root grant on {org}, target {target_scope} {resource}: {wording}"
+                    "Admin/{action}/{entry}: organization-root grant on {org}, target {target_scope} {resource}: {wording}: expected {expected}, got {actual}"
                 ));
                 root_mismatches += 1;
             }
@@ -1336,9 +1320,15 @@ async fn builtin_role_definitions(pool: PgPool) -> anyhow::Result<()> {
     tx.rollback().await?;
     assert!(
         mismatches.is_empty(),
-        "built-in role definition mismatches (112 organization-root baseline cells + 7 administrator boundaries, 294 project-local cells per entry point; organization-root mismatches: {root_mismatches}; project-local mismatches: {}):\n{}",
+        "built-in role definition mismatches (126 organization-root baseline cells + 7 administrator boundaries, 336 project-local cells per entry point; organization-root mismatches: {root_mismatches}; project-local mismatches: {}):\n{}",
         mismatches.len() - root_mismatches,
         mismatches.join("\n")
     );
     Ok(())
+}
+
+/// The roles these smoke tests grant: the three tiers and the narrow test roles.
+async fn seed_roles(conn: &mut PgConnection, org: Uuid) -> AppResult<()> {
+    tiers::seed_tier_roles_in_tx(conn, org).await?;
+    test_roles::seed_test_roles(conn, org).await
 }

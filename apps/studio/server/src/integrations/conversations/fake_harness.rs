@@ -34,6 +34,8 @@ pub(crate) struct Harness {
     pub scripted: Arc<AtomicBool>,
     /// Lose one accepted message response while retaining its delivery receipt.
     pub lose_next_response: Arc<AtomicBool>,
+    /// Accept one message and never run it, as a session does whose run no worker claims.
+    pub swallow_next: Arc<AtomicBool>,
     /// The active workspace accepts only its configured execution revision.
     pub required_revision: Arc<Mutex<Option<String>>>,
     /// A temporary response while a retained session is unavailable.
@@ -136,6 +138,9 @@ async fn message(
         )
             .into_response();
     };
+    if harness.swallow_next.swap(false, Ordering::SeqCst) {
+        return Json(json!({"sessionId":session,"accepted":true})).into_response();
+    }
     let mut messages = harness.messages.lock().unwrap();
     if body["deliveryId"].is_string()
         && messages

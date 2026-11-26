@@ -16,9 +16,9 @@ const STATE: &str = "/workspace/knowledge-copy.json";
 /// On-disk knowledge (ADR 0007): the exact published revision, read-only by
 /// convention, and this conversation's draft tree. Chief reads both with its
 /// file tools; System publishes and accepts.
-const PUBLISHED: &str = "/workspace/knowledge/published";
-const DRAFTS: &str = "/workspace/knowledge/drafts";
-const MAP: &str = "/workspace/knowledge/MAP.md";
+pub const PUBLISHED: &str = "/workspace/knowledge/published";
+pub const DRAFTS: &str = "/workspace/knowledge/drafts";
+pub const MAP: &str = "/workspace/knowledge/MAP.md";
 /// Studio's limits for one published revision; drafts are refused before they exceed them.
 const MAX_FILES: usize = 2048;
 const MAX_BYTES: usize = 16 * 1024 * 1024;
@@ -511,7 +511,7 @@ pub async fn execute(
                     | Input::Accepted { .. }
                     | Input::Suspend {}
             ),
-        "Thread minions have a read-only knowledge copy; ask Chief to change scope"
+        "A delivery sandbox has a read-only knowledge copy; ask Chief to change scope"
     );
     let authority = client.context().await?;
     let drafts = authority
@@ -1178,6 +1178,15 @@ pub struct Delegate {
     /// read-only at /sandbox/knowledge in the minion's sandbox.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub references: Vec<String>,
+    /// False opens the thread as a record of the idea only, with no delivery sandbox and no
+    /// scope: for an idea a member builds elsewhere, such as in a local session that then
+    /// joins the thread. Omit it to start delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_delivery: Option<bool>,
+    /// The thread this new thread follows from: set it when the request is new work for a
+    /// Closed thread, so the new thread links back to it. Omit it otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows_from: Option<String>,
 }
 /// A scoped adjustment to delivery already underway, with a stable retry identity.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -1186,6 +1195,17 @@ pub struct ThreadMessage {
     pub thread_id: String,
     pub operation_id: String,
     pub message: String,
+}
+/// A teammate's comment or thread message this agent acted on, marked "Picked up by" it.
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommentPickup {
+    /// The thread the comment is on. A delivery sandbox's own thread needs none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    /// The comment's or message's entryId from the thread's conversation.
+    pub entry_id: String,
+    pub operation_id: String,
 }
 /// Stop existing delivery through its owning lifecycle, preserving its history.
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]

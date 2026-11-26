@@ -6,6 +6,9 @@ import { chromium } from 'playwright';
 const origin = process.env.STUDIO_SIGNIN_ORIGIN || 'http://127.0.0.1:18765';
 const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
 const errors = [];
+const deadJoin = 'This invitation link no longer works. Sign in if you already joined, or ask an administrator for a new invitation.';
+const otherAccount = 'This invitation is for another account. '
+  + 'Sign in with the account that uses the invited email address.';
 async function fixture(conditional = false, hosted = false, options = {}) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   await context.addInitScript(({ conditional }) => {
@@ -31,6 +34,7 @@ async function fixture(conditional = false, hosted = false, options = {}) {
     const body = request.method() === 'POST' ? request.postDataJSON() : undefined;
     requests.push({ path, body });
     if (path === '/auth/config' && configFailures-- > 0) return route.fulfill({ status: 503, json: {} });
+    if (path === '/auth/session' && options.session) return route.fulfill({ json: options.session });
     if (path === '/auth/password/policy') return route.fulfill({ json: {
       minLength: 8, hasUppercase: true, hasLowercase: false, hasNumber: false, hasSymbol: false,
     } });
@@ -44,6 +48,17 @@ async function fixture(conditional = false, hosted = false, options = {}) {
         error: 'The sign-in credentials or authenticator code are incorrect.',
         code: 'authenticator_code',
       } });
+    }
+    if (path === '/auth/join') {
+      return route.fulfill(options.joinRefusal
+        ? { status: 400, json: { error: deadJoin, code: 'invitation_link_dead' } }
+        : { json: { held: true } });
+    }
+    const firstPassword = path === '/auth/password'
+      && requests.filter(request => request.path === path).length === 1;
+    if (options.otherAccountFirst && firstPassword) {
+      const refusal = { error: otherAccount, code: 'invitation_other_account' };
+      return route.fulfill({ status: 403, json: refusal });
     }
     if (options.enrollment && path === '/auth/mfa/enroll') {
       return route.fulfill({ json: { secret: 'FIXTURESECRET' } });
@@ -222,6 +237,53 @@ try {
       assert.ok(attempts[0].body.subject === attempts[1].body.subject);
     }
     await context.close();
+  }
+  // A browser already signed in to this instance keeps an opened link's step through a
+  // session check, after the link has left the address bar.
+  const signedIn = {
+    user: { id: 'member', name: 'Member', email: 'member@example.test' },
+    csrfToken: 'csrf', organizations: [], projects: [], canManageInstance: false,
+  };
+  for (const [path, heading, field] of [
+    [`/#invite=${invitation(false)}`, 'You’re invited to Example workspace', 'New password'],
+    ['/#reset=person:fixture-link', 'Reset password', 'New password'],
+    ['/#join=user-12:MAILED7', 'Join Example workspace', 'Password'],
+  ]) {
+    const { context, page, requests } = await fixture(false, false, {
+      path, ready: false, session: signedIn, passwordReturn: '/join-complete',
+    });
+    const title = page.getByRole('heading', { name: heading, exact: true });
+    const input = page.getByLabel(field, { exact: true });
+    await title.waitFor();
+    await input.waitFor();
+    assert.equal(new URL(page.url()).hash, '', path);
+
+    const checked = page.waitForResponse(response =>
+      new URL(response.url()).pathname === '/auth/session');
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await checked;
+    await page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))));
+
+    assert.equal(await title.isVisible(), true, `${path}: the step stays`);
+    assert.equal(await input.isVisible(), true, `${path}: its password field stays`);
+
+    if (path.startsWith('/#join=')) {
+      await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+      await input.fill('fixture-password');
+
+      const signIn = requests.length;
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await page.getByText('Complete', { exact: true }).waitFor();
+
+      const held = requests.slice(signIn).filter(request => request.path === '/auth/join');
+      assert.ok(held.length >= 1, 'the sign-in carries the held code');
+      const carried = { subject: 'user-12', code: 'MAILED7', loginToken: 'binding' };
+      assert.deepEqual(held.at(-1).body, carried);
+    }
+    await context.close();
+    const kind = path.slice(2, path.indexOf('='));
+    console.log(`PASS a signed-in browser keeps the ${kind} step through a session check`);
   }
   for (const conditional of [false, true]) {
     const { context, page, requests } = await fixture(conditional);
@@ -686,6 +748,72 @@ try {
     await page.getByRole('button', { name: 'Try again', exact: true }).click();
     await page.getByLabel('Email', { exact: true }).waitFor();
     assert.equal(await page.getByRole('alert').count(), 0);
+    await context.close();
+  }
+  // A join link invites an account that already exists: the page holds its code for this
+  // browser and asks for an ordinary sign-in, which carries the held code under its binding.
+  {
+    const { context, page, requests } = await fixture(false, false, {
+      path: '/#join=user-12:MAILED7', ready: false, passwordReturn: '/join-complete',
+    });
+    await page.getByRole('heading', { name: 'Join Example workspace', exact: true }).waitFor();
+    await page.getByText('Sign in with your existing account to accept the invitation.', { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '', 'the code leaves the address bar');
+    assert.equal(await page.getByRole('button', { name: 'Create an account', exact: true }).count(), 0);
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const held = requests.filter(request => request.path === '/auth/join');
+    assert.ok(held.length >= 1, 'the code is held before sign-in');
+    for (const request of held) {
+      assert.deepEqual(request.body, { subject: 'user-12', code: 'MAILED7', loginToken: 'binding' });
+    }
+    const order = requests.map(request => request.path);
+    assert.ok(order.lastIndexOf('/auth/join') < order.indexOf('/auth/password'), 'held, then signed in');
+    assert.equal(requests.find(request => request.path === '/auth/password').body.returnPath, '/');
+    await context.close();
+  }
+  // The first sign-in on a join link is another account's: the page says so and keeps the
+  // code, so the invited account's sign-in carries it again.
+  {
+    const { context, page, requests } = await fixture(false, false, {
+      path: '/#join=user-12:MAILED7', ready: false, passwordReturn: '/join-complete',
+      otherAccountFirst: true,
+    });
+    await page.getByRole('heading', { name: 'Join Example workspace', exact: true }).waitFor();
+    await page.getByLabel('Email', { exact: true }).fill('other@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('alert').filter({ hasText: otherAccount }).waitFor();
+    await page.getByLabel('Email', { exact: true }).fill('person@example.test');
+    await page.getByLabel('Password', { exact: true }).fill('fixture-password');
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByText('Complete', { exact: true }).waitFor();
+    const order = requests.map(request => request.path);
+    const first = order.indexOf('/auth/password'), second = order.lastIndexOf('/auth/password');
+    assert.ok(first < second, 'two sign-ins');
+    const carried = requests.slice(first + 1, second).filter(request => request.path === '/auth/join');
+    assert.ok(carried.length >= 1, 'the code is held again before the second sign-in');
+    for (const request of carried) {
+      assert.deepEqual(request.body, { subject: 'user-12', code: 'MAILED7', loginToken: 'binding' });
+    }
+    await context.close();
+  }
+  // A join link that no longer works says so on an ordinary sign-in page.
+  for (const path of ['/#join=user-13:SPENT1', '/#join=not-a-link']) {
+    const { context, page } = await fixture(false, false, { path, ready: false, joinRefusal: true });
+    await page.getByRole('heading', { name: 'Sign in to Example workspace', exact: true }).waitFor();
+    await page.getByText(deadJoin, { exact: true }).waitFor();
+    assert.equal(new URL(page.url()).hash, '', path);
+    await context.close();
+  }
+  for (const [code, message] of [
+    ['invitationLinkDead', deadJoin],
+    ['invitationOtherAccount', otherAccount],
+  ]) {
+    const { context, page } = await fixture(false, true, { path: `/?identityError=${code}` });
+    await page.getByRole('alert').filter({ hasText: message }).waitFor();
     await context.close();
   }
   for (const [code, message] of [

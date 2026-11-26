@@ -5,6 +5,7 @@
 //! is stopped by its owner and woken by the next Chief message (ADR 0007).
 use super::*;
 use hmac::{Hmac, Mac};
+use studio_core::PRODUCT_NAME;
 
 const KEY_CONTEXT: &[u8] = b"system-team-workspace:v1:";
 const WAKING: &str = "The team workspace is waking; retry shortly.";
@@ -20,13 +21,25 @@ const RECOVERING: &str =
 pub(crate) const REQUESTED: &str =
     "Chief's workspace is waiting for a start attempt. It has not started yet.";
 
-/// A workspace or agent session that is still starting or waking: background
+/// The sandbox budget has no free slot (`capacity::hold_workspaces`).
+pub(crate) const NO_ROOM: &str = "All sandboxes are in use. Chief's workspace starts when one is free. This can take some minutes.";
+/// Whether a message waits because the sandbox budget has no free slot.
+pub(crate) fn waits_for_room(error: &AppError) -> bool {
+    matches!(error, AppError::Unavailable(message) if message == NO_ROOM)
+}
+/// A background copy or an event stream found the workspace asleep and left it asleep.
+const SLEEPING: &str = "Chief's workspace is asleep. Send Chief a message to wake it.";
+
+/// A workspace or agent session that is still starting, waking or asleep: background
 /// loops retry it, so it is not a platform failure. Other `Unavailable` errors are.
 pub fn is_starting(error: &AppError) -> bool {
     match error {
         AppError::AgentSessionStarting => true,
         AppError::Unavailable(message) => {
-            matches!(message.as_str(), WAKING | STARTING | RECOVERING | REQUESTED)
+            matches!(
+                message.as_str(),
+                WAKING | STARTING | RECOVERING | REQUESTED | SLEEPING | NO_ROOM
+            )
         }
         _ => false,
     }
@@ -114,7 +127,9 @@ pub(crate) async fn read_route(
     routed(state, conversation, true).await
 }
 
-/// Background copies and event streams preserve an active workspace's quiet clock.
+/// Background copies and event streams preserve an active workspace's quiet clock and
+/// never wake a sleeping workspace: only a message or a required read does. Without
+/// this, an open browser tab keeps every project's sandbox on.
 pub(crate) async fn route_without_activity(
     state: &AppState,
     conversation: Uuid,
@@ -146,7 +161,7 @@ async fn routed(
     if failure.is_some() || (phase == "lost" && !attempting) {
         // This ask is the person's retry: the owner starts a parked workspace again
         // when `resumeRequestedAt` in `desired` appears (see `minion::request_resume`).
-        if matches!(phase.as_str(), "requested" | "lost") {
+        if activity && matches!(phase.as_str(), "requested" | "lost") {
             sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()) WHERE project_id=$1")
                 .bind(project)
                 .execute(&mut *tx)
@@ -164,10 +179,17 @@ async fn routed(
         return Err(AppError::Unavailable(RECOVERING.into()));
     }
     if phase == "requested" && !attempting {
+        let full = super::capacity::room(&mut *tx).await? == Some(0);
         tx.commit().await?;
-        return Err(AppError::Unavailable(REQUESTED.into()));
+        return Err(AppError::Unavailable(
+            if full { NO_ROOM } else { REQUESTED }.into(),
+        ));
     }
     match phase.as_str() {
+        "idle" | "suspended" | "stopping" if !activity => {
+            tx.commit().await?;
+            return Err(AppError::Unavailable(SLEEPING.into()));
+        }
         "idle" => {
             sqlx::query("UPDATE team_workspaces SET phase='active',last_activity_at=now(),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
@@ -182,8 +204,11 @@ async fn routed(
         "suspended" | "stopping" => {
             sqlx::query("UPDATE team_workspaces SET wake_requested_at=COALESCE(wake_requested_at,now()),updated_at=now() WHERE project_id=$1")
                 .bind(project).execute(&mut *tx).await?;
+            let full = super::capacity::room(&mut *tx).await? == Some(0);
             tx.commit().await?;
-            return Err(AppError::Unavailable(WAKING.into()));
+            return Err(AppError::Unavailable(
+                if full { NO_ROOM } else { WAKING }.into(),
+            ));
         }
         _ => {}
     }
@@ -214,7 +239,7 @@ pub(super) fn start_failed(
     if let Some((tries, cause)) = super::minion::stopped_restarting(lost_reason.unwrap_or_default())
     {
         return AppError::WorkspaceStartFailed(format!(
-            "Supabuild stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
+            "{PRODUCT_NAME} stopped trying to start Chief's workspace after {tries} tries. The last cause was: {cause}. Ask Chief again to try once more. If it fails again, the people who run the installation must fix it."
         ));
     }
     let reason = match class {
@@ -521,6 +546,7 @@ pub(crate) async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
             "generation":r.get::<i64,_>("generation"),"quietSeconds":r.get::<i64,_>("quiet"),
             "resumeRequestedAt":r.get::<Option<chrono::DateTime<chrono::Utc>>,_>("resume").map(|at| at.to_rfc3339()),
             "applicationRevision":r.get::<Option<String>,_>("application_revision")})).collect();
+    super::capacity::hold_workspaces(&state.pool, &mut environments).await?;
     minion::with_model_providers(state, &mut environments).await?;
     Ok(environments)
 }
@@ -550,14 +576,50 @@ pub(crate) fn require_project(
     }
 }
 
-/// Seconds without Chief traffic before an active workspace is stopped.
-/// Project workspaces are always on unless idle sleep is configured.
-fn idle_after() -> Option<i64> {
-    studio_core::env::var("STUDIO_WORKSPACE_IDLE_SECONDS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .filter(|v: &i64| *v >= 5)
+/// Idle sleep where the installation has a thread sandbox budget and sets no period: a
+/// project nobody talks to gives its sandbox's room back to the threads.
+const BUDGETED_IDLE_SECONDS: i64 = 30 * 60;
+
+/// When a quiet workspace sleeps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Idle {
+    /// Seconds without Chief traffic.
+    seconds: i64,
+    /// The workspace used most recently stays on, so an installation with one project
+    /// never waits for Chief to wake.
+    keep_latest: bool,
 }
+
+/// A configured period of at least 5 seconds sleeps every quiet workspace, and any other
+/// configured value keeps workspaces always on. With none configured, workspaces sleep
+/// only under a sandbox budget, all but the one used most recently.
+fn idle_rule(configured: Option<&str>, budgeted: bool) -> Option<Idle> {
+    match configured {
+        Some(value) => value
+            .parse()
+            .ok()
+            .filter(|seconds: &i64| *seconds >= 5)
+            .map(|seconds| Idle {
+                seconds,
+                keep_latest: false,
+            }),
+        None => budgeted.then_some(Idle {
+            seconds: BUDGETED_IDLE_SECONDS,
+            keep_latest: true,
+        }),
+    }
+}
+
+fn idle_after() -> Option<Idle> {
+    let configured = studio_core::env::var("STUDIO_WORKSPACE_IDLE_SECONDS")
+        .ok()
+        .filter(|value| !value.is_empty());
+    idle_rule(configured.as_deref(), super::capacity::budgeted())
+}
+
+/// The workspace used most recently among those that run or were asked to. `$2` in a
+/// query that binds `keep_latest` there.
+const NOT_KEPT: &str = "($2::bool IS NOT TRUE OR project_id<>(SELECT project_id FROM team_workspaces WHERE phase IN ('requested','starting','active','lost') ORDER BY last_activity_at DESC,project_id LIMIT 1))";
 
 /// Mark one quiet active workspace idle after copying its transcripts. A current
 /// Chief turn protects silent execution only within a fixed ceiling from its start.
@@ -565,11 +627,13 @@ fn idle_after() -> Option<i64> {
 /// Conversation transcripts are copied into Studio first (ADR 0008), so stopping compute
 /// loses no history. A harness that cannot be read delays sleep for up to three idle periods.
 pub async fn idle_one(state: &AppState) -> AppResult<bool> {
-    let Some(quiet) = idle_after().map(|seconds| seconds as f64) else {
+    let Some(idle) = idle_after() else {
         return Ok(false);
     };
-    let candidates: Vec<(Uuid, bool)> = sqlx::query_as("SELECT project_id,last_activity_at<now()-make_interval(secs=>$1*3) FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) ORDER BY last_activity_at")
+    let quiet = idle.seconds as f64;
+    let candidates: Vec<(Uuid, bool)> = sqlx::query_as(&format!("SELECT project_id,last_activity_at<now()-make_interval(secs=>$1*3) FROM team_workspaces WHERE phase='active' AND last_activity_at<now()-make_interval(secs=>$1) AND {NOT_KEPT} ORDER BY last_activity_at"))
         .bind(quiet)
+        .bind(idle.keep_latest)
         .fetch_all(&state.pool)
         .await?;
     for (project, overdue) in candidates {
@@ -645,4 +709,32 @@ pub(crate) async fn touch(state: &AppState, project: Uuid) -> AppResult<()> {
         .execute(&state.pool)
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspaces_sleep_by_default_only_under_a_sandbox_budget() {
+        let all = |seconds| {
+            Some(Idle {
+                seconds,
+                keep_latest: false,
+            })
+        };
+        assert_eq!(idle_rule(None, false), None, "a local stack stays on");
+        assert_eq!(
+            idle_rule(None, true),
+            Some(Idle {
+                seconds: BUDGETED_IDLE_SECONDS,
+                keep_latest: true
+            }),
+            "the workspace used most recently stays on"
+        );
+        assert_eq!(idle_rule(Some("900"), true), all(900));
+        assert_eq!(idle_rule(Some("900"), false), all(900));
+        // A configured value under 5 seconds keeps workspaces always on, budget or not.
+        assert_eq!(idle_rule(Some("0"), true), None);
+    }
 }

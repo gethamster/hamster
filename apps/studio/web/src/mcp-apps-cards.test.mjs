@@ -7,6 +7,7 @@ import {
   rereadOutcome, decisionLabel, operationFor, pendingOperation, refreshedRow, decisionsCard, decisionFacts, meaningLink, relationGroups, rowMeta,
   CARD_WORDS, decisionNote, inlineChips, inlineText, personChip, replacedBy, REREAD_ON_VIEW_MS, rereadOnView, rereadApplies,
   changeAct, changeStep, changesMerged, THREAD_WORDS, threadActionPlan, threadComposer, threadMeta, threadProgress,
+  captureStudioUrl, settleChangeOutcome, commentPosted, changeEvidence, mediaFromMeta, memberVideoUrl,
 } from "./mcp-apps-cards.mjs";
 
 // decide_proposal's results as the server's `decided()` writes them; a server test keeps this file current.
@@ -16,7 +17,7 @@ const PROJECT = "11111111-1111-4111-8111-111111111111";
 const DOC = "22222222-2222-4222-8222-222222222222";
 const OTHER = "33333333-3333-4333-8333-333333333333";
 const ORIGIN = "https://studio.example";
-const docUrl = id => `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${id}&revision=r1`;
+const docUrl = id => `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${id}`;
 const KNOWLEDGE = `${ORIGIN}/#knowledge&project=${PROJECT}`;
 const ok = structuredContent => ({ structuredContent, isError: false });
 const summary = (id, title, standing, extra = {}) => ({ id, path: `decisions/${id}.md`, revision: "r1", type: "decision", title, status: standing, standing, appliesTo: [], studioUrl: docUrl(id), ...extra });
@@ -37,9 +38,9 @@ test("decisions keep the server's order; a result without a query is open_decisi
 });
 
 test("without toolInfo, the card comes from the result's declared kind, and an empty open is the entrypoint", () => {
-  const declared = kind => ({ ...ok({ threads: [], studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind, title: "Delivery thread" } } });
+  const declared = kind => ({ ...ok({ threads: [], studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind, title: "Thread" } } });
   assert.equal(cardKind(declared("threads"), ""), "threads");
-  assert.deepEqual(cardMeta(declared("threads")), { kind: "threads", title: "Delivery thread" });
+  assert.deepEqual(cardMeta(declared("threads")), { kind: "threads", title: "Thread" });
   assert.deepEqual(cardMeta(null), { kind: "", title: "" });
   assert.equal(cardModel(cardKind(declared("threads"), ""), declared("threads")).kind, "threads");
   assert.equal(cardKind(declared("threads"), "show_decision"), "threads");
@@ -100,7 +101,7 @@ test("show_decision drops frontmatter and turns links into chips with Studio URL
   assert.deepEqual(cardModel("decision", ok({ document: { ...summary(DOC, "A", "accepted"), appliesTo: ["reports", " ", "exports"] } })).document.appliesTo, ["reports", "exports"]);
   assert.deepEqual(card.links.map(link => [link.label, link.title]), [["Supersedes", "Keep org checks"], ["Superseded by", "Newer rule"], ["References", "Notes"]]);
   assert.equal(card.links[0].studioUrl, docUrl(OTHER));
-  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted guidance"], ["proposed", "Proposal"], ["reference", "Reference"]]);
+  assert.deepEqual(card.links.map(link => [link.standing, decisionLabel(link)]), [["accepted", "Accepted"], ["proposed", "Proposed"], ["reference", "Reference"]]);
 });
 
 test("decision cards carry canDecide and the reviewed revision", () => {
@@ -137,7 +138,7 @@ test("the person chip names who stands behind the document: the proposer, else t
   assert.deepEqual(personChip(decided("proposed", { proposedBy: { actor: "Jordan Kim", at: AT } }), "en-US", NOW), { verb: "Proposed", actor: "Jordan Kim", date: "Nov 5", channel: "" });
   assert.deepEqual(personChip(decided("accepted", receipt("accept", "mcp-app", "")), "en-US", NOW), { verb: "Accepted", actor: "Sarah Chen", date: "Nov 5", channel: "from a card in chat" });
   assert.equal(personChip(decided("historical", receipt("reject", "studio", "")), "en-US", NOW).verb, "Rejected");
-  assert.equal(personChip(decided("historical", receipt("retire", "system", "")), "en-US", NOW).verb, "Retired");
+  assert.equal(personChip(decided("historical", receipt("retire", "system", "")), "en-US", NOW).verb, "Archived");
   assert.equal(personChip(decided("proposed")), null, "no proposer known");
   const superseded = decided("historical", { ...receipt("accept", "studio", ""), links: { backlinks: [{ rel: "supersedes", document: summary(OTHER, "Per-tier cap", "accepted") }] } });
   assert.equal(personChip(superseded), null);
@@ -264,6 +265,19 @@ test("a completed capture says saved only when Studio lists a published document
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
 });
 
+test("a capture that saved a document opens that document, else the Knowledge list", () => {
+  const base = { invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE, result: { text: "Saved it." } };
+  const doc = docUrl(DOC);
+  const saved = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { documentId: OTHER, revision: "r1", studioUrl: docUrl(OTHER) }] }));
+  assert.equal(captureStudioUrl(saved), doc);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, status: "failed", error: { message: "The ask failed." }, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }))), doc);
+  // A saved document with no link of its own, nothing saved, an older result and a working capture keep the list.
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1" }] }))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, published: [] }))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok(base))), KNOWLEDGE);
+  assert.equal(captureStudioUrl(cardModel("capture", ok({ ...base, status: "working" }))), KNOWLEDGE);
+});
+
 test("a failed capture that had published says what was saved and not to capture again", () => {
   const base = { invocationId: "conv-1", createdAt: "2026-11-04T10:00:00Z", status: "failed", studioUrl: KNOWLEDGE, error: { message: "model call aborted" } };
   const doc = docUrl(DOC);
@@ -285,8 +299,8 @@ test("a turn that saved a document and recorded the decision on it still reads t
     assert.match(sentence, /saved/);
     assert.doesNotMatch(sentence, /waiting|to review|proposed/i);
   }
-  assert.equal(CAPTURE_WORDS.saved, "Chief saved this to the project's knowledge. Open it in Studio to see where it stands, including whether it still needs a decision.");
-  assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this to the project's knowledge, then its turn failed, so don't capture it again. Open it in Studio to see where it stands, including whether it still needs a decision.");
+  assert.equal(CAPTURE_WORDS.saved, "Chief saved this. Every agent on the team follows it once it's accepted.");
+  assert.equal(CAPTURE_WORDS.savedThenFailed, "Chief saved this, then stopped with an error, so don't capture it again. Every agent on the team follows it once it's accepted.");
 });
 
 test("a capture Chief declines because a proposal already waits says only that this turn saved nothing", () => {
@@ -366,9 +380,9 @@ test("a delivered thread links its pull request and open preview, and never draw
     pullRequest: "https://github.com/acme/app/pull/92",
     previews: [{ port: 3000, active: false }, { port: 5173, active: true, url: `${ORIGIN}/sandbox-previews/open/${DOC}/5173` }],
   };
-  // The image blocks are the assistant's; the card draws only the widget-only walkthrough in `_meta`.
+  // The image blocks are the assistant's; the card draws only the widget-only media in `_meta`.
   const delivered = cardModel("thread", { structuredContent: status, content: [{ type: "text", text: "{}" }, { type: "image", data: "/9j/4AAQSkZJRg==", mimeType: "image/jpeg" }], isError: false });
-  assert.equal(delivered.walkthrough.images.length, 0);
+  assert.equal(delivered.media.images.length, 0);
   assert.equal(delivered.pullRequestUrl, "https://github.com/acme/app/pull/92");
   assert.equal(delivered.previewUrl, `${ORIGIN}/sandbox-previews/open/${DOC}/5173`);
   // Each action needs its URL: no preview url (stopped), another origin, or a link that isn't a pull request offers nothing.
@@ -396,31 +410,58 @@ const delivered = (sourceChange, extra = {}, approvals = STEP_APPROVALS) => card
     previews: [{ port: 3000, url: `${ORIGIN}/sandbox-previews/open/${DOC}/3000` }], sourceChange,
     scopeBinding: { scope: { title: "Green Get started button", fileId: DOC } }, ...extra,
   },
-  _meta: { "supabuild/approval": approvals, "supabuild/walkthrough": [
+  _meta: { "supabuild/approval": approvals, "supabuild/media": [
     // As Studio sends them: each caption already shown with its side.
-    { caption: "Before · Home page", side: "before", src: JPEG }, { caption: "After · Home page", side: "after", src: JPEG },
-    { caption: "On a phone", side: null, src: JPEG }, { caption: "Linked", src: "https://evil.example/x.png" },
+    { kind: "image", caption: "Before · Home page", side: "before", src: JPEG }, { kind: "image", caption: "After · Home page", side: "after", src: JPEG },
+    { kind: "image", caption: "On a phone", side: null, src: JPEG }, { kind: "image", caption: "Linked", src: "https://evil.example/x.png" },
   ] },
   isError: false,
 });
 const plan = card => threadActionPlan(card).map(action => `${action.primary ? "*" : ""}${action.label}`);
 
-test("a delivered thread's walkthrough comes from widget-only image data, a Before / After pair on one row; never a URL", () => {
+test("a delivered thread's media comes from widget-only image data, a Before / After pair on one row; never an image URL", () => {
   const card = delivered(change("available"));
-  assert.deepEqual(card.walkthrough.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
-  assert.equal(card.walkthrough.images.length, 3);
-  assert.equal(threadMeta(card), "Delivered · 3 screenshots · 1 file +3 \u22121");
+  assert.deepEqual(card.media.rows.map(row => row.map(image => image.name)), [["Before · Home page", "After · Home page"], ["On a phone"]]);
+  assert.equal(card.media.images.length, 3);
+  assert.equal(threadMeta(card), "Delivered · 3 images · 1 file +3 \u22121");
+});
+
+test("a video plays from its member link on Studio's origin only, and evidence on the change says the head it was taken at", () => {
+  const link = `${ORIGIN}/m/${DOC}/original/1790000000/abc_DEF-123`;
+  const sub = change("pending");
+  const card = delivered(sub, {}, STEP_APPROVALS);
+  const media = mediaFromMeta({ "supabuild/media": [
+    { kind: "video", caption: "Sign-in flow", video: link, src: JPEG, changes: [{ changeId: sub.id, headSha: "c".repeat(40) }] },
+    { kind: "video", caption: "No poster", video: link },
+    { kind: "video", caption: "Elsewhere", video: `https://evil.example/m/${DOC}/original/1790000000/abc` },
+    { kind: "video", caption: "Not a link", video: `${ORIGIN}/api/v1/media/${DOC}` },
+    { kind: "image", caption: "After", side: "after", pair: "home", src: JPEG, changes: [{ changeId: sub.id, headSha: sub.headSha }] },
+    { kind: "image", caption: "Other", src: JPEG },
+    { kind: "image", caption: "Before", side: "before", pair: "home", src: JPEG, changes: [{ changeId: sub.id, headSha: sub.headSha }] },
+  ] }, ORIGIN);
+  assert.deepEqual(media.rows.map(row => row.map(image => image.name)), [["Sign-in flow"], ["No poster"], ["Before", "After"], ["Other"]]);
+  assert.deepEqual(media.images.map(image => [image.video ? "video" : "image", image.src ? "src" : ""]),
+    [["video", "src"], ["video", ""], ["image", "src"], ["image", "src"], ["image", "src"]]);
+  assert.equal(threadMeta({ ...card, media }), "Delivered · 3 images · 2 videos · 1 file +3 \u22121");
+  // The thread's own count wins over what the card was sent.
+  const listed = delivered(sub, { media: [{ kind: "image" }, { kind: "image" }, { kind: "video" }, { kind: "image" }] });
+  assert.equal(threadMeta(listed), "Delivered · 3 images · 1 video · 1 file +3 \u22121");
+  assert.deepEqual(changeEvidence(media, card.change).map(row => row.map(image => [image.name, image.takenAt])),
+    [[["Sign-in flow", "c".repeat(40)]], [["Before", ""], ["After", ""]]]);
+  assert.deepEqual(changeEvidence(media, null), []);
+  assert.equal(memberVideoUrl(link, ORIGIN), link);
+  assert.equal(memberVideoUrl(link, ""), "");
 });
 
 test("each change state offers its next step and the preview, never two primaries and never a button the person can't use", () => {
   assert.deepEqual(plan(delivered(change("available"))), ["*Submit for review", "Open preview"]);
   assert.deepEqual(plan(delivered(change("pending"))), ["*Approve and merge", "Open preview"]);
   assert.deepEqual(plan(delivered(change("approved"))), ["*Open preview"]);
-  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open in Releases", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open the change in Studio", "Open preview"]);
   assert.deepEqual(plan(delivered(change("merged"), { pullRequest: "https://github.com/acme/app/pull/92" })), ["*Open pull request", "Open preview"]);
-  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open in Releases"]);
+  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open the change in Studio"]);
   const reviewer = delivered(change("pending", { canApprove: false, access: { review: true, approve: false } }));
-  assert.deepEqual(plan(reviewer), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(reviewer), ["*Open preview", "Review the change in Studio"]);
   assert.deepEqual(plan(delivered(change("pending", { canApprove: false, access: { review: true, approve: false }, studioUrl: "" }))), ["*Open preview", "Review in Studio"]);
   assert.deepEqual(changeStep(reviewer.change), { act: "", note: "You can review; approving needs merge access on OSS SRE." });
   const reader = delivered(change("available", { canReview: false, access: { review: false, approve: false } }));
@@ -428,8 +469,8 @@ test("each change state offers its next step and the preview, never two primarie
   const stale = delivered(change("pending", { canApprove: false, blockers: ["Source changed since this review was submitted. Review the new revision."] }));
   assert.equal(changeStep(stale.change).note, "Source changed since this review was submitted. Review the new revision.");
   assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Studio." });
-  assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 screenshots · Merging into main");
-  assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 screenshots · Merged into main");
+  assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 images · Merging into main");
+  assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 images · Merged into main");
   // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
   const ended = (progressBeforeMerge, stage = "Merged") => delivered(change("merged"), { attention: { state: "Done", stage, progressBeforeMerge }, progress: "PR is open and unmerged." });
   assert.equal(threadProgress(ended(true)), "Last progress: PR is open and unmerged.");
@@ -449,7 +490,7 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   const member = github("pending", { canApprove: false, access: { review: false, approve: false } });
   assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Studio." });
   const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
-  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review in Releases"]]);
+  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Studio"]]);
 });
 
 test("without a change, a delivered thread keeps its pull request and preview; a change link must be Studio's own", () => {
@@ -477,8 +518,8 @@ test("the change's one-time approval comes only from widget-only data, for the t
 });
 
 test("no approval, no button: a step the card holds no approval for offers the change in Studio instead", () => {
-  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review in Releases"]);
-  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review in Releases"]);
+  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review the change in Studio"]);
+  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review the change in Studio"]);
   assert.deepEqual(plan(delivered(change("pending"), {}, { approve_change: "approve-approval" })), ["*Approve and merge", "Open preview"]);
   assert.equal(changeAct(delivered(change("available"), {}, {})), "");
   assert.equal(changeAct(delivered(change("available"))), "submit");
@@ -521,11 +562,79 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
 });
 });
 
+test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
+  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." };
+  const merged = { mode: "closed", note: "This change is merged." };
+  const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
+  assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
+  assert.deepEqual(at([change("merged", { provider: "github", id: "github:1:92" })]), merged);
+  assert.deepEqual(at([change("merged")], { questions: [{ id: "q1", question: "Which?", answer: null }] }), merged);
+  assert.deepEqual(at([change("merged"), change("merged", { id: "submission:other" })]), merged);
+  // A change still waiting, two repositories with one unmerged, or no change at all: the member's stop.
+  assert.deepEqual(at([change("pending")]), stopped);
+  assert.deepEqual(at([change("merged"), change("pending", { id: "submission:other" })]), stopped);
+  assert.deepEqual(at([]), stopped);
+});
+
 test("a change action's refusal reads in the thread card's words", () => {
   const refused = decideOutcome({ structuredContent: { error: { code: "forbidden", recovery: "You need merge access to Git on this project to approve it." } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
   assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
   assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Studio.");
   assert.equal(decideOutcome({ structuredContent: { error: { code: "conflict" } }, isError: false }, "", THREAD_WORDS).refresh, true);
+});
+
+test("a refused Submit or Approve is done only when the re-read shows the change past that step", () => {
+  const refusal = (code, recovery) => decideOutcome({ structuredContent: { error: { code, recovery } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
+  const conflict = refusal("conflict", "This change moved since you looked. Review it again.");
+  const gone = refusal("not_found", "This change is gone or already handled.");
+  const done = { done: true, message: "", retry: false, refresh: false };
+  const read = (state, extra) => delivered(change(state, extra));
+  // The refusal stands when the re-read still offers nothing to settle: a blocker, lost access, a held or missing change.
+  const blocked = read("pending", { canApprove: false, blockers: ["Checks have not passed."] });
+  const lostApprove = read("pending", { canApprove: false, access: { review: true, approve: false } });
+  const lostReview = read("available", { canReview: false, access: { review: false, approve: false } });
+  assert.equal(settleChangeOutcome(conflict, blocked, "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, lostApprove, "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, read("held"), "approve"), conflict);
+  assert.equal(settleChangeOutcome(conflict, lostReview, "submit"), conflict);
+  assert.equal(settleChangeOutcome(conflict, read("rejected"), "submit"), conflict);
+  assert.equal(settleChangeOutcome(gone, delivered(null), "approve"), gone);
+  assert.equal(settleChangeOutcome(gone, delivered(null), "submit"), gone);
+  assert.equal(settleChangeOutcome(conflict, blocked, "approve").message, "This change moved since you looked. Review it again.");
+  // A host refusal keeps its flag, so the same click replays.
+  const host = decideOutcome(hostRefused(), CHANGE_URL("x"), THREAD_WORDS);
+  assert.equal(settleChangeOutcome(host, blocked, "approve"), host);
+  assert.equal(settleChangeOutcome(host, read("held"), "approve").host, true);
+  // A change past the clicked step is done, as the earlier attempt or someone else's action left it.
+  for (const state of ["pending", "approved", "merging", "merged"]) assert.deepEqual(settleChangeOutcome(conflict, read(state, { canApprove: false }), "submit"), done, `submit, now ${state}`);
+  for (const state of ["approved", "merging", "merged"]) assert.deepEqual(settleChangeOutcome(conflict, read(state), "approve"), done, `approve, now ${state}`);
+  assert.deepEqual(settleChangeOutcome(gone, read("merged"), "approve"), done);
+  // Still at the clicked step (it moved to a new head): offered again, calmly, under a new operation.
+  const again = settleChangeOutcome(conflict, read("pending"), "approve");
+  assert.deepEqual([again.done, again.retry, again.calm, again.studioUrl, again.message], [false, true, true, undefined, conflict.message]);
+  assert.deepEqual([settleChangeOutcome(conflict, read("available"), "submit").retry, settleChangeOutcome(conflict, read("available"), "submit").calm], [true, true]);
+  // No usable re-read, or a success: nothing to settle.
+  assert.equal(settleChangeOutcome(conflict, null, "approve"), conflict);
+  assert.equal(settleChangeOutcome(done, read("merged"), "approve"), done);
+});
+
+test("a refused message that Studio says was posted as a comment is told apart from one that posted nothing", () => {
+  const ask = recovery => decideOutcome({ structuredContent: { error: { code: "forbidden", recovery } }, isError: false }, CHANGE_URL("x"), { chatCantRun: THREAD_WORDS.chatCantRun, refused: THREAD_WORDS.notSent });
+  const server = readFileSync(new URL("../../server/src/system_mcp/mcp_apps.rs", import.meta.url), "utf8");
+  for (const posted of [
+    "Your message was posted on the thread as your comment. It was not sent to the running work because that needs execute access. Do not send it again.",
+    "Your message was posted on the thread as your comment. Access was refused after it was posted. Do not send it again.",
+  ]) {
+    assert.ok(server.includes(posted), "Studio still words the refusal this way");
+    assert.equal(commentPosted(ask(posted)), true);
+    assert.equal(ask(posted).message, posted, "the card shows Studio's own sentence");
+  }
+  for (const unposted of ["You need comment access on this thread.", "You need execute access on this thread.", "You do not have access to send this message."]) {
+    assert.ok(server.includes(unposted), "Studio still words the refusal this way");
+    assert.equal(commentPosted(ask(unposted)), false);
+  }
+  assert.equal(commentPosted(decideOutcome({ isError: false, structuredContent: {} }, "", THREAD_WORDS)), false);
+  assert.equal(commentPosted(decideOutcome(hostRefused(), "", THREAD_WORDS)), false);
 });
 
 test("get_guidance explains why each item applies and flags gaps", () => {
@@ -540,7 +649,7 @@ test("get_guidance explains why each item applies and flags gaps", () => {
     studioUrl: KNOWLEDGE,
   }));
   assert.deepEqual(card.decisions.map(item => item.why), ["Double charges cost more.", "Applies to billing"]);
-  assert.equal(card.decisions[1].studioUrl, `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${OTHER}&revision=r1`);
+  assert.equal(card.decisions[1].studioUrl, `${ORIGIN}/#knowledge&project=${PROJECT}&doc=${OTHER}`);
   assert.equal(card.method[0].why, "Applies to all project work");
   assert.equal(card.complete, false);
   assert.deepEqual(card.gaps, ["scopes/billing.md is missing."]);
@@ -677,10 +786,10 @@ test("a decided card's pill says what happened when the document records it, els
   const card = (standing, status) => cardModel("decision", ok({ document: { ...summary(DOC, "Retry once", standing), content: status ? `---\ntype: scope\nsupabuild:\n  status: ${status}\n---\n# Retry once\n` : "" }, revision: "r2", canDecide: false })).document;
   assert.equal(decisionLabel(card("historical", "rejected")), "Rejected");
   assert.equal(decisionLabel(card("historical", "superseded")), "Superseded");
-  assert.equal(decisionLabel(card("historical", "retired")), "Retired");
-  assert.equal(decisionLabel(card("historical", "")), "Historical");
-  assert.equal(decisionLabel(card("accepted", "accepted")), "Accepted guidance");
-  assert.equal(decisionLabel(card("proposed", "proposed")), "Proposal");
+  assert.equal(decisionLabel(card("historical", "retired")), "Archived");
+  assert.equal(decisionLabel(card("historical", "")), "No longer in force");
+  assert.equal(decisionLabel(card("accepted", "accepted")), "Accepted");
+  assert.equal(decisionLabel(card("proposed", "proposed")), "Proposed");
 });
 
 test("a host that rejects the call is no verdict: the re-read decides what the card shows", () => {
@@ -749,7 +858,7 @@ test("a poll or answer result keeps the card's kind and Studio link, without too
 
 test("a card from a named project sends that project back on every follow-up call", () => {
   const project = { id: PROJECT, slug: "api", name: "API", home: false, path: "projects/api/" };
-  const card = { ...ok({ threadId: "t-1", project }), _meta: { "supabuild/card": { kind: "thread", title: "Delivery thread", project } } };
+  const card = { ...ok({ threadId: "t-1", project }), _meta: { "supabuild/card": { kind: "thread", title: "Thread", project } } };
   assert.equal(cardProject(card), "api");
   // A host that drops `_meta` still leaves the project in the structured content.
   assert.equal(cardProject(ok({ threadId: "t-1", project })), "api");

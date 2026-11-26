@@ -77,9 +77,11 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ),
     (
         "",
-        Parity::Excluded(
-            "POST adds an application and returns its token, which Supabuild shows once to the person, never to an agent",
-        ),
+        Parity::Excluded(concat!(
+            "POST adds an application and returns its token, which ",
+            studio_core::product_name!(),
+            " shows once to the person, never to an agent"
+        )),
     ),
     ("/{credential}/revoke", Parity::Mcp(&[REVOKE])),
     ("/sources", Parity::Mcp(&[SOURCES])),
@@ -95,8 +97,40 @@ pub(super) const ENDPOINT_PARITY: &[(&str, Parity)] = &[
     ("/suggestions", Parity::Mcp(&[SUGGESTIONS])),
     ("/suggestions/{id}/start", Parity::Mcp(&[START])),
     (
+        "/feedback",
+        Parity::Excluded(concat!(
+            "the maintenance project's tool reports are triaged by its maintainers in ",
+            studio_core::product_name!(),
+            "; an agent reads its own reports with read feedback"
+        )),
+    ),
+    (
+        "/feedback/{id}/start",
+        Parity::Excluded(concat!(
+            "a maintainer starts a thread from a tool report in ",
+            studio_core::product_name!(),
+            "; an agent starts work with create discovery"
+        )),
+    ),
+    (
         "/investigate",
         Parity::Excluded("an agent asks Chief to investigate with create discovery"),
+    ),
+    (
+        "/handoff",
+        Parity::Excluded(concat!(
+            "a member hands their project's incidents to Chief, which works as that member, in ",
+            studio_core::product_name!(),
+            "; an agent never grants itself the hand-off"
+        )),
+    ),
+    (
+        "/handoff/start-work",
+        Parity::Excluded(concat!(
+            "the member who turned the hand-off on lets incidents start work in their name in ",
+            studio_core::product_name!(),
+            "; an agent never grants itself that"
+        )),
     ),
 ];
 
@@ -205,19 +239,12 @@ pub(super) async fn execute(
 async fn require_signals(state: &AppState, grant: &Grant) -> AppResult<()> {
     let (actor, org, project) = (grant.actor_id, grant.org_id, grant.project_id);
     state.authz.check(actor, org, project, "read").await?;
-    let binding: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT backend_tenant_id,backend_project_id FROM projects WHERE id=$1 AND org_id=$2",
-    )
-    .bind(project)
-    .bind(org)
-    .fetch_optional(&state.pool)
-    .await?;
-    let (tenant, backend) = match binding.ok_or(AppError::NotFound)? {
-        (Some(tenant), Some(backend)) if !tenant.is_empty() && !backend.is_empty() => {
-            (tenant, backend)
-        }
-        _ => return Err(not_set_up()),
-    };
+    let (tenant, backend) =
+        match crate::integrations::telemetry_scope(&state.pool, org, project).await {
+            Ok(scope) => scope,
+            Err(AppError::NotFound) => return Err(AppError::NotFound),
+            Err(_) => return Err(not_set_up()),
+        };
     let connected = crate::integrations::clients::Clients::configured(org)
         .and_then(|clients| {
             clients
@@ -382,12 +409,15 @@ mod tests {
             let owner = member(&state, "Suggestion owner").await?;
             configure_signals(owner.org_id, owner.project_id);
             let other = member(&state, "Other project owner").await?;
+            crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
             for (label, roles, may_read, may_create) in [
                 ("viewer", &["Viewer"][..], true, false),
                 ("commenter", &["Commenter"][..], true, false),
                 ("executor", &["Executor"][..], true, false),
                 ("editor", &["Editor"][..], true, true),
-                ("administrator", &["Organization administrator"][..], false, false),
+                ("read only", &["Read only"][..], true, false),
+                ("contributor", &["Contributor"][..], true, true),
+                ("administrator", &["Admin"][..], true, true),
             ] {
                 let actor = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
@@ -395,13 +425,8 @@ mod tests {
                 sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                     .bind(owner.org_id).bind(actor).execute(&pool).await?;
                 for role in roles {
-                    let resource = if *role == "Organization administrator" {
-                        owner.org_id
-                    } else {
-                        owner.project_id
-                    };
                     let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
-                        .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
+                        .bind(Uuid::new_v4()).bind(owner.org_id).bind(owner.project_id)
                         .bind(actor).bind(role).execute(&pool).await?;
                     assert_eq!(inserted.rows_affected(), 1, "{label}: {role}");
                 }
@@ -410,9 +435,6 @@ mod tests {
                     actor_id: actor,
                     ..owner.clone()
                 };
-                if label == "administrator" {
-                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
-                }
                 let suggestion = Uuid::new_v4();
                 let incident = Uuid::new_v4();
                 let foreign = Uuid::new_v4();
@@ -511,21 +533,18 @@ mod tests {
             let suggestion = Uuid::new_v4();
             sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,summary,reference,state) VALUES($1,$2,$3,$1::text,'trace','Inspect timeout','Inspect the recorded timeout','{\"scope\":\"product\",\"traceId\":\"0123456789abcdef0123456789abcdef\"}','suggested')")
                 .bind(suggestion).bind(owner.org_id).bind(owner.project_id).execute(&pool).await?;
+            crate::authz::test_roles::seed_test_roles(&mut *pool.acquire().await?, owner.org_id).await?;
             for (label, role, may_read, may_manage) in [
-                ("administrator", "Organization administrator", false, false),
                 ("viewer", "Viewer", true, false),
-                ("steward", "Content steward", true, true),
+                ("contributor", "Contributor", true, false),
+                ("administrator", "Admin", true, true),
             ] {
                 let actor = Uuid::new_v4();
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                     .bind(actor).bind(label).execute(&pool).await?;
                 sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                     .bind(owner.org_id).bind(actor).execute(&pool).await?;
-                let resource = if role == "Organization administrator" {
-                    owner.org_id
-                } else {
-                    owner.project_id
-                };
+                let resource = owner.project_id;
                 let inserted = sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$3,'user',$4,id,'allow' FROM authz_roles WHERE org_id=$2 AND name=$5")
                     .bind(Uuid::new_v4()).bind(owner.org_id).bind(resource)
                     .bind(actor).bind(role).execute(&pool).await?;
@@ -533,9 +552,6 @@ mod tests {
                 let grant = crate::agent_access::Grant {
                     id: Uuid::new_v4(), actor_id: actor, ..owner.clone()
                 };
-                if role == "Organization administrator" {
-                    state.authz.check(actor, owner.org_id, owner.org_id, "manage_org").await?;
-                }
                 let snapshot = || async {
                     sqlx::query_scalar::<_, Value>(
                         "SELECT jsonb_build_object(

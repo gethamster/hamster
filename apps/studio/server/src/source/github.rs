@@ -8,7 +8,7 @@ use crate::{
     github::{
         GitHubApp,
         app::{GitHubAccount, Repository},
-        authority::{BinderRow, Binding, Grant, binder_columns, binder_join},
+        authority::{BinderRow, Binding, Grant, SelectedRepository, binder_columns, binder_join},
         tokens,
     },
 };
@@ -19,6 +19,10 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use system_github_authority::Outcome;
 use uuid::Uuid;
 
@@ -65,7 +69,7 @@ pub(super) async fn select(
     Ok(Json(saved))
 }
 
-/// Set a project's repositories, as `actor` with `manage_org`. Existing binders
+/// Set a project's repositories, as `actor` with `git_merge` on the project. Existing binders
 /// stay unchanged; a new repository or one whose binder was deleted binds to the
 /// actor, who must reach it and be able to push to it now. A repository left out
 /// is removed. Every choice comes from one installation this organization connected.
@@ -76,7 +80,7 @@ pub(crate) async fn save(
     project: Uuid,
     repositories: Vec<Selected>,
 ) -> AppResult<Value> {
-    state.authz.check(actor, org, org, "manage_org").await?;
+    state.authz.check(actor, org, project, "git_merge").await?;
     let app = GitHubApp::configured().await?;
     save_with(state, &app, actor, org, project, repositories).await
 }
@@ -102,7 +106,7 @@ struct Bind {
     moved: bool,
 }
 
-/// [`save`] once `actor` passed the outer `manage_org` check, against `app`.
+/// [`save`] once `actor` passed the outer `git_merge` check, against `app`.
 pub(crate) async fn save_with(
     state: &AppState,
     app: &GitHubApp,
@@ -235,30 +239,15 @@ pub(crate) async fn save_with(
     }
     if let (Some(installation), false) = (installation, bound.is_empty()) {
         // New choices and claims use the actor's own current push authority.
-        // Checking records nothing.
-        let linked: Option<(i64, String)> = sqlx::query_as(
-            "SELECT github_user_id,login FROM member_github_accounts WHERE user_id=$1",
-        )
-        .bind(actor)
-        .fetch_optional(&state.pool)
-        .await?;
-        let (id, login) =
-            linked.ok_or_else(|| AppError::SourceGitHubReach(NOT_AUTHORIZED.into()))?;
-        let binder = GitHubAccount {
-            github_user_id: id as u64,
-            login,
-        };
-        let grant = Grant {
-            installation: installation as u64,
-            binders: bound
-                .iter()
-                .map(|bind| Binding {
-                    repository_id: bind.repository.id,
-                    member: actor,
-                    account: binder.clone(),
-                })
-                .collect(),
-        };
+        let account = linked_account(state, actor)
+            .await?
+            .ok_or_else(|| AppError::SourceGitHubReach(NOT_AUTHORIZED.into()))?;
+        let grant = actor_grant(
+            actor,
+            &account,
+            installation,
+            bound.iter().map(|b| b.repository.id),
+        );
         let outcomes = app.authority.check(&grant).await?;
         for (bind, outcome) in bound.iter().zip(&outcomes) {
             let name = &bind.repository.full_name;
@@ -306,7 +295,7 @@ pub(crate) async fn save_with(
     let mut tx = state.pool.begin().await?;
     state
         .authz
-        .check_in_tx(&mut tx, actor, org, org, "manage_org")
+        .check_in_tx(&mut tx, actor, org, project, "git_merge")
         .await?;
     let exists: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM projects WHERE org_id=$1 AND id=$2 AND archived_at IS NULL FOR UPDATE",
@@ -402,6 +391,81 @@ pub(crate) async fn save_with(
         tracing::warn!(%project, %error, "the project's GitHub token will be written on the next rotation");
     }
     Ok(json!({"projectId": project, "repositories": names}))
+}
+
+/// The actor's linked GitHub account; none while they have not linked one.
+async fn linked_account(state: &AppState, actor: Uuid) -> AppResult<Option<GitHubAccount>> {
+    let linked = crate::github::linked_account(&state.pool, actor).await?;
+    Ok(linked.map(|(id, login)| GitHubAccount {
+        github_user_id: id as u64,
+        login,
+    }))
+}
+
+/// A grant that stands each repository of `installation` on `actor`'s own linked
+/// GitHub `account`, so checking it asks GitHub whether the actor can push to each.
+/// Checking records nothing.
+fn actor_grant(
+    actor: Uuid,
+    account: &GitHubAccount,
+    installation: i64,
+    repositories: impl Iterator<Item = u64>,
+) -> Grant {
+    Grant {
+        installation: installation as u64,
+        binders: repositories
+            .map(|repository_id| Binding {
+                repository_id,
+                member: actor,
+                account: account.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// GitHub's own answer, by repository id, to whether `actor` can push to each of
+/// `repositories`, the project's GitHub repositories a list returns. An actor with no
+/// linked account gets `notLinked` with no GitHub call and without learning the App.
+pub(crate) async fn pushes<F, Learned>(
+    state: &AppState,
+    app: F,
+    org: Uuid,
+    project: Uuid,
+    actor: Uuid,
+    repositories: &[u64],
+) -> AppResult<HashMap<String, Outcome>>
+where
+    F: FnOnce() -> Learned,
+    Learned: Future<Output = AppResult<Arc<GitHubApp>>>,
+{
+    let Some(account) = linked_account(state, actor).await? else {
+        let unlinked = repositories
+            .iter()
+            .map(|id| (id.to_string(), Outcome::NotLinked));
+        return Ok(unlinked.collect());
+    };
+    let mut installations: BTreeMap<i64, Vec<u64>> = BTreeMap::new();
+    for selected in SelectedRepository::load(&state.pool, org, project, None).await? {
+        let row = selected.binder;
+        let id = row.repository_id as u64;
+        if repositories.contains(&id) {
+            installations
+                .entry(row.installation_id)
+                .or_default()
+                .push(id);
+        }
+    }
+    if installations.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let app = app().await?;
+    let mut answers = HashMap::new();
+    for (installation, ids) in installations {
+        let grant = actor_grant(actor, &account, installation, ids.iter().copied());
+        let outcomes = app.authority.check(&grant).await?;
+        answers.extend(ids.iter().map(u64::to_string).zip(outcomes));
+    }
+    Ok(answers)
 }
 
 const NOT_REACHED: &str =

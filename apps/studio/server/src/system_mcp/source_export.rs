@@ -38,6 +38,7 @@ pub(super) async fn execute(
                 grant.project_id,
                 super::tools::change_operation(OUR_GIT_CREATE, grant, key),
                 args["body"].as_str().unwrap_or_default(),
+                args["branch"].as_str(),
             )
             .await
         }
@@ -172,7 +173,7 @@ fn offer_candidate(receipt: &Value) -> Option<&str> {
 
 fn export_offer() -> Value {
     json!({
-        "ask": "Do you want to keep a copy of this repository on GitHub, GitLab, Bitbucket or Gitea? This change then appears there as a pull request. Review and merge stay in Supabuild.",
+        "ask": concat!("Do you want to keep a copy of this repository on GitHub, GitLab, Bitbucket or Gitea? This change then appears there as a pull request. Review and merge stay in ", studio_core::product_name!(), "."),
         "howToAsk": "Ask once per conversation, as one yes-or-no question. Do not repeat it after an answer or if you already offered it. If they say yes, ask which host and the HTTPS address of an empty repository there (no README), then call update source/export?kind=<host>&remote=<address> with no body and follow its guidance. A pull request for this change, already submitted, opens after the export is connected.",
         "onNo": "Do not ask again in this conversation.",
     })
@@ -377,7 +378,7 @@ mod tests {
                 .bind(other).execute(&pool).await?;
             sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
                 .bind(admin.org_id).bind(other).execute(&pool).await?;
-            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Editor'")
+            sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
                 .bind(Uuid::new_v4()).bind(admin.org_id).bind(other).execute(&pool).await?;
             let plain = Grant { actor_id: other, ..admin.clone() };
 

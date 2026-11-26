@@ -1,4 +1,4 @@
-// What people are told after a thread's environment was recovered (RECOVER-01).
+// What people are told after a thread's delivery sandbox was recovered (RECOVER-01).
 // `recovery` is `teamWork.recovery` from thread status; the server owns every measurement.
 
 const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
@@ -7,15 +7,15 @@ const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
 export function recoveryNotice(recovery) {
   if (!recovery) return null;
   if (recovery.reconciledAt) {
-    return { quiet: true, title: 'Environment recovered', detail: 'Validation was rerun in the recovered environment.' };
+    return { quiet: true, title: 'Delivery sandbox recovered', detail: 'Validation was rerun in the recovered delivery sandbox.' };
   }
-  const title = recovery.restarted ? 'Environment restarted' : 'Environment replaced';
+  const title = recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
   const window = recovery.captureWindowSeconds;
   let detail;
   // The recovery is the fold the agent was told: an earlier loss the notice also covers can
   // leave files gone, or code restored to a checkpoint, even when the latest change was a restart in place.
   if (recovery.filesLost) {
-    detail = 'An environment was lost without a code checkpoint, so its files could not be recovered. The agent is re-establishing them.';
+    detail = 'A delivery sandbox was lost without a code checkpoint, so its files could not be recovered. The agent is re-establishing them.';
   } else if (recovery.restarted && !recovery.checkpointSavedAt) {
     detail = 'Files were kept; the step in progress was interrupted. The agent is continuing from there.';
   } else if (window == null) {
@@ -43,8 +43,8 @@ export function redoesLostWork(work) {
 /** The divider's words: what was lost, and, while the work is active, that it is being redone. */
 export function recoveryDividerText(work) {
   return redoesLostWork(work)
-    ? 'Work after this point was lost with the old environment and is being redone.'
-    : 'Work after this point was lost with the old environment.';
+    ? 'Work after this point was lost with the old delivery sandbox and is being redone.'
+    : 'Work after this point was lost with the old delivery sandbox.';
 }
 
 /**

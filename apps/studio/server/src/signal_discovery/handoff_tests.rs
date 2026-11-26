@@ -1,0 +1,498 @@
+//! PostgreSQL contract: the incident hand-off a member turns on in Settings > Telemetry, run
+//! as that member through a connection Studio holds and replaces, read by the worker each
+//! pass, refused to members who may not set it, and yielding to the operator's
+//! `STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON`.
+use super::{handoff, worker};
+use crate::{AppState, auth::CurrentUser, error::AppError};
+use axum::{
+    Json,
+    body::to_bytes,
+    extract::{Path, State},
+    response::Response,
+};
+use serde_json::{Value, json};
+use std::sync::Arc;
+use uuid::Uuid;
+
+async fn body(response: Response) -> anyhow::Result<Value> {
+    Ok(serde_json::from_slice(
+        &to_bytes(response.into_body(), 1 << 20).await?,
+    )?)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_turns_the_incident_handoff_on_and_off() -> anyhow::Result<()> {
+    use axum::{http::StatusCode, response::IntoResponse as _};
+    use std::{future::IntoFuture, time::Duration};
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    // Signals answers the project's event head while "up", fails while "down", and holds
+    // the read past the page's bound while "slow".
+    let signals = Arc::new(std::sync::Mutex::new("up"));
+    let mode = signals.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let routes = axum::Router::new().fallback(move || {
+        let mode = *mode.lock().unwrap();
+        async move {
+            match mode {
+                "up" => Json(json!({"items":[],"next_cursor":""})).into_response(),
+                "slow" => {
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    StatusCode::OK.into_response()
+                }
+                _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            }
+        }
+    });
+    tokio::spawn(axum::serve(listener, routes).into_future());
+    studio_db::test_util::isolated("signals_handoff", |pool| async move {
+        let state = AppState {
+            authz: Arc::new(crate::authz::Authorization::new(pool.clone()).await?),
+            config: Arc::new(crate::config::Config {
+                local_auth: Default::default(),
+                federation: Default::default(),
+                bind: "127.0.0.1:0".parse()?,
+                database_url: String::new(),
+                public_origin: "http://localhost".into(),
+                web_dir: "web/dist".into(),
+                google_client_id: None,
+                google_client_secret: None,
+                bootstrap_subject: None,
+                installation: "signals-handoff".into(),
+                smoke_token: None,
+                local_container: false,
+                agent_oauth_clients: vec![],
+                harness_service_secret: None,
+            }),
+            pool,
+        };
+        let (owner, member, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = state.pool.begin().await?;
+        for (id, name) in [(owner, "Project owner"), (member, "Reader")] {
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
+                .bind(id).bind(name).execute(&mut *tx).await?;
+        }
+        let org = state.authz.bootstrap_org_in_tx(&mut tx, owner).await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Shop','shop')")
+            .bind(project).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)")
+            .bind(project).bind(org).bind(owner).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(member).execute(&mut *tx).await?;
+        let role = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Runs agents',ARRAY['read','create','execute'])")
+            .bind(role).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(Uuid::new_v4()).bind(org).bind(project).bind(member).bind(role)
+            .execute(&mut *tx).await?;
+        let manager = Uuid::new_v4();
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Second manager')")
+            .bind(manager).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org).bind(manager).execute(&mut *tx).await?;
+        let manages = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Manages',ARRAY['read','create','execute','manage_access'])")
+            .bind(manages).bind(org).execute(&mut *tx).await?;
+        let managed = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+            .bind(managed).bind(org).bind(project).bind(manager).bind(manages)
+            .execute(&mut *tx).await?;
+        // The member's own agent app, which an operator's setting may name.
+        let theirs = Uuid::new_v4();
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Incidents',md5($1::text),now()+interval '30 days')")
+            .bind(theirs).bind(member).bind(org).bind(project).execute(&mut *tx).await?;
+        tx.commit().await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe {
+            std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+            std::env::set_var("STUDIO_HARNESS_URL", &origin);
+            std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "handoff-test-secret-of-32-bytes!!");
+            std::env::set_var(
+                "STUDIO_BACKEND_CREDENTIALS_JSON",
+                json!({ studio_core::project_bindings::INSTANCE_SIGNALS: {
+                    "organizationId": org, "tenantId": "workspace", "signalsToken": "instance"}})
+                .to_string(),
+            );
+            std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON");
+        }
+        let as_user = |user_id| CurrentUser { user_id, session_id: Uuid::new_v4() };
+        let read = |user_id| handoff::read(State(state.clone()), as_user(user_id), Path((org, project)));
+        let turn_on = |user_id| handoff::turn_on(State(state.clone()), as_user(user_id), Path((org, project)));
+        let start_work = |user_id, on: bool| {
+            let input = serde_json::from_value(json!({"on": on})).unwrap();
+            handoff::set_start_work(State(state.clone()), as_user(user_id), Path((org, project)), Json(input))
+        };
+        let starts_work = || async {
+            anyhow::Ok(body(read(owner).await?).await?["startWork"].clone())
+        };
+        let held = || async {
+            anyhow::Ok(sqlx::query_scalar::<_, Uuid>("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")
+                .bind(project).fetch_one(&state.pool).await?)
+        };
+        let connection = |id: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                anyhow::Ok(sqlx::query_as::<_, (Uuid, String, String, bool, bool)>(
+                    "SELECT actor_id,client_id,label,revoked_at IS NULL AND token_hash IS NOT NULL,last_used_at IS NOT NULL FROM agent_connections WHERE id=$1")
+                    .bind(id).fetch_one(&pool).await?)
+            }
+        };
+        let live = |id: Uuid| async move { anyhow::Ok(connection(id).await?.3) };
+
+        assert_eq!(body(read(owner).await?).await?, json!({"on":false,"canManage":true}));
+        assert!(worker::grants(&state).await?.is_empty());
+
+        // Only a member who manages the project's access turns it on.
+        assert!(matches!(turn_on(member).await, Err(AppError::Forbidden)));
+
+        // The owner has no agent connection of their own: turning it on runs as them through
+        // a connection Studio holds for them, listed in Settings > Agents as in use.
+        let owned: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1")
+            .bind(owner).fetch_one(&state.pool).await?;
+        assert_eq!(owned, 0);
+        // A save that fails ends the connection it made, so nothing is left in Settings > Agents.
+        sqlx::query("CREATE FUNCTION handoff_save_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'save fails'; END $$").execute(&state.pool).await?;
+        sqlx::query("CREATE TRIGGER handoff_save_fails BEFORE INSERT ON signals_discovery_settings FOR EACH ROW EXECUTE FUNCTION handoff_save_fails()").execute(&state.pool).await?;
+        assert!(turn_on(owner).await.is_err());
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND revoked_at IS NULL")
+            .bind(owner).fetch_one(&state.pool).await?;
+        assert_eq!(left, 0, "no unused hand-off connection is left behind");
+        sqlx::query("DROP TRIGGER handoff_save_fails ON signals_discovery_settings").execute(&state.pool).await?;
+        let on = body(turn_on(owner).await?).await?;
+        assert_eq!((on["on"].clone(), on["operator"].clone(), on["active"].clone()), (json!(true), json!(false), json!(true)), "{on}");
+        assert_eq!(on["turnedOnBy"]["id"], json!(owner));
+        assert_eq!(on["stopped"], Value::Null);
+        assert_eq!(on.get("connection"), None, "no connection to show or pick");
+        let own = held().await?;
+        assert_eq!(connection(own).await?, (owner, "incident-handoff".to_owned(), "Incident hand-off".to_owned(), true, true));
+        assert_eq!(worker::grants(&state).await?.get(&project), Some(&own));
+        turn_on(owner).await?;
+        assert_eq!(held().await?, own, "turning it on again as the same member keeps its connection");
+
+        // A hand-off whose read from Signals fails or hangs is not running, and the page
+        // still answers within its bound.
+        for down in ["down", "slow"] {
+            *signals.lock().unwrap() = down;
+            let started = std::time::Instant::now();
+            let shown = body(read(owner).await?).await?;
+            assert_eq!((shown["active"].clone(), shown["stopped"].clone()), (json!(false), json!("signals")), "{down}: {shown}");
+            assert!(started.elapsed() < Duration::from_secs(10), "{down}");
+        }
+        *signals.lock().unwrap() = "up";
+
+        // Start work is off until the member who may manage the hand-off turns it on, stays
+        // with that member's hand-off, and goes when the hand-off goes or changes hands.
+        assert_eq!((on["startWork"].clone(), on["canStartWork"].clone()), (json!(false), json!(true)));
+        assert!(matches!(start_work(member, true).await, Err(AppError::Forbidden)));
+        assert_eq!(body(start_work(owner, true).await?).await?["startWork"], json!(true));
+        turn_on(owner).await?;
+        assert_eq!(starts_work().await?, json!(true), "turning it on again as the same member keeps it");
+        sqlx::query("UPDATE signals_discovery_settings SET updated_by=$2 WHERE project_id=$1")
+            .bind(project).bind(member).execute(&state.pool).await?;
+        assert!(matches!(start_work(owner, false).await, Err(AppError::Conflict(_))), "only the hand-off's member changes it");
+        assert_eq!(body(read(owner).await?).await?["canStartWork"], json!(false));
+        turn_on(owner).await?;
+        assert_eq!(starts_work().await?, json!(false), "another member's take-over starts with it off");
+        start_work(owner, true).await?;
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+        assert!(!live(own).await?, "turning it off ends its connection");
+        let revoked: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_events WHERE action='agent_connection.revoke' AND data->>'connectionId'=$1::text AND data->>'clientId'='incident-handoff'")
+            .bind(own).fetch_one(&state.pool).await?;
+        assert_eq!(revoked, 1, "and records it");
+        assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "no hand-off, no Start work");
+        turn_on(owner).await?;
+        assert_eq!(starts_work().await?, json!(false), "turning the hand-off off and on again leaves it off");
+        let own = held().await?;
+        assert!(live(own).await?);
+        assert_eq!(worker::grants(&state).await?.get(&project), Some(&own), "the worker reads it on its next pass");
+        let shown = body(read(member).await?).await?;
+        assert_eq!((shown["on"].clone(), shown["canManage"].clone()), (json!(true), json!(false)));
+        assert!(matches!(
+            handoff::turn_off(State(state.clone()), as_user(member), Path((org, project))).await,
+            Err(AppError::Forbidden)
+        ));
+
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+            .bind(project).bind(own).execute(&state.pool).await?;
+        let off = body(handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?).await?;
+        assert_eq!(off, json!({"on":false,"canManage":true}));
+        assert!(worker::grants(&state).await?.is_empty());
+        let cursors: i64 = sqlx::query_scalar("SELECT count(*) FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursors, 0, "turning it on again starts at the current event");
+
+        // Turning it on leaves another connection's cursor alone, such as one an operator's
+        // removed setting left behind: reading starts at the current event.
+        sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id,cursor) VALUES($1,$2,'stale')")
+            .bind(project).bind(theirs).execute(&state.pool).await?;
+        turn_on(owner).await?;
+        let own = held().await?;
+        let cursor: (Uuid, String) = sqlx::query_as("SELECT grant_id,cursor FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, (theirs, "stale".to_owned()));
+
+        // Another manager taking the hand-off over runs it as themselves and reads on from the
+        // same cursor with the incidents it has not ended. The previous member's connection
+        // ends, unless thread work was started under it.
+        sqlx::query("UPDATE signals_discovery_cursors SET grant_id=$2,cursor='last-read' WHERE project_id=$1")
+            .bind(project).bind(own).execute(&state.pool).await?;
+        for (key, job_state) in [("incident:waiting", "pending"), ("incident:analysed", "thread_pending"), ("incident:recorded", "suggested")] {
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,state,grant_id,dispatched_at) VALUES($1,$2,$3,$4,'incident','Incident','{}',$5,$6,now())")
+                .bind(Uuid::new_v4()).bind(org).bind(project).bind(key).bind(job_state).bind(own)
+                .execute(&state.pool).await?;
+        }
+        let (thread, conversation) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$3,$3,'thread',$4),($5,$2,$3,$1,'conversation',$4)")
+            .bind(thread).bind(org).bind(project).bind(owner).bind(conversation).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Incident','Fix')")
+            .bind(thread).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation,harness_session_id,application_id) VALUES($1,$2,$3,$4,$5,$6,$6,'system-agent')")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(owner).bind(thread.to_string()).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(owner).bind(own).execute(&state.pool).await?;
+        let taken = body(turn_on(manager).await?).await?;
+        assert_eq!((taken["turnedOnBy"]["id"].clone(), taken["active"].clone()), (json!(manager), json!(true)), "{taken}");
+        let another = held().await?;
+        assert_eq!(connection(another).await?.0, manager);
+        assert!(live(own).await?, "the owner's thread work, even completed, keeps its connection");
+        let cursor: (Uuid, String) = sqlx::query_as("SELECT grant_id,cursor FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, (another, "last-read".to_owned()), "no incident opened since the last read is skipped");
+        let jobs: Vec<(String, Option<Uuid>, bool)> = sqlx::query_as("SELECT source_key,grant_id,dispatched_at IS NULL FROM signals_discovery_jobs WHERE project_id=$1 ORDER BY source_key")
+            .bind(project).fetch_all(&state.pool).await?;
+        assert_eq!(jobs, vec![
+            ("incident:analysed".to_owned(), Some(another), false),
+            ("incident:recorded".to_owned(), Some(own), false),
+            ("incident:waiting".to_owned(), Some(another), true),
+        ], "the new connection records the analysed incident and asks again about the waiting one; ended ones keep theirs");
+
+        // The worker replaces the connection before it lapses, from a pass where the member
+        // still has the access the hand-off needs. Start work, the cursor and when it was
+        // turned on stay.
+        start_work(manager, true).await?;
+        let turned_on = body(read(manager).await?).await?["turnedOnBy"]["at"].clone();
+        handoff::renew(&state).await?;
+        assert_eq!(held().await?, another, "nothing is replaced while it has time left");
+        sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '10 days' WHERE id=$1")
+            .bind(another).execute(&state.pool).await?;
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id": project, "grant_id": theirs}]).to_string(),
+            );
+        }
+        handoff::renew(&state).await?;
+        assert_eq!(held().await?, another, "a project the operator's setting names is not replaced");
+        // SAFETY: as above.
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
+        handoff::renew(&state).await?;
+        let next = held().await?;
+        assert_ne!(next, another);
+        assert_eq!(connection(next).await?, (manager, "incident-handoff".to_owned(), "Incident hand-off".to_owned(), true, true));
+        assert!(!live(another).await?, "the replaced connection ends");
+        let shown = body(read(manager).await?).await?;
+        assert_eq!((shown["active"].clone(), shown["startWork"].clone(), shown["turnedOnBy"]["at"].clone()), (json!(true), json!(true), turned_on), "{shown}");
+        let cursor: Uuid = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(project).fetch_one(&state.pool).await?;
+        assert_eq!(cursor, next);
+
+        // Revoking it in Settings > Agents stops the hand-off; turning it on runs it again.
+        sqlx::query("UPDATE agent_connections SET revoked_at=now(),token_hash=NULL WHERE id=$1")
+            .bind(next).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("connection"));
+        turn_on(manager).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], Value::Null);
+
+        // A member who can still read the project but no longer run its agents stops it as
+        // well: each pass would be refused, so the card says why.
+        let reads = Uuid::new_v4();
+        sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Reads',ARRAY['read','create','manage_access'])")
+            .bind(reads).bind(org).execute(&state.pool).await?;
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(reads).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"), "read alone does not run it");
+        sqlx::query("UPDATE authz_grants SET role_id=$2 WHERE id=$1").bind(managed).bind(manages).execute(&state.pool).await?;
+
+        // A member who loses the access it needs stops it: the card says why, and no pass
+        // replaces its connection, so nothing runs it again.
+        let next = held().await?;
+        sqlx::query("DELETE FROM authz_grants WHERE id=$1").bind(managed).execute(&state.pool).await?;
+        sqlx::query("UPDATE agent_connections SET expires_at=now()+interval '10 days' WHERE id=$1")
+            .bind(next).execute(&state.pool).await?;
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE client_id=$1")
+            .bind(handoff::CLIENT).execute(&state.pool).await?;
+        handoff::renew(&state).await?;
+        assert_eq!(held().await?, next, "no replacement without the access");
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("access"));
+        handoff::turn_off(State(state.clone()), as_user(owner), Path((org, project))).await?;
+
+        // The operator's setting for a project wins and cannot be changed from Settings.
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var(
+                "STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON",
+                json!([{"project_id": project, "grant_id": theirs}]).to_string(),
+            );
+        }
+        assert_eq!(body(read(owner).await?).await?, json!({"on":true,"operator":true,"canManage":false,"active":true,"stopped":null}));
+        assert!(matches!(turn_on(owner).await, Err(AppError::Conflict(_))));
+        assert!(matches!(start_work(owner, true).await, Err(AppError::Conflict(_))), "an operator's hand-off has no Start work");
+        assert_eq!(worker::grants(&state).await?.get(&project), Some(&theirs));
+        // The operator's hand-off is not running once its connection has ended.
+        sqlx::query("UPDATE agent_connections SET expires_at=now()-interval '1 minute' WHERE id=$1")
+            .bind(theirs).execute(&state.pool).await?;
+        assert_eq!(body(read(owner).await?).await?["stopped"], json!("connection"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_handoff_moves_off_the_members_own_connection() -> anyhow::Result<()> {
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_handoff_move", |pool| async move {
+        let state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (old, _) = member.connect().await?;
+        let (org, actor): (Uuid, Uuid) =
+            sqlx::query_as("SELECT org_id,actor_id FROM agent_connections WHERE id=$1")
+                .bind(old)
+                .fetch_one(&state.pool)
+                .await?;
+        let (member_set, operator_set) = (member.project, Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Operated','operated')")
+            .bind(operator_set).bind(org).execute(&state.pool).await?;
+        sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by) VALUES($1,$2,$3,$4)")
+            .bind(member_set).bind(org).bind(old).bind(actor).execute(&state.pool).await?;
+        for project in [member_set, operator_set] {
+            sqlx::query("INSERT INTO signals_discovery_cursors(project_id,grant_id) VALUES($1,$2)")
+                .bind(project).bind(old).execute(&state.pool).await?;
+            sqlx::query("INSERT INTO signals_discovery_jobs(id,org_id,project_id,source_key,kind,title,reference,grant_id) VALUES($1,$2,$3,$4,'incident','Incident','{}',$5)")
+                .bind(Uuid::new_v4()).bind(org).bind(project).bind(format!("incident:{project}")).bind(old)
+                .execute(&state.pool).await?;
+        }
+
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
+        let grant_of = |table: &'static str, project: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(&format!("SELECT grant_id FROM {table} WHERE project_id=$1"))
+                    .bind(project)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        // A pass that cannot move the hand-off ends the connection it made for it, so failing
+        // passes do not pile up connections in the member's Settings > Agents.
+        let live_handoffs = || {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND client_id=$2 AND revoked_at IS NULL")
+                    .bind(actor).bind(handoff::CLIENT).fetch_one(&pool).await
+            }
+        };
+        sqlx::query("CREATE FUNCTION handoff_move_fails() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'move fails'; END $$").execute(&state.pool).await?;
+        sqlx::query("CREATE TRIGGER handoff_move_fails BEFORE UPDATE ON signals_discovery_settings FOR EACH ROW EXECUTE FUNCTION handoff_move_fails()").execute(&state.pool).await?;
+        for _ in 0..2 {
+            handoff::renew(&state).await?;
+        }
+        assert_eq!(grant_of("signals_discovery_settings", member_set).await?, old);
+        assert_eq!(live_handoffs().await?, 0, "no unused hand-off connection is left behind");
+        let made: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND client_id=$2")
+            .bind(actor).bind(handoff::CLIENT).fetch_one(&state.pool).await?;
+        assert_eq!(made, 1, "a failing replacement tries once per 5 minutes, not every pass");
+        sqlx::query("DROP TRIGGER handoff_move_fails ON signals_discovery_settings").execute(&state.pool).await?;
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE actor_id=$1 AND client_id=$2")
+            .bind(actor).bind(handoff::CLIENT).execute(&state.pool).await?;
+
+        // A hand-off from before hand-offs ran as their member moves on the worker's next pass
+        // to a connection Studio holds for the member, with its cursor and the incidents it has
+        // not ended. The member's own connection stays theirs.
+        let enabled_at = |project: Uuid| {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, String>("SELECT enabled_at::text FROM signals_discovery_cursors WHERE project_id=$1")
+                    .bind(project)
+                    .fetch_one(&pool)
+                    .await
+            }
+        };
+        let operator_enabled = enabled_at(operator_set).await?;
+        let before: String = sqlx::query_scalar("SELECT now()::text").fetch_one(&state.pool).await?;
+        handoff::renew(&state).await?;
+        let held = grant_of("signals_discovery_settings", member_set).await?;
+        let client: String = sqlx::query_scalar("SELECT client_id FROM agent_connections WHERE id=$1 AND actor_id=$2 AND revoked_at IS NULL")
+            .bind(held).bind(actor).fetch_one(&state.pool).await?;
+        assert_eq!(client, handoff::CLIENT);
+        for table in ["signals_discovery_cursors", "signals_discovery_jobs"] {
+            assert_eq!(grant_of(table, member_set).await?, held, "{table} follows the member's hand-off");
+            assert_eq!(grant_of(table, operator_set).await?, old, "{table} of a project the operator set keeps the connection its configuration names");
+        }
+        // A worker pass that read the settings before the move yields to the moved cursor.
+        let enabled_again: bool = sqlx::query_scalar("SELECT enabled_at >= $2::timestamptz FROM signals_discovery_cursors WHERE project_id=$1")
+            .bind(member_set).bind(&before).fetch_one(&state.pool).await?;
+        assert!(enabled_again, "the moved cursor is enabled again");
+        assert_eq!(enabled_at(operator_set).await?, operator_enabled);
+        handoff::renew(&state).await?;
+        assert_eq!(grant_of("signals_discovery_settings", member_set).await?, held, "once is enough");
+
+        // Reconnecting the member's own connection now moves nothing.
+        let rotated = member
+            .send("POST", &format!("/api/v1/agent-connections/{old}/reconnect"))
+            .await?;
+        assert_eq!(rotated.status(), axum::http::StatusCode::OK);
+        for table in ["signals_discovery_cursors", "signals_discovery_jobs"] {
+            assert_eq!(grant_of(table, operator_set).await?, old, "{table}");
+        }
+        assert_eq!(grant_of("signals_discovery_settings", member_set).await?, held);
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_refused_handoff_renewal_waits_before_trying_again() -> anyhow::Result<()> {
+    use crate::agent_access_capacity_smoke::{sign_in, state};
+    studio_db::test_util::isolated("signals_handoff_refused", |pool| async move {
+        let state = state(pool).await?;
+        let member = sign_in(&state).await?;
+        let (old, _) = member.connect().await?;
+        let (org, actor): (Uuid, Uuid) =
+            sqlx::query_as("SELECT org_id,actor_id FROM agent_connections WHERE id=$1")
+                .bind(old)
+                .fetch_one(&state.pool)
+                .await?;
+        sqlx::query("INSERT INTO signals_discovery_settings(project_id,org_id,grant_id,updated_by) VALUES($1,$2,$3,$4)")
+            .bind(member.project).bind(org).bind(old).bind(actor).execute(&state.pool).await?;
+        // SAFETY: database tests run one per process (scripts/database_tests.py).
+        unsafe { std::env::remove_var("STUDIO_SIGNALS_DISCOVERY_GRANTS_JSON") };
+        let handoffs = || {
+            let pool = state.pool.clone();
+            async move {
+                sqlx::query_scalar::<_, i64>("SELECT count(*) FROM agent_connections WHERE actor_id=$1 AND client_id=$2")
+                    .bind(actor).bind(handoff::CLIENT).fetch_one(&pool).await
+            }
+        };
+
+        // The member made 50 connections in the last 5 minutes, so none can be made for them.
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at,revoked_at) SELECT gen_random_uuid(),$1,$2,$3,'filler','Filler',now()+interval '30 days',now() FROM generate_series(1,50)")
+            .bind(actor).bind(org).bind(member.project).execute(&state.pool).await?;
+        handoff::renew(&state).await?;
+        assert_eq!(handoffs().await?, 0, "the member is at the connection limit");
+
+        // Room frees up, but the refusal was this worker's last try under 5 minutes ago.
+        sqlx::query("UPDATE agent_connections SET created_at=now()-interval '6 minutes' WHERE actor_id=$1 AND client_id='filler'")
+            .bind(actor).execute(&state.pool).await?;
+        handoff::renew(&state).await?;
+        assert_eq!(handoffs().await?, 0, "a refused renewal is not tried again inside the wait");
+        let held: Uuid = sqlx::query_scalar("SELECT grant_id FROM signals_discovery_settings WHERE project_id=$1")
+            .bind(member.project).fetch_one(&state.pool).await?;
+        assert_eq!(held, old);
+        Ok(())
+    })
+    .await
+}

@@ -1,9 +1,3 @@
-.people-directory { font-size: var(--text-body); line-height: var(--text-body--line-height); }
-.people-directory-list { list-style: none; margin: 0; padding: 0; }
-.people-directory-list li { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4) 0; }
-.person-details { display: grid; gap: var(--space-1); flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.person-details strong { font-weight: var(--weight-medium); }
-.person-details > span { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
 /* "Add person" search popover, laid out like the "Send to thread" search menu (thread-navigation.css). */
 .action-menu.people-picker {
   display: flex;
@@ -18,7 +12,6 @@
 .people-picker-list { min-height: 0; max-height: 18rem; overflow-y: auto; }
 /* The keyboard's active option (the search keeps focus), as in the composer suggestions. */
 .people-picker-list .overlay-item[aria-selected="true"] { background: var(--hover); }
-.people-picker-list .person-avatar { width: 28px; height: 28px; }
 .people-picker-person { display: grid; flex: 1; min-width: 0; }
 .people-picker-person > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .people-picker-person > small { color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
