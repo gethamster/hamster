@@ -608,7 +608,18 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
+    // The member who raised a change already knows it is waiting. An approval card goes to
+    // each other member who can approve it, not back to them.
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(subscription.grant_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let own_change = event["data"]["sourceChange"]["requestedById"].as_str();
     for mut item in items {
+        if item.kind == "approval" && own_change.is_some() && own_change == viewer.as_deref() {
+            continue;
+        }
         if started_in_chat(&state.pool, install, &item).await?
             || decides(&state.pool, install, &user, &item).await?
         {

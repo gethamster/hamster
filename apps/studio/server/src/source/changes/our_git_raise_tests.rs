@@ -1116,3 +1116,204 @@ async fn two_merge_bases(pool: sqlx::PgPool) -> anyhow::Result<()> {
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL; run alone"]
+async fn postgres_a_record_only_raise_asks_each_approver_once_and_not_its_author()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("changes_raise_approval_dm", approval_dm).await
+}
+
+/// A raise on a thread with no delivery: the thread summary and the change read agree, and
+/// one sweep asks each member who can approve, not the author. A second sweep adds nothing.
+/// Merging closes the card. A raise that conflicts sends no card.
+async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _environment = crate::integrations::conversations::fake_harness::Environment::keys(&[
+        "STUDIO_OUR_GIT_MERGE_TOKEN",
+    ]);
+    unsafe {
+        std::env::set_var("STUDIO_OUR_GIT_MERGE_TOKEN", "source-review-fixture");
+    }
+    let root = tempfile::tempdir()?;
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo)?;
+    git(&repo, &["init", "--quiet", "--initial-branch=main"])?;
+    commit(&repo, "original")?;
+    let (state, _, _, session) = crate::model_access::smoke::seed(pool.clone()).await?;
+    let author: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
+    let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
+    let (project, thread, repository) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (remote, server, _) = http_fixture(root.path().to_path_buf(), repo.clone(), "repo").await?;
+    seed(&pool, org, author, project, thread, repository, &remote).await?;
+    let approver = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,name) VALUES($1,'Approver')")
+        .bind(approver)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+        .bind(org)
+        .bind(approver)
+        .execute(&pool)
+        .await?;
+    let role: Uuid =
+        sqlx::query_scalar("SELECT id FROM authz_roles WHERE org_id=$1 AND name='Git fixture'")
+            .bind(org)
+            .fetch_one(&pool)
+            .await?;
+    sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) VALUES($1,$2,$3,'user',$4,$5,'allow')")
+        .bind(Uuid::new_v4()).bind(org).bind(project).bind(approver).bind(role).execute(&pool).await?;
+    let author_grant = Uuid::new_v4();
+    let approver_grant = Uuid::new_v4();
+    sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Author',$5,now()+interval '1 hour'),($6,$7,$3,$4,'other','Approver',$8,now()+interval '1 hour')")
+        .bind(author_grant).bind(author).bind(org).bind(project).bind(Uuid::new_v4().to_string())
+        .bind(approver_grant).bind(approver).bind(Uuid::new_v4().to_string())
+        .execute(&pool).await?;
+    let install = Uuid::new_v4();
+    sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,dm_prompts_enabled) VALUES($1,$2,'slack','T1','UBOT','token-ref',5,$3,true)")
+        .bind(install).bind(org).bind(project).execute(&pool).await?;
+    sqlx::query("INSERT INTO chat_links(id,install_id,external_user_id,actor_id,connection_id) VALUES($1,$2,'UAUTHOR',$3,$4),($5,$2,'UAPPROVER',$6,$7)")
+        .bind(Uuid::new_v4()).bind(install).bind(author).bind(author_grant)
+        .bind(Uuid::new_v4()).bind(approver).bind(approver_grant)
+        .execute(&pool).await?;
+    crate::system_mcp::events::chat::ensure(&state).await?;
+
+    let branch = "max/raise-me";
+    git(&repo, &["checkout", "-q", "-b", branch])?;
+    let head = commit(&repo, "the change")?;
+    git(&repo, &["checkout", "-q", "-b", "scratch", "main"])?;
+    let id = raise_as(
+        &state,
+        author,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v5(&Uuid::NAMESPACE_OID, b"approval-dm"),
+            thread_id: thread,
+            repository_id: repository,
+            branch: branch.into(),
+            head_sha: head.clone(),
+            title: Some("Name the change".into()),
+            description: None,
+        },
+    )
+    .await?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    std::fs::write(repo.join("base.txt"), "base moved")?;
+    git(&repo, &["add", "."])?;
+    git(&repo, &["commit", "--quiet", "-m", "base moved"])?;
+    git(&repo, &["checkout", "-q", "scratch"])?;
+    let detail = submission(&state, org, project, id, true).await?;
+    let summary = super::status::submission_status(&state, org, project, id).await?;
+    assert_eq!(
+        (
+            detail.can_approve,
+            detail.state.as_str(),
+            detail.blockers.len()
+        ),
+        (
+            summary.can_approve,
+            summary.state.as_str(),
+            summary.blockers.len()
+        )
+    );
+    assert!(
+        detail.can_approve && detail.blockers.is_empty(),
+        "a clean base move stays approvable: {} {:?}",
+        detail.state,
+        detail.blockers
+    );
+
+    let sender = crate::webhooks::Sender::loopback();
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    let open = || async {
+        sqlx::query_as::<_, (String, String, String)>(
+            "SELECT external_user_id,kind,state FROM chat_prompts WHERE kind='approval' ORDER BY external_user_id",
+        )
+        .fetch_all(&pool)
+        .await
+    };
+    let subs: i64 = sqlx::query_scalar("SELECT count(*) FROM mcp_event_subscriptions")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(subs, 10, "both members subscribe to each event");
+    assert_eq!(
+        open().await?,
+        vec![(
+            "UAPPROVER".to_owned(),
+            "approval".to_owned(),
+            "open".to_owned()
+        )],
+        "one card for the approver and none for the author"
+    );
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    assert_eq!(open().await?.len(), 1, "a second sweep adds no card");
+
+    approve_as(
+        &state,
+        approver,
+        org,
+        project,
+        id,
+        Approval { head_sha: head },
+    )
+    .await?;
+    crate::source::merge::reconcile(&state).await?;
+    crate::source::merge::reconcile(&state).await?;
+    let merged: String = sqlx::query_scalar("SELECT state FROM source_submissions WHERE id=$1")
+        .bind(id)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(merged, "merged");
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    assert_eq!(
+        open().await?,
+        vec![(
+            "UAPPROVER".to_owned(),
+            "approval".to_owned(),
+            "closed".to_owned()
+        )],
+        "merging closes the card"
+    );
+
+    let other = Uuid::new_v4();
+    sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,$5)")
+        .bind(other).bind(org).bind(project).bind(author).bind(json!({"title":"Conflict"})).execute(&pool).await?;
+    let conflicting_branch = "max/conflicts";
+    git(&repo, &["checkout", "-q", "-b", conflicting_branch])?;
+    let conflict_head = commit(&repo, "branch edit")?;
+    git(&repo, &["checkout", "-q", "main"])?;
+    commit(&repo, "main edit")?;
+    git(&repo, &["checkout", "-q", "scratch"])?;
+    let held_id = raise_as(
+        &state,
+        author,
+        org,
+        project,
+        Raise {
+            operation_id: Uuid::new_v5(&Uuid::NAMESPACE_OID, b"approval-dm-conflict"),
+            thread_id: other,
+            repository_id: repository,
+            branch: conflicting_branch.into(),
+            head_sha: conflict_head,
+            title: None,
+            description: None,
+        },
+    )
+    .await?;
+    let detail = submission(&state, org, project, held_id, true).await?;
+    let summary = super::status::submission_status(&state, org, project, held_id).await?;
+    assert_eq!(detail.state, "held");
+    assert!(!detail.can_approve && !summary.can_approve);
+    crate::system_mcp::events::sweep(&state, &sender).await?;
+    assert_eq!(
+        open().await?,
+        vec![(
+            "UAPPROVER".to_owned(),
+            "approval".to_owned(),
+            "closed".to_owned()
+        )],
+        "a conflicting raise sends no card"
+    );
+    server.abort();
+    Ok(())
+}
