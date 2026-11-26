@@ -969,6 +969,28 @@
           }
         },
         {
+          "id": "E38",
+          "label": "A title fix to accepted guidance applies at once",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "a-title-fix-applies-at-once"
+          }
+        },
+        {
+          "id": "E39",
+          "label": "Changes proposed says what changes, who and why",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "changes-proposed-says-what-changes"
+          }
+        },
+        {
           "id": "E10",
           "label": "Ask a teammate on the idea’s thread",
           "actor": "teammate",

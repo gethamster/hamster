@@ -462,14 +462,7 @@ pub fn what_changed(old: &str, new: &str) -> Value {
     if retitled {
         changed.insert(0, "title".to_owned());
     }
-    let mut said = if added + removed == 0 && retitled {
-        "title changed".to_owned()
-    } else {
-        format!("{added} lines added, {removed} removed")
-    };
-    if !changed.is_empty() && !(added + removed == 0 && changed.len() == 1) {
-        said.push_str(&format!("; changed: {}", changed.join(", ")));
-    }
+    let said = changed_line(added, removed, &changed);
     let mut out =
         json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said});
     if retitled {
@@ -477,6 +470,19 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         out["titleAfter"] = json!(title_after);
     }
     out
+}
+
+/// "3 lines added, 1 removed; changed: Payload", or "title changed" when only the title did.
+pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> String {
+    let sections: Vec<&str> = sections.iter().map(AsRef::as_ref).collect();
+    if added + removed == 0 && sections == ["title"] {
+        return "title changed".to_owned();
+    }
+    let mut said = format!("{added} lines added, {removed} removed");
+    if !sections.is_empty() {
+        said.push_str(&format!("; changed: {}", sections.join(", ")));
+    }
+    said
 }
 
 /// The exchange a revision answers, as `actor` may cite it: a teammate message they sent or
@@ -1077,6 +1083,19 @@ mod tests {
         assert_eq!(
             changed["changed"],
             "2 lines added, 2 removed; changed: title, Decision"
+        );
+        // A title the frontmatter names, changed alone, says so.
+        let doc = |title: &str| {
+            format!("---\ntype: decision\ntitle: {title}\n---\n## Decision\nWait 8 s.\n")
+        };
+        let retitled = super::what_changed(&doc("5 s"), &doc("8 s"));
+        assert_eq!(retitled["changed"], "title changed");
+        assert_eq!(
+            (
+                retitled["titleBefore"].as_str(),
+                retitled["titleAfter"].as_str()
+            ),
+            (Some("5 s"), Some("8 s"))
         );
     }
 

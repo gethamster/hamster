@@ -11504,6 +11504,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "E38": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A title or wording amendment that keeps the meaning, from someone who may approve, applies to accepted guidance at once; the version keeps its reason and the thread shows the change to its followers.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "a-title-fix-applies-at-once"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E39": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A pending version of accepted guidance shows what it changes (title, sections, lines), who proposed it and their reason, with the full diff on request.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "changes-proposed-says-what-changes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E36": {
         "moves": [
           {
