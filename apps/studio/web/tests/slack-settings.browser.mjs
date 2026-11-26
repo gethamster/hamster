@@ -13,7 +13,7 @@ const reply = (route, body, status = 200) => route.fulfill({ status, contentType
 const session = { user: { id: 'owner', name: 'Owner', email: 'owner@example.test' }, csrfToken: 'fixture', canManageInstance: true, organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }] };
 const settingsPath = '/api/v1/admin/organizations/org-1/chat/slack';
 const verifyUrl = 'https://app.slack.com/app-settings/T1/A1/app-manifest';
-const installed = { workspaceId: 'T1', workspaceName: 'Acme', linkedPeople: 2, verifyUrl, updateAvailable: false, appUserId: 'UBOT', projectId: 'project-1', verifiedAt: '2026-11-20T00:00:00Z', connectedAt: '2026-11-20T00:00:00Z' };
+const installed = { directMessages: true, workspaceId: 'T1', workspaceName: 'Acme', linkedPeople: 2, verifyUrl, updateAvailable: false, appUserId: 'UBOT', projectId: 'project-1', verifiedAt: '2026-11-20T00:00:00Z', connectedAt: '2026-11-20T00:00:00Z' };
 
 async function run(theme) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
@@ -21,6 +21,11 @@ async function run(theme) {
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
   let install = null, pending = null, failNextRead = false, readDelay = 0;
+  let cooldownMinutes = 30, cooldownFailure, cooldownGate, directMessageFailure, directMessageGate, readFailure;
+  const cooldownPath = '/api/v1/admin/organizations/org-1/chat/decisions/cooldown';
+  const snapshot = () => ({ provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Supabuild Fixture' } } }, install, pending, cooldownMinutes });
+  const failure = (route, value) => reply(route, { error: value.message }, value.code);
+  const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.addInitScript(value => localStorage.setItem('studio.appearance', value), theme);
   await page.route('**/auth/session', route => reply(route, session));
   // Studio's consent page is Slack's; the test only records that the browser was sent there.
@@ -28,9 +33,22 @@ async function run(theme) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname, method = route.request().method();
     if (method !== 'GET') writes.push({ path, method, body: route.request().postDataJSON() });
+    if (path === settingsPath && readFailure) return failure(route, readFailure);
     if (path === settingsPath && failNextRead) { failNextRead = false; return reply(route, { error: { code: 'unavailable', message: 'Studio is restarting.' } }, 503); }
     if (path === settingsPath && readDelay) await new Promise(done => setTimeout(done, readDelay));
-    if (path === settingsPath) return reply(route, { provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Supabuild Fixture' } } }, install, pending });
+    if (path === settingsPath) return reply(route, snapshot());
+    if (path === cooldownPath && method === 'PUT') {
+      if (cooldownGate) await cooldownGate;
+      if (cooldownFailure) return failure(route, cooldownFailure);
+      cooldownMinutes = route.request().postDataJSON().cooldownMinutes;
+      return reply(route, { cooldownMinutes });
+    }
+    if (path === `${settingsPath}/direct-messages` && method === 'PUT') {
+      if (directMessageGate) await directMessageGate;
+      if (directMessageFailure) return failure(route, directMessageFailure);
+      install = { ...install, directMessages: route.request().postDataJSON().enabled };
+      return reply(route, snapshot());
+    }
     if (path === `${settingsPath}/decisions`) return reply(route, { decisions: [], next: null, summary: { posted: 0, postedLabelled: 0, helpful: 0, precision: null, silent: 0, silentLabelled: 0, shouldHavePosted: 0 } });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
     if (path === `${settingsPath}/app/update`) return reply(route, { authorizeUrl: null });
@@ -135,6 +153,90 @@ async function run(theme) {
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
     assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 0, 'the hint goes once someone is linked');
 
+    // Inline controls keep the persisted setting separate from an unfinished edit or pending write.
+    const quiet = slack.getByRole('spinbutton', { name: 'Minutes of quiet time', exact: true });
+    const directMessages = slack.getByRole('switch', { name: 'Questions by direct message', exact: true });
+    const quietWrites = () => writes.filter(write => write.path === cooldownPath);
+    assert.equal(await quiet.inputValue(), '30');
+    assert.equal(await directMessages.getAttribute('aria-checked'), 'true');
+    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+    const manage = slack.getByRole('button', { name: 'Manage', exact: true });
+    assert.equal(await manage.evaluate(button => getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)'), false, 'Manage uses a visible standard button surface');
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await painted();
+      const switchBox = await directMessages.boundingBox();
+      const switchLabel = await slack.getByText('Questions by direct message', { exact: true }).boundingBox();
+      const inputBox = await quiet.boundingBox();
+      assert.ok(switchBox.x > switchLabel.x + switchLabel.width, `The switch stays right of its label at ${width}px`);
+      assert.ok(inputBox.width <= 80, `Quiet time remains compact at ${width}px`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      await shot(`controls-${width}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 1000 });
+    await quiet.focus();
+    cooldownMinutes = 31;
+    const focusedRefresh = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await focusedRefresh; await painted();
+    assert.equal(await quiet.inputValue(), '30', 'Refreshing does not replace the value while it is being edited');
+    const beforeEdit = quietWrites().length;
+    await quiet.fill('45');
+    assert.equal(quietWrites().length, beforeEdit, 'Typing does not save each keystroke');
+    cooldownFailure = { code: 500, message: 'Quiet time could not be saved.' };
+    await quiet.blur();
+    await painted();
+    await slack.getByRole('alert').filter({ hasText: cooldownFailure.message }).waitFor();
+    assert.equal(await quiet.inputValue(), '45', 'A failed save keeps the user draft');
+    assert.equal(cooldownMinutes, 31, 'A failed save leaves the persisted value unchanged');
+    cooldownMinutes = 35;
+    const refresh = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await refresh; await painted();
+    assert.equal(await quiet.inputValue(), '45', 'A background refresh does not overwrite the draft');
+    cooldownFailure = undefined;
+    let releaseCooldown;
+    cooldownGate = new Promise(resolve => { releaseCooldown = resolve; });
+    await quiet.press('Enter');
+    assert.equal(await quiet.isDisabled(), true);
+    assert.equal(await directMessages.isDisabled(), true);
+    assert.equal(await quiet.getAttribute('aria-busy'), 'true');
+    await quiet.blur();
+    assert.equal(quietWrites().length, beforeEdit + 2, 'Enter followed by blur sends only one pending update');
+    releaseCooldown(); cooldownGate = undefined;
+    await page.waitForFunction(() => !document.querySelector('input[name="cooldownMinutes"]').disabled);
+    assert.equal(cooldownMinutes, 45);
+    assert.equal(await quiet.inputValue(), '45');
+    assert.deepEqual(quietWrites().at(-1).body, { cooldownMinutes: 45 });
+    const beforeInvalid = quietWrites().length;
+    await quiet.fill('1441'); await quiet.press('Enter');
+    assert.equal(await quiet.getAttribute('aria-invalid'), 'true');
+    assert.equal(quietWrites().length, beforeInvalid, 'Out-of-range values do not leave the input');
+    await quiet.fill('0'); await quiet.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('input[name="cooldownMinutes"]').disabled);
+    assert.equal(cooldownMinutes, 0, 'Zero still turns quiet time off');
+    assert.deepEqual(quietWrites().at(-1).body, { cooldownMinutes: 0 });
+    const beforeUnchanged = quietWrites().length;
+    await quiet.blur(); await painted();
+    assert.equal(quietWrites().length, beforeUnchanged, 'Leaving an unchanged value does not save again');
+    await quiet.fill('1440'); await quiet.blur();
+    await page.waitForFunction(() => !document.querySelector('input[name="cooldownMinutes"]').disabled);
+    assert.equal(cooldownMinutes, 1440, 'The existing upper limit remains valid');
+    let releaseDirectMessages;
+    directMessageGate = new Promise(resolve => { releaseDirectMessages = resolve; });
+    await directMessages.click();
+    assert.equal(await directMessages.isDisabled(), true);
+    assert.equal(await directMessages.getAttribute('aria-checked'), 'true', 'Pending changes keep the last persisted switch value');
+    releaseDirectMessages(); directMessageGate = undefined;
+    await page.waitForFunction(() => document.querySelector('[role="switch"]').getAttribute('aria-checked') === 'false');
+    directMessageFailure = { code: 500, message: 'Direct-message questions could not be changed.' };
+    await directMessages.click();
+    await page.locator('[data-sonner-toast]').filter({ hasText: directMessageFailure.message }).waitFor();
+    assert.equal(await directMessages.getAttribute('aria-checked'), 'false');
+    directMessageFailure = undefined;
+    await directMessages.click();
+    await page.waitForFunction(() => document.querySelector('[role="switch"]').getAttribute('aria-checked') === 'true');
+
     // A slow read: a layout-matched skeleton, no blank gap, no spinner; the card replaces it in place.
     readDelay = 1500;
     await page.reload();
@@ -152,6 +254,20 @@ async function run(theme) {
     assert.equal(await slack.locator('[data-slot=settings-skeleton]').count(), 0, 'a revisit shows cached Slack settings, not a skeleton');
     await slack.getByText('5 people linked').waitFor({ timeout: 6000 });
     readDelay = 0;
+    readFailure = { code: 503, message: 'Slack settings are temporarily unavailable.' };
+    await page.reload();
+    await slack.getByRole('alert').filter({ hasText: readFailure.message }).waitFor();
+    readFailure = undefined;
+    await slack.getByRole('button', { name: 'Try again', exact: true }).click();
+    await directMessages.waitFor();
+    readFailure = { code: 403, message: 'You no longer have access to Slack settings.' };
+    const refused = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath && response.status() === 403);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await refused;
+    await slack.getByRole('alert').filter({ hasText: readFailure.message }).waitFor();
+    assert.equal(await directMessages.count(), 0, 'Read refusal replaces cached controls');
+    assert.equal(await quiet.count(), 0);
+    assert.equal(await slack.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally {
     await page.close();
@@ -160,7 +276,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('Slack settings: skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
+  process.stdout.write('Slack settings: inline switches and completed-edit quiet time with pending/errors/recovery, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();
