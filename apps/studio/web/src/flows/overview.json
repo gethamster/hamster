@@ -845,7 +845,7 @@
           "label": "The delivery proposes a design choice and carries on",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "a-design-choice-goes-up-and-the-work-carries-on"
@@ -867,7 +867,7 @@
           "label": "The delivery raises its own change",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "the-sandbox-raises-its-own-change"
@@ -878,7 +878,7 @@
           "label": "Unchecked work keeps the thread at More coming",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "unchecked-work-keeps-the-thread-open"

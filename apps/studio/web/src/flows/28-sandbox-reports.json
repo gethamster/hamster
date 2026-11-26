@@ -342,5 +342,104 @@
       "then": "Lena sees one line naming the choice with two to four answers, worded as the session wrote it",
       "falsifier": "The question is a paragraph, names tables, paths or ids, or has no options"
     }
-  ]
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "a-design-choice-goes-up-and-the-work-carries-on",
+        "title": "The delivery's design choice reached the thread as a proposal with a note to Lena, and the work went on",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 2) on this branch, the seeded founder (as Lena) with a Codex sign-in connected, and a small todo-list repository in Our Git; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "Lena asked for optional tags on todos, leaving how to store them to the delivery",
+        "then": "The thread showed the proposal “Store todo tags as strings and match them exactly” as proposed, then a bubble marked “Delivery sandbox · for” Lena saying the design choice is up and the work carries on; the delivery did not stop and finished about a minute later.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The proposal and the sandbox's note",
+              "elements": [
+                "Local founder proposed a decision · Store todo tags as strings and match them exactly",
+                "Delivery sandbox · for Local founder: A design choice is up as a proposal on this thread: “Store todo tags as strings and match them exactly”. The work carries on with the recommended option; steer the thread if you want another."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The seeded founder stood in for Lena, so the note is addressed to the member who started the work and names him.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 154838d7"
+        },
+        "note": "Two earlier runs that day (due dates, priorities) showed the same proposal and note."
+      },
+      {
+        "step": "the-sandbox-raises-its-own-change",
+        "title": "The delivery raised its change for review with its own title and description",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 2) on this branch, the seeded founder (as Lena) with a Codex sign-in connected, and a small todo-list repository in Our Git; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "The delivery's checks passed and it completed",
+        "then": "The thread's change “Optional tags for todos” was pending review (Awaiting review in Studio) with the session's two-line description and a “Not checked here” line; the last status line was the summary with no branch or commit.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The raised change",
+              "elements": [
+                "Local founder · Optional tags for todos · Awaiting review",
+                "Todos can carry tags, display them after their titles, and be filtered by tag while open."
+              ],
+              "actions": [
+                "Show more"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 154838d7"
+        },
+        "note": "The first two runs left the change unraised: the raise came after completion, which Studio refuses for finished work; raising just before completion fixed it."
+      },
+      {
+        "step": "unchecked-work-keeps-the-thread-open",
+        "title": "The check the sandbox could not run was handed on and the thread said more is coming",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 2) on this branch, the seeded founder (as Lena) with a Codex sign-in connected, and a small todo-list repository in Our Git; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "The session named the mobile client check in notChecked and the delivery completed",
+        "then": "A bubble from the delivery sandbox handed the mobile check on, the change's description ended with “Not checked here: …”, and the thread's close-out read “Local founder said more is coming: The team mobile client was not checked …” instead of Done.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The handoff",
+              "elements": [
+                "Delivery sandbox · for Local founder: Not checked here, for a person or a local session to finish: The team mobile client was not checked because it cannot run in the sandbox; verify adding, displaying, and filtering tagged todos in the client."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": "The thread list read Needs you for the open proposal rather than More coming, since a proposal waiting for a decision comes first.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system 154838d7"
+        }
+      }
+    ]
+  }
 }
