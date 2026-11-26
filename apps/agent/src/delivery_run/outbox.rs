@@ -11,7 +11,7 @@
 //! - A comment that comes less than [`COMMENT_GAP`] after the previous one waits in the outbox;
 //!   at completion a waiting comment moves to `superseded/`, because the completion says more.
 //! - An item an older Studio does not take moves to `unsent/`; a comment then goes to the status
-//!   line instead (`team.progress`), as before level 16 of studio-agent-api.
+//!   line instead (`team.progress`), as before level 17 of studio-agent-api.
 use super::{Effects, Progress};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -186,7 +186,7 @@ fn operation(item: &Item) -> String {
     format!("outbox-{}", &format!("{digest:x}")[..32])
 }
 
-/// Whether Studio refused the operation itself, as a Studio before level 16 does.
+/// Whether Studio refused the operation itself, as a Studio before level 17 does.
 fn not_offered(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<crate::client::CapabilityError>()

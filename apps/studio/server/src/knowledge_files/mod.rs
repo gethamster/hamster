@@ -15,6 +15,7 @@ mod lifecycle_smoke;
 mod normalize;
 pub(crate) mod okf;
 mod own;
+mod read_page;
 pub(crate) mod request_scope;
 mod retrieval;
 pub mod revision_lines;
@@ -114,6 +115,8 @@ fn proposed_files(
 #[serde(deny_unknown_fields)]
 struct Read {
     revision: Option<Uuid>,
+    /// Present for a paged read (`read_page`); absent, the whole revision in one reply.
+    page: Option<read_page::Page>,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -880,7 +883,10 @@ async fn execute_authorized(
         "knowledge.read" => {
             let input: Read = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid knowledge read."))?;
-            read(state, grant, input.revision, storage).await
+            match input.page {
+                Some(page) => read_page::read(state, grant, input.revision, page, storage).await,
+                None => read(state, grant, input.revision, storage).await,
+            }
         }
         _ => Err(invalid("Unknown knowledge operation.")),
     }

@@ -205,7 +205,7 @@ async fn exercise(state: &AppState, issuer: &str) -> anyhow::Result<()> {
         .execute(&state.pool)
         .await?;
     let first = super::super::native(state, &context, "team.complete", args.clone()).await?;
-    // Work the delivery could not check keeps the thread out of Done (studio-agent-api L16).
+    // Work the delivery could not check keeps the thread out of Done (studio-agent-api L17).
     let closeout: (String, Option<String>) =
         sqlx::query_as("SELECT kind,reason FROM thread_closeouts WHERE thread_id=$1")
             .bind(thread)

@@ -1,5 +1,5 @@
 //! What a delivery sandbox writes on its own thread (accepted decision "A delivery sandbox
-//! reports on its thread first-hand", studio-agent-api level 16). Its coding session writes
+//! reports on its thread first-hand", studio-agent-api level 17). Its coding session writes
 //! comments, lessons and decision proposals into an outbox; `delivery_run` checks each item's
 //! shape and sends it here through the sandbox's thread grant, with no model call.
 //!

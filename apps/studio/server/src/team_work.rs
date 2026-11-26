@@ -1776,7 +1776,7 @@ pub(crate) async fn native(
             owner.unwrap_or(Err(AppError::Forbidden)),
         )
         .await?;
-        // The delivery left work for a person (studio-agent-api level 16): the thread closes
+        // The delivery left work for a person (studio-agent-api level 17): the thread closes
         // out as "More coming, because ..." instead of Done.
         if let Some(reason) = args["moreComing"].as_str() {
             crate::workspace::join::finish_in_tx(

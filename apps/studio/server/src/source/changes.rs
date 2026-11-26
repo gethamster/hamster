@@ -1135,7 +1135,7 @@ struct ThreadSubmission {
     repository_id: Option<Uuid>,
     operation_id: Option<Uuid>,
     /// The change's own title and short description, from the delivery's report
-    /// (studio-agent-api level 16). Left out, the change keeps what it has.
+    /// (studio-agent-api level 17). Left out, the change keeps what it has.
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
