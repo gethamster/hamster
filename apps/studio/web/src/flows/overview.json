@@ -752,7 +752,7 @@
           }
         },
         {
-          "id": "D55",
+          "id": "D56",
           "label": "Your bot offers to coordinate your coding",
           "actor": "bot",
           "built": true,
@@ -764,7 +764,7 @@
           "breakBefore": true
         },
         {
-          "id": "D56",
+          "id": "D57",
           "label": "Your bot gets the coordinator skill",
           "actor": "bot",
           "built": true,
@@ -775,7 +775,7 @@
           }
         },
         {
-          "id": "D57",
+          "id": "D58",
           "label": "Your bot writes the brief on the thread first",
           "actor": "bot",
           "built": true,
@@ -786,7 +786,7 @@
           }
         },
         {
-          "id": "D58",
+          "id": "D59",
           "label": "A coding agent on your computer joins and reports",
           "actor": "bot",
           "built": true,
@@ -797,7 +797,7 @@
           }
         },
         {
-          "id": "D59",
+          "id": "D60",
           "label": "Approve the screenshots before it is raised",
           "actor": "you",
           "built": true,
