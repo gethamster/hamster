@@ -893,6 +893,7 @@ pub(super) static ROUTES: [Route; 141] = [
             Query::Text("proposed", "proposed"),
             PATH_PREFIX,
             LIMIT,
+            Query::Text("after", "after"),
             REVISION,
         ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
