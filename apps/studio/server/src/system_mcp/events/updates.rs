@@ -99,9 +99,7 @@ pub(crate) async fn save_profile(
     profile: &str,
 ) -> AppResult<()> {
     if !matches!(profile, "all" | "balanced" | "none") {
-        return Err(AppError::Invalid(
-            "Choose all, balanced, or none.".into(),
-        ));
+        return Err(AppError::Invalid("Choose all, balanced, or none.".into()));
     }
     sqlx::query(
         "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,$3,$4) \
@@ -136,17 +134,24 @@ pub(crate) async fn effective_slack(
     Ok("balanced".into())
 }
 
-/// This connection's profile. A missing row is balanced. `None` when the connection is gone.
+/// A connection whose member never chose a profile keeps the reach it had before profiles:
+/// every event its subscriptions match. Defaulting to `balanced` silently stopped every
+/// existing webhook's progress events on 26 Nov 2026.
+pub(crate) const DEFAULT_CONNECTION_PROFILE: &str = "all";
+
+/// This connection's profile. A missing row is `DEFAULT_CONNECTION_PROFILE`. `None` when the
+/// connection is gone.
 pub(crate) async fn connection_profile(
     pool: &sqlx::PgPool,
     connection: Uuid,
 ) -> AppResult<Option<String>> {
     Ok(sqlx::query_scalar(
-        "SELECT COALESCE(p.profile,'balanced') FROM agent_connections c \
+        "SELECT COALESCE(p.profile,$2) FROM agent_connections c \
          LEFT JOIN member_notification_profiles p ON p.org_id=c.org_id AND p.member_id=c.actor_id AND p.target=c.id::text \
          WHERE c.id=$1",
     )
     .bind(connection)
+    .bind(DEFAULT_CONNECTION_PROFILE)
     .fetch_optional(pool)
     .await?)
 }
@@ -160,11 +165,12 @@ pub(crate) fn allows_event(profile: &str, event: &serde_json::Value) -> bool {
     }
 }
 
-/// The connection's profile applied to one swept event body. A missing connection sends nothing.
+/// The connection's profile applied to one swept event body. The sweep has already decided
+/// who may read the event, so a grant with no connection row is not filtered.
 pub(crate) async fn allows(pool: &sqlx::PgPool, connection: Uuid, body: &str) -> AppResult<bool> {
-    let Some(profile) = connection_profile(pool, connection).await? else {
-        return Ok(false);
-    };
+    let profile = connection_profile(pool, connection)
+        .await?
+        .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into());
     let event = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
     Ok(allows_event(&profile, &event))
 }
@@ -289,7 +295,7 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
                 .iter()
                 .find(|(target, _)| target == &destination.grant_id.to_string())
                 .map(|(_, profile)| profile.clone())
-                .unwrap_or_else(|| "balanced".into())
+                .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into())
         };
         let value = describe(destination, &profile);
         // One row per receiver: a webhook holds one subscription per event, but this reads one.
@@ -511,9 +517,7 @@ async fn put_profile(
 ) -> AppResult<Json<Value>> {
     let member = member(&state, &user, org).await?;
     if !matches!(body.profile.as_str(), "all" | "balanced" | "none") {
-        return Err(AppError::Invalid(
-            "Choose all, balanced, or none.".into(),
-        ));
+        return Err(AppError::Invalid("Choose all, balanced, or none.".into()));
     }
     if body.target == "slack" {
         let link: Option<(Uuid, String)> = sqlx::query_as(
@@ -549,7 +553,14 @@ async fn put_profile(
             return Err(AppError::NotFound);
         }
         let mut tx = state.pool.begin().await?;
-        save_profile(&mut *tx, org, member, &connection.to_string(), &body.profile).await?;
+        save_profile(
+            &mut *tx,
+            org,
+            member,
+            &connection.to_string(),
+            &body.profile,
+        )
+        .await?;
         tx.commit().await?;
     }
     Ok(Json(self::state(&state.pool, org, member).await?))
