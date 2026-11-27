@@ -28,13 +28,14 @@ use std::time::Duration;
 /// How long one knowledge call may take before it fails. It must end inside the relay's
 /// callback window ([`crate::system_relay::CALLBACK_WAIT`], 40 s), after which the relay
 /// answers with a bare 504 that says nothing, so it is half that window. It is far above a
-/// search page's measured time (about 0.2 s at 1,400 documents on a local stack, see
-/// [`MEASURED_SEARCH_PAGE`]), so only an outage reaches it.
+/// whole search's measured time ([`MEASURED_SEARCH`]), so only an outage reaches it.
 pub(crate) const FETCH_WAIT: Duration =
     Duration::from_secs(crate::system_relay::CALLBACK_WAIT.as_secs() / 2);
-/// The slowest search page measured live at 1,400 documents (cargo dev, 28 November 2026).
+/// The slowest whole search measured live, every page from inside a delivery sandbox: 197
+/// searches over 1,406 documents on a local stack, 27 November 2026 (median 0.14 s, p99
+/// 0.37 s, slowest 0.71 s).
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const MEASURED_SEARCH_PAGE: Duration = Duration::from_millis(400);
+pub(crate) const MEASURED_SEARCH: Duration = Duration::from_millis(710);
 /// The relay paths the command calls.
 pub(crate) const READ_PATH: &str = "/_knowledge/read";
 pub(crate) const SEARCH_PATH: &str = "/_knowledge/search";
@@ -451,7 +452,7 @@ mod tests {
     #[test]
     fn the_wait_ends_inside_the_relay_window_and_far_above_a_search_page() {
         assert!(FETCH_WAIT < crate::system_relay::CALLBACK_WAIT);
-        assert!(FETCH_WAIT >= 10 * MEASURED_SEARCH_PAGE);
+        assert!(FETCH_WAIT >= 20 * MEASURED_SEARCH);
     }
 
     #[test]
