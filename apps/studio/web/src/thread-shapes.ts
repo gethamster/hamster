@@ -246,7 +246,7 @@ export interface TeamWorkStatus {
     };
   }[];
   /** What the thread's hosted model calls and sandbox time add to the bill (`team_work/spend.rs`); absent with neither. */
-  spend?: { billedUsd: number; modelUsd: number; sandboxUsd: number; tokens: number; sandboxSeconds: number };
+  spend?: { billedUsd: number; modelUsd: number; sandboxUsd: number; sandboxCharging?: boolean; sandboxPricesCurrent?: boolean; tokens: number; sandboxSeconds: number };
 
   /** The newest sandbox's size and whether it can run Docker (`team_work.rs` `sandbox_shape`); null before an owner reported them. */
   sandbox?: { size: string | null; docker: boolean | null; words: string | null } | null;

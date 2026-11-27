@@ -254,6 +254,9 @@ pub(crate) async fn read_in(
         crate::team_work::billed(state),
     );
     result["previewLinks"] = preview_links(state, row.get("preview_links"));
+    if let Some(prices) = crate::team_work::sandbox_prices::for_sizes(state, &offered).await {
+        result["prices"] = prices;
+    }
     Ok(result)
 }
 
@@ -387,6 +390,9 @@ pub(crate) async fn save_in(
     tx.commit().await?;
     let mut result = view(project, &next, &offered, crate::team_work::billed(state));
     result["previewLinks"] = preview_links(state, previews);
+    if let Some(prices) = crate::team_work::sandbox_prices::for_sizes(state, &offered).await {
+        result["prices"] = prices;
+    }
     Ok(result)
 }
 
