@@ -48,8 +48,13 @@ pub fn says(operation: &str, summary: &Value, by: &str) -> String {
         return format!("{term} was retired: {why}.");
     }
     if summary.get("relation").is_some() {
+        let elsewhere = if summary["relation"].get("project").is_some() {
+            " in another project"
+        } else {
+            ""
+        };
         return format!(
-            "{by} recorded that {term} is {} {}.",
+            "{by} recorded that {term} is {} {}{elsewhere}.",
             okf_phrase(summary["relation"]["rel"].as_str()),
             summary["target"].as_str().unwrap_or("another term")
         );

@@ -92,3 +92,37 @@ harness as the seeded founder and teammate; Chief ran on Vertex.
 - **Finding fixed during the run.** A learning run over 20 documents exceeded the 64 KB
   tool result, cutting off its candidate anchors; the snapshot now shares a 24,000
   character budget across its evidence and shows 200 characters of each term's definition.
+
+## LEARN-06 and LEARN-07 term shape run
+
+Run on 2026-11-28 on a local `cargo dev` stack (slot 3, the phase 1 state: oss-system in
+Our Git, 21 learned and starter terms) at the branch `maxtuzz/vocabulary-learning-phase-3`
+(vocabulary phase 3: relations between terms, a person's instruction on a term, and
+retirements with a fixed reason in `read vocabulary/changes`). Calls went through the
+live-eval MCP harness as the seeded founder; Chief and the runs used Vertex. Studio ran
+with `RUST_MIN_STACK=16777216`, since an MCP comment overflows a debug Studio's stack.
+
+- **Record.** Chief opened two threads on request; 40 commit messages and six sentences in
+  the founder's own words went on them as comments ("Sandbox Policy is part of Sandboxes",
+  "a Native-agent AX sandbox is one of our Sandboxes", "Dependency preparation is part of
+  Delivery", "Each Task is part of a Plan", "our Brief is the same concept as the Spec in
+  the Website project"); one unaccepted note said "Federation is part of Distribution"; a
+  second project, Website, held the starter terms.
+- **Runs.** 7 learning runs and 1 review run. The vocabulary grew from 21 to 28 terms
+  (Thread owner, Delivery sandbox, Size step-up, Agent connection and others from the
+  comments). Relations: 1 `kind_of`, 3 `part_of`, 1 `same_as_in` (Brief to the Website
+  project's Spec), each from one person's sentence. "Federation part of Distribution" was
+  held as `agent_only`. No relation came from a shared starter name.
+- **Instruction.** The founder typed to Chief in Studio how to write about a Delivery
+  sandbox; Chief recorded it on the term (`correct`, the person's message as source) and the
+  term page shows it under When writing. The same request sent as an MCP ask had no typed
+  message behind it and was refused; it now returns the queued result.
+- **Retirement.** With Foundations' only change backdated 100 days (no anchors, no
+  mentions), the review run retired it; `read vocabulary/changes` shows "Foundations was
+  retired: nobody used it in 90 days and no code it names exists" with
+  `retired.why = unused_90_days`, and status `convergence.retired` counts it.
+- **Findings fixed during the run.** The feed's operation check (migration 0095) refused a
+  `relate` entry, so the first relation run failed and its lease expired; a relation is now
+  a `revise` entry carrying it. A run saw two other projects with a Spec and proposed no
+  change; `otherProjects` now carries each project's name. A first review run marked the
+  quiet term reviewed; the run instruction now says to retire it.

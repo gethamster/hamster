@@ -28,7 +28,6 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::Row;
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -632,4 +631,32 @@ async fn corroborated(
     Ok(shared
         .iter()
         .any(|text| names.iter().any(|n| verify::phrase_in(text, n))))
+}
+
+#[cfg(test)]
+mod instruction_tests {
+    use super::*;
+
+    #[test]
+    fn chief_records_an_instruction_only_when_the_persons_message_states_it() {
+        let draft = |instruction: Option<&str>| terms::Draft {
+            preferred: "Delivery sandbox".into(),
+            instruction: instruction.map(str::to_owned),
+            ..terms::Draft::default()
+        };
+        let said = "When you write about a Delivery sandbox, always name the thread it serves.";
+        assert!(attested_instruction(&draft(None), None, said));
+        assert!(attested_instruction(
+            &draft(Some("Always name the thread a delivery sandbox serves.")),
+            None,
+            said
+        ));
+        assert!(!attested_instruction(
+            &draft(Some(
+                "Never mention the size or the runtime of a sandbox in release notes."
+            )),
+            None,
+            said
+        ));
+    }
 }
