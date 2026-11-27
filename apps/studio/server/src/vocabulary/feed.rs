@@ -47,13 +47,15 @@ pub fn says(operation: &str, summary: &Value, by: &str) -> String {
         };
         return format!("{term} was retired: {why}.");
     }
-    match operation {
-        "create" | "seed" => format!("{by} added {term}."),
-        "relate" => format!(
+    if summary.get("relation").is_some() {
+        return format!(
             "{by} recorded that {term} is {} {}.",
             okf_phrase(summary["relation"]["rel"].as_str()),
             summary["target"].as_str().unwrap_or("another term")
-        ),
+        );
+    }
+    match operation {
+        "create" | "seed" => format!("{by} added {term}."),
         "merge" => format!("{by} merged {} into {term}.", names()),
         "correct" => format!("A person corrected {term}."),
         "undo" => format!("A person undid an earlier change to {term}."),
@@ -149,7 +151,7 @@ mod tests {
         );
         let relate = json!({"preferred":"Release","relation":{"rel":"part_of","term":"6f9619ff-8b86-d011-b42d-00cf4fc964ff"},"target":"Release lane"});
         assert_eq!(
-            says("relate", &relate, "System vocabulary"),
+            says("revise", &relate, "System vocabulary"),
             "System vocabulary recorded that Release is part of Release lane."
         );
     }

@@ -578,10 +578,10 @@ async fn neighbours(
     run: &Run,
     evidence: &str,
 ) -> AppResult<Vec<Neighbour>> {
-    let projects: Vec<Uuid> = sqlx::query_scalar("SELECT p.id FROM projects p JOIN vocabulary_settings v ON v.project_id=p.id WHERE p.org_id=$1 AND p.id<>$2 AND p.archived_at IS NULL ORDER BY p.id LIMIT $3")
+    let projects: Vec<(Uuid, String)> = sqlx::query_as("SELECT p.id,p.name FROM projects p JOIN vocabulary_settings v ON v.project_id=p.id WHERE p.org_id=$1 AND p.id<>$2 AND p.archived_at IS NULL ORDER BY p.id LIMIT $3")
         .bind(run.org).bind(run.project).bind(NEIGHBOUR_PROJECTS).fetch_all(&mut **tx).await?;
     let mut found = Vec::new();
-    for project in projects {
+    for (project, project_name) in projects {
         if knowledge_files::head(state, project).await?.is_none() {
             continue;
         }
@@ -592,6 +592,7 @@ async fn neighbours(
             if named && found.len() < NEIGHBOUR_TERMS {
                 found.push(Neighbour {
                     project,
+                    project_name: project_name.clone(),
                     id: entry.id,
                     names,
                 });
@@ -695,7 +696,7 @@ pub async fn snapshot(
             "definition":shown(&t.spec.definition, TERM_DEFINITION_SHOWN),"represents":t.spec.represents,
             "relations":t.spec.relations,
             "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),"withdrawnOnly":context.withdrawn.contains(&t.id)})).collect::<Vec<_>>(),
-        "otherProjects": context.neighbours.iter().map(|n| json!({"project":n.project,"id":n.id,"names":n.names})).collect::<Vec<_>>(),
+        "otherProjects": context.neighbours.iter().map(|n| json!({"project":n.project,"projectName":n.project_name,"id":n.id,"names":n.names})).collect::<Vec<_>>(),
         "review": context.review,
         "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":shown(&e.text, per_item)})).collect::<Vec<_>>(),
         "codeIdentifiers": identifiers,

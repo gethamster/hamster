@@ -450,9 +450,7 @@ pub async fn undo(
         let (path, content) =
             restoration(state, project, head, term, row.get("before_revision"), note).await?;
         // An undone relation keeps that relation, not the names it joins, from returning.
-        let relation = (operation == "relate")
-            .then(|| serde_json::from_value::<Relation>(summary["relation"].clone()).ok())
-            .flatten();
+        let relation = serde_json::from_value::<Relation>(summary["relation"].clone()).ok();
         match relation {
             Some(relation) => {
                 sqlx::query("INSERT INTO vocabulary_suppressions(id,org_id,project_id,term_id,reason,digest,word_hashes,evidence_refs,actor_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")

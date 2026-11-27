@@ -78,6 +78,8 @@ pub struct RunContext {
 #[derive(Clone, Debug)]
 pub struct Neighbour {
     pub project: Uuid,
+    /// The other project's name, so a run can tell projects apart.
+    pub project_name: String,
     pub id: Uuid,
     pub names: Vec<String>,
 }
@@ -1028,7 +1030,9 @@ pub fn verify(ctx: &RunContext, proposal: &Proposal) -> Result<Verified, Vec<Ref
                         (
                             spec,
                             false,
-                            "relate",
+                            // The feed's operations are fixed (migration 0095): a relation is a
+                            // revision whose summary carries it.
+                            "revise",
                             json!({"preferred":current.preferred,"relation":relation,"target":other[0],"names":[]}),
                             cited.iter().map(|e| e.reference.clone()).collect(),
                             false,
@@ -1977,7 +1981,7 @@ mod tests {
         )
         .unwrap();
         let outcome = &verified.outcomes[0];
-        assert_eq!(outcome.operation, "relate");
+        assert_eq!(outcome.operation, "revise");
         assert_eq!(
             outcome.spec.relations,
             vec![Relation {
@@ -2099,11 +2103,13 @@ mod tests {
         let other_project = Uuid::new_v4();
         let theirs = Neighbour {
             project: other_project,
+            project_name: "Website".into(),
             id: Uuid::new_v4(),
             names: vec!["Brief".into()],
         };
         let pitch = Neighbour {
             project: other_project,
+            project_name: "Website".into(),
             id: Uuid::new_v4(),
             names: vec!["Pitch".into()],
         };
