@@ -160,6 +160,10 @@ struct Turn {
     /// the turn can be told from one before it.
     #[serde(default)]
     oom_kills_at_start: Option<u64>,
+    /// The turn stopped because the sandbox is moving to one that can run Docker: the
+    /// workspace helper ended it with exit 125 and holds a Docker request for its command.
+    #[serde(default)]
+    docker_move: bool,
 }
 
 /// Register every coding harness with the workspace helper so detached process groups
@@ -755,6 +759,8 @@ impl Supervisor {
                 match supervisor.lock() {
                     Ok(_guard) => {
                         if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
+                            turn.docker_move = status.code() == Some(DOCKER_MOVE_EXIT)
+                                && docker_move_requested(turn.helper_command_id.as_deref()).await;
                             turn.exit_code = status.code();
                             turn.exit_signal = status.signal();
                             turn.observed_at = Some(now());
@@ -1039,6 +1045,9 @@ impl Supervisor {
             "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
+        if let Some(moving) = docker_move(&turn, self.generation) {
+            result["dockerMove"] = json!(moving);
+        }
         if state == "failed" {
             // A failed turn says why, so nobody reads the session's files to find out.
             let out_of_memory = turn
@@ -1153,6 +1162,63 @@ fn failure_reason(
             None => "The session's process ended and printed no error.".to_owned(),
         },
     }
+}
+
+/// The workspace helper's exit code for a command it stopped because the command asked
+/// for Docker (`kata-workspace run`). Other failures can exit 125 too: only a Docker
+/// request the helper holds for the command makes it a move.
+const DOCKER_MOVE_EXIT: i32 = 125;
+
+/// Whether the workspace helper holds a Docker request for this helper-run command, by
+/// `kata-workspace capability <id>`, which prints the request or `null`. Asked once, when
+/// the turn's exit is recorded, because the request is gone once the move is done.
+async fn docker_move_requested(command_id: Option<&str>) -> bool {
+    let Some(command_id) = command_id else {
+        return false;
+    };
+    let output = tokio::process::Command::new("/usr/local/bin/kata-workspace")
+        .args(["capability", command_id])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+    match output {
+        Ok(output) if output.status.success() => docker_request_names(&output.stdout, command_id),
+        Ok(output) => {
+            tracing::warn!(
+                status = %output.status,
+                stderr = %String::from_utf8_lossy(&output.stderr),
+                "The workspace helper did not say whether a Docker move is pending"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "The workspace helper could not be asked about a Docker move");
+            false
+        }
+    }
+}
+
+/// Whether the helper's `capability` answer is a Docker request for `command_id`.
+fn docker_request_names(answer: &[u8], command_id: &str) -> bool {
+    serde_json::from_slice::<Option<Value>>(answer)
+        .ok()
+        .flatten()
+        .is_some_and(|request| {
+            request["version"] == 1
+                && request["capability"] == "docker"
+                && request["command_id"] == command_id
+        })
+}
+
+/// `pending` while the turn's own sandbox generation still runs, so the move is still to
+/// come; `moved` once a later generation reads it, so the session can continue there.
+fn docker_move(turn: &Turn, generation: u64) -> Option<&'static str> {
+    let moving = if turn.generation == generation {
+        "pending"
+    } else {
+        "moved"
+    };
+    (turn.docker_move && turn.exit_code == Some(DOCKER_MOVE_EXIT)).then_some(moving)
 }
 
 /// Characters of a failure's own words returned to the minion.
@@ -1731,6 +1797,89 @@ mod tests {
                 .is_some_and(|error| error.contains("signal 9")),
             "{seen}"
         );
+    }
+
+    /// A turn the workspace helper stopped for a Docker request, inspected by the
+    /// supervisor of sandbox generation `generation`.
+    fn inspect_exit_125(docker_move: bool, generation: u64) -> serde_json::Value {
+        use super::{Attempt, Harness, Supervisor, Turn};
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let root = dir.path().join("coding");
+        let first = Supervisor::at(&root, &app, 1);
+        let attempt = Attempt {
+            attempt_id: "att-docker".into(),
+            harness: Harness::Claude,
+            native_session_id: None,
+            turns: 1,
+        };
+        first
+            .write(
+                &first.attempt_dir("att-docker").join("attempt.json"),
+                &attempt,
+            )
+            .unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        first
+            .write(
+                &first.turn_path("att-docker", 1),
+                &Turn {
+                    helper_command_id: Some("6f1c2d4e-0000-4000-8000-000000000125".into()),
+                    pid: Some(pid),
+                    generation: 1,
+                    exit_code: Some(125),
+                    docker_move,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        Supervisor::at(&root, &app, generation)
+            .inspect("att-docker")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_turn_stopped_for_a_docker_move_says_the_move_is_pending_then_done() {
+        let pending = inspect_exit_125(true, 1);
+        // Studio's coding states stay as they are: the move is a field of its own.
+        assert_eq!(pending["state"], "failed");
+        assert_eq!(pending["dockerMove"], "pending");
+        let moved = inspect_exit_125(true, 2);
+        assert_eq!(moved["dockerMove"], "moved");
+    }
+
+    #[test]
+    fn an_exit_125_without_a_docker_request_is_a_plain_failure() {
+        let seen = inspect_exit_125(false, 1);
+        assert_eq!(seen["state"], "failed");
+        assert!(seen.get("dockerMove").is_none(), "{seen}");
+        assert!(
+            seen["lastError"]
+                .as_str()
+                .is_some_and(|error| error.contains("code 125")),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn only_the_helpers_docker_request_for_the_same_command_is_a_move() {
+        use super::docker_request_names;
+        let id = "6f1c2d4e-0000-4000-8000-000000000125";
+        let request = format!(r#"{{"version":1,"capability":"docker","command_id":"{id}"}}"#);
+        assert!(docker_request_names(request.as_bytes(), id));
+        assert!(!docker_request_names(b"null", id));
+        assert!(!docker_request_names(b"", id));
+        assert!(!docker_request_names(
+            request.as_bytes(),
+            "0a1b2c3d-0000-4000-8000-000000000000"
+        ));
+        assert!(!docker_request_names(
+            request.replace("docker", "gpu").as_bytes(),
+            id
+        ));
     }
 
     #[test]
