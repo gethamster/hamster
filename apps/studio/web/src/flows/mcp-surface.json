@@ -2809,7 +2809,7 @@
     {
       "server": "instance",
       "name": "read vocabulary/status",
-      "description": "How vocabulary learning is going in the project: each term with its origin, standing and sources in plain words, names held until shared material uses them, evidence by source and state, recent runs, code scans and convergence gauges over 30 days. A private source names no conversation. Current project read permission is required.",
+      "description": "How vocabulary learning is going in the project: each term with its origin, standing, sources in plain words and the runs and agent builds that changed it, names held until a person or the code uses them (private-only names counted, not named), evidence by source, by who wrote it and by state, recent runs, code scans and convergence gauges over 30 days. A private source names no conversation. Current project read permission is required.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
       "journeySteps": [
@@ -2820,6 +2820,18 @@
         {
           "flow": "project-learning",
           "step": "read-how-learning-is-going"
+        },
+        {
+          "flow": "project-learning",
+          "step": "vocabulary-learns-from-the-shared-record"
+        },
+        {
+          "flow": "project-learning",
+          "step": "names-only-agents-use-wait"
+        },
+        {
+          "flow": "project-learning",
+          "step": "a-bad-definition-keeps-its-batch"
         }
       ],
       "surface": "path",
@@ -12496,6 +12508,26 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E47": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Hamster reads the team's new comments, thread titles, change descriptions and published documents, learns names people and the code use, holds names only agents use, and keeps the sound part of a batch when one definition is refused.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "16-project-learning.json",
+                "step": "vocabulary-learns-from-the-shared-record"
               }
             ]
           }

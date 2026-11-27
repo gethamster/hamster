@@ -188,7 +188,7 @@ pub(super) async fn complete(
         )
         .await?;
     if !new_terms.is_empty() {
-        // Names delivery had to invent are evidence for the next vocabulary run.
+        // Names delivery reported (made up or taken from neighbouring code) are evidence for the next vocabulary run.
         let text = new_terms
             .iter()
             .map(|t| {
@@ -231,7 +231,7 @@ pub(super) async fn complete(
     Ok(())
 }
 
-/// `newTerms`: names the delivery invented, each with what it means.
+/// `newTerms`: names the delivery used that the vocabulary lacks, each with what it means.
 /// What the thread's status card shows for this result (level 8 of studio-agent-api): the
 /// agent's short `title`, its `details` (the session's own words, without the place lines the
 /// summary appends) and the `repositories` it changed, from the session's report. All are
