@@ -790,7 +790,7 @@ send a preview link.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `delivery` | none | `docker`, `size`, `largestSize`, the sizes this installation offers (`sizes`, each with its label and CPU and memory; `chooseSize` is false when it offers one), what each Docker mode does (`dockerModes`), `previewLinks` and whether sandbox time is billed (`billed`). |
+| read | `delivery` | none | `docker`, `size`, `largestSize`, the sizes this installation offers (`sizes`, each with its label and CPU and memory; `chooseSize` is false when it offers one), what each Docker mode does (`dockerModes`), `previewLinks` and whether sandbox time is billed (`billed`). Where it is, `prices` gives each offered size's dollars an hour without and with Docker, and `charging` false says sandbox time is not charged yet. |
 | update | `delivery?[docker=automatic\|always\|off][&size=<size>][&largestSize=<size>][&previewLinks=on\|off]` | none | Saves the settings given; the others stay. A size this installation does not offer, or a largest size below the default size, is refused with the sizes to choose from. The same values again change nothing. Confirm with the person first. |
 
 ## help
