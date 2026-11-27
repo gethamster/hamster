@@ -17,12 +17,14 @@ installation runs on a base that a System commit does not change, and the engine
 reuse it from its cache.
 
 Docker promotion: the normal runtime has no Docker daemon, so the image's
-`/usr/local/bin/docker` and `docker-compose` are the Kata source's request wrappers
-(`runtime/docker-request`, what its `runtime/Dockerfile.standard-layer` installs). They
-answer help and version through the real CLI at `/usr/libexec/openshell/` and turn any
-other call into a request the owner reads (apps/agent/src/minion_owner/promotion.rs) to
-move the session to its Kata guest. The Kata guest keeps the real CLI: a wrapper there
-would request the move again.
+`/usr/local/bin/docker` and `docker-compose` reach the Kata source's request wrappers
+(`runtime/docker-request`, what its `runtime/Dockerfile.standard-layer` installs, kept as
+`/usr/libexec/openshell/<tool>-request`) through System's docker gate. The gate says when
+the project turned Docker off in Settings > Delivery; otherwise the wrappers answer help
+and version through the real CLI at `/usr/libexec/openshell/` and turn any other call into
+a request the owner reads (apps/agent/src/minion_owner/promotion.rs) to move the session
+to its Kata guest. The Kata guest keeps the real CLI: a wrapper there would request the
+move again.
 """
 import asyncio
 import json
@@ -60,6 +62,18 @@ KATA_LABEL = 'dev.tryhamster.kata-layer.revision'
 REQUEST_WRAPPERS = {'/usr/local/bin/docker': 'runtime/docker-request',
                     '/usr/local/bin/docker-compose': 'runtime/docker-compose-request'}
 DOCKER = '/usr/local/bin/docker'
+# Settings > Delivery's docker gate, from the System files (`environments/docker-gate`). In
+# the normal-runtime image it stands at each wrapper's place on PATH and the wrapper moves
+# beside the real CLI as `<tool>-request`; the gate says when the project turned Docker off
+# (the lifecycle owner writes GATE_STATE) and otherwise runs the wrapper.
+DOCKER_GATE = '/usr/local/lib/system/docker-gate'
+GATE_STATE = '/sandbox/.system-minion/docker'
+
+
+def request_path(target):
+    """Where the normal-runtime image keeps the request wrapper for one PATH target."""
+    return '/usr/libexec/openshell/' + target.rsplit('/', 1)[1] + '-request'
+
 DOCKER_CLI = '/usr/libexec/openshell/docker'
 COMPOSE_CLI = '/usr/libexec/openshell/docker-compose'
 COMPOSE_PLUGIN = '/usr/libexec/docker/cli-plugins/docker-compose'
@@ -121,7 +135,8 @@ def request_docker(image, docker_cli, plan, files):
     for target in (COMPOSE_CLI, COMPOSE_PLUGIN):
         image = image.with_file(target, files[compose], permissions=int(plan['modes'][compose], 8))
     for target, name in plan['request_wrappers'].items():
-        image = image.with_file(target, files[name], permissions=int(plan['modes'][name], 8))
+        image = image.with_file(request_path(target), files[name], permissions=int(plan['modes'][name], 8))
+        image = image.with_symlink(DOCKER_GATE, target)
     loader = plan['musl_loader']
     return image.with_file(loader['target'], files[loader['file']], permissions=int(plan['modes'][loader['file']], 8))
 
@@ -255,10 +270,18 @@ def apply_layer(image, plan, files):
 
 
 async def check_docker(name, image, guest, plan, files):
-    """The image's docker requests the move to the Kata guest; the guest's docker is real."""
+    """The image's docker requests the move to the Kata guest unless the project turned
+    Docker off; the guest's docker is real."""
     for target, wrapper in plan['request_wrappers'].items():
-        require(await image.file(target).contents() == await files[wrapper].contents(),
-                name + ' must carry the Docker request wrapper at ' + target)
+        require(await image.file(request_path(target)).contents() == await files[wrapper].contents(),
+                name + ' must carry the Docker request wrapper at ' + request_path(target))
+    # Docker off: the gate says so and fails before any request; help still answers.
+    probe = ('set -e; mkdir -p "$(dirname ' + GATE_STATE + ')"; echo off > ' + GATE_STATE + ';'
+             ' docker --version; status=0; docker run --rm example.invalid/none true 2>/tmp/off || status=$?;'
+             ' test "$status" -eq 1; cat /tmp/off; ! kata-workspace capabilities | grep -q docker; rm ' + GATE_STATE)
+    output = await sandbox_user(image).with_exec(['/bin/sh', '-c', probe]).stdout()
+    require('Docker is off for this project.' in output,
+            name + ' docker did not say Docker is off: ' + output[-400:])
     # Help and version run locally through the real CLI; any other call is retained as
     # the request the owner reads with `kata-workspace capabilities`, and exits 125.
     probe = ('set -e; docker --version; docker compose version; docker-compose version;'

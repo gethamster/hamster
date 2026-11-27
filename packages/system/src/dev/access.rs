@@ -55,9 +55,10 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         // gateway's default guest so a rebuilt minion image never conflicts with it.
         "sandbox_image": super::gateway::DEFAULT_IMAGE,
         "owner_placements": [
-            // A thread sandbox that runs out of memory steps up to Large (`stack.rs`).
+            // Settings > Delivery offers Small, Standard and Large here; a thread sandbox that
+            // runs out of memory steps up to its project's largest size (`stack.rs`).
             {"template": "thread-minion", "image": minion_image, "resources": "owner-4cpu-8gib",
-             "policy_file": layout.path("policies/thread-minion.yaml"), "sizes": ["large"]},
+             "policy_file": layout.path("policies/thread-minion.yaml"), "sizes": ["small", "large"]},
             {"template": "team-workspace", "image": workspace_image, "resources": "owner-4cpu-8gib",
              "policy_file": layout.path("policies/team-workspace.yaml")},
         ],

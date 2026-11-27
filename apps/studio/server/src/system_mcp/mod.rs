@@ -31,6 +31,16 @@ macro_rules! people_decide {
 
 mod access;
 mod capabilities;
+mod delivery;
+/// `update delivery` as an agent's call runs it, without the MCP transport.
+#[cfg(test)]
+pub(crate) async fn delivery_execute_for_tests(
+    state: &crate::AppState,
+    grant: &crate::agent_access::Grant,
+    args: &serde_json::Value,
+) -> crate::error::AppResult<serde_json::Value> {
+    delivery::execute(state, grant, delivery::SAVE, args).await
+}
 pub mod events;
 pub(crate) mod feedback;
 pub(crate) mod hosted_feedback;

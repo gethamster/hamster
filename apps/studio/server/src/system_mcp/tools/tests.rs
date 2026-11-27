@@ -365,6 +365,7 @@ fn effect(operation: &str) -> Effect {
         | "incidents.get"
         | "members.list"
         | "variables.list"
+        | "delivery.get"
         | "models.settings"
         | "models.catalog"
         | "media.get"
@@ -383,7 +384,8 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.comment"
         | "knowledge.shares.add"
         | "changes.comment"
-        | "changes.reviewers.add" => Effect::Records,
+        | "changes.reviewers.add"
+        | "changes.reviewers.remove" => Effect::Records,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -447,7 +449,9 @@ fn effect(operation: &str) -> Effect {
         | "members.restore"
         | "members.groups.add"
         | "members.groups.remove"
-        // Settings > Variables and secrets under the member's own admin permissions.
+        // Settings > Delivery and Settings > Variables and secrets under the member's own
+        // admin permissions.
+        | "delivery.save"
         | "variables.create"
         | "variables.update"
         | "variables.remove"
@@ -576,6 +580,7 @@ fn search_and_read_split_queries_from_lookups() {
             "members.suspend",
             "members.restore",
             "members.groups.remove",
+            "delivery.save",
             "variables.update",
             "variables.remove",
             "secrets.remove",
@@ -592,6 +597,7 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.dismiss",
             "knowledge.decide",
             "knowledge.revise",
+            "changes.reviewers.remove",
             "changes.submit",
             "changes.approve",
             "changes.reject",
@@ -1380,6 +1386,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             format!("changes/submission:{D}/reviewers?key=k1&member={D}"),
             None,
             "changes.reviewers.add",
+            json!({"changeId":format!("submission:{D}"),"operationId":"k1","memberId":D}),
+        ),
+        (
+            Verb::Update,
+            format!("changes/submission:{D}/reviewers/{D}/removal?key=k1"),
+            None,
+            "changes.reviewers.remove",
             json!({"changeId":format!("submission:{D}"),"operationId":"k1","memberId":D}),
         ),
         (
@@ -2181,6 +2194,14 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "members.groups.remove",
             json!({"memberId":D,"groupId":T}),
+        ),
+        (Verb::Read, "delivery".into(), None, "delivery.get", json!({})),
+        (
+            Verb::Update,
+            "delivery?docker=off&largestSize=large&previewLinks=on".into(),
+            None,
+            "delivery.save",
+            json!({"docker":"off","largestSize":"large","previewLinks":"on"}),
         ),
         (Verb::Read, "variables".into(), None, "variables.list", json!({})),
         (

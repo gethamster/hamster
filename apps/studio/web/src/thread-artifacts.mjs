@@ -113,7 +113,7 @@ function sandboxes(thread) {
   const open = previews.find(line => line.href) ?? null;
   return [{
     kind: 'sandbox', key: `sandbox:${work.workspace?.generation ?? work.recovery?.generation ?? 0}`,
-    title: 'Delivery sandbox', status: sandboxStatus(work), ...sandboxSummary(work),
+    title: 'Delivery sandbox', status: sandboxStatus(work), shape: work.sandbox?.words ?? null, ...sandboxSummary(work),
     href: open?.href ?? null, linkLabel: open ? 'Open preview' : null,
   }];
 }

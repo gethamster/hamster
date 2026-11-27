@@ -88,15 +88,20 @@ test('delegated work is one delivery sandbox with its status and summary, and an
     ...base.teamWork, state: 'running', progress: 'Editing files',
     attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
     workspace: { phase: 'running', generation: 2 },
+    sandbox: { size: 'large', docker: true, words: 'Large, with Docker' },
     previews: [{ port: 5173, active: true, canOpen: true }],
   };
   const [sandbox] = threadArtifacts({ ...base, teamWork: work });
   assert.deepEqual(sandbox, {
-    kind: 'sandbox', key: 'sandbox:2', title: 'Delivery sandbox', status: 'Working', summary: 'Editing files', report: null,
+    kind: 'sandbox', key: 'sandbox:2', title: 'Delivery sandbox', status: 'Working', shape: 'Large, with Docker', summary: 'Editing files', report: null,
     href: `/sandbox-previews/open/${threadId}/5173`, linkLabel: 'Open preview',
   });
   const [closed] = threadArtifacts({ ...base, teamWork: { ...work, previews: [{ port: 5173, active: false }] } });
   assert.equal(closed.href, null);
+  // Before an owner reported a size, the sandbox shows none; it never names the runtime.
+  const [unsized] = threadArtifacts({ ...base, teamWork: { ...work, sandbox: null } });
+  assert.equal(unsized.shape, null);
+  assert.doesNotMatch(JSON.stringify(sandbox), /kata/i);
 });
 
 test('the artifacts are knowledge, then the delivery sandbox; changes are listed apart', () => {
