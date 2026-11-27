@@ -23,6 +23,9 @@ pub struct Config {
     /// The installed release's agent, delivered into each sandbox at start.
     pub sandbox_agent: Option<super::delivery::SandboxAgent>,
     pub retain_replaced_workspaces: bool,
+    /// Runtimes whose thread sandboxes step up one size after running out of
+    /// memory. Their operator declared the larger sizes in sandbox access.
+    pub step_up_runtimes: Vec<crate::openshell::runtime::Runtime>,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
     pub ingress_listen: std::net::SocketAddr,
@@ -39,13 +42,34 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--sandbox-agent DIR] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--sandbox-agent DIR] [--step-up-runtimes standard,docker] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
     let path = PathBuf::from(value);
     ensure!(path.is_absolute(), "{what} must be an absolute path");
     Ok(path)
+}
+
+/// `standard`, `docker` or both, comma-separated.
+fn step_up_runtimes(value: &str) -> Result<Vec<crate::openshell::runtime::Runtime>> {
+    use crate::openshell::runtime::Runtime;
+    let mut runtimes = Vec::new();
+    for name in value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let runtime = match name {
+            "standard" => Runtime::Standard,
+            "docker" => Runtime::Docker,
+            other => bail!("--step-up-runtimes names standard or docker, not {other}"),
+        };
+        if !runtimes.contains(&runtime) {
+            runtimes.push(runtime);
+        }
+    }
+    Ok(runtimes)
 }
 
 impl Config {
@@ -114,6 +138,11 @@ impl Config {
                 .map(|value| value.parse())
                 .transpose()?
                 .unwrap_or(false),
+            step_up_runtimes: values
+                .remove("step-up-runtimes")
+                .map(|value| step_up_runtimes(&value))
+                .transpose()?
+                .unwrap_or_default(),
             first_port: values
                 .remove("first-port")
                 .map_or(Ok(18810), |v| v.parse())?,

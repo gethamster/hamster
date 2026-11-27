@@ -132,6 +132,7 @@ fn authority() -> Authority {
         actor: "actor".into(),
         organization: "org".into(),
         conversation: "conversation".into(),
+        size: Default::default(),
     }
 }
 

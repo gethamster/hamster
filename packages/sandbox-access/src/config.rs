@@ -55,6 +55,11 @@ pub struct OwnerPlacement {
     pub image: String,
     pub resources: SandboxResourceProfile,
     pub policy_file: PathBuf,
+    /// Named sizes besides the base one that the lifecycle owner may place from this
+    /// template, each as its own template `<template>-<size>` with the same image and
+    /// policy. Empty keeps the single base size.
+    #[serde(default)]
+    pub sizes: Vec<crate::sizes::SandboxSize>,
 }
 
 /// One template the owner may place from, with its resolved image and resources.
@@ -63,6 +68,13 @@ pub struct Placement<'a> {
     pub template: &'a str,
     pub image: &'a str,
     pub resources: SandboxResourceProfile,
+}
+
+impl OwnerPlacement {
+    /// The sized templates the operator declared for this placement.
+    pub fn sized_templates(&self) -> impl Iterator<Item = String> + '_ {
+        self.sizes.iter().map(|size| size.template(&self.template))
+    }
 }
 
 /// Operator-selected capacities; enrollment callers cannot select or enlarge them.
@@ -79,9 +91,18 @@ pub enum SandboxResourceProfile {
     /// Native build capacity; requires the standalone deployment boundary.
     #[serde(rename = "standalone-32cpu-128gib")]
     Standalone32Cpu128Gib,
-    /// One owner-placed thread or team environment.
+    /// One owner-placed thread or team environment: the Standard size.
     #[serde(rename = "owner-4cpu-8gib")]
     Owner4Cpu8Gib,
+    /// The Small size of an owner placement, declared through its `sizes`.
+    #[serde(rename = "owner-2cpu-4gib")]
+    Owner2Cpu4Gib,
+    /// The Large size of an owner placement, declared through its `sizes`.
+    #[serde(rename = "owner-8cpu-16gib")]
+    Owner8Cpu16Gib,
+    /// The Extra large size of an owner placement, declared through its `sizes`.
+    #[serde(rename = "owner-8cpu-32gib")]
+    Owner8Cpu32Gib,
 }
 impl SandboxResourceProfile {
     pub(crate) fn resources(self) -> crate::proto::openshell::v1::SandboxResources {
@@ -90,6 +111,9 @@ impl SandboxResourceProfile {
             Self::Local1Cpu2Gib => ("1", "2Gi"),
             Self::Standalone32Cpu128Gib => ("32", "128Gi"),
             Self::Owner4Cpu8Gib => ("4", "8Gi"),
+            Self::Owner2Cpu4Gib => ("2", "4Gi"),
+            Self::Owner8Cpu16Gib => ("8", "16Gi"),
+            Self::Owner8Cpu32Gib => ("8", "32Gi"),
         };
         crate::proto::openshell::v1::SandboxResources {
             cpu: cpu.into(),
@@ -472,10 +496,32 @@ impl Config {
             resources: placement.resources,
         })
     }
-    /// Resolve an explicitly configured placement.
-    pub fn placement<'a>(&'a self, template: &str) -> Option<Placement<'a>> {
-        self.placements()
+    /// Resolve an explicitly configured placement, or a size the operator declared
+    /// for one (`<template>-<size>`), which keeps the base image and takes the size's
+    /// CPU and memory.
+    pub fn placement<'a>(&'a self, template: &'a str) -> Option<Placement<'a>> {
+        if let Some(placement) = self
+            .placements()
             .find(|placement| placement.template == template)
+        {
+            return Some(placement);
+        }
+        let (base, size) = crate::sizes::SandboxSize::split(template)?;
+        let owner = self
+            .owner_placements
+            .iter()
+            .find(|owner| owner.template == base && owner.sizes.contains(&size))?;
+        Some(Placement {
+            template,
+            image: &owner.image,
+            resources: size.profile(),
+        })
+    }
+    /// Every sized template the operator declared, for removal with the base ones.
+    pub fn sized_templates(&self) -> impl Iterator<Item = String> + '_ {
+        self.owner_placements
+            .iter()
+            .flat_map(OwnerPlacement::sized_templates)
     }
     /// The standard image used by Delivery threads on this runtime.
     pub(crate) fn thread_image(&self) -> Option<&str> {
@@ -545,6 +591,32 @@ impl Config {
             ensure!(
                 placement.policy_file.is_absolute(),
                 "owner policy paths must be absolute"
+            );
+            // Sizes step from the Standard base. A standalone Docker guest already has
+            // the host's whole VM profile as its ceiling, so it declares none.
+            let mut sizes = placement.sizes.clone();
+            sizes.sort_unstable();
+            sizes.dedup();
+            ensure!(
+                placement.sizes.is_empty()
+                    || (placement.resources == SandboxResourceProfile::Owner4Cpu8Gib
+                        && sizes.len() == placement.sizes.len()
+                        && !sizes.contains(&crate::sizes::SandboxSize::Standard)),
+                "owner sizes need the owner-4cpu-8gib base and distinct sizes other than standard"
+            );
+        }
+        for profile in [
+            SandboxResourceProfile::Owner2Cpu4Gib,
+            SandboxResourceProfile::Owner8Cpu16Gib,
+            SandboxResourceProfile::Owner8Cpu32Gib,
+        ] {
+            ensure!(
+                self.sandbox_resource_profile != profile
+                    && self
+                        .owner_placements
+                        .iter()
+                        .all(|placement| placement.resources != profile),
+                "sized owner profiles are declared through an owner placement's sizes"
             );
         }
         ensure!(
@@ -792,6 +864,7 @@ pub fn test_owner_placements() -> (Vec<OwnerPlacement>, Vec<(String, Vec<u8>)>) 
             ),
             resources: SandboxResourceProfile::Owner4Cpu8Gib,
             policy_file,
+            sizes: Vec::new(),
         });
     }
     (placements, policies)
@@ -1353,6 +1426,67 @@ mod local_provisioner_tests {
             image_read: None,
             ..fixture.app.config.as_ref().clone()
         }
+    }
+
+    #[tokio::test]
+    async fn owner_placements_declare_named_sizes_from_the_standard_base() {
+        use crate::sizes::SandboxSize;
+        let mut config = local().await;
+        let thread = config
+            .owner_placements
+            .iter_mut()
+            .find(|placement| placement.template == THREAD_TEMPLATE)
+            .expect("thread placement");
+        thread.sizes = vec![SandboxSize::Large, SandboxSize::ExtraLarge];
+        let image = thread.image.clone();
+        config.validate().expect("declared sizes");
+        let large = config
+            .placement("thread-minion-large")
+            .expect("declared size");
+        assert_eq!(
+            (large.template, large.image, large.resources),
+            (
+                "thread-minion-large",
+                image.as_str(),
+                SandboxResourceProfile::Owner8Cpu16Gib
+            )
+        );
+        assert!(config.placement("thread-minion-small").is_none());
+        assert!(config.placement("team-workspace-large").is_none());
+        assert_eq!(
+            config.sized_templates().collect::<Vec<_>>(),
+            ["thread-minion-large", "thread-minion-extra-large"]
+        );
+        // Admission takes a sized template with exactly its base policy.
+        let rules = crate::policy::OwnerRules::from_config(&config);
+        let base = rules
+            .policies
+            .iter()
+            .find(|(template, _)| template == THREAD_TEMPLATE)
+            .map(|(_, bytes)| bytes.clone());
+        assert!(base.is_some());
+        assert!(
+            rules
+                .policies
+                .iter()
+                .any(|(template, bytes)| template == "thread-minion-large"
+                    && Some(bytes) == base.as_ref())
+        );
+        for refused in [
+            vec![SandboxSize::Standard],
+            vec![SandboxSize::Large, SandboxSize::Large],
+        ] {
+            let mut bad = config.clone();
+            bad.owner_placements[0].sizes = refused;
+            assert!(bad.validate().is_err());
+        }
+        let mut bad = config.clone();
+        bad.owner_placements[0].resources = SandboxResourceProfile::Owner8Cpu16Gib;
+        bad.owner_placements[0].sizes.clear();
+        assert!(
+            bad.validate().is_err(),
+            "sized profiles come only from sizes"
+        );
     }
 
     #[tokio::test]

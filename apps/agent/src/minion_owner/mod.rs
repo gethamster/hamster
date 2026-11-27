@@ -30,6 +30,7 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
+mod size;
 mod state;
 mod step_timing;
 #[cfg(test)]
@@ -466,6 +467,7 @@ fn thread_authority(
         actor: text(work, "actorId")?.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "conversationId")?.to_owned(),
+        size: Default::default(),
     })
 }
 
@@ -479,6 +481,7 @@ fn workspace_authority(
         actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "projectId")?.to_owned(),
+        size: Default::default(),
     })
 }
 
@@ -1703,7 +1706,8 @@ impl Owner {
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
-        let template = placement::THREAD_TEMPLATE.to_owned();
+        // A sandbox that stepped up keeps its size when it is placed again.
+        let template = authority.size.template(placement::THREAD_TEMPLATE);
         let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
@@ -2259,6 +2263,8 @@ impl Owner {
                     requests: vec![],
                     workspace_image_revision: Some(revision),
                     create: Some(create),
+                    size: None,
+                    step_up: false,
                 }),
                 ..r
             })?;

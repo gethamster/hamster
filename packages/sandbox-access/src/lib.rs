@@ -19,6 +19,7 @@ pub mod provision;
 pub mod proxy;
 mod recheck;
 pub mod runtime;
+pub mod sizes;
 mod snapshot;
 mod source_credentials;
 pub mod start_image;

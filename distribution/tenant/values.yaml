@@ -38,6 +38,10 @@ studio:
 owner:
   # Installation model provider to attach; empty when the model broker serves models.
   modelProvider: ""
+  # Runtimes (standard, docker; comma-separated) whose thread sandboxes step up one
+  # size after running out of memory. Set it only where sandbox access declares the
+  # larger thread size; empty keeps every sandbox at its base size.
+  stepUpRuntimes: ""
   # ConfigMap with thread-minion.yaml and team-workspace.yaml (OpenShell policies).
   policies: owner-policies
   storageGi: 10

@@ -1,6 +1,7 @@
 //! Durable workspace transfers for capability requests and workspace image updates.
 use super::placement::{Authority, THREAD_TEMPLATE, WORKSPACE_TEMPLATE};
 use super::promotion_transfer::{Pending, Transfer};
+use super::size::Size;
 use super::state::{Promotion, PromotionCreate};
 use super::{Create, Owner, Presence, Record, compact, text, workspace_key};
 use crate::openshell::runtime::Runtime;
@@ -141,6 +142,7 @@ fn access_origin(endpoint: &str) -> Result<String> {
 }
 
 impl Owner {
+    /// The create for a move to Docker, or for an image refresh in place.
     pub(super) fn promotion_create(
         &self,
         source: &Record,
@@ -149,17 +151,30 @@ impl Owner {
         target_name: &str,
         image_update: bool,
     ) -> Result<PromotionCreate> {
-        let source_id = source
-            .sandbox_id
-            .as_deref()
-            .context("source identity missing")?;
-        let mut authority = source
+        let mut target = source
             .authority
             .clone()
             .context("source authority missing")?;
         if !image_update {
-            authority.runtime = Runtime::Docker;
+            target.size = self.docker_size(&target);
+            target.runtime = Runtime::Docker;
         }
+        self.promotion_create_for(source, work, workspace, target_name, target)
+    }
+
+    /// The create that places `source`'s workspace at `authority`.
+    pub(super) fn promotion_create_for(
+        &self,
+        source: &Record,
+        work: &serde_json::Value,
+        workspace: bool,
+        target_name: &str,
+        authority: Authority,
+    ) -> Result<PromotionCreate> {
+        let source_id = source
+            .sandbox_id
+            .as_deref()
+            .context("source identity missing")?;
         let role = if workspace {
             super::delivery::Role::Workspace
         } else {
@@ -168,12 +183,11 @@ impl Owner {
         Ok(PromotionCreate {
             request_id: creation_operation(source_id, target_name),
             target_name: target_name.to_owned(),
-            template: if workspace {
+            template: authority.size.template(if workspace {
                 WORKSPACE_TEMPLATE
             } else {
                 THREAD_TEMPLATE
-            }
-            .to_owned(),
+            }),
             policy: self
                 .config
                 .placement_policy(authority.runtime, workspace)?
@@ -203,8 +217,31 @@ impl Owner {
             .await
     }
 
+    /// The size a thread sandbox steps up to after running out of memory, when its
+    /// runtime steps up and it is below the ceiling. Team workspaces do not step up.
+    fn step_up_size(&self, key: &str, authority: &Authority) -> Option<Size> {
+        if key.starts_with("workspace:")
+            || !self.config.step_up_runtimes.contains(&authority.runtime)
+        {
+            return None;
+        }
+        authority.size.step_up()
+    }
+
+    /// The size a move to Docker keeps: the source's, where Docker sandboxes step up
+    /// too; otherwise the Standard base, which on a standalone host is the whole
+    /// operator VM profile.
+    fn docker_size(&self, source: &Authority) -> Size {
+        if self.config.step_up_runtimes.contains(&Runtime::Docker) {
+            source.size
+        } else {
+            Size::Standard
+        }
+    }
+
     /// A capability signal is a request, never permission to change policy or identity.
-    /// True when this pass is done: a promotion was requested or the environment lost.
+    /// An out-of-memory kill moves a thread sandbox up one size the same way.
+    /// True when this pass is done: a move was requested or the environment lost.
     pub(super) async fn poll_docker(
         &mut self,
         key: &str,
@@ -215,7 +252,12 @@ impl Owner {
             .authority
             .as_ref()
             .context("placement authority missing")?;
-        if authority.runtime != Runtime::Standard {
+        let step_up = self.step_up_size(key, authority);
+        let stepping_up = record
+            .promotion
+            .as_ref()
+            .is_some_and(|intent| intent.step_up);
+        if authority.runtime != Runtime::Standard && step_up.is_none() && !stepping_up {
             return Ok(false);
         }
         if record.promotion.is_none() {
@@ -225,23 +267,34 @@ impl Owner {
                 .context("placement identity missing")?;
             // A failed poll must not stop the presence check that follows: a gone,
             // failed or unreachable sandbox is found there and recovered.
-            let requests = match self
-                .placement
-                .docker_requests(authority, &record.name, id)
-                .await
-            {
-                Ok(requests) => {
-                    self.exec_failing_since.remove(key);
-                    requests
+            let requests = if authority.runtime == Runtime::Standard {
+                match self
+                    .placement
+                    .docker_requests(authority, &record.name, id)
+                    .await
+                {
+                    Ok(requests) => {
+                        self.exec_failing_since.remove(key);
+                        requests
+                    }
+                    Err(error) => {
+                        let generation =
+                            work["generation"].as_i64().context("generation missing")?;
+                        return Ok(self.exec_failed(key, &record, generation, &error).await);
+                    }
                 }
-                Err(error) => {
-                    let generation = work["generation"].as_i64().context("generation missing")?;
-                    return Ok(self.exec_failed(key, &record, generation, &error).await);
-                }
+            } else {
+                Vec::new()
             };
-            if requests.is_empty() {
+            let (size, step_up) = if !requests.is_empty() {
+                (self.docker_size(authority), false)
+            } else if let Some(size) = step_up
+                && self.ran_out_of_memory(key, &record, authority, id).await
+            {
+                (size, true)
+            } else {
                 return Ok(false);
-            }
+            };
             let generation = work["generation"].as_i64().context("generation missing")? + 1;
             let target_name = if let Some(project) = key.strip_prefix("workspace:") {
                 format!("tw-{}-{generation}", compact(project))
@@ -257,21 +310,27 @@ impl Owner {
                     "subject":key,"error":format!("{error:#}")}));
                 return Ok(false);
             }
-            let create = self.promotion_create(
+            let intent = Promotion {
+                target_name,
+                target_id: None,
+                generation,
+                requests,
+                workspace_image_revision: None,
+                create: None,
+                size: Some(size),
+                step_up,
+            };
+            let create = self.promotion_create_for(
                 &record,
                 work,
                 key.starts_with("workspace:"),
-                &target_name,
-                false,
+                &intent.target_name,
+                intent.target(authority),
             )?;
             self.store.update(key, |r| Record {
                 promotion: Some(Promotion {
-                    target_name,
-                    target_id: None,
-                    generation,
-                    requests,
-                    workspace_image_revision: None,
                     create: Some(create),
+                    ..intent
                 }),
                 ..r
             })?;
@@ -289,20 +348,57 @@ impl Owner {
                 return Ok(false);
             }
         }
+        let intent = self
+            .store
+            .get(key)?
+            .promotion
+            .clone()
+            .context("move intent missing")?;
         self.unforward(key).await;
         // Studio fences the old binding before authorizing the next generation.
         let body = match key.strip_prefix("workspace:") {
             Some(project) => {
                 json!({"action":"workspace_lost","projectId":project,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
             }
+            None if intent.step_up => {
+                let to = intent.target(authority).size;
+                json!({"action":"lost","threadId":key,"generation":work["generation"],
+                    "reason":format!("The sandbox ran out of memory and moved up to {}; interrupted commands must not be replayed automatically", to.label()),
+                    "stepUp":{"from":authority.size,"to":to,"because":"out_of_memory"}})
+            }
             None => {
                 json!({"action":"lost","threadId":key,"generation":work["generation"],"reason":"Docker capability requested; interrupted commands must not be replayed automatically"})
             }
         };
         self.api(body).await?;
-        self.store
-            .record(json!({"event":"docker_promotion_requested","subject":key,"runtime":"docker"}));
+        if intent.step_up {
+            self.store.record(json!({"event":"size_step_up_requested","subject":key,
+                "from":authority.size,"to":intent.target(authority).size,"because":"out_of_memory"}));
+        } else {
+            self.store.record(
+                json!({"event":"docker_promotion_requested","subject":key,"runtime":"docker"}),
+            );
+        }
         Ok(true)
+    }
+
+    /// Whether the memory limit killed a process in this sandbox. A failed read is
+    /// logged and counts as no: the next pass reads again.
+    async fn ran_out_of_memory(
+        &self,
+        key: &str,
+        record: &Record,
+        authority: &Authority,
+        id: &str,
+    ) -> bool {
+        match self.placement.oom_kills(authority, &record.name, id).await {
+            Ok(kills) => kills > 0,
+            Err(error) => {
+                // Every pass reads again, so this is not journaled.
+                tracing::debug!(subject = key, error = %format!("{error:#}"), "memory events unread");
+                false
+            }
+        }
     }
 
     pub(super) async fn promote(&mut self, work: &serde_json::Value) -> Result<()> {
@@ -332,7 +428,7 @@ impl Owner {
             .context("source authority missing")?;
         let image_update = intent.workspace_image_revision.is_some();
         ensure!(
-            image_update || source_authority.runtime == Runtime::Standard,
+            image_update || intent.step_up || source_authority.runtime == Runtime::Standard,
             "only normal sandboxes are promoted"
         );
         if image_update {
@@ -348,14 +444,7 @@ impl Owner {
             .sandbox_id
             .as_deref()
             .context("source sandbox identity missing")?;
-        let target_authority = Authority {
-            runtime: if image_update {
-                source_authority.runtime
-            } else {
-                Runtime::Docker
-            },
-            ..source_authority.clone()
-        };
+        let target_authority = intent.target(&source_authority);
         ensure!(
             intent.target_name != source.name,
             "promotion target name matches the authoritative source"
@@ -510,12 +599,12 @@ impl Owner {
             if stale_image {
                 intent.workspace_image_revision = self.config.workspace_image_revision.clone();
             }
-            intent.create = Some(self.promotion_create(
+            intent.create = Some(self.promotion_create_for(
                 &source,
                 work,
                 workspace,
                 &intent.target_name,
-                image_update,
+                target_authority.clone(),
             )?);
             self.store.update(&key, |r| Record {
                 promotion: Some(intent),
@@ -566,13 +655,12 @@ impl Owner {
             intent.target_name != source.name && source.sandbox_id.as_deref() != Some(id),
             "promotion destination aliases its authoritative source"
         );
-        let mut authority = source
-            .authority
-            .clone()
-            .context("source authority missing")?;
-        if intent.workspace_image_revision.is_none() {
-            authority.runtime = Runtime::Docker;
-        }
+        let authority = intent.target(
+            source
+                .authority
+                .as_ref()
+                .context("source authority missing")?,
+        );
         self.delete_before_reallocation(key, &authority, &intent.target_name, id)
             .await
     }
@@ -682,14 +770,7 @@ impl Owner {
             .target_id
             .as_deref()
             .context("target identity missing")?;
-        let target_authority = Authority {
-            runtime: if image_update {
-                source_authority.runtime
-            } else {
-                Runtime::Docker
-            },
-            ..source_authority.clone()
-        };
+        let target_authority = intent.target(source_authority);
         let operation = creation_operation(source_id, &intent.target_name);
         let definitions = definitions_snapshot(&operation);
         let mut retained = source.clone();
@@ -722,6 +803,8 @@ impl Owner {
         self.store.put(key, target)?;
         let event = if image_update {
             "workspace_image_updated"
+        } else if intent.step_up {
+            "size_step_up_committed"
         } else {
             "docker_promotion_committed"
         };

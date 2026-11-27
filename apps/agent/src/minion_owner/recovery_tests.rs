@@ -71,6 +71,8 @@ struct Scripted {
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
+    /// The `oom_kill` count the sandbox's memory cgroup reports; None: unreadable.
+    oom_kills: Mutex<Option<u64>>,
     /// Commands in the sandbox are refused, as when a gateway restart invalidated
     /// its supervisor's token.
     exec_unauthenticated: Mutex<bool>,
@@ -214,6 +216,10 @@ impl Placement for Scripted {
         _: &str,
         command: Vec<String>,
     ) -> Result<Vec<u8>> {
+        if command.get(1).map(String::as_str) == Some("/sys/fs/cgroup/memory.events") {
+            let kills = (*self.oom_kills.lock().unwrap()).context("no memory cgroup")?;
+            return Ok(format!("low 0\nhigh 0\nmax 3\noom 1\noom_kill {kills}\n").into_bytes());
+        }
         if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
@@ -795,6 +801,7 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         workspace_image_revision: None,
         sandbox_agent: None,
         retain_replaced_workspaces: false,
+        step_up_runtimes: Vec::new(),
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -3458,6 +3465,89 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
 }
 
 #[tokio::test]
+async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
+    use super::size::Size;
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    *h.placement.oom_kills.lock().unwrap() = Some(1);
+    // Only a runtime whose operator declared the sizes steps up.
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert!(h.sent("lost").await.is_empty());
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard];
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.next_check.clear();
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    let lost = h.sent("lost").await;
+    assert_eq!(lost.len(), 1);
+    assert_eq!(
+        lost[0]["stepUp"],
+        json!({"from":"standard","to":"large","because":"out_of_memory"})
+    );
+    assert!(
+        lost[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("The sandbox ran out of memory and moved up to Large")
+    );
+    let intent = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert!(intent.step_up && intent.requests.is_empty());
+    assert_eq!(intent.size, Some(Size::Large));
+    let create = intent.create.unwrap();
+    assert_eq!(create.template, "thread-minion-large");
+    assert_eq!(
+        (create.authority.runtime, create.authority.size),
+        (Runtime::Standard, Size::Large)
+    );
+    // The journaled transfer places the Large sandbox and switches over to it.
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = converge_complete(&mut h, &work).await;
+    assert!(
+        h.placement
+            .created_templates
+            .lock()
+            .unwrap()
+            .contains(&("tm-thread1-4".to_owned(), "thread-minion-large".to_owned())),
+        "{:?}",
+        h.placement.created_templates.lock().unwrap()
+    );
+    let moved = h.owner.store.get(THREAD).unwrap().clone();
+    assert_eq!(moved.name, "tm-thread1-4");
+    assert!(moved.promotion.is_none());
+    let authority = moved.authority.unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Standard, Size::Large)
+    );
+    assert_eq!(h.sent("activate").await[0]["sandboxId"], "tm-thread1-4-id");
+    // Large is the ceiling for now: running out of memory again moves nothing.
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tm-thread1-4".into(),
+        ("tm-thread1-4-id".into(), Phase::Ready),
+    );
+    let mut ready = desired("run", "ready");
+    ready["generation"] = 4.into();
+    h.owner.next_check.clear();
+    let _ = h.owner.converge(&ready).await;
+    assert_eq!(h.sent("lost").await.len(), 1);
+}
+
+#[tokio::test]
 async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_target() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
@@ -3484,6 +3574,8 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 requests: vec![uuid::Uuid::new_v4().to_string()],
                 workspace_image_revision: None,
                 create: Some(create),
+                size: None,
+                step_up: false,
             });
             record
         })
@@ -3572,6 +3664,8 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     requests: vec![uuid::Uuid::new_v4().to_string()],
                     workspace_image_revision: None,
                     create: Some(create),
+                    size: None,
+                    step_up: false,
                 });
                 record
             })
@@ -3672,6 +3766,8 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 requests: vec![uuid::Uuid::new_v4().to_string()],
                 workspace_image_revision: None,
                 create: Some(create),
+                size: None,
+                step_up: false,
             });
             record
         })
@@ -3707,6 +3803,8 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 requests: vec!["interrupted-command".into()],
                 workspace_image_revision: None,
                 create: None,
+                size: None,
+                step_up: false,
             });
             record
         })
@@ -5791,6 +5889,8 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 requests: vec![],
                 workspace_image_revision: Some("new-image".into()),
                 create: None,
+                size: None,
+                step_up: false,
             }),
             ..record
         })
@@ -5964,6 +6064,7 @@ async fn retained_workspace_cleanup_adopts_legacy_authority_before_provider_call
             organization: "retained-org".into(),
             conversation: "retained-conversation".into(),
             runtime: crate::openshell::runtime::Runtime::Standard,
+            size: Default::default(),
         };
         h.owner
             .store
@@ -6084,6 +6185,8 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 requests: vec![],
                 workspace_image_revision: Some("next-image".into()),
                 create: None,
+                size: None,
+                step_up: false,
             }),
             ..record
         })
@@ -6308,6 +6411,8 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     requests: vec!["request-docker".into()],
                     workspace_image_revision: None,
                     create: Some(create),
+                    size: None,
+                    step_up: false,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -6404,6 +6509,8 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             requests: vec!["request-docker".into()],
                             workspace_image_revision: None,
                             create: Some(create),
+                            size: None,
+                            step_up: false,
                         });
                         record
                     })
