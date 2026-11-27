@@ -218,14 +218,18 @@ impl Owner {
     }
 
     /// The size a thread sandbox steps up to after running out of memory, when its
-    /// runtime steps up and it is below the ceiling. Team workspaces do not step up.
+    /// runtime steps up and it is below its project's largest size, among the sizes this
+    /// host offers. Team workspaces do not step up.
     fn step_up_size(&self, key: &str, authority: &Authority) -> Option<Size> {
         if key.starts_with("workspace:")
             || !self.config.step_up_runtimes.contains(&authority.runtime)
         {
             return None;
         }
-        authority.size.step_up()
+        authority
+            .size
+            .step_up_to(self.delivery_for(key).largest_size)
+            .filter(|size| self.config.thread_sizes.contains(size))
     }
 
     /// The size a move to Docker keeps: the source's, where Docker sandboxes step up
@@ -267,7 +271,9 @@ impl Owner {
                 .context("placement identity missing")?;
             // A failed poll must not stop the presence check that follows: a gone,
             // failed or unreachable sandbox is found there and recovered.
-            let requests = if authority.runtime == Runtime::Standard {
+            // A project with Docker off never moves to Docker: its docker command says so.
+            let docker_off = self.delivery_for(key).docker == super::size::DockerMode::Off;
+            let requests = if authority.runtime == Runtime::Standard && !docker_off {
                 match self
                     .placement
                     .docker_requests(authority, &record.name, id)
