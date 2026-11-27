@@ -77,7 +77,8 @@ fn is_search(command: &str) -> bool {
 
 /// The uses one shell command makes of the copy.
 fn command_uses(command: &str) -> Vec<Use> {
-    if !command.contains(KNOWLEDGE) {
+    // The `knowledge` command's own calls are logged by Studio as fetches.
+    if !command.contains(KNOWLEDGE) || command.contains("system-agent knowledge") {
         return Vec::new();
     }
     if is_search(command) {
@@ -94,10 +95,11 @@ fn command_uses(command: &str) -> Vec<Use> {
             (path.ends_with(".md") || path.ends_with(".markdown")).then(|| opened(path))
         })
         .collect();
-    if files.is_empty() {
-        // `cd` into the copy, a `cat` of a glob: still a use, without one file to name.
+    if files.is_empty() && command.contains(&format!("cd {KNOWLEDGE}")) {
+        // Working inside the copy: still a use, without one file to name.
         vec![searched(command)]
     } else {
+        // A command that only names the folder, such as text it writes, is no use of it.
         files
     }
 }
@@ -292,6 +294,25 @@ mod tests {
             "command":"bash -lc 'sed -n 1,80p /sandbox/knowledge/decisions/x.md'"}}),
         );
         assert_eq!(uses(&sed), vec![opened("decisions/x.md")]);
+    }
+
+    #[test]
+    fn text_that_only_names_the_copy_and_on_demand_calls_are_not_uses() {
+        let writes = line(
+            json!({"type":"item.completed","item":{"type":"command_execution",
+            "command":"bash -lc \"cat > NOTES.md <<'EOF'\nfiles live in /sandbox/knowledge\nEOF\""}}),
+        );
+        assert!(uses(&writes).is_empty());
+        let fetch = line(
+            json!({"type":"item.completed","item":{"type":"command_execution",
+            "command":"bash -lc \"system-agent knowledge read /sandbox/knowledge/a.md\""}}),
+        );
+        assert!(uses(&fetch).is_empty());
+        let inside = line(
+            json!({"type":"item.completed","item":{"type":"command_execution",
+            "command":"bash -lc 'cd /sandbox/knowledge && cat *'"}}),
+        );
+        assert_eq!(uses(&inside).len(), 1);
     }
 
     #[test]
