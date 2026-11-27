@@ -35,6 +35,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+pub(crate) mod sandbox_prices;
 mod sandbox_writes;
 pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
@@ -275,6 +276,19 @@ fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
     }
     view
 }
+/// The newest sandbox allocation's size and Docker state, with the words people read
+/// ("Large, with Docker"); null when no owner reported them.
+async fn sandbox_shape(state: &AppState, thread: Uuid) -> AppResult<Option<Value>> {
+    let row: Option<(Option<String>, Option<bool>)> = sqlx::query_as("SELECT sandbox_size,sandbox_docker FROM team_delivery_bindings WHERE thread_id=$1 AND (sandbox_size IS NOT NULL OR sandbox_docker IS NOT NULL) ORDER BY generation DESC,created_at DESC LIMIT 1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|(size, docker)| {
+        json!({"size": size, "docker": docker,
+            "words": crate::delivery_settings::sandbox_words(size.as_deref(), docker)})
+    }))
+}
+
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
@@ -303,6 +317,7 @@ pub(crate) async fn status_with(
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
+    let sandbox = sandbox_shape(state, thread).await?;
     let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
@@ -415,9 +430,11 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
-    )
+    let mut status =
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    // On a billed instance, what the thread's models and sandbox time cost so far.
+    add_spend(state, thread, &mut status).await;
+    Ok(status)
 }
 /// The knowledge documents on the thread that `actor` can read, oldest first: what it
 /// published and what members put on it (`knowledge_files/thread.rs`).
@@ -3864,7 +3881,7 @@ fn vocabulary_block(terms: &Value) -> String {
         return String::new();
     }
     format!(
-        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you must name a concept that is not here, follow the neighbouring code's naming and list the new name in your result's newTerms):\n{}",
+        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you name a concept that is not here, follow the neighbouring code's naming and list the name in your result's newTerms with what it means, whether you made it up or took it from the neighbouring code):\n{}",
         lines.join("\n")
     )
 }

@@ -218,14 +218,18 @@ impl Owner {
     }
 
     /// The size a thread sandbox steps up to after running out of memory, when its
-    /// runtime steps up and it is below the ceiling. Team workspaces do not step up.
+    /// runtime steps up and it is below its project's largest size, among the sizes this
+    /// host offers. Team workspaces do not step up.
     fn step_up_size(&self, key: &str, authority: &Authority) -> Option<Size> {
         if key.starts_with("workspace:")
             || !self.config.step_up_runtimes.contains(&authority.runtime)
         {
             return None;
         }
-        authority.size.step_up()
+        authority
+            .size
+            .step_up_to(self.delivery_for(key).largest_size)
+            .filter(|size| self.config.thread_sizes.contains(size))
     }
 
     /// The size a move to Docker keeps: the source's, where Docker sandboxes step up
@@ -267,7 +271,9 @@ impl Owner {
                 .context("placement identity missing")?;
             // A failed poll must not stop the presence check that follows: a gone,
             // failed or unreachable sandbox is found there and recovered.
-            let requests = if authority.runtime == Runtime::Standard {
+            // A project with Docker off never moves to Docker: its docker command says so.
+            let docker_off = self.delivery_for(key).docker == super::size::DockerMode::Off;
+            let requests = if authority.runtime == Runtime::Standard && !docker_off {
                 match self
                     .placement
                     .docker_requests(authority, &record.name, id)
@@ -387,8 +393,10 @@ impl Owner {
     /// under its name: a policy it rejects, or an earlier admission of the same request
     /// that never succeeded. It never accepts that request identity again, and the
     /// identity follows from the target name (`creation_operation`), so replaying it
-    /// can never move the sandbox. The next attempt takes the next name and a create
-    /// built afresh, with the policy and providers the owner has now.
+    /// can never move the sandbox. The same holds for a saved create whose policy is
+    /// no longer the operator's: access denies it on every attempt. The next attempt
+    /// takes the next name and a create built afresh, with the policy and providers
+    /// the owner has now.
     fn renew_refused_promotion(
         &mut self,
         key: &str,
@@ -577,6 +585,17 @@ impl Owner {
                 policy.encode_to_vec() == create.policy,
                 "promotion policy bytes changed during decoding"
             );
+            // A release can change the operator's placement policy while a move waits.
+            // Access then denies the saved create ("placement differs from the
+            // operator-pinned template and policy") on every attempt. Nothing is placed
+            // under its name, so the move takes the next name with today's policy.
+            let current = self
+                .config
+                .placement_policy(create.authority.runtime, workspace)?
+                .encode_to_vec();
+            if observed.is_none() && create.policy != current {
+                return self.renew_refused_promotion(&key, &source, work, intent, target_authority);
+            }
             let command = create
                 .command
                 .iter()

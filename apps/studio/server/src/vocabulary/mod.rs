@@ -5,6 +5,7 @@
 pub mod dreaming;
 pub mod evidence;
 pub mod inventory;
+pub mod record;
 pub mod seed;
 pub mod settings;
 pub mod status;
@@ -33,10 +34,15 @@ use uuid::Uuid;
 /// How often Studio checks project repositories for a new commit to scan.
 const WATCH_SECONDS: u64 = 300;
 
-/// Background loop: when a project's code moves, scan the new commit. Each scan is
-/// keyed by commit, so concurrent replicas at worst repeat an idempotent scan.
+/// Background loop: when a project's code moves, scan the new commit, and read what is new
+/// in each project's shared record. Each scan is keyed by commit and each record item by its
+/// source and digest, so concurrent replicas at worst repeat idempotent work.
 pub async fn watch(state: AppState) {
     loop {
+        // Boxed: the sweep loads the knowledge graph, a large future for a worker's stack.
+        if let Err(error) = Box::pin(record::sweep_all(&state)).await {
+            tracing::warn!(%error, "Vocabulary record sweep pending");
+        }
         match inventory::watched_projects(&state).await {
             Ok(projects) => {
                 for (org, project) in projects {

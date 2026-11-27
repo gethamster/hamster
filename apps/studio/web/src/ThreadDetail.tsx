@@ -737,6 +737,7 @@ export function Detail({
                   const previous = displayedConversation.messages[index - 1];
                   // Untimed timelines are unsorted, so they get no separators.
                   const timestamp = timed ? timestampBefore(m.at!, previous?.at) : null;
+                  const own = !m.sourceId && (m.authorId ? m.authorId === currentUserId : m.author === "You");
                   return (
                   <Fragment key={m.id ?? m.deliveryId ?? index}>
                   {placedAt(index)}
@@ -754,14 +755,10 @@ export function Detail({
                       m.sourceId && m.sourceId !== conversation.id
                         ? conversations.find((n) => n.id === m.sourceId)
                             ?.title || "Thread"
-                        : m.author
+                        : own ? "You" : m.author
                     }
                     outgoing={
-                      m.sourceId
-                        ? m.sourceId === conversation.id
-                        : m.authorId
-                          ? m.authorId === currentUserId
-                          : m.author === "You"
+                      m.sourceId ? m.sourceId === conversation.id : own
                     }
                     actions={
                       m.text.trim() && !m.exchange ? <ThreadMessageAction

@@ -1458,8 +1458,9 @@ pub struct Complete {
     /// Operation IDs of passing validation_run records. Validation is
     /// what the runtime recorded, never a description written here.
     pub validation_runs: Vec<String>,
-    /// Names this delivery had to invent for concepts the project vocabulary lacks, each
-    /// with what it means; System learns from them. Never write vocabulary files yourself.
+    /// Names this delivery used for concepts the project vocabulary lacks, made up or taken
+    /// from the neighbouring code, each with what it means; System learns from them. Never
+    /// write vocabulary files yourself.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub new_terms: Vec<NewTerm>,
 }

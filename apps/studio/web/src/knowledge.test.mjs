@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, waitingOnNames, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+
+test("waiting on names the viewer as you, first, and nobody as null", () => {
+  const ana = { memberId: "ana", name: "Ana Ruiz" }, ben = { memberId: "ben", name: "Ben Okafor" }, cy = { memberId: "cy", name: "Cy Lee" };
+  assert.equal(waitingOnNames([ana, ben], "ana"), "you and Ben Okafor");
+  assert.equal(waitingOnNames([ben, ana, cy], "ana"), "you, Ben Okafor and Cy Lee");
+  assert.equal(waitingOnNames([ben], "ana"), "Ben Okafor");
+  assert.equal(waitingOnNames([], "ana"), null);
+});
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";

@@ -13,7 +13,7 @@ live run in this family is LEARN-06's, below.
 | LEARN-03 | NOT RUN | Keep the original and corrected versions, stale-version refusal, forget receipt, new-turn recall/search, suppression and reindex result, and explicit remember-again receipt. Keep prior chat history separate from current memory. |
 | LEARN-04 | NOT RUN | Retain the human-source capture, verified run identity and outcome, fact origin and citation, and a fresh read and answer after settlement. Include forwarded and shared-message controls and prove no project publication. |
 | LEARN-05 | NOT RUN | Retain the isolated snapshot and verifier result for a protected edit and quoted instruction, unchanged memory head on rejection, and the owner-only offer from a separate supported run. Confirm project knowledge is unchanged. Use the owner-authenticated browser API for status evidence because this build has no lesson-offer screen. |
-| LEARN-06 | PARTIAL | On 2026-11-27, see [LEARN-06 first live run](#learn-06-first-live-run). Code and private evidence, applied batches, System receipts, learned term revisions and the private-only hold were retained; shared thread-message evidence and the next Chief context read were not exercised. |
+| LEARN-06 | PARTIAL | On 2026-11-27, see [LEARN-06 first live run](#learn-06-first-live-run) and [the shared-record run](#learn-06-shared-record-run). Code and private evidence, applied batches, System receipts, learned term revisions and the private-only hold were retained; shared thread-message evidence and the next Chief context read were not exercised. |
 | LEARN-07 | NOT RUN | Keep the prior and corrected or undone feed entries, term revisions and attribution. Run learning again with conflicting evidence and prove it cannot rewrite the human correction or reintroduce the suppressed term. |
 | LEARN-08 | NOT RUN | Retain imported and stored bytes, document ID and before/after revisions, the stale-save refusal, historical read, and a search hit beyond the first unfiltered page. Include an unreadable-record control. |
 | LEARN-09 | NOT RUN | Keep the old accepted, proposed replacement, accepted replacement and historical revisions, reviewed acceptance or retirement receipts, and matching bindings at each transition. Include a rejected replacement and unrelated scope control. |
@@ -49,3 +49,46 @@ Findings: many bootstrap terms name code folders ("A discovery area in
 oss-system covering …") because area evidence is only identifiers and anchors;
 one unbacked definition rejects a whole batch, and the next run then often
 proposes no change for its area.
+
+## LEARN-06 shared-record run
+
+Run on 2026-11-28 on a local `cargo dev` stack (slot 9) at the branch
+`maxtuzz/vocabulary-learning-phase-2` (vocabulary phase 2: the shared-record sweep,
+corroboration of agent-written names, per-operation verification, folder-name refusal,
+lineage and gauges in `read vocabulary/status`). Calls went through the live-eval MCP
+harness as the seeded founder and teammate; Chief ran on Vertex.
+
+- **Record.** The project held a snapshot of oss-system main (3,190 files) in Our Git; the
+  repository's 321 Markdown files published as knowledge (four ADRs as proposed decisions:
+  three accepted in Studio, one by the founder's agent on request over MCP); two threads
+  Chief opened; 220 commit messages as the two members' comments, three delivery sandbox
+  comments, and one founder comment over MCP. The 220 comments were written straight to
+  the thread record because a thread comment over MCP overflows a debug Studio's stack
+  (the lesson on that; Studio was later built at `opt-level = 1` and the MCP comment
+  worked).
+- **Sweep.** The five-minute sweep recorded the documents, 2 thread titles and 223
+  comments, at most 100 a pass and never past 400 waiting (one pass took 21 comments with
+  379 waiting). Documents were agent-written until a person accepted them; the agent's
+  on-request acceptance matched its `mcp.decide` audit row and did not count.
+- **Runs.** 17 code-area runs (3 applied, 13 no change, 1 rejected), then 28 learning runs
+  (19 applied, 8 no change, 1 rejected). The vocabulary grew from 5 starter terms to 59 (54 learned),
+  17 of them citing people's thread comments. Each term in `read vocabulary/status` lists
+  its sources (thread comment, document, code area, private message) and `changedBy` with
+  run and agent build.
+- **Partial batches.** Nine operations were dropped while their batches applied:
+  `unsupported_definition` 3, `uncited_or_foreign_evidence` 3, `name_not_in_evidence` 2,
+  `folder_name` 1. Two runs were refused whole because their only operation was refused: a code-area run
+  naming the `dependency-preparation` folder, and a learning run with one unbacked
+  definition. Dependency preparation was later learned from
+  documents' prose as a process.
+- **Folder names.** No "X area in oss-system" terms. Federation and Dependency preparation
+  were refused as folder names in code-area runs; Foundations was learned from prose as
+  the component.
+- **Corroboration.** Standby slot and Area digest, written only in delivery sandbox
+  comments, were held as `agent_only`; Release lane, also in the founder's comment, was
+  learned with two thread-comment sources. Status listed 11 agent-only names by name and
+  2 private-only names by count. The private Release lane evidence an earlier run held was
+  requeued when the founder's comment was swept.
+- **Finding fixed during the run.** A learning run over 20 documents exceeded the 64 KB
+  tool result, cutting off its candidate anchors; the snapshot now shares a 24,000
+  character budget across its evidence and shows 200 characters of each term's definition.
