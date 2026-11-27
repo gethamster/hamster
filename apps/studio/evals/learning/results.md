@@ -108,7 +108,7 @@ with `RUST_MIN_STACK=16777216`, since an MCP comment overflows a debug Studio's 
   Delivery", "Each Task is part of a Plan", "our Brief is the same concept as the Spec in
   the Website project"); one unaccepted note said "Federation is part of Distribution"; a
   second project, Website, held the starter terms.
-- **Runs.** 7 learning runs and 1 review run. The vocabulary grew from 21 to 28 terms
+- **Runs.** 9 learning runs (5 applied, 2 no change, 1 stale, 1 expired by the bug below) and 1 review run. The vocabulary grew from 21 to 28 terms
   (Thread owner, Delivery sandbox, Size step-up, Agent connection and others from the
   comments). Relations: 1 `kind_of`, 3 `part_of`, 1 `same_as_in` (Brief to the Website
   project's Spec), each from one person's sentence. "Federation part of Distribution" was
