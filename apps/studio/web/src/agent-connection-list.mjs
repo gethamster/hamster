@@ -1,0 +1,11 @@
+// Studio holds these for the member. They are not MCP clients, so Settings > Agents does not list them.
+const STUDIO_HELD_CLIENTS = ['slack', 'incident-handoff'];
+
+export function isStudioHeldConnection(clientId) {
+  return STUDIO_HELD_CLIENTS.includes(clientId);
+}
+
+/** Connections the Agents page shows: this organization, still live, and not Studio-held. */
+export function shownAgentConnections(connections, orgId) {
+  return (connections ?? []).filter(connection => connection.orgId === orgId && connection.status !== 'revoked' && !isStudioHeldConnection(connection.clientId));
+}
