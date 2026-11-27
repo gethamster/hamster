@@ -141,6 +141,11 @@ pub struct Promotion {
     /// A step-up after the sandbox ran out of memory: the runtime stays, the size grows.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub step_up: bool,
+    /// Whether the target's create may have been sent: false from planning until just
+    /// before admission. A move that never reached admission allocated nothing, so it is
+    /// dropped when its thread ends. Older intents have none and keep their journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_started: Option<bool>,
 }
 
 impl Promotion {

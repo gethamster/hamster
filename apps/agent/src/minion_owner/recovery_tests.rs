@@ -3548,6 +3548,45 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
 }
 
 #[tokio::test]
+async fn a_thread_that_ends_before_its_step_up_starts_drops_the_move() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![lifecycle("lost", 200), lifecycle("retired", 200)],
+    )
+    .await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard];
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    *h.placement.oom_kills.lock().unwrap() = Some(1);
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    let intent = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(intent.admission_started, Some(false));
+    // The work finished before the move began: the thread retires, nothing is moved.
+    let mut retire = desired("retire", "lost");
+    retire["sandboxId"] = SANDBOX.into();
+    h.owner.converge(&retire).await.unwrap();
+    assert!(h.owner.store.records.get(THREAD).is_none());
+    assert_eq!(h.sent("retired").await.len(), 1);
+    assert!(h.placement.created_templates.lock().unwrap().is_empty());
+    assert!(h.placement.calls().contains(&format!("delete {NAME}")));
+}
+
+#[tokio::test]
 async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_target() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
@@ -3576,6 +3615,7 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 create: Some(create),
                 size: None,
                 step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -3666,6 +3706,7 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     create: Some(create),
                     size: None,
                     step_up: false,
+                    admission_started: None,
                 });
                 record
             })
@@ -3768,6 +3809,7 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 create: Some(create),
                 size: None,
                 step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -3805,6 +3847,7 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 create: None,
                 size: None,
                 step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -5891,6 +5934,7 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 create: None,
                 size: None,
                 step_up: false,
+                admission_started: None,
             }),
             ..record
         })
@@ -6187,6 +6231,7 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 create: None,
                 size: None,
                 step_up: false,
+                admission_started: None,
             }),
             ..record
         })
@@ -6413,6 +6458,7 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     create: Some(create),
                     size: None,
                     step_up: false,
+                    admission_started: None,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -6511,6 +6557,7 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             create: Some(create),
                             size: None,
                             step_up: false,
+                            admission_started: None,
                         });
                         record
                     })

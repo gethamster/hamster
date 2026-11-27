@@ -1960,6 +1960,18 @@ async fn postgres_a_step_up_says_so_on_the_thread_once() -> anyhow::Result<()> {
             .bind(f.thread).fetch_one(&pool).await?;
         assert_eq!(count, 1);
         assert!(reason.unwrap().starts_with("The sandbox ran out of memory"));
+        // Work that already finished is never moved, so its thread says nothing.
+        let done = Fixture::new(&pool).await?;
+        sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+            .bind(done.thread).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'sandbox-b','tm-b')")
+            .bind(done.thread).execute(&pool).await?;
+        let mut finished = lost.clone();
+        finished["threadId"] = json!(done.thread);
+        minion::lifecycle_action(&done.state, &finished).await?;
+        let said: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment'")
+            .bind(done.thread).fetch_one(&pool).await?;
+        assert_eq!(said, 0);
         Ok(())
     })
     .await

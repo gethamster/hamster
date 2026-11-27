@@ -115,7 +115,8 @@ pub(super) fn step_up_comment(step_up: &Value) -> Option<String> {
 }
 
 /// Records the step-up comment on `thread`, written as the member the delivery acts for and
-/// marked as the delivery sandbox's, once per lost generation. A closed thread gets none.
+/// marked as the delivery sandbox's, once per lost generation. A closed thread gets none, and
+/// neither does finished work: a completed or stopped thread is never moved to a new sandbox.
 pub(super) async fn record_step_up(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     env: &sqlx::postgres::PgRow,
@@ -126,6 +127,12 @@ pub(super) async fn record_step_up(
     let Some(body) = step_up_comment(step_up) else {
         return Ok(());
     };
+    if matches!(
+        env.get::<String, _>("work_state").as_str(),
+        "completed" | "stopped"
+    ) {
+        return Ok(());
+    }
     if crate::workspace::lifecycle::closed_as(&mut **tx, thread)
         .await?
         .is_some()

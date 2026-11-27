@@ -131,6 +131,7 @@ fn copying(h: &mut Harness) -> String {
         create: None,
         size: None,
         step_up: false,
+        admission_started: None,
     });
     h.owner.store.put(&other, record).unwrap();
     other

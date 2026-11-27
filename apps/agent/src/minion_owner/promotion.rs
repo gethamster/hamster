@@ -319,6 +319,7 @@ impl Owner {
                 create: None,
                 size: Some(size),
                 step_up,
+                admission_started: Some(false),
             };
             let create = self.promotion_create_for(
                 &record,
@@ -525,6 +526,14 @@ impl Owner {
             );
         }
         if intent.target_id.is_none() {
+            // From here a create may be sent: the move can no longer be dropped unresolved.
+            if intent.admission_started == Some(false) {
+                intent.admission_started = Some(true);
+                self.store.update(&key, |r| Record {
+                    promotion: Some(intent.clone()),
+                    ..r
+                })?;
+            }
             let create = intent.create.as_ref().context(
                 "promotion create request is unavailable; preserve the uncertain target",
             )?;
@@ -648,6 +657,17 @@ impl Owner {
         let Some(intent) = &source.promotion else {
             return Ok(());
         };
+        // The thread ended before its move reached admission: nothing was allocated.
+        if intent.target_id.is_none() && intent.admission_started == Some(false) {
+            self.store.update(key, |record| Record {
+                promotion: None,
+                ..record
+            })?;
+            self.store
+                .record(json!({"event":"move_dropped","subject":key,
+                "reason":"the thread ended before its move started"}));
+            return Ok(());
+        }
         let id = intent.target_id.as_deref().context(
             "uncommitted promotion identity is unresolved; preserve the source and admission journal",
         )?;
