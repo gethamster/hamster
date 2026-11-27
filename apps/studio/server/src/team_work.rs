@@ -110,9 +110,9 @@ fn id(args: &Value, key: &str) -> AppResult<Uuid> {
 const START_MESSAGE_MAX: usize = 16000;
 /// The longest task Studio builds itself for a thread start (Chief's delegation, an incident's
 /// fix): the request and the accepted guidance bound to it, which grows with the project's
-/// knowledge. It is the bound Studio puts on one capability call's arguments. Chief's delegation
+/// knowledge. Its delivery is a conversation message, so it takes that bound. Chief's delegation
 /// checks its task against it before the thread exists.
-const BUILT_START_MESSAGE_MAX: usize = 160_000;
+const BUILT_START_MESSAGE_MAX: usize = conversations::MESSAGE_MAX;
 
 fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     args[key]
