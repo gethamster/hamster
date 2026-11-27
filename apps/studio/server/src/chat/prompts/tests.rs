@@ -505,11 +505,16 @@ async fn postgres_opt_out_and_the_app_setting_end_subscriptions() -> anyhow::Res
         set_dm(&pool, install, "U1", true).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 5);
-        // An admin turns the app's setting off: every member's subscriptions end.
+        // The org-wide switch still clears subscriptions when an old client turns it off.
+        // The next sweep follows the person: prompts on, and no Slack profile of none.
         set_enabled(&pool, install, false).await?;
         assert_eq!(subscriptions(&pool, &bob).await?, 0);
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 0);
+        assert_eq!(
+            subscriptions(&pool, &bob).await?,
+            5,
+            "dm_prompts on and no Slack profile of none still receives"
+        );
         // `/hamster dm off` from someone who is not linked changes nothing.
         assert_eq!(set_dm(&pool, install, "U9", false).await?, None);
         Ok(())
@@ -1901,9 +1906,9 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// A member who chose Slack for their updates gets direct messages with the app's switch off.
-/// An explicit All profile records a short line for an event that asks nothing of them.
-/// `read updates` shows Slack, and the offer is gone. A teammate who did not choose gets nothing.
+/// A linked person receives direct messages with the app's switch off, without a Slack
+/// where-choice. A Slack profile of none does not. An explicit All profile records a short
+/// line for an event that asks nothing of them. `read updates` shows Slack, and the offer is gone.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -1918,13 +1923,64 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         link(&pool, install, "U1", &bob).await?;
         link(&pool, install, "U2", &cara).await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 0, "the switch is off");
-        assert!(updates::open(&pool, bob.org_id, bob.actor_id).await?);
+        assert_eq!(
+            subscriptions(&pool, &bob).await?,
+            5,
+            "dm_prompts on and no Slack profile of none"
+        );
+        assert_eq!(
+            subscriptions(&pool, &cara).await?,
+            5,
+            "a missing Slack where-choice does not block a linked person"
+        );
+        assert!(
+            !updates::open(&pool, bob.org_id, bob.actor_id).await?,
+            "Slack already reaches a linked person, so the offer is not open"
+        );
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
         crate::system_mcp::events::chat::ensure(&state).await?;
-        assert_eq!(subscriptions(&pool, &bob).await?, 5, "Bob's own opt-in");
-        assert_eq!(subscriptions(&pool, &cara).await?, 0, "Cara did not choose");
+        assert_eq!(subscriptions(&pool, &bob).await?, 5, "choosing Slack keeps delivery");
+        assert_eq!(subscriptions(&pool, &cara).await?, 5, "Cara still receives");
+        let cara_subscription = Subscription {
+            id: "sub_cara".into(),
+            grant_id: cara.id,
+            event: "decision.requested".into(),
+            arguments: json!({}),
+            url: "chat:cara".into(),
+            secret: String::new(),
+            previous_secret: None,
+            auth_header: None,
+            observed_through: chrono::Utc::now(),
+            created_at: chrono::Utc::now(),
+            origin: "chat".into(),
+            batch: false,
+        };
+        record(
+            &state,
+            &cara_subscription,
+            &proposal(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            [("proposal".to_owned(), "open".to_owned())],
+            "dm_prompts on and no Slack profile of none records a proposal"
+        );
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        let mut none = pool.acquire().await?;
+        updates::save_profile(&mut none, bob.org_id, cara.actor_id, "slack", "none").await?;
+        drop(none);
+        record(
+            &state,
+            &cara_subscription,
+            &proposal(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "a Slack profile of none records nothing"
+        );
         let shown = updates::state(&pool, bob.org_id, bob.actor_id).await?;
         assert_eq!(shown["setUp"], true, "{shown}");
         assert_eq!(shown["destinations"][0]["kind"], "slack", "{shown}");
@@ -1954,6 +2010,11 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
 
         // A decline is recorded only while the step is open; a choice replaces it.
+        // Cara receives until she turns her own prompts off, which opens the step again.
+        set_dm(&pool, install, "U2", false).await?;
+        crate::system_mcp::events::chat::ensure(&state).await?;
+        assert_eq!(subscriptions(&pool, &cara).await?, 0, "her own prompts off");
+        assert!(updates::open(&pool, cara.org_id, cara.actor_id).await?);
         updates::choose(&pool, cara.org_id, cara.actor_id, "declined").await?;
         assert!(!updates::open(&pool, cara.org_id, cara.actor_id).await?);
         let declined = updates::state(&pool, cara.org_id, cara.actor_id).await?;
@@ -2291,9 +2352,18 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
     for event in &keep {
         assert!(aimed_at(event, None), "{event}");
     }
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}), None));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}}), None));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}}), None));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}),
+        None
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "progress"}}),
+        None
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "completed"}}),
+        None
+    ));
     // A nudge or idle notice is kept for the member it is addressed to, and for no one else.
     for change in ["nudge", "idle"] {
         let event = json!({"name": "thread.activity", "data": {"change": change, "to": [{"memberId": "member-1"}]}});

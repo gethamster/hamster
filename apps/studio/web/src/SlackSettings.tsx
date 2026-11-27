@@ -15,58 +15,18 @@ import { StatusPill } from './components/StatusPill';
 import { CopyValue } from './components/CopyValue';
 import { EvidenceDialog } from './components/EvidenceDialog';
 import { Textarea } from './components/ui/textarea';
-import { Switch } from './components/ui/switch';
 import { isAccessRefusal, isTransientError, userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
 import { authorizeInPopup } from './authorization-window.mjs';
-import { cancelChatApp, chooseChatDirectMessages, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, saveChatCooldown, startChatApp, updateChatApp, type ChatSettings } from './chat';
+import { cancelChatApp, chooseChatProject, connectChat, disconnectChat, loadChat, resumeChatApp, startChatApp, updateChatApp, type ChatSettings } from './chat';
 
 type Settings = ChatSettings<{ manifest: unknown }>;
 type Mode = 'setup' | 'manual' | 'manage' | 'replace' | 'disconnect' | 'update' | null;
 const SLACK_APPS = 'https://api.slack.com/apps';
-const MAX_COOLDOWN_MINUTES = 1440;
 /** How often the page checks Slack setup while it waits for Allow, or for Slack to check a by-hand app's Request URL. */
 const SETUP_POLL_MS = 5000;
 /** Numbered setup steps: the same look for the guided, by-hand and update paths. */
 const stepsClass = 'm-0 grid list-decimal gap-2 pl-5 text-sm marker:text-muted-foreground';
-
-/** Keep an unfinished edit separate from refreshed settings; only blur or Enter commits it. */
-function QuietTimeSetting({ minutes, disabled, onSave }: { minutes: number; disabled: boolean; onSave: (minutes: number) => Promise<number> }) {
-  const [draft, setDraft] = useState(String(minutes));
-  const [error, setError] = useState('');
-  const [pending, setPending] = useState(false);
-  const previous = useRef(minutes);
-  const editing = useRef(false);
-  const saving = useRef(false);
-  const mounted = useRef(true);
-  const id = useId(), errorId = useId();
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  useEffect(() => {
-    const before = previous.current; previous.current = minutes;
-    if (!editing.current) setDraft(current => current === String(before) ? String(minutes) : current);
-  }, [minutes]);
-  async function commit(input: HTMLInputElement) {
-    if (saving.current || disabled) return;
-    if (!input.validity.valid) { setError(input.validationMessage); return; }
-    const value = input.valueAsNumber;
-    if (value === minutes) { setError(''); setDraft(String(minutes)); return; }
-    saving.current = true; setPending(true); setError('');
-    try {
-      const saved = await onSave(value);
-      if (mounted.current) setDraft(String(saved));
-    } catch (failure) {
-      if (mounted.current) setError(userMessage(failure));
-    } finally {
-      if (mounted.current) { saving.current = false; setPending(false); }
-    }
-  }
-  return <SettingsRow label="Minutes of quiet time" htmlFor={id} controlLayout="inline" control={<Input id={id} name="cooldownMinutes" type="number" min={0} max={MAX_COOLDOWN_MINUTES} step={1} required inputMode="numeric"
-    value={draft} disabled={disabled || pending} aria-busy={pending} aria-invalid={!!error} aria-describedby={error ? errorId : undefined} className="w-20"
-    onChange={event => { setDraft(event.target.value); setError(''); }} onFocus={() => { editing.current = true; }} onBlur={event => { editing.current = false; void commit(event.currentTarget); }}
-    onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); void commit(event.currentTarget); } }} />}>
-    {error && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-  </SettingsRow>;
-}
 
 /** A command or address to copy: the text in code, and one button. */
 function CopyCode({ text, what }: { text: string; what: string }) {
@@ -182,17 +142,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   };
 
   const formError = error && <p id={formErrorId} role="alert" className="text-sm text-destructive">{error}</p>;
-  const saveCooldown = async (minutes: number) => {
-    setBusy(true);
-    try {
-      const { cooldownMinutes } = await saveChatCooldown(orgId, minutes);
-      if (mounted.current) setSettings(current => current && { ...current, cooldownMinutes });
-      return cooldownMinutes;
-    } catch (failure) {
-      if (mounted.current && isAccessRefusal(failure)) { setSettings(null); setLoadError(userMessage(failure)); setRetryable(false); }
-      throw failure;
-    } finally { if (mounted.current) setBusy(false); }
-  };
   const credentials = <form className={formClass} aria-label="Slack app credentials" aria-describedby={error ? formErrorId : undefined} onSubmit={connect}>
     <Field label="Bot User OAuth Token"><Input id="slack-bot-token" name="botToken" type="password" required autoComplete="off" placeholder="xoxb-…" disabled={busy || !settings.available} /></Field>
     <Field label="Signing Secret"><Input id="slack-signing-secret" name="signingSecret" type="password" required autoComplete="off" disabled={busy || !settings.available} /></Field>
@@ -300,13 +249,6 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', id);
             if (mounted.current) setSettings(saved);
           }, 'slack:project')} /></fieldset>} />
-      <SettingsRow label="Questions by direct message" htmlFor="slack-direct-messages" controlLayout="inline" description="Waiting questions go to each linked person's DMs."
-        control={<Switch id="slack-direct-messages" checked={install.directMessages} disabled={busy} aria-label="Questions by direct message"
-          onCheckedChange={enabled => { void act(async () => {
-            const saved = await chooseChatDirectMessages<{ manifest: unknown }>(orgId, 'slack', enabled);
-            if (mounted.current) setSettings(saved);
-          }, 'slack:direct-messages'); }} />} />
-      <QuietTimeSetting minutes={settings.cooldownMinutes ?? 0} disabled={busy} onSave={saveCooldown} />
     </DividedList>
   </div>);
 }
