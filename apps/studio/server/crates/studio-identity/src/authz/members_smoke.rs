@@ -110,3 +110,29 @@ async fn new_directory(
     ids.sort();
     Ok((ids, start.elapsed()))
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_listing_past_its_time_limit_says_try_again() -> anyhow::Result<()> {
+    let pool = PgPool::connect(&std::env::var("TEST_DATABASE_URL")?).await?;
+    let mut tx = listing_snapshot(&pool).await?;
+    sqlx::query("SET LOCAL statement_timeout='50ms'")
+        .execute(&mut *tx)
+        .await?;
+    let start = Instant::now();
+    let stopped: AppError = sqlx::query("SELECT pg_sleep(5)")
+        .execute(&mut *tx)
+        .await
+        .map_err(AppError::from)
+        .expect_err("the time limit stops the statement");
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(
+        matches!(listing_failure(stopped), AppError::Unavailable(ref m) if m.contains("Try again")),
+        "a stopped listing is a try-again answer"
+    );
+    let read_only = sqlx::query("UPDATE organizations SET name=name")
+        .execute(&mut *tx)
+        .await;
+    assert!(read_only.is_err(), "the snapshot is read-only");
+    Ok(())
+}
