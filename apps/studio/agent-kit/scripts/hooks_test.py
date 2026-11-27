@@ -455,6 +455,47 @@ class WorkFileTest(Base):
         self.assertIn("no evidence is attached", reason)
         self.assertIn("close-out is open: Lessons saved.", reason)
 
+    def test_stop_blocks_a_raised_web_change_without_the_build(self):
+        self.raised_work_file()
+        self.write("apps/studio/web/src/Page.tsx")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("npm run build", reason)
+        self.assertIn("node --test", reason)
+        self.assertIn("Web build passed", reason)
+
+    def test_a_recorded_web_build_stays_quiet(self):
+        self.raised_work_file(
+            evidence="- [x] Evidence attached to the change\n"
+            "- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n")
+        self.write("apps/studio/web/src/Page.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_raised_server_change_does_not_ask_for_the_web_build(self):
+        self.raised_work_file()
+        self.write("apps/studio/server/src/lib.rs")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_the_web_build_nag_waits_until_the_change_is_raised(self):
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.write("apps/studio/web/src/Other.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_small_raised_web_change_still_requires_the_build(self):
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "## Close-out\n- [ ] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+        )
+        self.write("apps/studio/web/src/agent-connection-list.test.mjs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("`npm run build` in apps/studio/web did not pass", reason)
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "## Close-out\n- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+        )
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+
     def test_start_on_a_thread_shares_media_and_reads_teammates_media(self):
         self.raised_work_file()
         text = self.context()
