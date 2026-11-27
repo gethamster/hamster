@@ -863,6 +863,17 @@
           }
         },
         {
+          "id": "D69",
+          "label": "A sandbox that runs out of memory moves up a size",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-sandbox-that-runs-out-of-memory-moves-up"
+          }
+        },
+        {
           "id": "D66",
           "label": "The delivery raises its own change",
           "actor": "system",

@@ -3584,6 +3584,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D69": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A delivery sandbox the memory limit ended a process in moves up one size, to Large at most, carries on there, and says so once on the thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-sandbox-that-runs-out-of-memory-moves-up"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D66": {
         "moves": [
           {

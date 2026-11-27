@@ -231,6 +231,88 @@
       "falsifier": "The lesson is lost, published twice, or published off the thread"
     },
     {
+      "id": "a-sandbox-that-runs-out-of-memory-moves-up",
+      "label": "Moves up",
+      "title": "A sandbox that runs out of memory moves up a size by itself",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e9a52-3d4b-4f6e-8a90-2b3c4d5e6f71",
+            "projectId": "tessera",
+            "title": "Build the search index for every project",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Build the search index for every project and run its tests.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [],
+            "conversation": [
+              {
+                "entryId": "s1",
+                "kind": "comment",
+                "at": "2026-11-27T09:18:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Moved this sandbox up to Large because the work ran out of memory.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              },
+              {
+                "entryId": "s2",
+                "kind": "comment",
+                "at": "2026-11-27T09:31:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "The index builds and its tests pass now that the sandbox has more memory. Next I'm raising the change.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's delivery runs in a Standard sandbox and a build in it runs out of memory",
+      "when": "the system ends the build's process for memory",
+      "then": "the work moves into a Large sandbox by itself, carries on there, and the thread says once, in plain words, “Moved this sandbox up to Large because the work ran out of memory.”",
+      "falsifier": "The work stops and waits for a person, the sandbox moves above Large, the thread says nothing or names Kata, tables or ids, or it says so more than once for one move"
+    },
+    {
       "id": "the-sandbox-raises-its-own-change",
       "label": "Raise change",
       "title": "The delivery raises its own change with a title, a description and its screenshots",
