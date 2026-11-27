@@ -1,8 +1,10 @@
-//! What vocabulary learning reads (ADR 0012): people's own messages to Chief, typed or
-//! relayed by their own agent over MCP, in project threads (shared) and in their own Chief
-//! sessions (private to them), the code's
-//! inventory as it changes, and names delivery had to invent. Bounded and expiring;
-//! excerpts are cleared once settled. Capture never fails the send.
+//! What vocabulary learning reads (ADR 0012, and the accepted decision "Vocabulary learning
+//! reads the team's whole shared record"): people's own messages to Chief, typed or relayed by
+//! their own agent over MCP, in project threads (shared) and in their own Chief sessions
+//! (private to them), the code's inventory as it changes, names delivery reported, and the
+//! shared record (comments, thread titles and briefs, changes and published documents, see
+//! `record`). Bounded and expiring; excerpts are cleared once settled. Capture never fails
+//! the send.
 use super::settings;
 use crate::{AppState, error::AppResult, evidence_support as support};
 use sqlx::Row;
@@ -18,17 +20,52 @@ pub const RETENTION_DAYS: i32 = 30;
 /// Where one captured item came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
-    /// A person's message in a project thread: shared with the project.
+    /// A person's message in a project thread, a thread comment, title or brief, or a
+    /// change's title and description: shared with the project.
     Thread,
     /// A person's message in their own Chief session: private to them.
     Personal,
     /// A change in the project's code inventory.
     Inventory,
-    /// A name delivery had to invent.
+    /// A name delivery used that the vocabulary lacks.
     Delivery,
-    /// A glossary or document the team keeps as code, approved by an operator.
+    /// A published document, or a glossary the team keeps as code, approved by an operator.
     Knowledge,
 }
+
+/// Who wrote an evidence item. Only a person's words or the code can confirm a new name
+/// (rule 4 of the accepted decision): agent-written text waits for corroboration.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Written {
+    Person,
+    Agent,
+    Code,
+}
+
+impl Written {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Agent => "agent",
+            Self::Code => "code",
+        }
+    }
+
+    /// From a stored item: code inventories and operator-approved glossaries are the code's
+    /// words; an item with an author is that person's; anything else an agent wrote.
+    pub fn of(source: &str, reference: &str, author: Option<Uuid>) -> Self {
+        if source == Source::Inventory.as_str() || reference.starts_with("research:") {
+            Self::Code
+        } else if author.is_some() {
+            Self::Person
+        } else {
+            Self::Agent
+        }
+    }
+}
+
+/// [`Written::of`] in SQL over a `vocabulary_evidence` row.
+pub const WRITTEN_SQL: &str = "CASE WHEN source='inventory' OR reference LIKE 'research:%' THEN 'code' WHEN author_id IS NOT NULL THEN 'person' ELSE 'agent' END";
 
 impl Source {
     pub fn as_str(self) -> &'static str {
@@ -148,7 +185,8 @@ pub async fn record_tx(
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(source.as_str()).bind(reference)
         .bind(source.private()).bind(author).bind(&excerpt).bind(support::digest(&excerpt))
         .bind(RETENTION_DAYS).execute(&mut **tx).await?;
-    let dropped = sqlx::query("UPDATE vocabulary_evidence SET state='expired',excerpt=NULL WHERE id IN (SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' ORDER BY captured_at DESC,id OFFSET $2)")
+    // Over the cap, agent-written items go first, then the code's, and people's own words last.
+    let dropped = sqlx::query(&format!("UPDATE vocabulary_evidence SET state='expired',excerpt=NULL WHERE id IN (SELECT id FROM vocabulary_evidence WHERE project_id=$1 AND state='pending' ORDER BY CASE {WRITTEN_SQL} WHEN 'person' THEN 0 WHEN 'code' THEN 1 ELSE 2 END,captured_at DESC,id OFFSET $2)"))
         .bind(project).bind(PENDING_LIMIT).execute(&mut **tx).await?.rows_affected();
     if dropped > 0 {
         sqlx::query("UPDATE vocabulary_settings SET dropped=dropped+$2,updated_at=now() WHERE project_id=$1")
