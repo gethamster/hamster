@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PanelAddAction } from '@/components/PanelAddAction';
-import { EvidenceDisclosure } from '@/components/EvidenceDisclosure';
+import { CopyValue } from '@/components/CopyValue';
 import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { LoadingPulse } from '@/components/LoadingPulse';
@@ -42,11 +42,11 @@ export function SignInSettings({ orgId }: { orgId: string }) {
           <SettingsActions busy={busy} submitLabel="Add provider" />
         </fieldset>
       </form>}
-      {(data.providers.length > 0 || !adding) && <SettingsSection label="Single sign-on providers">
+      {(data.providers.length > 0 || !adding) && <SettingsSection label="Configured single sign-on">
         {!adding && !data.providers.length && <SettingsStatus label="No single sign-on providers configured" />}
         <DividedList as="div" card>{data.providers.map(provider => <SettingsRow key={provider.id} label={provider.name} />)}</DividedList>
       </SettingsSection>}
-      <EvidenceDisclosure label="Identity provider"><p className="break-all">{data.issuer}</p></EvidenceDisclosure>
+      <SettingsSection><DividedList as="div" card><SettingsRow label="Issuer" control={<CopyValue value={data.issuer} label="Issuer" toastId="identity:copy-issuer" />} /></DividedList></SettingsSection>
     </>}
   </section>;
 }

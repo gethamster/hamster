@@ -243,7 +243,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let via = format!("decided_via: {}", acceptance::Channel::Studio.as_str());
     assert!(content.contains(&via), "{content}");
 
-    // Accepted bytes are immutable to agents, including removal.
+    // Accepted bytes are immutable to agents, including removal. An edit becomes the document's
+    // pending version instead (decision 8a7ff55c, rule 5b): the accepted text stays.
     let (_, current) = w.files().await?;
     let mut edited: Vec<Value> = current.clone();
     for f in &mut edited {
@@ -253,8 +254,35 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     }
     let changed = w
         .agent(&w.a, "knowledge.publish", json!({"operationId":"edit-accepted","expectedRevision":w.head().await?,"files":edited}))
-        .await;
-    assert!(matches!(changed, Err(AppError::Conflict(_))), "{changed:?}");
+        .await?;
+    let still = w
+        .agent(&w.a, "knowledge.get", json!({"id":decision}))
+        .await?;
+    assert_eq!(
+        still["document"]["content"], decided["document"]["content"],
+        "{changed}"
+    );
+    let pending = changed["changed"]
+        .as_array()
+        .and_then(|c| {
+            c.iter()
+                .find(|f| f["path"].as_str().is_some_and(|p| p.contains("-pending-")))
+        })
+        .unwrap_or_else(|| panic!("{changed}"));
+    let pending = w
+        .agent(&w.a, "knowledge.get", json!({"id":pending["id"]}))
+        .await?;
+    assert_eq!(pending["document"]["standing"], "proposed", "{pending}");
+    // Leave the pending version out of what follows, as a person rejecting it would.
+    let rejected = w
+        .decide(
+            "edit-accepted-reject",
+            serde_json::from_value(pending["document"]["id"].clone())?,
+            w.head().await?,
+            "reject",
+        )
+        .await?;
+    assert_eq!(rejected["action"], "reject", "{rejected}");
     let removed: Vec<Value> = current
         .iter()
         .filter(|f| f["id"] != json!(decision))
@@ -279,11 +307,13 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
     let looked = w
         .agent(&w.b, "knowledge.get", json!({"id":decision}))
         .await?;
-    assert_eq!(looked["links"]["backlinks"][0]["rel"], "constrained_by");
-    assert_eq!(
-        looked["links"]["backlinks"][0]["document"]["id"],
-        json!(feature)
-    );
+    // The rejected pending version above also links here, as `revises`.
+    let constrained = looked["links"]["backlinks"]
+        .as_array()
+        .and_then(|links| links.iter().find(|l| l["rel"] == "constrained_by"))
+        .cloned()
+        .unwrap_or_default();
+    assert_eq!(constrained["document"]["id"], json!(feature));
     let walk = w
         .agent(
             &w.b,
@@ -868,8 +898,14 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
     assert_eq!(document["standing"], "proposed", "{read}");
     assert_eq!(document["title"], "Cooldown");
     assert_eq!(document["deciders"], json!([decider]));
-    assert_eq!(document["rationale"], "The cooldown is longer.");
+    // The reason is the pending version's change note; the rationale stays the document's own.
+    assert!(document["rationale"].is_null(), "{read}");
     let content = document["content"].as_str().unwrap();
+    assert_eq!(
+        okf::change_note(content).as_deref(),
+        Some("The cooldown is longer."),
+        "{content}"
+    );
     assert!(
         content.contains("Wait 10 minutes.")
             && content.contains("Retry three times.")
@@ -927,6 +963,37 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
             .contains("Keep it.")
     );
 
+    // A title fix by someone who may decide applies in place too, with no edits to the body.
+    let retitle = json!({"operationId":"amend-title","id":source,"revision":w.head().await?,"amendment":json!({"rationale":"The title says 10 minutes.","title":"Cooldown of 10 minutes"}).to_string()});
+    let retitled = w.agent(&w.a, "knowledge.amend", retitle).await?;
+    assert_eq!(retitled["documentId"], json!(source), "{retitled}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    assert_eq!(now["document"]["title"], "Cooldown of 10 minutes", "{now}");
+    let content = now["document"]["content"].as_str().unwrap();
+    assert!(content.contains("# Cooldown of 10 minutes\n"), "{content}");
+    assert_eq!(
+        okf::change_note(content).as_deref(),
+        Some("The title says 10 minutes.")
+    );
+
+    // A revision that changes only the title is the same fix: in place, no pending version.
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    let text = read["document"]["content"].as_str().unwrap().replace(
+        "title: Cooldown of 10 minutes",
+        "title: Cooldown, 10 minutes",
+    );
+    let revised = w.agent(&w.a, "knowledge.revise", json!({"operationId":"revise-title","id":source,"revision":w.head().await?,"content":text,"reason":"Shorter title."})).await?;
+    assert_eq!(revised["documentId"], json!(source), "{revised}");
+    assert!(revised.get("revises").is_none(), "{revised}");
+    let now = w.agent(&w.a, "knowledge.get", json!({"id":source})).await?;
+    assert_eq!(now["document"]["title"], "Cooldown, 10 minutes", "{now}");
+    assert_eq!(now["document"]["standing"], "accepted", "{now}");
+    assert_eq!(
+        okf::change_note(now["document"]["content"].as_str().unwrap()).as_deref(),
+        Some("Shorter title.")
+    );
+
     // A proposal is amended in place and stays proposed.
     let proposal = w.agent(&w.b, "knowledge.create", json!({"operationId":"amend-proposal","path":"decisions/cooldown-draft.md","content":okf("decision","Draft","  status: proposed\n  rationale: First.\n",body)})).await?;
     let id: Uuid = serde_json::from_value(proposal["documentId"].clone())?;
@@ -941,9 +1008,10 @@ async fn amendments(w: &World) -> anyhow::Result<Uuid> {
     assert!(in_place.get("supersedes").is_none(), "{in_place}");
     let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
     assert_eq!(read["document"]["standing"], "proposed");
+    assert_eq!(read["document"]["rationale"], "First.");
     assert_eq!(
-        read["document"]["rationale"],
-        "First.\n\nAmended: The cooldown is longer."
+        okf::change_note(read["document"]["content"].as_str().unwrap()).as_deref(),
+        Some("The cooldown is longer.")
     );
     Ok(source)
 }
@@ -1097,6 +1165,50 @@ async fn revisions(w: &World) -> anyhow::Result<()> {
         (Some(1), Some(1)),
         "{data}"
     );
+
+    // A wording fix applied in place to the accepted document is a line too, quoting its reason.
+    let fix = json!({"operationId":"revise-wording","id":id,"revision":w.head().await?,"amendment":json!({"rationale":"Third is spelled out.","edits":[{"old":"Third text.","new":"The third text."}]}).to_string()});
+    w.agent(&w.a, "knowledge.amend", fix).await?;
+    let (body, data): (Option<String>, Value) = sqlx::query_as("SELECT body,data FROM thread_activity WHERE thread_id=$1 AND kind='revision' AND subject_id=$2 ORDER BY created_at DESC,id DESC LIMIT 1")
+        .bind(thread)
+        .bind(id.to_string())
+        .fetch_one(&w.state.pool)
+        .await?;
+    assert_eq!(body.as_deref(), Some("Third is spelled out."), "{data}");
+    assert_eq!(data["amended"], true, "{data}");
+
+    // An agent's file edit of accepted guidance (Chief's checkpoint) becomes its pending version:
+    // the accepted text stays, and no copy supersedes it.
+    let current = text(&w.agent(&w.a, "knowledge.get", json!({"id":id})).await?);
+    let edited = current.replace("The third text.", "The sixth text.");
+    let published = w
+        .publish(
+            &w.a,
+            "revise-by-file",
+            vec![json!({"id":id,"path":"decisions/revise.md","content":edited})],
+        )
+        .await?;
+    let read = w.agent(&w.a, "knowledge.get", json!({"id":id})).await?;
+    assert_eq!(read["document"]["standing"], "accepted", "{read}");
+    assert!(text(&read).contains("The third text."), "{read}");
+    let pending_edit = read["links"]["backlinks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| {
+            l["rel"] == "revises"
+                && l["document"]["standing"] == "proposed"
+                && l["document"]["id"] != json!(pending_id)
+        })
+        .unwrap_or_else(|| panic!("no pending version from the file edit: {read} {published}"));
+    let edit = w
+        .agent(
+            &w.a,
+            "knowledge.get",
+            json!({"id":pending_edit["document"]["id"]}),
+        )
+        .await?;
+    assert!(text(&edit).contains("The sixth text."), "{edit}");
     Ok(())
 }
 

@@ -49,32 +49,6 @@ macro_rules! member_active {
     };
 }
 
-/// The grants `read members` lists for the subjects `$subjects` selects (`g` is the grant):
-/// live ones, on resources whose access the reader (`$2`) manages, in organization `$1`.
-macro_rules! visible_grants {
-    ($($subjects:expr),+) => {
-        concat!(
-            "COALESCE((SELECT jsonb_agg(jsonb_build_object(",
-            "'grantId',g.id,'roleId',r.id,'role',r.name,'effect',g.effect,",
-            "'expiresAt',g.expires_at,'via',grp.name,'resource',jsonb_build_object(",
-            "'id',res.id,'kind',res.kind,",
-            "'name',COALESCE(p.name,b.name,o.name,initcap(replace(res.kind,'_',' ')))",
-            ")) ORDER BY r.name,g.id) FROM authz_grants g ",
-            "JOIN authz_roles r ON r.org_id=g.org_id AND r.id=g.role_id ",
-            "JOIN resources res ON res.org_id=g.org_id AND res.id=g.resource_id ",
-            "LEFT JOIN projects p ON p.id=res.id ",
-            "LEFT JOIN business_units b ON b.id=res.id ",
-            "LEFT JOIN organizations o ON o.id=res.id ",
-            "LEFT JOIN authz_groups grp ",
-            "ON g.subject_type='group' AND grp.org_id=g.org_id AND grp.id=g.subject_id ",
-            "WHERE g.org_id=$1 AND (g.expires_at IS NULL OR g.expires_at>now()) AND (",
-            $($subjects),+,
-            ") AND authz_permission_valid($1,$2,res.id,'manage_access',false,ARRAY[]::uuid[])",
-            "),'[]'::jsonb)"
-        )
-    };
-}
-
 pub(super) async fn execute(
     state: &AppState,
     grant: &Grant,
@@ -82,7 +56,9 @@ pub(super) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
-        MEMBERS => members(state, grant).await,
+        MEMBERS => members(state, grant)
+            .await
+            .map_err(crate::authz::listing_failure),
         REVOKE_INVITATION => {
             let id = id(args, "invitationId")?;
             identity_admin(state, grant).await?;
@@ -247,41 +223,15 @@ fn id(args: &Value, name: &str) -> AppResult<Uuid> {
 /// manages, with the roles and groups a grant can name and People's pending invitations.
 async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
     let org = grant.org_id;
-    let mut tx = state.pool.begin().await?;
+    // A read-only snapshot with a time limit, and no lock on the organization row: a slow
+    // listing must not hold back sign-in, MCP calls or model admission.
+    let mut tx = crate::authz::listing_snapshot(&state.pool).await?;
     state
         .authz
-        .check_in_tx(&mut tx, grant.actor_id, org, org, "manage_org")
+        .check_read_in_tx(&mut tx, grant.actor_id, org, org, "manage_org")
         .await?;
-    let members_sql = format!(
-        "{}{}",
-        concat!(
-            "SELECT jsonb_build_object('memberId',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',",
-            member_active!(),
-            ",'access',"
-        ),
-        crate::authz::MEMBER_ACCESS
-    );
-    let members_sql = format!(
-        "{members_sql}{}",
-        concat!(
-            ",\
-         'groups',COALESCE((SELECT jsonb_agg(jsonb_build_object('groupId',g.id,'name',g.name) ORDER BY g.name,g.id) FROM authz_group_members gm JOIN authz_groups g ON g.org_id=gm.org_id AND g.id=gm.group_id WHERE gm.org_id=$1 AND gm.user_id=u.id),'[]'::jsonb),\
-         'grants',",
-            visible_grants!(
-                "g.subject_type='user' AND g.subject_id=u.id OR g.subject_type='group' AND EXISTS(",
-                "SELECT 1 FROM authz_group_members x ",
-                "WHERE x.org_id=$1 AND x.user_id=u.id AND x.group_id=g.subject_id)"
-            ),
-            ") \
-         FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name,u.id LIMIT $3",
-        )
-    );
-    let members: Vec<Value> = sqlx::query_scalar(&members_sql)
-        .bind(org)
-        .bind(grant.actor_id)
-        .bind(MEMBERS_MAX)
-        .fetch_all(&mut *tx)
-        .await?;
+    let crate::authz::MemberListing { members, groups } =
+        crate::authz::member_listing(&mut tx, org, grant.actor_id, MEMBERS_MAX).await?;
     let roles: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('roleId',id,'name',name,'actions',actions) FROM authz_roles WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name,id",
     )
@@ -293,15 +243,6 @@ async fn members(state: &AppState, grant: &Grant) -> AppResult<Value> {
         .into_iter()
         .map(|tier| json!({"roleId": tier["id"], "name": tier["name"], "tier": tier["tier"], "actions": tier["actions"]}))
         .collect();
-    let groups: Vec<Value> = sqlx::query_scalar(concat!(
-        "SELECT jsonb_build_object('groupId',ag.id,'name',ag.name,'grants',",
-        visible_grants!("g.subject_type='group' AND g.subject_id=ag.id"),
-        ") FROM authz_groups ag WHERE ag.org_id=$1 ORDER BY ag.name,ag.id"
-    ))
-    .bind(org)
-    .bind(grant.actor_id)
-    .fetch_all(&mut *tx)
-    .await?;
     tx.commit().await?;
     let invitations =
         crate::auth::identity_admin::pending_invitations_as(state, grant.actor_id, org).await?;

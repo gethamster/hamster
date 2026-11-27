@@ -847,6 +847,9 @@ async fn adopt(pool: &PgPool) -> AppResult<()> {
     Ok(())
 }
 
+/// How many busy sync ticks pass between two backfill steps.
+const BACKFILL_EVERY: u64 = 30;
+
 /// Copies one recently active session that has not been synced in the last two seconds.
 pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     adopt(&state.pool).await?;
@@ -858,6 +861,14 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
         return super::summary::backfill_one(&state.pool).await;
     };
     sync_conversation(state, conversation).await?;
+    // A busy instance is rarely idle: title one waiting conversation every so often anyway.
+    static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if TICKS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(BACKFILL_EVERY)
+    {
+        super::summary::backfill_one(&state.pool).await?;
+    }
     Ok(true)
 }
 

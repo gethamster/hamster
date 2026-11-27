@@ -28,6 +28,7 @@
     "Cargo.toml",
     "LICENSE",
     "apps/agent",
+    "apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md",
     "dagger.json",
     "packages/identity",
     "scripts/managed-agent.py"

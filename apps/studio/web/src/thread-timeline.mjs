@@ -275,7 +275,8 @@ function conversation(thread) {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
         // A line that carries its two versions opens on its changes in the side panel.
         const artifactId = thread.projectId && revisionVersions(entry) ? revisionRecordId(entry.entryId) : null;
-        return [{ ...base, artifactId, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+        // Its change note, the writer's reason, is quoted under the line.
+        return [{ ...base, artifactId, quote: entry.body ?? null, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
       case 'decision':
         return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
@@ -353,10 +354,16 @@ export function exchangeMessages(thread) {
     const marked = [...String(entry.body ?? '').matchAll(MEDIA_MARK)].map(match => match[1]);
     const mediaIds = [...new Set([...(entry.data?.mediaIds ?? []), ...marked])];
     const about = aboutOf(thread, entry);
+    // A delivery sandbox writes as the member it works for: its bubble says whose sandbox it is,
+    // and it is never the viewer's own words.
+    const sandbox = entry.kind === 'comment' && entry.data?.agent === 'delivery-sandbox';
+    const author = sandbox
+      ? `Delivery sandbox · for ${entry.by?.name ?? 'a teammate'}`
+      : entry.by?.name ?? 'A teammate';
     return {
-      id: `entry:${entry.entryId}`, author: entry.by?.name ?? 'A teammate', authorId: entry.by?.memberId ?? undefined,
+      id: `entry:${entry.entryId}`, author, authorId: sandbox ? undefined : entry.by?.memberId ?? undefined,
       text: String(entry.body ?? '').replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
-      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
+      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(!sandbox && viewer && entry.by?.memberId === viewer),
       ...(mediaIds.length ? { mediaIds } : {}), ...(about ? { about } : {}),
       // Which agents acted on it, under the bubble (`pickups.rs`).
       ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),

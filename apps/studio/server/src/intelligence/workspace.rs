@@ -11,6 +11,8 @@ use sqlx::Row;
 use uuid::Uuid;
 mod delivery;
 #[cfg(test)]
+mod listing_scale_smoke;
+#[cfg(test)]
 mod orientation_smoke;
 
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
@@ -462,25 +464,128 @@ async fn threads_for(
     list_threads(state, context, thread_ids(state, context, q).await?).await
 }
 
+/// Listing rows for `ids`, newest first, from the thread list's batched summaries: a fixed
+/// number of statements however many threads. Each row used to be cut from the thread's full
+/// detail, built one thread after another with its live execution refresh, knowledge, guidance,
+/// source changes and spend: about 30 s for 100 threads on Foundry, 2026-11-27, past the
+/// callback limit. The detail stays with kind `thread`.
 async fn list_threads(
     state: &AppState,
     context: &ExecutionContext,
     ids: Vec<Uuid>,
 ) -> AppResult<Value> {
-    let mut visible = Vec::new();
-    for thread in ids {
-        match projected_thread(state, context, thread).await {
-            Ok(value) => {
-                // Chief names each thread with its real link, never one it composes.
-                let mut summary = thread_summary(&value);
-                summary["studioUrl"] = json!(crate::team_work::actions::thread_link(state, thread));
-                visible.push(summary);
-            }
-            Err(AppError::Forbidden | AppError::NotFound) => {}
-            Err(error) => return Err(error),
+    let ids = audience_visible(state, context, ids).await?;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let mut summaries =
+        crate::workspace::summaries_in_tx(state, &mut tx, context.actor_id, &ids).await?;
+    let work: std::collections::HashMap<Uuid, (String, String)> =
+        sqlx::query_as::<_, (Uuid, String, String)>(
+            "SELECT thread_id,state,progress FROM team_work WHERE thread_id=ANY($1) AND org_id=$2",
+        )
+        .bind(&ids)
+        .bind(context.organization_id)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|(thread, state, progress)| (thread, (state, progress)))
+        .collect();
+    tx.commit().await?;
+    crate::team_work::status::add_to_summaries(state, context.actor_id, &mut summaries).await;
+    let mut visible = Vec::with_capacity(summaries.len());
+    for mut summary in summaries {
+        let Some(thread) = summary["id"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+        else {
+            continue;
+        };
+        // The team work's own state and progress, as the detail's `teamWork` carries them.
+        let (work_state, progress) = match work.get(&thread) {
+            Some((state, progress)) => (json!(state), Some(progress.clone())),
+            None => (Value::Null, None),
+        };
+        summary["teamWork"]["state"] = work_state;
+        if let Some(progress) = progress {
+            summary["teamWork"]["progress"] = json!(progress);
         }
+        let mut row = thread_summary(&summary);
+        // Chief names each thread with its real link, never one it composes.
+        row["studioUrl"] = json!(crate::team_work::actions::thread_link(state, thread));
+        visible.push(row);
     }
     Ok(json!(visible))
+}
+
+/// The threads of `ids` the whole audience may read, as the thread's detail fails closed: every
+/// recipient reads the thread, and every resource under it or forwarded into it that the actor
+/// reads. A forwarded source that is not an ID hides the thread. Checked in one batch per
+/// recipient.
+async fn audience_visible(
+    state: &AppState,
+    context: &ExecutionContext,
+    ids: Vec<Uuid>,
+) -> AppResult<Vec<Uuid>> {
+    let org = context.organization_id;
+    let mut named: std::collections::HashMap<Uuid, Vec<Uuid>> = std::collections::HashMap::new();
+    for (thread, source) in sqlx::query_as::<_, (Uuid, Uuid)>("WITH RECURSIVE children AS (SELECT id,parent_id AS thread FROM resources WHERE parent_id=ANY($1) AND org_id=$2 UNION SELECT r.id,c.thread FROM resources r JOIN children c ON r.parent_id=c.id WHERE r.org_id=$2) SELECT thread,id FROM children")
+        .bind(&ids).bind(org).fetch_all(&state.pool).await?
+    {
+        named.entry(thread).or_default().push(source);
+    }
+    let mut hidden = std::collections::HashSet::new();
+    for (thread, source) in sqlx::query_as::<_, (Uuid, String)>("SELECT DISTINCT thread_id,provenance->>'sourceId' FROM workspace_messages WHERE thread_id=ANY($1) AND provenance->>'sourceId' IS NOT NULL")
+        .bind(&ids).fetch_all(&state.pool).await?
+    {
+        match Uuid::parse_str(&source) {
+            Ok(source) => named.entry(thread).or_default().push(source),
+            Err(_) => {
+                hidden.insert(thread);
+            }
+        }
+    }
+    let recipients: Vec<Uuid> = context
+        .audience
+        .iter()
+        .copied()
+        .filter(|recipient| *recipient != context.actor_id)
+        .collect();
+    if !recipients.is_empty() {
+        let sources: Vec<Uuid> = named.values().flatten().copied().collect();
+        let permitted = |actor: Uuid, resources: Vec<Uuid>| async move {
+            sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM authz_permitted_resources($1,$2,$3,'read') id",
+            )
+            .bind(org)
+            .bind(actor)
+            .bind(resources)
+            .fetch_all(&state.pool)
+            .await
+            .map(|ids| ids.into_iter().collect::<std::collections::HashSet<Uuid>>())
+        };
+        let actor_reads = permitted(context.actor_id, sources.clone()).await?;
+        let checked: Vec<Uuid> = ids
+            .iter()
+            .copied()
+            .chain(actor_reads.iter().copied())
+            .collect();
+        for recipient in recipients {
+            let reads = permitted(recipient, checked.clone()).await?;
+            for thread in &ids {
+                let under = named.get(thread).into_iter().flatten();
+                if !reads.contains(thread)
+                    || under
+                        .filter(|source| actor_reads.contains(source))
+                        .any(|source| !reads.contains(source))
+                {
+                    hidden.insert(*thread);
+                }
+            }
+        }
+    }
+    Ok(ids.into_iter().filter(|id| !hidden.contains(id)).collect())
 }
 
 #[cfg(test)]

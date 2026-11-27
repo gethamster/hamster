@@ -55,3 +55,14 @@ test('the timeline shows the run as one line that opens on its combined changes'
   assert.equal(lines[0].detail, '12 lines added, 3 removed; changed: Decision, Options');
   assert.equal(revisionEntryId(lines[0].artifactId), 'c');
 });
+
+test('a run of wording fixes keeps every change note and says the title changed', () => {
+  const fix = (id, at, note, titleBefore) => ({ entryId: id, kind: 'revision', at, by: { memberId: 'max', name: 'Max' }, about: { id: 'doc', title: 'Batch (8 s)' }, body: note,
+    data: { amended: true, from: 1, to: 2, linesAdded: 0, linesRemoved: 0, sections: ['title'], changed: 'title changed', ...(titleBefore ? { titleBefore } : {}) } });
+  const [run] = revisionRuns([fix('a', '2026-11-26T01:00:00Z', 'Title says 8 s.', 'Batch (5 s)'), fix('b', '2026-11-26T01:01:00Z', 'Reads better.')]);
+  assert.equal(run.summary, 'Max fixed the wording of “Batch (8 s)” 2 times');
+  assert.equal(run.data.changed, 'title changed');
+  assert.equal(run.data.titleBefore, 'Batch (5 s)');
+  assert.equal(run.body, 'Title says 8 s.\n\nReads better.');
+  assert.equal(run.revisions[0].body, 'Title says 8 s.');
+});

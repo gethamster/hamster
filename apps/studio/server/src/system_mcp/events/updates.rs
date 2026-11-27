@@ -23,7 +23,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{Path, State},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
@@ -33,6 +33,10 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/v1/organizations/{org}/updates", get(show))
         .route("/api/v1/organizations/{org}/updates/tests", post(test_all))
+        .route(
+            "/api/v1/organizations/{org}/updates/profiles",
+            put(put_profile),
+        )
 }
 
 /// The member's own choice: `slack`, `declined`, or none.
@@ -69,20 +73,188 @@ pub(crate) async fn choose(
     Ok(())
 }
 
+/// The stored profile for one destination, when the member has chosen one.
+pub(crate) async fn saved_profile(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    member: Uuid,
+    target: &str,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT profile FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2 AND target=$3",
+    )
+    .bind(org)
+    .bind(member)
+    .bind(target)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Writes one destination's profile. `target` is `slack` or a connection id.
+pub(crate) async fn save_profile(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    member: Uuid,
+    target: &str,
+    profile: &str,
+) -> AppResult<()> {
+    if !matches!(profile, "all" | "balanced" | "none") {
+        return Err(AppError::Invalid("Choose all, balanced, or none.".into()));
+    }
+    sqlx::query(
+        "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,$3,$4) \
+         ON CONFLICT (org_id,member_id,target) DO UPDATE SET profile=EXCLUDED.profile,updated_at=now()",
+    )
+    .bind(org)
+    .bind(member)
+    .bind(target)
+    .bind(profile)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Slack with no saved profile. Direct messages off is still `none`. A Slack where-choice
+/// does not raise this to All.
+pub(crate) const DEFAULT_SLACK_PROFILE: &str = "balanced";
+
+/// Slack's effective profile. An explicit row wins. With no row, prompts off is none and
+/// anything else is [`DEFAULT_SLACK_PROFILE`], including a Slack where-choice.
+pub(crate) async fn effective_slack(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    member: Uuid,
+    dm_prompts: bool,
+) -> AppResult<String> {
+    if let Some(profile) = saved_profile(pool, org, member, "slack").await? {
+        return Ok(profile);
+    }
+    if !dm_prompts {
+        return Ok("none".into());
+    }
+    Ok(DEFAULT_SLACK_PROFILE.into())
+}
+
+/// A connection whose member never chose a profile keeps the reach it had before profiles:
+/// every event its subscriptions match. Defaulting to `balanced` silently stopped every
+/// existing webhook's progress events on 26 Nov 2026.
+pub(crate) const DEFAULT_CONNECTION_PROFILE: &str = "all";
+
+/// What each connection profile sends, in the order Settings shows them. Defined in
+/// `studio-core` so the Settings API in `studio-identity` returns the same lines.
+/// `allows_event` is the filter: `all` sends every event, `none` sends none, and
+/// `balanced` sends only what [`crate::chat::prompts::aimed_at`] keeps.
+pub(crate) use studio_core::notification_levels::{CONNECTION_LEVELS, connection_levels};
+
+/// The ontology's level table. The same lines as [`connection_levels`] and [`refuse_profile`].
+pub(crate) fn connection_level_table() -> String {
+    let mut table = String::from("| Level | What it sends |\n|---|---|\n");
+    for (_, label, meaning) in CONNECTION_LEVELS {
+        table.push_str(&format!("| {label} | {meaning} |\n"));
+    }
+    table
+}
+
+/// A profile value this connection does not have. Names the three levels and what each sends.
+pub(crate) fn refuse_profile(given: &str) -> String {
+    let choices = CONNECTION_LEVELS
+        .iter()
+        .map(|(value, label, meaning)| format!("{label} (`{value}`): {meaning}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{given} is not a notification level. Choose one. {choices}")
+}
+
+/// Rejects a value outside [`CONNECTION_LEVELS`] with each level's meaning.
+pub(crate) fn require_level(profile: &str) -> AppResult<()> {
+    if CONNECTION_LEVELS
+        .iter()
+        .any(|(value, _, _)| *value == profile)
+    {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(refuse_profile(profile)))
+    }
+}
+
+/// Saves this connection's profile. `webhook` and `notifications` both use this.
+pub(crate) async fn save_connection_profile(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    member: Uuid,
+    connection: Uuid,
+    profile: &str,
+) -> AppResult<()> {
+    require_level(profile)?;
+    let mut tx = pool.begin().await?;
+    save_profile(&mut tx, org, member, &connection.to_string(), profile).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The profile `read notifications` and `read webhook` show. No saved row is All.
+pub(crate) async fn shown_profile(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<String> {
+    Ok(connection_profile(pool, connection)
+        .await?
+        .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into()))
+}
+
+/// This connection's profile. A missing row is `DEFAULT_CONNECTION_PROFILE`. `None` when the
+/// connection is gone.
+pub(crate) async fn connection_profile(
+    pool: &sqlx::PgPool,
+    connection: Uuid,
+) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE(p.profile,$2) FROM agent_connections c \
+         LEFT JOIN member_notification_profiles p ON p.org_id=c.org_id AND p.member_id=c.actor_id AND p.target=c.id::text \
+         WHERE c.id=$1",
+    )
+    .bind(connection)
+    .bind(DEFAULT_CONNECTION_PROFILE)
+    .fetch_optional(pool)
+    .await?)
+}
+
+/// Whether a non-chat delivery may send this event under the connection's profile.
+pub(crate) fn allows_event(profile: &str, event: &serde_json::Value, viewer: Option<&str>) -> bool {
+    match profile {
+        "all" => true,
+        "none" => false,
+        _ => crate::chat::prompts::aimed_at(event, viewer),
+    }
+}
+
+/// The connection's profile applied to one swept event body. The sweep has already decided
+/// who may read the event, so a grant with no connection row is not filtered.
+pub(crate) async fn allows(pool: &sqlx::PgPool, connection: Uuid, body: &str) -> AppResult<bool> {
+    let profile = connection_profile(pool, connection)
+        .await?
+        .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into());
+    let event = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(connection)
+            .fetch_optional(pool)
+            .await?;
+    Ok(allows_event(&profile, &event, viewer.as_deref()))
+}
+
 /// One live receiver of the member's teammate messages.
 struct Destination {
+    grant_id: Uuid,
     origin: String,
     url: String,
     last_delivery_at: Option<DateTime<Utc>>,
     last_delivery_error: Option<String>,
 }
 
-/// A receiver row: origin, URL, last delivery and its error.
-type DestinationRow = (String, String, Option<DateTime<Utc>>, Option<String>);
+/// A receiver row: connection, origin, URL, last delivery and its error.
+type DestinationRow = (Uuid, String, String, Option<DateTime<Utc>>, Option<String>);
 
 async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult<Vec<Destination>> {
     let rows: Vec<DestinationRow> = sqlx::query_as(
-        "SELECT s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
+        "SELECT s.grant_id,s.origin,s.url,s.last_delivery_at,s.last_delivery_error FROM mcp_event_subscriptions s \
          JOIN agent_connections c ON c.id=s.grant_id \
          WHERE c.actor_id=$1 AND c.org_id=$2 AND c.revoked_at IS NULL AND c.expires_at>now() AND c.token_hash IS NOT NULL \
          AND c.client_id<>$4 AND s.event=$3 AND (s.expires_at IS NULL OR s.expires_at>now()) \
@@ -97,7 +269,8 @@ async fn destinations(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppResult
     Ok(rows
         .into_iter()
         .map(
-            |(origin, url, last_delivery_at, last_delivery_error)| Destination {
+            |(grant_id, origin, url, last_delivery_at, last_delivery_error)| Destination {
+                grant_id,
                 origin,
                 url,
                 last_delivery_at,
@@ -140,7 +313,7 @@ fn host(url: &str) -> String {
 }
 
 /// What a destination is, for a person: never the receiver's address beyond its host.
-fn describe(destination: &Destination) -> Value {
+fn describe(destination: &Destination, profile: &str) -> Value {
     let mut value = match destination.origin.as_str() {
         "studio" => json!({"kind": "webhook", "host": host(&destination.url)}),
         "chat" => json!({"kind": "slack"}),
@@ -148,6 +321,7 @@ fn describe(destination: &Destination) -> Value {
             json!({"kind": "agent", "detail": "The agent's own events subscription, such as ChatGPT's."})
         }
     };
+    value["profile"] = json!(profile);
     value["lastDeliveryAt"] = json!(destination.last_delivery_at);
     if destination.last_delivery_error.is_some() {
         value["failing"] = json!(true);
@@ -160,9 +334,35 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
     let destinations = destinations(pool, org, member).await?;
     let choice = choice(pool, org, member).await?;
     let slack = slack(pool, org, member).await?;
+    let prompts: Option<bool> = sqlx::query_scalar(
+        "SELECT l.dm_prompts FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND i.provider='slack' AND i.revoked_at IS NULL AND l.revoked_at IS NULL \
+         ORDER BY l.created_at DESC LIMIT 1",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_optional(pool)
+    .await?;
+    let slack_profile = effective_slack(pool, org, member, prompts.unwrap_or(true)).await?;
+    let stored: Vec<(String, String)> = sqlx::query_as(
+        "SELECT target,profile FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_all(pool)
+    .await?;
     let mut shown: Vec<Value> = Vec::new();
     for destination in &destinations {
-        let value = describe(destination);
+        let profile = if destination.origin == "chat" {
+            slack_profile.clone()
+        } else {
+            stored
+                .iter()
+                .find(|(target, _)| target == &destination.grant_id.to_string())
+                .map(|(_, profile)| profile.clone())
+                .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into())
+        };
+        let value = describe(destination, &profile);
         // One row per receiver: a webhook holds one subscription per event, but this reads one.
         if !shown.contains(&value) {
             shown.push(value);
@@ -174,6 +374,7 @@ pub(crate) async fn state(pool: &sqlx::PgPool, org: Uuid, member: Uuid) -> AppRe
         let linked = slack.as_ref().is_some_and(|(_, linked)| *linked);
         shown.push(json!({
             "kind": "slack",
+            "profile": slack_profile,
             "pending": if linked { "starting" } else { "link" },
             "lastDeliveryAt": null,
         }));
@@ -363,4 +564,69 @@ async fn test_all(
     Ok(Json(
         send_tests(&state, org, member, &Sender::for_config(&state.config)).await?,
     ))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileBody {
+    target: String,
+    profile: String,
+}
+
+/// Stores the signed-in member's profile for one destination. Slack goes through `set_dm`.
+async fn put_profile(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(org): Path<Uuid>,
+    Json(body): Json<ProfileBody>,
+) -> AppResult<Json<Value>> {
+    let member = member(&state, &user, org).await?;
+    if !matches!(body.profile.as_str(), "all" | "balanced" | "none") {
+        return Err(AppError::Invalid("Choose all, balanced, or none.".into()));
+    }
+    if body.target == "slack" {
+        let link: Option<(Uuid, String)> = sqlx::query_as(
+            "SELECT i.id,l.external_user_id FROM chat_installs i \
+             JOIN chat_links l ON l.install_id=i.id AND l.actor_id=$2 AND l.revoked_at IS NULL \
+             WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
+             ORDER BY l.created_at DESC LIMIT 1",
+        )
+        .bind(org)
+        .bind(member)
+        .fetch_optional(&state.pool)
+        .await?;
+        let Some((install, chat_user)) = link else {
+            return Err(AppError::Invalid(
+                "Your Slack account is not linked.".into(),
+            ));
+        };
+        crate::chat::prompts::set_slack_profile(&state.pool, install, &chat_user, &body.profile)
+            .await?;
+    } else {
+        let connection = Uuid::parse_str(&body.target).map_err(|_| {
+            AppError::Invalid("Choose Slack or one of your agent connections.".into())
+        })?;
+        let owns: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent_connections WHERE id=$1 AND org_id=$2 AND actor_id=$3 AND revoked_at IS NULL)",
+        )
+        .bind(connection)
+        .bind(org)
+        .bind(member)
+        .fetch_one(&state.pool)
+        .await?;
+        if !owns {
+            return Err(AppError::NotFound);
+        }
+        let mut tx = state.pool.begin().await?;
+        save_profile(
+            &mut *tx,
+            org,
+            member,
+            &connection.to_string(),
+            &body.profile,
+        )
+        .await?;
+        tx.commit().await?;
+    }
+    Ok(Json(self::state(&state.pool, org, member).await?))
 }

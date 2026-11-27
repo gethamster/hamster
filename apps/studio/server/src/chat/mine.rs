@@ -26,7 +26,10 @@ pub fn router() -> Router<AppState> {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Choice {
-    enabled: bool,
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 /// The member's Slack link in the organization's app: (install, chat user, own setting, admin setting).
@@ -50,14 +53,34 @@ async fn own_link(
 /// `installed` false: the organization has no Slack app that sends direct messages, so Studio shows no switch.
 /// `linked` false: no Slack link, so there is nothing to switch. `adminEnabled` false: an admin
 /// turned direct messages off for the app, so the member's own setting has no effect yet.
+/// The project Slack asks run in: the app's project, the same one Organization → Agents sets.
+async fn ask_project(pool: &sqlx::PgPool, org: Uuid) -> AppResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT p.name FROM chat_installs i JOIN projects p ON p.id=i.project_id AND p.archived_at IS NULL \
+         WHERE i.org_id=$1 AND i.provider='slack' AND i.revoked_at IS NULL AND i.project_id IS NOT NULL \
+         ORDER BY i.created_at DESC LIMIT 1",
+    )
+    .bind(org)
+    .fetch_optional(pool)
+    .await?)
+}
+
 async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
     let installed = crate::system_mcp::events::updates::slack_available(&state.pool, org).await?;
+    let project_name = ask_project(&state.pool, org).await?;
     Ok(match own_link(state, org, member).await? {
         Some((_, _, enabled, admin_enabled)) => {
-            json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled})
+            let profile = crate::system_mcp::events::updates::effective_slack(
+                &state.pool,
+                org,
+                member,
+                enabled,
+            )
+            .await?;
+            json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled, "profile": profile, "projectName": project_name})
         }
         None => {
-            json!({"installed": installed, "linked": false, "enabled": false, "adminEnabled": false})
+            json!({"installed": installed, "linked": false, "enabled": false, "adminEnabled": false, "profile": "none", "projectName": project_name})
         }
     })
 }
@@ -78,11 +101,24 @@ async fn choose(
     Json(input): Json<Choice>,
 ) -> AppResult<Json<Value>> {
     let member = member(&state, &user, org).await?;
-    set(&state, org, member, input.enabled).await.map(Json)
+    apply(&state, org, member, input.enabled, input.profile.as_deref())
+        .await
+        .map(Json)
 }
 
 /// Turns `member`'s own direct messages on or off, as `/hamster dm` does.
 async fn set(state: &AppState, org: Uuid, member: Uuid, enabled: bool) -> AppResult<Value> {
+    apply(state, org, member, Some(enabled), None).await
+}
+
+/// Stores `{enabled}` or `{profile}` through the same Slack write as `/hamster dm`.
+async fn apply(
+    state: &AppState,
+    org: Uuid,
+    member: Uuid,
+    enabled: Option<bool>,
+    profile: Option<&str>,
+) -> AppResult<Value> {
     let Some((install, chat_user, _, _)) = own_link(state, org, member).await? else {
         return Err(AppError::Invalid(
             concat!(
@@ -93,7 +129,16 @@ async fn set(state: &AppState, org: Uuid, member: Uuid, enabled: bool) -> AppRes
             .into(),
         ));
     };
-    super::prompts::set_dm(&state.pool, install, &chat_user, enabled).await?;
+    if let Some(profile) = profile {
+        if !matches!(profile, "all" | "balanced" | "none") {
+            return Err(AppError::Invalid("Choose all, balanced, or none.".into()));
+        }
+        super::prompts::set_slack_profile(&state.pool, install, &chat_user, profile).await?;
+    } else if let Some(enabled) = enabled {
+        super::prompts::set_dm(&state.pool, install, &chat_user, enabled).await?;
+    } else {
+        return Err(AppError::Invalid("Choose enabled or a profile.".into()));
+    }
     view(state, org, member).await
 }
 
@@ -132,8 +177,11 @@ mod tests {
             let refused = set(&state, bob.org_id, bob.actor_id, false).await;
             assert!(matches!(refused, Err(AppError::Invalid(_))));
             assert_eq!(view(&state, bob.org_id, bob.actor_id).await?["linked"], false);
+            // The ask project is the app's project, before this member links.
+            assert_eq!(view(&state, bob.org_id, bob.actor_id).await?["projectName"], "Events");
             link(&pool, install, "U1", bob.actor_id, bob.id).await?;
-            assert_eq!(view(&state, bob.org_id, bob.actor_id).await?, json!({"installed": true, "linked": true, "enabled": true, "adminEnabled": true}));
+            // The whole object now also carries profile (already returned) and projectName.
+            assert_eq!(view(&state, bob.org_id, bob.actor_id).await?, json!({"installed": true, "linked": true, "enabled": true, "adminEnabled": true, "profile": "balanced", "projectName": "Events"}));
             // Off from Studio, then on from Slack's own command, then off again: one setting.
             assert_eq!(set(&state, bob.org_id, bob.actor_id, false).await?["enabled"], false);
             assert_eq!(super::super::prompts::set_dm(&pool, install, "U1", true).await?, Some(()));

@@ -108,6 +108,9 @@ pub(super) struct Revise {
     content: String,
     /// The teammate message or thread conversation entry this revision answers.
     responds_to: Option<Uuid>,
+    /// Why the text changes: the new version's change note (`amend::noted`).
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// Replaces the content of the caller's own reference document at the revision they read,
@@ -136,11 +139,41 @@ pub(super) async fn revise(
         Some(okf::Status::Proposed | okf::Status::Rejected) => File {
             id: *id,
             path: path.clone(),
-            content: keep_revises(content, &as_proposal(&new_content)?)?,
+            content: keep_revises(
+                content,
+                &as_proposal(&with_note(content, &new_content, input.reason.as_deref())?)?,
+            )?,
         },
+        // A title fix by someone who may approve is a wording fix: it applies in place, as an
+        // amendment does, and the document stays accepted.
+        Some(okf::Status::Accepted)
+            if title_only(content, &new_content)
+                && super::amend::may_approve(state, grant, *id).await? =>
+        {
+            let (mut meta, body) = okf::split(content).map_err(invalid)?;
+            let title = okf::parse(&new_content).map(|c| c.title).map_err(invalid)?;
+            meta.insert("title".into(), title.into());
+            let fixed = okf::compose(&meta, &body).map_err(invalid)?;
+            let fixed = with_note(content, &fixed, input.reason.as_deref())?;
+            let fixed = match okf::change_note(&fixed) {
+                Some(_) => fixed,
+                None => with_note(content, &fixed, Some("Title fixed."))?,
+            };
+            return super::amend::in_place(
+                state,
+                grant,
+                &input.operation_id,
+                input.revision,
+                (id, path),
+                fixed,
+                storage,
+            )
+            .await;
+        }
         // An accepted document keeps its text until a person accepts the new version.
         Some(okf::Status::Accepted) => {
-            let (meta, body) = okf::split(&new_content).map_err(invalid)?;
+            let (mut meta, body) = okf::split(&new_content).map_err(invalid)?;
+            super::amend::noted(content, &mut meta, input.reason.as_deref());
             super::amend::pending_version(
                 grant.project_id,
                 &input.operation_id,
@@ -148,7 +181,6 @@ pub(super) async fn revise(
                 path,
                 meta,
                 &body,
-                "",
             )?
         }
         None => {
@@ -223,8 +255,41 @@ pub(super) async fn revise(
     Ok(receipt)
 }
 
+/// `new` with its change note set against `old` (`amend::noted`).
+fn with_note(old: &str, new: &str, reason: Option<&str>) -> AppResult<String> {
+    let (mut meta, body) = okf::split(new).map_err(invalid)?;
+    super::amend::noted(old, &mut meta, reason);
+    okf::compose(&meta, &body).map_err(invalid)
+}
+
+/// Whether `new` changes only the title of `old`: the same body, and the same frontmatter but
+/// for the title, the rationale and what only a decision or a change note writes.
+fn title_only(old: &str, new: &str) -> bool {
+    let rest = |content: &str| {
+        let (mut meta, body) = okf::split(content).ok()?;
+        let title = okf::parse(content).ok()?.title;
+        meta.remove("title");
+        super::acceptance::strip_lifecycle(&mut meta, false);
+        if let Some(serde_yaml::Value::Mapping(ext)) = meta.get_mut(okf::EXTENSION) {
+            for key in ["rationale", okf::CHANGE_NOTE, okf::REVISES] {
+                ext.remove(key);
+            }
+            if ext.is_empty() {
+                meta.remove(okf::EXTENSION);
+            }
+        }
+        Some((title, meta, body.trim().to_owned()))
+    };
+    match (rest(old), rest(new)) {
+        (Some((old_title, old_meta, old_body)), Some((new_title, new_meta, new_body))) => {
+            old_title != new_title && old_meta == new_meta && old_body == new_body
+        }
+        _ => false,
+    }
+}
+
 /// A pending version stays the pending version of the document it revises when its new text
-/// leaves that out: the link is Supabuild's, not something a writer copies, and without it the
+/// leaves that out: the link is Hamster's, not something a writer copies, and without it the
 /// edit would become a separate proposal and stop showing on the document's thread.
 fn keep_revises(old: &str, new: &str) -> AppResult<String> {
     let revises = |text: &str| {
@@ -280,6 +345,28 @@ mod tests {
             "{out}"
         );
         assert_eq!(concept.body, "# Retry\n");
+    }
+
+    #[test]
+    fn only_a_changed_title_is_a_title_fix() {
+        let old = "---\ntype: decision\ntitle: Batch every 5 s\nsupabuild:\n  status: accepted\n  decided_by: x\n  rationale: Why.\n  applies_to: [events]\n---\nWait 8 s.\n";
+        let retitled = old.replace("title: Batch every 5 s", "title: Batch every 8 s");
+        assert!(title_only(old, &retitled));
+        // An agent's copy with the lifecycle dropped and a note added is still only a title fix.
+        let copy = retitled.replace(
+            "  status: accepted\n  decided_by: x\n",
+            "  status: proposed\n  change_note: Title.\n",
+        );
+        assert!(title_only(old, &copy));
+        assert!(!title_only(old, old));
+        assert!(!title_only(
+            old,
+            &retitled.replace("Wait 8 s.", "Wait 9 s.")
+        ));
+        assert!(!title_only(
+            old,
+            &retitled.replace("[events]", "[events, webhooks]")
+        ));
     }
 
     #[test]

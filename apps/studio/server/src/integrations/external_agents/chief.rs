@@ -746,6 +746,25 @@ pub(crate) async fn invocation(
     // Questions from a session that ended: no longer answerable, listed until dismissed.
     let ended =
         super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
+    // The turn stopped on a question that has since ended: nothing runs and nothing waits, so
+    // the ask is finished; its reason says why and what to do, instead of reading as working.
+    let parked_on_ended = requests.is_empty()
+        && ended.iter().any(|q| {
+            q["ending"] != "session_ended"
+                && events.iter().any(|e| {
+                    e["type"] == "input.requested"
+                        && e["data"]["requests"]
+                            .as_array()
+                            .is_some_and(|r| r.iter().any(|r| r["requestId"] == q["requestId"]))
+                })
+        });
+    let ended_reason = ended.first().map(|q| {
+        format!(
+            "{} {}",
+            q["reason"].as_str().unwrap_or_default(),
+            q["step"].as_str().unwrap_or_default()
+        )
+    });
     if !ended.is_empty() {
         value["endedQuestions"] = json!(
             ended
@@ -759,6 +778,11 @@ pub(crate) async fn invocation(
         );
     }
     match status(events, &requests) {
+        _ if parked_on_ended => {
+            value["status"] = json!("completed");
+            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["published"] = json!(published(events));
+        }
         ("failed", error) => {
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
@@ -1104,6 +1128,12 @@ pub(super) async fn execute(
                 waiting: args["waiting"] == "true",
                 limit: args["limit"].as_i64().unwrap_or(25),
             };
+            crate::intelligence::presentation::end_stale_questions(
+                state,
+                grant.actor_id,
+                grant.org_id,
+            )
+            .await;
             let conversations = super::super::conversations::summary::list(
                 &state.pool,
                 grant.org_id,

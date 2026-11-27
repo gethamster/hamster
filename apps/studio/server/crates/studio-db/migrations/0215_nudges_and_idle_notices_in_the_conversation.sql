@@ -7,6 +7,6 @@
 ALTER TABLE thread_activity DROP CONSTRAINT thread_activity_kind_check;
 ALTER TABLE thread_activity ADD CONSTRAINT thread_activity_kind_check CHECK (kind IN (
     'joined', 'participant_added', 'participant_removed', 'message', 'comment', 'revision',
-    'review_requested', 'shared', 'proposal', 'decision', 'change', 'outcome', 'media', 'picked_up',
+    'review_requested', 'review_withdrawn', 'shared', 'proposal', 'decision', 'change', 'outcome', 'media', 'picked_up',
     'nudge', 'idle'
 )) NOT VALID;

@@ -1,9 +1,19 @@
 use std::path::PathBuf;
 
+/// The agent kit's thread-writing rules, which the coding session's guide includes
+/// (`delivery_run::GUIDE`). One file serves both: the kit's skill links to it, and this
+/// build copies it into the guide. A packaged build stages it under `shared/agent-kit/`
+/// (`scripts/native_package.py`); a checkout build reads it from the kit beside this app.
+const THREAD_WRITING: [&str; 2] = [
+    "shared/agent-kit/thread-writing.md",
+    "../studio/agent-kit/skills/hamster-oss/references/thread-writing.md",
+];
+
 fn main() {
     adam_build::agent();
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest"));
-    let output = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output")).join("delivery");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo output"));
+    let output = out.join("delivery");
     std::fs::create_dir_all(&output).expect("delivery output directory");
     adam_build::agent_with(adam_build::BuildOptions {
         manifest_dir: Some(manifest.join("delivery")),
@@ -11,4 +21,16 @@ fn main() {
         ..Default::default()
     })
     .expect("delivery agent definition");
+    for candidate in THREAD_WRITING {
+        println!(
+            "cargo:rerun-if-changed={}",
+            manifest.join(candidate).display()
+        );
+    }
+    let source = THREAD_WRITING
+        .iter()
+        .map(|candidate| manifest.join(candidate))
+        .find(|path| path.is_file())
+        .expect("the agent kit's thread-writing rules (apps/studio/agent-kit/skills/hamster-oss/references/thread-writing.md)");
+    std::fs::copy(&source, out.join("thread-writing.md")).expect("copy the thread-writing rules");
 }

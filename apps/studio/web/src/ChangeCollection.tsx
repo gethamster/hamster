@@ -20,7 +20,7 @@ const stages: { title: string; states: ReleaseChange['state'][] }[] = [
   { title: 'Approved', states: ['approved', 'merging'] },
   { title: 'Completed', states: ['merged', 'closed', 'rejected'] },
 ];
-const sourceLabels = { our_git: 'Our Git', github: 'GitHub' };
+const sourceLabels = { our_git: 'Built-in Git', github: 'GitHub' };
 
 function ChangeIcon({ change }: { change: ReleaseChange }) {
   const Icon = change.provider === 'github' ? GitPullRequest : GitBranch;

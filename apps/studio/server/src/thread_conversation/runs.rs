@@ -89,19 +89,24 @@ fn revisions(run: Vec<Value>) -> Value {
             sections.push(section);
         }
     }
-    let mut said = format!("{added} lines added, {removed} removed");
-    if !sections.is_empty() {
-        said.push_str(&format!("; changed: {}", sections.join(", ")));
-    }
+    let said = super::changed_line(added, removed, &sections);
     let steps: Vec<Value> = run
         .iter()
         .map(|e| {
             let data = &e["data"];
             json!({"entryId": e["entryId"], "at": e["at"], "from": data["from"], "to": data["to"],
                 "changed": data["changed"], "documentId": data["documentId"], "revision": data["revision"],
-                "previousDocumentId": data["previousDocumentId"], "previousRevision": data["previousRevision"]})
+                "previousDocumentId": data["previousDocumentId"], "previousRevision": data["previousRevision"],
+                "body": e["body"]})
         })
         .collect();
+    // Every revision's change note stays on the line, oldest first, each once.
+    let mut notes: Vec<&str> = Vec::new();
+    for note in run.iter().filter_map(|e| e["body"].as_str()) {
+        if !note.trim().is_empty() && !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
     let mut line = last.clone();
     let data = &mut line["data"];
     data["from"] = first["data"]["from"].clone();
@@ -112,6 +117,15 @@ fn revisions(run: Vec<Value>) -> Value {
     data["linesRemoved"] = json!(removed);
     data["sections"] = json!(sections);
     data["changed"] = json!(said);
+    if first["data"]["titleBefore"].is_string() || data["titleAfter"].is_string() {
+        let before = run
+            .iter()
+            .find_map(|e| e["data"]["titleBefore"].as_str().map(str::to_owned));
+        data["titleBefore"] = json!(before);
+    }
+    if !notes.is_empty() {
+        line["body"] = json!(notes.join("\n\n"));
+    }
     line["since"] = first["at"].clone();
     line["entryIds"] = ids(&run);
     line["revisions"] = json!(steps);
@@ -204,6 +218,23 @@ mod tests {
             told[2]["revisions"].is_null(),
             "a lone revision stays as it is"
         );
+    }
+
+    #[test]
+    fn a_run_keeps_every_change_note_and_a_title_fix_says_so() {
+        let mut first = revision("a", "2026-11-26T01:00:00Z", 0, 0, &["title"]);
+        first["body"] = json!("The title says 8 s.");
+        first["data"]["titleBefore"] = json!("5 s");
+        first["data"]["linesRemoved"] = json!(0);
+        let mut second = revision("b", "2026-11-26T01:01:00Z", 0, 0, &["title"]);
+        second["body"] = json!("Reads more naturally.");
+        second["data"]["titleAfter"] = json!("8 s, at most 20 s");
+        second["data"]["linesRemoved"] = json!(0);
+        let run = &together(vec![first, second])[0];
+        assert_eq!(run["body"], "The title says 8 s.\n\nReads more naturally.");
+        assert_eq!(run["data"]["changed"], "title changed");
+        assert_eq!(run["data"]["titleBefore"], "5 s");
+        assert_eq!(run["revisions"][0]["body"], "The title says 8 s.");
     }
 
     #[test]

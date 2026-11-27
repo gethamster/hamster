@@ -40,6 +40,13 @@ async fn nudge(
     ))
 }
 
+pub(crate) fn thread_link(state: &AppState, thread: Uuid) -> String {
+    format!(
+        "{}/#thread={thread}",
+        state.config.origin().trim_end_matches('/')
+    )
+}
+
 /// Records `sender`'s nudge of `recipient` about `thread`: true when sent, false when the sender
 /// already nudged that person about it in the last 24 hours.
 pub(crate) async fn send(

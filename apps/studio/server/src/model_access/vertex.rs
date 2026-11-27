@@ -166,7 +166,10 @@ pub(crate) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     match capability {
-        "budget.policy" => budgets::policy(state, cfg, &args["scope"]).await,
+        "budget.policy" => {
+            super::admission_pool::when_unlocked(|| budgets::policy(state, cfg, &args["scope"]))
+                .await
+        }
         "budget.reserve" => budgets::reserve(state, cfg, args).await,
         "budget.settle" => budgets::settle(state, cfg, args).await,
         _ => Err(AppError::Forbidden),

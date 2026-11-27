@@ -448,8 +448,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
-            <p className="m-0">Chief asked: {question.prompt}</p>
-            <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">This conversation ended, so this question can no longer be answered. Reply below to carry on.</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
+            <p className="m-0">Chief asked: {question.question||question.prompt}</p>
+            <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
           {intelligence.error&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>

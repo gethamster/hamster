@@ -351,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 137] = [
+pub(super) static ROUTES: [Route; 141] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -893,6 +893,7 @@ pub(super) static ROUTES: [Route; 137] = [
             Query::Text("proposed", "proposed"),
             PATH_PREFIX,
             LIMIT,
+            Query::Text("after", "after"),
             REVISION,
         ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
@@ -991,7 +992,11 @@ pub(super) static ROUTES: [Route; 137] = [
         verb: Verb::Create,
         key: Some("operationId"),
         body: Body::Required("content"),
-        query: &[REVISION, Query::Text("respondsTo", "respondsTo")],
+        query: &[
+            REVISION,
+            Query::Text("respondsTo", "respondsTo"),
+            Query::Text("reason", "reason"),
+        ],
         requires: Some("revision"),
         ..base(
             &[Seg::Lit("knowledge"), DOCUMENT, Seg::Lit("revisions")],
@@ -1068,6 +1073,21 @@ pub(super) static ROUTES: [Route; 137] = [
         ..base(
             &[Seg::Lit("changes"), CHANGE, Seg::Lit("reviewers")],
             "changes.reviewers.add",
+        )
+    },
+    // Taking a reviewer off records it once per key. Someone who is not a reviewer is unchanged.
+    Route {
+        verb: Verb::Update,
+        key: Some("operationId"),
+        ..base(
+            &[
+                Seg::Lit("changes"),
+                CHANGE,
+                Seg::Lit("reviewers"),
+                MEMBER,
+                Seg::Lit("removal"),
+            ],
+            "changes.reviewers.remove",
         )
     },
     Route {
@@ -1291,6 +1311,7 @@ pub(super) static ROUTES: [Route; 137] = [
             Query::Text("url", "url"),
             Query::List("events", "events"),
             Query::Text("batch", "batch"),
+            Query::Text("profile", "profile"),
         ],
         requires: Some("url"),
         ..base(&[Seg::Lit("webhook")], "webhook.save")
@@ -1301,6 +1322,14 @@ pub(super) static ROUTES: [Route; 137] = [
             &[Seg::Lit("webhook"), Seg::Lit("removal")],
             "webhook.remove",
         )
+    },
+    // This connection's notification profile. It does not need a webhook.
+    base(&[Seg::Lit("notifications")], "notifications.get"),
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("profile", "profile")],
+        requires: Some("profile"),
+        ..base(&[Seg::Lit("notifications")], "notifications.save")
     },
     // Where the member's updates reach them, across their connections, and the setup step.
     base(&[Seg::Lit("updates")], "updates.get"),
@@ -1332,6 +1361,12 @@ pub(super) static ROUTES: [Route; 137] = [
         query: &[Query::Text("q", "text"), LIMIT, REVISION],
         requires: Some("q"),
         ..base(&[Seg::Lit("vocabulary")], "vocabulary.glossary")
+    },
+    Route {
+        ..base(
+            &[Seg::Lit("vocabulary"), Seg::Lit("status")],
+            "vocabulary.status",
+        )
     },
     Route {
         query: &[REVISION],
@@ -1965,7 +2000,7 @@ pub fn route(verb: Verb, arguments: &Value) -> Result<Resolved, Value> {
             ("invitations", _) => "No invitation was sent. Read invitations for the person's next steps.".to_owned(),
             ("threads", Verb::Create) => "Threads start through Chief: create discovery?key=<key> with the request in body.".to_owned(),
             ("memory", Verb::Message) => "Memory is facts, not a conversation: create memory?key=<key> with the fact as body.".to_owned(),
-            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Revise an existing document, keeping its id, with create knowledge/<documentId>/revisions?key=<key>&revision=<revision> and its full new OKF Markdown as body; never publish a copy at a new path. Fix the wording of an accepted or proposed document with create knowledge/<documentId>/amendments?key=<key>&revision=<revision> and its edits as body. Make any change that needs judgment through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
+            ("knowledge", Verb::Create | Verb::Update | Verb::Delete | Verb::Message) => concat!("Add a new document with create knowledge/<document path>?key=<key> and its full OKF Markdown as body. Revise an existing document, keeping its id, with create knowledge/<documentId>/revisions?key=<key>&revision=<revision> and its full new OKF Markdown as body; never publish a copy at a new path. Fix the wording or title of an accepted or proposed document with create knowledge/<documentId>/amendments?key=<key>&revision=<revision> and its edits as body; on accepted guidance a fix by a person who may approve applies at once. Make any change that needs judgment through Chief, under the person's own edit permission: create discovery?key=<key> with the change in body. ", people_decide!(), ".").to_owned(),
             _ => format!("Use {} on this path, or another path from ontology.", names.join(" or ")),
         };
         return Err(misrouted(

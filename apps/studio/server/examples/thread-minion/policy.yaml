@@ -1,7 +1,9 @@
 version: 1
 filesystem_policy:
   include_workdir: false
-  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc]
+  # /sys/fs/cgroup: the sandbox's own memory.events, read by the coding session to say a
+  # process ran out of memory and by the lifecycle owner to step the sandbox up a size.
+  read_only: [/bin, /usr, /lib, /proc, /sys/fs/cgroup, /dev/urandom, /etc]
   read_write: [/tmp, /dev/null, /sandbox]
 landlock:
   compatibility: hard_requirement

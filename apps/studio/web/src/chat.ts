@@ -78,8 +78,8 @@ export const clearChatDecisionLabel = (org: string, provider: ChatProvider, id: 
   request<ChatDecision>(`${decisionsPath(org, provider)}/${id}/label`, { method: 'DELETE' });
 
 /** The signed-in member's own Slack direct-message switch (Settings > Agents). */
-export type SlackDirectMessages = { installed: boolean; linked: boolean; enabled: boolean; adminEnabled: boolean };
+export type SlackDirectMessages = { installed: boolean; linked: boolean; enabled: boolean; adminEnabled: boolean; profile: 'all' | 'balanced' | 'none'; projectName?: string | null };
 const mineSlackPath = (org: string) => `/api/v1/organizations/${encodeURIComponent(org)}/chat/slack/direct-messages`;
 export const loadSlackDirectMessages = (org: string, signal?: AbortSignal) => request<SlackDirectMessages>(mineSlackPath(org), { signal });
-export const chooseSlackDirectMessages = (org: string, enabled: boolean) =>
-  request<SlackDirectMessages>(mineSlackPath(org), { method: 'PUT', body: JSON.stringify({ enabled }) });
+export const chooseSlackDirectMessages = (org: string, profile: 'all' | 'balanced' | 'none') =>
+  request<SlackDirectMessages>(mineSlackPath(org), { method: 'PUT', body: JSON.stringify({ profile }) });

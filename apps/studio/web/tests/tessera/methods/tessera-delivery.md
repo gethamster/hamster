@@ -3,7 +3,7 @@ type: Method
 title: "How Tessera delivers a thread"
 supabuild:
   status: proposed
-  rationale: "The starting Supabuild method, plus the checks this team keeps getting burned on."
+  rationale: "The starting Hamster method, plus the checks this team keeps getting burned on."
 ---
 # How Tessera delivers a thread
 

@@ -79,6 +79,17 @@ pub(super) fn authority_unanswered(error: &anyhow::Error) -> bool {
     })
 }
 
+/// Studio answered, but its reply could not reach the sandbox. A refusal keeps its status;
+/// a success the caller cannot read is a final failure, so a mutation is reconciled by its
+/// operation ID instead of being sent again.
+fn undeliverable_status(status: u16) -> u16 {
+    if (200..300).contains(&status) {
+        500
+    } else {
+        status
+    }
+}
+
 /// The reply for a callback Studio received but did not answer. Studio may have acted,
 /// so the reply has no `code`: the agent's client does not send it again by itself.
 /// The binding's credential was already issued, so this is not an authorization failure.
@@ -132,6 +143,8 @@ struct Callbacks {
     binding: uuid::Uuid,
     generation: i64,
     cached: CachedCredential,
+    /// When the agent last called through this relay (`super::agent_activity`).
+    activity: Arc<super::agent_activity::Activity>,
 }
 
 impl Callbacks {
@@ -319,8 +332,34 @@ impl Callbacks {
                 })
         })
         .await;
-        if let Err(error) = sent {
-            tracing::warn!(%error, "sandbox callback reply was not delivered");
+        match sent {
+            Err(error) => tracing::warn!(%error, "sandbox callback reply was not delivered"),
+            // The guest refused a reply larger than it accepts. Its caller would wait for
+            // the guest's 504 and learn nothing: send a short failure in its place.
+            Ok(refused) if refused.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE => {
+                tracing::warn!(
+                    status = refused.status().as_u16(),
+                    bytes = response.body.len(),
+                    "sandbox refused a callback reply; sending a failure in its place"
+                );
+                let failure = crate::system_relay::Reply {
+                    status: undeliverable_status(response.status),
+                    body: serde_json::json!({
+                        "error": "Studio's reply was too large to carry to the sandbox"
+                    })
+                    .to_string(),
+                };
+                let resent = self
+                    .http
+                    .post(format!("{}/_relay/reply/{id}", self.base))
+                    .json(&failure)
+                    .send()
+                    .await;
+                if let Err(error) = resent {
+                    tracing::warn!(%error, "sandbox callback failure was not delivered");
+                }
+            }
+            Ok(_) => {}
         }
     }
 
@@ -331,9 +370,11 @@ impl Callbacks {
                 continue;
             };
             let id = request.id;
+            let call = self.activity.call();
             let response = self.dispatch(request).await;
             // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
             self.reply(id, &response).await;
+            drop(call);
         }
     }
 }
@@ -345,6 +386,7 @@ pub(super) fn start(
     ingress: Arc<Ingress>,
     placement: Arc<dyn Placement>,
     drain: Drain,
+    activity: Arc<super::agent_activity::Activity>,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let binding: uuid::Uuid = record
         .binding_id
@@ -371,6 +413,7 @@ pub(super) fn start(
             binding,
             generation,
             cached: CachedCredential::default(),
+            activity: activity.clone(),
         };
         let workers = futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker()));
         if let Some(broker) = broker {
@@ -383,6 +426,7 @@ pub(super) fn start(
                 generation,
                 access: &placement,
                 drain: &drain,
+                activity: &activity,
             });
             tokio::join!(workers, models);
         } else {
@@ -457,6 +501,7 @@ mod tests {
             ingress: Arc::new(Ingress::new(system.uri(), vaults.path().join("vault")).unwrap()),
             binding: uuid::Uuid::new_v4(),
             generation: 1,
+            activity: super::super::agent_activity::Activity::new(),
             cached: tokio::sync::Mutex::new(Some(Credential {
                 access_token: "synthetic-callback-token".into(),
                 expires_at,
@@ -664,6 +709,7 @@ mod tests {
                 binding,
                 generation: 1,
                 cached: CachedCredential::default(),
+                activity: super::super::agent_activity::Activity::new(),
             };
             let reply = callbacks
                 .dispatch(crate::system_relay::Request {
@@ -707,6 +753,7 @@ mod tests {
             identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
             binding: uuid::Uuid::new_v4(),
             generation: 1,
+            activity: super::super::agent_activity::Activity::new(),
             cached: tokio::sync::Mutex::new(Some(Credential {
                 access_token: "synthetic-callback-token".into(),
                 expires_at: 4_000_000_000,
@@ -849,6 +896,7 @@ mod tests {
                 identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
                 binding: uuid::Uuid::new_v4(),
                 generation: 1,
+                activity: super::super::agent_activity::Activity::new(),
                 cached: tokio::sync::Mutex::new(Some(Credential {
                     access_token: "synthetic-callback-token".into(),
                     expires_at: 4_000_000_000,

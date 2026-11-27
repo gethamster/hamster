@@ -5,7 +5,7 @@ import { buildTarget } from './evidence.mjs';
 import { navigateReleases } from './release-changes';
 import { Field, formClass } from './admin/AdminControls';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { Check, Package, X } from 'lucide-react';
+import { Check, X } from 'lucide-react';
 import { Button } from './components/ui/button';
 import { Input } from './components/ui/input';
 import { EmptyList } from './components/EmptyList';
@@ -265,11 +265,11 @@ function BuildTable({ builds, onOpen }: { builds: ReleaseBuild[]; onOpen: (id: s
         <TableCell className="min-w-0 py-2.5 align-top max-md:w-full max-md:p-0">
           <button type="button" className="list-row-title flex w-full min-w-0 items-center gap-2 rounded-md text-left font-medium focus-visible:outline-2" title={buildTitle(build)} dir="auto"
             onClick={event => { event.stopPropagation(); onOpen(build.id); }}>
-            <Package size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" /><span className="min-w-0 truncate">{buildTitle(build)}</span>
+            <span className="min-w-0 truncate">{buildTitle(build)}</span>
           </button>
-          {!!files.length && <div className="list-row-subtitle mt-0.5 truncate pl-6 text-xs text-muted-foreground" title={files.join(', ')}>{files.slice(0, 2).join(', ')}{files.length > 2 ? ` · ${files.length - 2} more` : ''}</div>}
+          {!!files.length && <div className="list-row-subtitle mt-0.5 truncate text-xs text-muted-foreground" title={files.join(', ')}>{files.slice(0, 2).join(', ')}{files.length > 2 ? ` · ${files.length - 2} more` : ''}</div>}
         </TableCell>
-        <TableCell className="py-2.5 align-top max-md:p-0 max-md:pl-6"><BuildStatus state={build.state} /></TableCell>
+        <TableCell className="py-2.5 align-top max-md:p-0"><BuildStatus state={build.state} /></TableCell>
         <TableCell className="py-2.5 align-top text-xs text-muted-foreground max-md:p-0"><BuildTimes build={build} /></TableCell>
         <TableCell className="truncate py-2.5 align-top text-xs max-md:min-w-0 max-md:p-0 max-md:text-muted-foreground" title={build.source.branch_ref}>{build.source.branch_ref.replace('refs/heads/', '')}</TableCell>
         <TableCell className="py-2.5 align-top max-md:hidden"><CommitId sha={build.source.commit_sha} length={12} /></TableCell>

@@ -63,6 +63,7 @@ pub mod notice;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
+pub mod surface;
 pub mod update;
 pub mod worker;
 
@@ -214,8 +215,8 @@ impl Message {
     }
 }
 
-/// The name people call the app by when they do not mention it ("Supabuild, …").
-pub(crate) const APP_WORD: &str = "supabuild";
+/// The name people call the app by when they do not mention it ("Hamster, …").
+pub(crate) const APP_WORD: &str = "hamster";
 
 /// How a message that does not mention the app uses its name.
 #[derive(Debug, PartialEq)]
@@ -228,7 +229,7 @@ pub(crate) enum Named {
 }
 
 /// Whether `text` speaks to the app by name. `label` is the instance's own word in the app's
-/// name ("Supabuild foundry"), skipped after the name. Clear: the message starts with the name
+/// name ("Hamster foundry"), skipped after the name. Clear: the message starts with the name
 /// (after an optional greeting) and the name is followed by punctuation or the rest is a
 /// question. Unsure: it starts with the name otherwise, or names the app anywhere in a question.
 // ponytail: one fixed word plus the instance label; read the app's display name from the
@@ -966,27 +967,27 @@ mod tests {
             assert_eq!(named(text, "foundry"), Named::Clear(rest.into()), "{text}")
         };
         clear(
-            "Supabuild what do I need to focus on next?",
+            "Hamster what do I need to focus on next?",
             "what do I need to focus on next?",
         );
-        clear("supabuild foundry what is open?", "what is open?");
-        clear("Supabuild, summarize the release", "summarize the release");
-        clear("hey Supabuild: what changed today", "what changed today");
+        clear("hamster foundry what is open?", "what is open?");
+        clear("Hamster, summarize the release", "summarize the release");
+        clear("hey Hamster: what changed today", "what changed today");
         clear(
-            "@supabuild which threads are mine?",
+            "@hamster which threads are mine?",
             "which threads are mine?",
         );
-        clear("Supabuild?", "");
+        clear("Hamster?", "");
         for unsure in [
-            "Supabuild summarize the release",
-            "can supabuild tell me what changed?",
+            "Hamster summarize the release",
+            "can hamster tell me what changed?",
         ] {
             assert_eq!(named(unsure, "foundry"), Named::Unsure, "{unsure}");
         }
         for no in [
-            "I pushed it to supabuild yesterday",
+            "I pushed it to hamster yesterday",
             "what is next?",
-            "supabuilds are fun?",
+            "hamsters are fun?",
         ] {
             assert_eq!(named(no, "foundry"), Named::No, "{no}");
         }

@@ -1,4 +1,4 @@
-import { CircleAlert, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import { PanelActions } from './components/PanelActions';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { Button } from './components/ui/button';
@@ -30,7 +30,7 @@ export function SignalErrors({ items, selected, onOpen }: {
     <TableHeader><TableRow><TableHead>Error</TableHead><TableHead>Count</TableHead><TableHead>Last seen</TableHead></TableRow></TableHeader>
     <TableBody>{items.map(item => <TableRow key={item.event_id} data-state={item.event_id === selected ? 'selected' : undefined} onClick={() => onOpen(item)}>
       <TableCell><SignalRowTitle title={item.message} detail={`${item.component} · ${item.environment}`}
-        selected={item.event_id === selected} onOpen={() => onOpen(item)} icon={<CircleAlert size={17} aria-hidden="true" />} /></TableCell>
+        selected={item.event_id === selected} onOpen={() => onOpen(item)} /></TableCell>
       <TableCell className="signal-number">{item.count}</TableCell>
       <TableCell><SignalTime value={item.last_seen} /></TableCell>
     </TableRow>)}</TableBody>

@@ -109,10 +109,10 @@ pub enum AppError {
     MustLinkGitHub,
     #[error("This conversation has ended. Start a new conversation to continue.")]
     AgentSessionEnded,
-    /// A person's answer to a question whose agent session ended: it was not sent, and an
-    /// ordinary message continues the conversation in a new session. The same status and code
-    /// as [`AppError::AgentSessionEnded`].
-    #[error("The session that asked this question ended. Send your answer as a message.")]
+    /// A person's answer to a question that ended (its session ended or its work moved on): it
+    /// was not sent, and an ordinary message continues the conversation. The same status and
+    /// code as [`AppError::AgentSessionEnded`].
+    #[error("This question ended, so your answer was not sent. Send it as a message to carry on.")]
     AnswerSessionEnded,
     /// The agent has not yet made a new session ready; the message was not delivered.
     #[error("The agent session is starting. Retry with the same operation ID.")]
@@ -227,7 +227,7 @@ impl ModelRefusal {
     pub const EARLIER_SENTENCES: &'static [&'static str] = &[
         "The hosted model budget is exhausted.",
         "The model call or byte budget is exhausted.",
-        "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+        "This organization has no hosted model turned on. Ask your Hamster administrator to turn one on.",
         "This installation used its model budget. Ask an administrator to raise the budget.",
         "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
     ];

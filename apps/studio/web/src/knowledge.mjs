@@ -159,3 +159,35 @@ export function listedDocuments(items, groupByType) {
   }
   return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([label, grouped]) => ({ label, items: grouped }));
 }
+
+/**
+ * What a pending version changes, as short lines for the "Changes proposed" panel: the title as
+ * before → after, then the changed sections, then lines added and removed. `changes` is the
+ * server's comparison (`what_changed`): `titleBefore`/`titleAfter` only when the title changed.
+ */
+export function pendingChangeLines(changes) {
+  if (!changes) return [];
+  const lines = [];
+  if (changes.titleAfter != null && changes.titleBefore !== changes.titleAfter) {
+    lines.push(`Title: “${changes.titleBefore ?? ""}” → “${changes.titleAfter}”`);
+  }
+  const sections = (changes.sections ?? []).filter(section => section !== "title");
+  if (sections.length) lines.push(`Sections changed: ${sections.join(", ")}`);
+  const added = changes.linesAdded ?? 0, removed = changes.linesRemoved ?? 0;
+  if (added || removed) lines.push(`${added} ${added === 1 ? "line" : "lines"} added, ${removed} removed`);
+  return lines;
+}
+
+/**
+ * A reason split into the amendments an older rationale ran together ("Amended: …" paragraphs),
+ * so each shows as its own item. A paragraph that starts no amendment belongs to the one before.
+ */
+export function reasonItems(reason) {
+  const items = [];
+  for (const paragraph of String(reason ?? "").split(/\n{2,}/).map(part => part.trim()).filter(Boolean)) {
+    const amended = paragraph.match(/^Amended:\s*([\s\S]*)$/);
+    if (amended || !items.length) items.push(amended ? amended[1].trim() : paragraph);
+    else items[items.length - 1] += `\n\n${paragraph}`;
+  }
+  return items;
+}

@@ -34,7 +34,8 @@ const MAX_POSTS: i32 = 5;
 const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.
 const TEXT_MAX: usize = 2900;
-/// More options than this go as one select menu instead of buttons.
+/// Slack's button ceiling. Prompt blocks use the card caps under this: three for a
+/// question, two for accept, reject, submit, approve, and ask.
 pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
@@ -161,8 +162,32 @@ fn on_thread(title: &Value) -> String {
     }
 }
 
+/// Whether a balanced profile would keep this event. True only for the pairs [`items`] turns
+/// into a question, direct message, decision, proposal, or review. [`items`] still applies its
+/// own `answerWith`, `decideWith`, and `reviewWith` checks. A nudge or idle notice counts when
+/// it is addressed to `viewer`: a nudge is a direct message to the person nudged.
+pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
+    let data = &event["data"];
+    let change = data["change"].as_str().unwrap_or_default();
+    match (event["name"].as_str().unwrap_or_default(), change) {
+        ("message.updated", "received")
+        | ("thread.updated", "question")
+        | ("discovery.updated", "input_required")
+        | ("decision.requested", "requested")
+        | ("thread.activity", "review_requested") => true,
+        ("thread.updated", "submitted") => data["sourceChange"]["forReviewer"] == true,
+        ("thread.activity", "nudge" | "idle") => data["to"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| viewer.is_some() && member["memberId"].as_str() == viewer),
+        _ => false,
+    }
+}
+
 /// The items in one event that this member can act on: the payload says so with `answerWith`
-/// or `decideWith`, or, for a change waiting for approval, `sourceChange.canApprove`.
+/// or `decideWith`, or, for a change waiting for approval, `sourceChange.forReviewer` (this
+/// member was named to review it). Who can merge does not send a card.
 pub(crate) fn items(event: &Value) -> Vec<Item> {
     let data = &event["data"];
     let change = data["change"].as_str().unwrap_or_default();
@@ -307,34 +332,76 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                         "hint": "Reply with a comment"}}),
             }]
         }
-        // Link only: approval stays the person's own, in Studio or on a card.
-        ("thread.updated", "submitted") if data["sourceChange"]["canApprove"] == true => {
+        // Link only. A named reviewer gets the card even when they cannot merge. The button
+        // stays a review link, with no approve button.
+        ("thread.updated", "submitted") if data["sourceChange"]["forReviewer"] == true => {
+            match uuid(&data["threadId"]) {
+                Some(thread) => vec![approval_item(
+                    thread,
+                    &data["title"],
+                    &data["sourceChange"],
+                    link,
+                    summary,
+                    at(&event["timestamp"]),
+                )],
+                None => Vec::new(),
+            }
+        }
+        // Named after the change was already waiting: the request is addressed to them.
+        ("thread.activity", "review_requested")
+            if acts("reviewWith")
+                && data["about"]["kind"] == "change"
+                && data["data"]["state"] == "pending" =>
+        {
             match uuid(&data["threadId"]) {
                 Some(thread) => {
-                    let change = &data["sourceChange"];
-                    let named = change["title"].as_str().or(data["title"].as_str());
-                    let (title, body) = headline(named.unwrap_or("A change"));
-                    vec![Item {
-                        kind: "approval",
-                        target: thread,
-                        request: change["headSha"].as_str().unwrap_or_default().to_owned(),
-                        detail: json!({
-                            "text": summary,
-                            "link": change["studioUrl"].as_str().unwrap_or(link),
-                            "options": [],
-                            "freeform": false,
-                            // Link only: the card has no approve button.
-                            "card": {"kind": "approval",
-                                "context": format!("Change to approve{}", on_thread(&data["title"])),
-                                "at": at(&event["timestamp"]), "title": title, "body": body,
-                                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
-                        }),
-                    }]
+                    let facts = &data["data"];
+                    let title = facts["threadTitle"].as_str().map(|title| json!(title));
+                    vec![approval_item(
+                        thread,
+                        title.as_ref().unwrap_or(&Value::Null),
+                        facts,
+                        link,
+                        summary,
+                        at(&event["timestamp"]),
+                    )]
                 }
                 None => Vec::new(),
             }
         }
         _ => Vec::new(),
+    }
+}
+
+/// One link-only approval card. `change` carries the title, head, link and size.
+fn approval_item(
+    thread: Uuid,
+    thread_title: &Value,
+    change: &Value,
+    link: &str,
+    summary: &str,
+    at: Option<i64>,
+) -> Item {
+    let named = change["title"].as_str().filter(|title| !title.is_empty());
+    let (title, body) = headline(named.unwrap_or("A change"));
+    let open = change["studioUrl"]
+        .as_str()
+        .filter(|url| !url.is_empty())
+        .unwrap_or(link);
+    Item {
+        kind: "approval",
+        target: thread,
+        request: change["headSha"].as_str().unwrap_or_default().to_owned(),
+        detail: json!({
+            "text": summary,
+            "link": open,
+            "options": [],
+            "freeform": false,
+            "card": {"kind": "approval",
+                "context": format!("Change to approve{}", on_thread(thread_title)),
+                "at": at, "title": title, "body": body,
+                "source": size(change), "open": concat!("Review in ", studio_core::product_name!())},
+        }),
     }
 }
 
@@ -353,8 +420,8 @@ fn size(change: &Value) -> Option<String> {
 /// A proposal's two answers, as option ids [`acceptance::action_named`] reads.
 static DECIDE_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json!([
-        {"id": "accept", "label": "Accept", "style": "primary"},
-        {"id": "reject", "label": "Reject", "style": "danger"},
+        {"id": "accept", "label": super::surface::label("accept"), "style": "primary"},
+        {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
     ])
 });
 
@@ -471,13 +538,19 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
 /// (`member_update_choices`), which is their own opt-in.
 pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
 
+/// Slack profile `all` for this link: only an explicit saved row. No saved profile is Balanced,
+/// so choosing Slack as where updates go does not turn progress on.
+const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='all')";
+/// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
+const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
+
 /// The member a chat connection belongs to, while prompts reach them: (install, chat user,
-/// whether the member chose Slack for all their updates).
+/// whether their Slack profile is all).
 async fn reached(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<Option<(Uuid, String, bool)>> {
     Ok(sqlx::query_as(&format!(
-        "SELECT l.install_id,l.external_user_id,EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack') \
+        "SELECT l.install_id,l.external_user_id,{SLACK_ALL} \
          FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES}"
+         WHERE l.connection_id=$1 AND l.revoked_at IS NULL AND {REACHES} AND NOT {SLACK_NONE}"
     ))
     .bind(connection)
     .fetch_optional(pool)
@@ -538,10 +611,12 @@ pub(crate) async fn send_test(
     org: Uuid,
     member: Uuid,
 ) -> AppResult<Option<AppResult<()>>> {
-    let reached: Option<(Uuid, String)> = sqlx::query_as(&format!(
+    // A test is asked for. A profile of none, or prompts turned off, does not block it.
+    let reached: Option<(Uuid, String)> = sqlx::query_as(
         "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND {REACHES} ORDER BY l.created_at DESC LIMIT 1"
-    ))
+         WHERE i.org_id=$1 AND l.actor_id=$2 AND l.revoked_at IS NULL AND i.revoked_at IS NULL \
+         ORDER BY l.created_at DESC LIMIT 1",
+    )
     .bind(org)
     .bind(member)
     .fetch_optional(&state.pool)
@@ -596,7 +671,25 @@ pub(crate) async fn record(
     let outcome = elsewhere(&event);
     // A change that merges after it was approved shows "merged" on the card that said "approved".
     let merged = event["data"]["change"] == "merged";
-    for (kind, target, open) in settles(&event) {
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(subscription.grant_id)
+            .fetch_optional(&state.pool)
+            .await?;
+    let mut closing = settles(&event);
+    // Taking a reviewer off closes only their card. Merge and rejection close every card.
+    if event["name"] == "thread.activity"
+        && event["data"]["change"] == "review_withdrawn"
+        && event["data"]["to"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| member["memberId"].as_str() == viewer.as_deref())
+        && let Some(thread) = uuid(&event["data"]["threadId"])
+    {
+        closing.push(("approval", thread, None));
+    }
+    for (kind, target, open) in closing {
         sqlx::query("UPDATE chat_prompts SET state='closed',detail=(detail-'shown')||jsonb_build_object('outcome',$6::jsonb),updated_at=now() WHERE install_id=$1 AND external_user_id=$2 AND kind=$3 AND target_id=$4 AND (state='open' OR ($7 AND kind='approval' AND state='closed')) AND ($5::text[] IS NULL OR NOT request_id=ANY($5))")
             .bind(install).bind(&user).bind(kind).bind(target).bind(open).bind(&outcome).bind(merged)
             .execute(&state.pool).await?;
@@ -608,7 +701,14 @@ pub(crate) async fn record(
     {
         items.push(notice);
     }
+    // The member who raised a change never gets its card, even when they are named on it.
+    let own_change = event["data"]["sourceChange"]["requestedById"]
+        .as_str()
+        .or(event["data"]["data"]["requestedById"].as_str());
     for mut item in items {
+        if item.kind == "approval" && own_change.is_some() && own_change == viewer.as_deref() {
+            continue;
+        }
         if started_in_chat(&state.pool, install, &item).await?
             || decides(&state.pool, install, &user, &item).await?
         {
@@ -840,7 +940,7 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
         let open = if link.is_empty() {
             String::new()
         } else {
-            format!("[Open in {PRODUCT_NAME}]({link})")
+            format!("[{}]({link})", super::surface::label("openInStudio"))
         };
         return format!("{text}\n{}", [reply, open.as_str()].join(" ").trim());
     }
@@ -2573,19 +2673,87 @@ pub(crate) async fn dm_enabled(pool: &sqlx::PgPool, install: Uuid) -> AppResult<
     )
 }
 
-/// `/hamster dm on|off`: whether prompts reach this chat user. Off ends their subscriptions at
-/// once. `None` when the chat user is not linked.
+/// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none` and ends
+/// their subscriptions at once. On from `none` stores `balanced`. On from `all` or `balanced`
+/// leaves that profile and only turns prompts on. `None` when the chat user is not linked.
 pub(crate) async fn set_dm(
     pool: &sqlx::PgPool,
     install: Uuid,
     user: &str,
     on: bool,
 ) -> AppResult<Option<()>> {
-    let connection: Option<Uuid> = sqlx::query_scalar("UPDATE chat_links SET dm_prompts=$3 WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL RETURNING connection_id")
-        .bind(install).bind(user).bind(on).fetch_optional(pool).await?;
-    let Some(connection) = connection else {
+    write_slack(pool, install, user, SlackWrite::Switch(on)).await
+}
+
+/// Settings stores an explicit Slack profile. `none` turns prompts off and ends subscriptions.
+/// `all` and `balanced` turn prompts on.
+pub(crate) async fn set_slack_profile(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    profile: &str,
+) -> AppResult<Option<()>> {
+    write_slack(pool, install, user, SlackWrite::Profile(profile)).await
+}
+
+enum SlackWrite<'a> {
+    Switch(bool),
+    Profile(&'a str),
+}
+
+async fn write_slack(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    user: &str,
+    write: SlackWrite<'_>,
+) -> AppResult<Option<()>> {
+    let mut tx = pool.begin().await?;
+    let row: Option<(Uuid, Uuid, Uuid, bool)> = sqlx::query_as(
+        "SELECT l.connection_id,i.org_id,l.actor_id,l.dm_prompts FROM chat_links l \
+         JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.install_id=$1 AND l.external_user_id=$2 AND l.revoked_at IS NULL \
+         FOR UPDATE OF l",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((connection, org, member, prompts_on)) = row else {
         return Ok(None);
     };
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT profile FROM member_notification_profiles WHERE org_id=$1 AND member_id=$2 AND target='slack'",
+    )
+    .bind(org)
+    .bind(member)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (on, store) = match write {
+        SlackWrite::Profile(profile) => (profile != "none", Some(profile.to_owned())),
+        SlackWrite::Switch(false) => (false, Some("none".to_owned())),
+        SlackWrite::Switch(true) => {
+            let from_none = current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
+            (true, from_none.then(|| "balanced".to_owned()))
+        }
+    };
+    sqlx::query("UPDATE chat_links SET dm_prompts=$2 WHERE install_id=$1 AND external_user_id=$3 AND revoked_at IS NULL")
+        .bind(install)
+        .bind(on)
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    if let Some(profile) = store {
+        sqlx::query(
+            "INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack',$3) \
+             ON CONFLICT (org_id,member_id,target) DO UPDATE SET profile=EXCLUDED.profile,updated_at=now()",
+        )
+        .bind(org)
+        .bind(member)
+        .bind(profile)
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     if !on {
         crate::system_mcp::events::chat::remove(pool, &[connection]).await?;
     }

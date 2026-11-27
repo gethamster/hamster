@@ -70,6 +70,51 @@
    "falsifier": "The question can still be answered, waits forever as awaiting recovery, or comes back after she replied or dismissed it"
   },
   {
+   "id": "a-question-is-one-line-with-options",
+   "label": "One-line question",
+   "title": "A question from Chief is one short line with real options",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Cmd+K lists the waiting question by its own line with Needs you; the preview and the conversation show that line, its links and its options as buttons, with no Details."
+    }
+   ],
+   "given": "Lena's bot asked Chief for work that needs her choice",
+   "when": "Chief asks her, and she opens Cmd+K or the conversation",
+   "then": "the question is one line of at most 140 characters with two to four options and its links; background in context reaches agents only, with no Details in Studio; Cmd+K shows the line itself with Needs you, and an option answers it in place",
+   "falsifier": "A question pastes a report, has no options, or Cmd+K shows only \"Conversation with Chief · Needs you\""
+  },
+  {
+   "id": "a-stale-question-ends-itself",
+   "label": "Stale question ends",
+   "title": "A question ends itself when its work moves on",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "The question shows once as ended with its reason and Dismiss; it leaves Needs you."
+    }
+   ],
+   "given": "Chief asked Lena about a thread, and then that thread was closed out, a change was raised or merged on it, or what it asked about is gone",
+   "when": "she opens Cmd+K or the conversation, or her bot reads discovery or decisions",
+   "then": "the question has ended with its reason in plain words and the step (reply to carry on, or dismiss it), no longer counts as Needs you, and an answer returns gone",
+   "falsifier": "The question still counts as Needs you, shows \"A source changed or is no longer accessible.\" under an answer box, or can still be answered"
+  },
+  {
+   "id": "a-session-asks-its-own-person",
+   "label": "No relay",
+   "title": "A local session asks its own person itself, not through Chief",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief answers a relay ask with where to ask instead, and asks Lena nothing."
+    }
+   ],
+   "given": "Lena's local coding session wants her feedback on screenshots before raising its change",
+   "when": "it asks Chief to ask her",
+   "then": "Chief asks no question: it answers that the session should ask her in its own session, comment on the thread and report to its coordinator; the session's hooks say the same after such an ask",
+   "falsifier": "Chief turns the relay into a question that waits in Lena's list"
+  },
+  {
    "id": "a-failed-ask-says-what-failed",
    "label": "Failed ask",
    "title": "A failed ask says what failed, whether trying again helps, and its error id",
@@ -83,6 +128,51 @@
    "when": "her bot reads the ask, Slack posts the outcome, or she opens the conversation in Chief",
    "then": "every client shows the same plain reason, the one next step and the error id; her bot also gets the failure's code and whether asking again helps, and is told not to ask again when it fails the same way; Studio's log has one line for the failed turn with that error id, the conversation and the turn; a failed tool call is not a failed ask: Chief gets the failure and goes on",
    "falsifier": "A client shows \"Chief couldn't finish this request\" or blames the selected model for a call that never reached it, shows the agent's or provider's own text, clients disagree on the reason, or the error id is missing from Studio's log"
+  },
+  {
+   "id": "chief-reads-knowledge-files-when-search-is-slow",
+   "label": "Knowledge files",
+   "title": "When knowledge search is slow, Chief reads the knowledge files where they really are",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief's answer names the decision and its file, found by reading the team's knowledge files directly."
+    }
+   ],
+   "given": "Lena's team has published knowledge, and knowledge search or the live lists are too slow to answer inside the turn",
+   "when": "she asks Chief from her bot, and Chief falls back to reading the knowledge files itself, with its file tools or a shell command",
+   "then": "Chief refreshes its copy and reads the knowledge folder in its own workspace (the file tools' paths, or the same path without the workspace prefix in a shell command), finds the document and answers with it",
+   "falsifier": "Chief looks for knowledge in a folder its commands cannot see, finds nothing, and answers without the team's knowledge"
+  },
+  {
+   "id": "chief-keeps-every-knowledge-file-at-any-size",
+   "label": "Every knowledge file",
+   "title": "However many documents the team has, Chief sees and keeps every one",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief's answer counts every published document, and a checkpoint lists only the documents it changed."
+    }
+   ],
+   "given": "Lena's team has published many hundreds of knowledge documents, more than any page or request holds",
+   "when": "she asks Chief from her bot to go through the team's knowledge, change one document and publish it",
+   "then": "Chief lists every document page by page, reads any of them, and a shell command in its workspace finds all of them; the publication changes only the document Chief changed and removes nothing; a draft save keeps every file",
+   "falsifier": "Chief's list or its copy of the knowledge stops at a fixed number of documents, a document past that number is missing, or a publication removes documents nobody deleted"
+  },
+  {
+   "id": "a-busy-workspace-takes-the-new-agent-between-turns",
+   "label": "New agent quietly",
+   "title": "A team that keeps Chief open still gets the newly installed agent",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Nothing changes on screen: Chief's next answer comes from the newly installed agent."
+    }
+   ],
+   "given": "A new agent is installed while Lena's team keeps Chief's conversations open in Studio all day, so Studio never sees the team's workspace quiet",
+   "when": "Chief has no turn running for five minutes",
+   "then": "the workspace moves to the newly installed agent between Chief's turns, without interrupting one, and keeps its files",
+   "falsifier": "The workspace stays on the old agent for hours because people are reading conversations, or the move interrupts a running Chief turn"
   }
  ],
  "observed": {
@@ -265,6 +355,194 @@
      "at": "2026-11-26",
      "on": "test instance",
      "build": "oss-system 994bfb17"
+    }
+   },
+   {
+    "step": "a-question-is-one-line-with-options",
+    "title": "Chief's question shows its line, link and options with no Details",
+    "who": "Lena",
+    "given": "A record thread Chief opened, \"Give the Signals page a friendlier name\"",
+    "when": "the harness asked Chief to check with the founder between Pulse and Radar and to give the background when asking; the founder opened Cmd+K and the conversation at 1440 and 390 px, light and dark",
+    "then": "Chief asked \"Which name should the decision proposal recommend for the Signals page?\" with Pulse and Radar, the record thread as a link and background in context; before the change Cmd+K's preview and the conversation showed a Details dropdown under the line, after it they showed only the line, the link, Pulse and Radar and the answer box; read discovery still listed the context for agents",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "Which name should the decision proposal recommend for the Signals page?",
+       "elements": [
+        "Record thread: Give the Signals page a friendlier name"
+       ],
+       "actions": [
+        "Pulse",
+        "Radar"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and agent-browser in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": "At phone width the card still scrolls sideways because of the long link, as it did before the change",
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance"
+    }
+   },
+   {
+    "step": "a-stale-question-ends-itself",
+    "title": "Closing out the thread ended the waiting question with its reason",
+    "who": "Lena",
+    "given": "The question above waiting, its first ask linking the thread",
+    "when": "the harness closed the thread out as done, read discovery?waiting=true, the ask and decisions, and answered the question; the founder opened Cmd+K and the conversation",
+    "then": "nothing waited any more; the ask and decisions listed the question as ended (thread_done) with \"Its thread was closed out as done since, so this question no longer needs an answer.\" and \"Reply below to carry on, or dismiss it.\"; the answer returned gone; Cmd+K read Ended and the conversation showed the question once with that line and Dismiss",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Chief",
+       "by": "Studio",
+       "title": "Chief asked: Which name should the decision proposal recommend for the Signals page?",
+       "elements": [
+        "Its thread was closed out as done since, so this question no longer needs an answer. Reply below to carry on, or dismiss it."
+       ],
+       "actions": [
+        "Dismiss"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance"
+    }
+   },
+   {
+    "step": "a-session-asks-its-own-person",
+    "title": "Chief redirected a relay ask and asked nothing",
+    "who": "Lena",
+    "given": "The same record thread",
+    "when": "the harness, as the founder's own agent, asked Chief to ask the founder for feedback on six screenshots before the change was raised and to bring back the answer",
+    "then": "the ask completed with no question: \"Please ask the founder for their feedback directly in your own session rather than through this conversation. Share progress and screenshots as a comment on the thread … and report to your coordinator when one runs your session.\"",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "create discovery",
+       "elements": [
+        "status completed",
+        "no inputRequests"
+       ],
+       "actions": [
+        "create discovery"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through the repository's live-eval MCP harness and Playwright in Studio, on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance"
+    }
+   },
+   {
+    "step": "chief-reads-knowledge-files-when-search-is-slow",
+    "title": "Chief found a published decision with grep in its own knowledge folder",
+    "who": "Lena",
+    "given": "A decision mentioning orchid-ledger published over MCP; the ask told Chief not to use knowledge search or its file tools",
+    "when": "the harness asked Chief to find the decision with a shell command",
+    "then": "Chief refreshed its copy, ran grep -rn \"orchid-ledger\" knowledge/published/ and cat on the match, both exit 0, and answered with the decision's title and file; its session record shows no command at the missing /workspace folder",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "create discovery",
+       "elements": [
+        "grep -rn \"orchid-ledger\" knowledge/published/ · exit 0",
+        "knowledge/published/decisions/orchid-ledger-exports.md:3:title: Billing exports run nightly at 02:00 under the orchid-ledger rule",
+        "Billing exports run nightly at 02:00 under the orchid-ledger rule · proposed"
+       ],
+       "actions": [
+        "Read the ask"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness), on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-26",
+     "on": "test instance",
+     "build": "oss-system 20c19a23"
+    }
+   },
+   {
+    "step": "chief-keeps-every-knowledge-file-at-any-size",
+    "title": "At 456 and at 1,400 documents Chief listed, read and counted every one, and a checkpoint removed nothing",
+    "who": "Lena",
+    "given": "Two projects: 456 seeded notes (2.1 MB, Foundry's System project size) and 1,400 seeded notes (6.3 MB), each with 5 other documents; before this change the same list on main stopped at 500",
+    "when": "the harness asked Chief in each project to list every file with its knowledge tool, read one, count the files with one shell command, then change one document and publish a checkpoint, and at 1,400 also to save a draft",
+    "then": "Chief listed 461 and 1,405 files to remaining 0; bash counted 456/456/461 and 1400/1400/1405 in knowledge/published, ~/knowledge/published and its drafts; each checkpoint changed 1 document and removed none, and MCP still listed all 456 and all 1,400 seeded documents; the draft save at 1,400 kept all 1,405 files",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "create discovery",
+       "elements": [
+        "knowledge_files list · total 1405 · remaining 0 · next null",
+        "bash: 1400 | 1400 | 1405",
+        "knowledge_files checkpoint · changed 1",
+        "knowledge_files save · draftCheckpoint files 1405",
+        "read knowledge?path=notes/seed/ · 3 pages · 1400 documents"
+       ],
+       "actions": [
+        "Read the ask"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness), on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance",
+     "build": "oss-system bc585410"
+    }
+   },
+   {
+    "step": "a-busy-workspace-takes-the-new-agent-between-turns",
+    "title": "With a reader opening Chief every 20 seconds, the workspace moved to the new agent after 5 quiet minutes",
+    "who": "Lena",
+    "given": "A team workspace on one agent; a script read one Chief conversation every 20 s, so Studio's quiet clock stayed under 21 s; on Foundry the same pattern held a workspace on an old agent for 18 hours",
+    "when": "the owner was restarted with a newly installed agent and the workspace's agent made no call",
+    "then": "after 300 s of agent silence the owner moved the workspace (Studio's clock read 18 s), the new agent was placed and the workspace was ready 6 s later; a follow-up to Chief then answered on the new agent with its saved draft restored",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Owner journal",
+       "by": "live-eval harness",
+       "title": "agent_upgrade",
+       "elements": [
+        "agent_upgrade · quietSeconds 18 · agentQuietSeconds 300",
+        "agent_delivered · new agent",
+        "workspace_ready · 6 s after the move",
+        "Chief: 1405 files · Seed document 0043 draft"
+       ],
+       "actions": [
+        "Read the journal"
+       ]
+      }
+     }
+    ],
+    "ranBy": "A script reading Chief over MCP every 20 s, on a local cargo dev stack with a Vertex model; the owner restarted alone with a second agent package",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance",
+     "build": "oss-system 049f5d46"
     }
    }
   ]

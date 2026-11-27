@@ -16,8 +16,14 @@ use studio_core::PRODUCT_NAME;
 /// The contract an agent reads: every path, what each verb does on it, and the rules. An
 /// installation the account site does not manage serves it without `SCOPE` (`whole`).
 /// `{productName}` in the file is the product name people read.
-pub static ONTOLOGY: LazyLock<String> =
-    LazyLock::new(|| include_str!("ontology.md").replace("{productName}", PRODUCT_NAME));
+pub static ONTOLOGY: LazyLock<String> = LazyLock::new(|| {
+    include_str!("ontology.md")
+        .replace("{productName}", PRODUCT_NAME)
+        .replace(
+            "{connectionLevelTable}",
+            &crate::system_mcp::events::updates::connection_level_table(),
+        )
+});
 pub const ONTOLOGY_URI: &str = "system://ontology";
 
 /// The two sentences, on one line of the ontology's opening and first in the instructions,
@@ -96,7 +102,7 @@ impl Verb {
                 concat!(
                     r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
                     studio_core::product_name!(),
-                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
                     studio_core::product_name!(),
                     r#" link where the item has one."#
                 )
@@ -105,7 +111,7 @@ impl Verb {
                 concat!(
                     "Save useful project context as shared knowledge. Start requested work with its goal and relevant context. Recommend involving teammates to contribute context and decisions; invite named people to this instance when authorized. Create something new in ",
                     studio_core::product_name!(),
-                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy (knowledge/<documentId>/revisions?key=<key>&revision=<revision>, with its full new OKF Markdown as body), fix the wording of an accepted or proposed document with targeted edits (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
+                    " by path: ask Chief, your team's agent, for new research, a knowledge change the person's edit permission allows or new delivery (discovery, with the request as body), publish a whole new knowledge document as written (knowledge/<document path>, with its OKF Markdown as body; &thread=<threadId> also puts it on a thread), revise an existing document as a new version under the same id instead of publishing a copy, for a real change that needs a decision (knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>, with its full new OKF Markdown as body), fix the wording or title of an accepted or proposed document with targeted edits, which applies at once on accepted guidance the person may approve (knowledge/<documentId>/amendments?key=<key>&revision=<revision>, with the edits as body), put a published document on a thread (threads/<threadId>/knowledge?key=<key>&document=<documentId>), retry a delivery, join a thread you can read from a local session (threads/<threadId>/participants?key=<key>&repository=<repository>&branch=<branch>, with what it works on as body), raise a branch the person pushed to Our Git as a change on a thread (threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<the change's own one-line title>, with a 2-4 line description as body: what changed, why, how it was checked), add an image or short video to a thread, change or release (media?key=<key>&type=<media type>&size=<bytes>&sha256=<hex>&target=thread:<threadId>, with the caption as body, then upload the file to the returned uploadUrl), show it on another target (media/<mediaId>/attachments?key=<key>&target=<target>), start a thread Signals suggested, create a project (source/project), create a repository in Our Git (source/our-git/repositories?key=<key>, with the name as body), invite a person to this instance (invitations), grant a role (grants?role=<roleId>&member=<memberId>&resource=<resourceId>, no body or key), share the person's feedback about their own work with this project (feedback, with the report as body), report the person's words about ",
                     studio_core::product_name!(),
                     " itself (feedback/supabuild?kind=broken|confusing|missing|idea, with the report as body), report your own trouble with these tools (feedback/tools?kind=broken|confusing|missing|idea, with the report as body), or remember a fact the person told you (memory, with the fact as body). Use this when the person asks for new work or a new record; to look something up, use search or read. Keyed calls carry ?key=<key>, so a retry with the same key applies once. A Discovery ask holds the call for about 50 seconds and often returns the answer; read discovery/<invocationId> follows an ask still working and waits up to 50 seconds for it."
                 )
@@ -117,7 +123,7 @@ impl Verb {
                     studio_core::product_name!(),
                     " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
                     studio_core::product_name!(),
-                    ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). "
+                    ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
                 ),
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
@@ -418,7 +424,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"after":uuid(),"revision":uuid()}),
                 &[],
             ),
         ),
@@ -450,7 +456,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.revise",
             object(
-                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"content":{"type":"string","minLength":1,"maxLength":1048576},"respondsTo":uuid()}),
+                json!({"operationId":key(),"id":uuid(),"revision":uuid(),"content":{"type":"string","minLength":1,"maxLength":1048576},"respondsTo":uuid(),"reason":{"type":"string","minLength":1,"maxLength":4000}}),
                 &["operationId", "id", "revision", "content"],
             ),
         ),
@@ -518,6 +524,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "vocabulary.term",
             object(json!({"id":uuid(),"revision":uuid()}), &["id"]),
         ),
+        ("vocabulary.status", object(json!({}), &[])),
         (
             "knowledge.context",
             object(
@@ -643,6 +650,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "changes.reviewers.add",
             object(
                 json!({"changeId":change(),"operationId":key(),"memberId":uuid(),"note":{"type":"string","maxLength":crate::thread_conversation::BODY_MAX}}),
+                &["changeId", "operationId", "memberId"],
+            ),
+        ),
+        (
+            "changes.reviewers.remove",
+            object(
+                json!({"changeId":change(),"operationId":key(),"memberId":uuid()}),
                 &["changeId", "operationId", "memberId"],
             ),
         ),
@@ -979,11 +993,19 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","thread.activity","setup.updated"]}},"batch":{"type":"string","enum":["on","off"]}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","thread.activity","setup.updated"]}},"batch":{"type":"string","enum":["on","off"]},"profile":{"type":"string","minLength":1,"maxLength":16}}),
                 &["url"],
             ),
         ),
         ("webhook.remove", object(json!({}), &[])),
+        ("notifications.get", object(json!({}), &[])),
+        (
+            "notifications.save",
+            object(
+                json!({"profile":{"type":"string","minLength":1,"maxLength":16}}),
+                &["profile"],
+            ),
+        ),
         ("updates.get", object(json!({}), &[])),
         (
             "updates.choose",
@@ -2043,7 +2065,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         }
         "threads.participants.remove" | "threads.participants.add" => &["involved"],
         "knowledge.comment" | "changes.comment" => &["discussion"],
-        "changes.reviewers.add" => &["reviewers"],
+        "changes.reviewers.add" | "changes.reviewers.remove" => &["reviewers"],
         "knowledge.shares.add" => &["sharedWith"],
         // The raised branch's name is the member's own words.
         CHANGES_RAISE => &["branch", "blockers"],
@@ -2071,6 +2093,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],
+        // Term names and their definitions' sources are learned from what people and code wrote.
+        "vocabulary.status" => &["terms", "held", "runs", "inventories"],
         "knowledge.context" => &[
             "request",
             "applicableDecisions",

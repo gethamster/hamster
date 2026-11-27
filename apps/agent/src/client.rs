@@ -86,7 +86,7 @@ pub(crate) const CODING_CAPABILITIES: &[&str] = &["budget.reserve"];
 pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "The hosted model budget is exhausted.",
     "The model call or byte budget is exhausted.",
-    "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+    "This organization has no hosted model turned on. Ask your Hamster administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
     "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
 ];

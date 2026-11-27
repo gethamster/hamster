@@ -93,6 +93,177 @@
       "then": "her card lists the Frankfurt hold as accepted by Marcus and the rollback rule, with no Discovery ask created",
       "falsifier": "a Chief turn starts, a proposal shows as accepted, or a member of another project sees any row",
       "friction": "On the hosted instance, where several bots had each saved their own copy, Claude's and Claude Duet's cards list the same rule three times with more behind Show more and Claude counts four copies, while on a test instance holding one accepted rule ChatGPT, Work and dots give it with its rationale, and no record says what Frankfurt's rollback actually is."
+    },
+    {
+      "id": "a-title-fix-applies-at-once",
+      "title": "Marcus fixes the hold's title from his bot; it applies at once and the thread shows why",
+      "label": "Title fix applies",
+      "who": "Marcus",
+      "cast": "chatgpt-work",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "latest",
+            "thread": {
+              "id": "5b1f0c2e-7a3d-4e8f-9b6a-2c4d8e1f3a5b",
+              "projectId": "tessera",
+              "title": "Hold EU-Frankfurt through Resolve week",
+              "viewerId": "jordan",
+              "members": [
+                {
+                  "id": "jordan",
+                  "name": "Jordan",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Jordan",
+                  "authorId": "jordan",
+                  "text": "Hold EU-Frankfurt at the 25% step through Resolve week; Marcus decides.",
+                  "at": "2026-11-26T09:00:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": [
+                {
+                  "entryId": "t1",
+                  "kind": "revision",
+                  "at": "2026-11-26T09:20:00Z",
+                  "summary": "Marcus fixed the wording of “Hold EU-Frankfurt at the 25% step until 5 December”: v1 → v2",
+                  "by": {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  },
+                  "to": [
+                    {
+                      "memberId": "jordan",
+                      "name": "Jordan"
+                    }
+                  ],
+                  "about": {
+                    "kind": "document",
+                    "id": "frankfurt-hold",
+                    "title": "Hold EU-Frankfurt at the 25% step until 5 December"
+                  },
+                  "body": "The title says the end date, as the body does.",
+                  "data": {
+                    "from": 1,
+                    "to": 2,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "title"
+                    ],
+                    "changed": "1 lines added, 1 removed; changed: title",
+                    "titleBefore": "Hold EU-Frankfurt at the 25% step through Resolve week",
+                    "titleAfter": "Hold EU-Frankfurt at the 25% step until 5 December",
+                    "amended": true,
+                    "documentId": "frankfurt-hold",
+                    "revision": "v2",
+                    "previousDocumentId": "frankfurt-hold",
+                    "previousRevision": "v1"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "the Frankfurt hold is accepted, its title says \"through Resolve week\" while its body names 5 December, and Marcus holds approve",
+      "when": "he tells {bot} \"The hold's title should say until 5 December, as the body does\"",
+      "then": "the bot sends a title amendment with that reason; the hold stays Accepted guidance under the same id with the new title, its rationale unchanged, its version history shows the reason on the new version, and the thread shows \"Marcus fixed the wording of…\" quoting the reason, which Jordan hears of",
+      "falsifier": "a \"Changes proposed\" panel waits for a decision, the rationale gains \"Amended:\" text, a copy of the hold is published, or the thread shows nothing"
+    },
+    {
+      "id": "changes-proposed-says-what-changes",
+      "title": "Priya proposes a real change to the hold; Marcus sees what changes, who proposed it and why",
+      "label": "Changes proposed",
+      "who": "Marcus",
+      "cast": "chatgpt-work",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "v2",
+            "head": "v3",
+            "canDecide": true,
+            "canEdit": false,
+            "document": {
+              "id": "frankfurt-hold",
+              "type": "decision",
+              "title": "Hold EU-Frankfurt at the 25% step until 5 December",
+              "standing": "accepted",
+              "status": "accepted",
+              "revision": "v2",
+              "path": "decisions/hold-eu-frankfurt.md",
+              "content": "---\ntype: decision\ntitle: Hold EU-Frankfurt at the 25% step until 5 December\nsupabuild:\n  status: accepted\n  rationale: Resolve week is the busiest week of the year for EU customers; a rollback there costs the most.\n  change_note: The title says the end date, as the body does.\n---\n\n# Hold EU-Frankfurt at the 25% step until 5 December\n\n## Decision\n\nHold EU-Frankfurt at the 25% step until Resolve week ends on 5 December.\n\n## Rollback\n\nRoll back at once if the error rate passes 2%.\n"
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [
+              {
+                "revision": "v2",
+                "path": "decisions/hold-eu-frankfurt.md",
+                "actor": "Marcus",
+                "actorId": "marcus",
+                "at": "2026-11-26T09:20:00Z",
+                "status": "accepted",
+                "reason": "The title says the end date, as the body does."
+              },
+              {
+                "revision": "v1",
+                "path": "decisions/hold-eu-frankfurt.md",
+                "actor": "Jordan",
+                "actorId": "jordan",
+                "at": "2026-11-26T09:00:00Z",
+                "status": "accepted"
+              }
+            ],
+            "historyComplete": true,
+            "pending": {
+              "id": "frankfurt-hold-pending",
+              "revision": "v3",
+              "content": "---\ntype: decision\ntitle: Hold EU-Frankfurt at the 25% step until 5 December\nsupabuild:\n  status: proposed\n  rationale: Resolve week is the busiest week of the year for EU customers; a rollback there costs the most.\n  change_note: Support asked for a lower bar during Resolve week.\n  revises: frankfurt-hold\n---\n\n# Hold EU-Frankfurt at the 25% step until 5 December\n\n## Decision\n\nHold EU-Frankfurt at the 25% step until Resolve week ends on 5 December.\n\n## Rollback\n\nRoll back at once if the error rate passes 1%.\n\n## Support\n\nTell support before any rollback.\n",
+              "changes": {
+                "linesAdded": 4,
+                "linesRemoved": 1,
+                "sections": [
+                  "Rollback",
+                  "Support"
+                ],
+                "changed": "4 lines added, 1 removed; changed: Rollback, Support"
+              },
+              "reason": "Support asked for a lower bar during Resolve week.",
+              "proposedBy": {
+                "actor": "Priya",
+                "actorId": "priya",
+                "at": "2026-11-26T10:05:00Z"
+              }
+            },
+            "receipts": []
+          }
+        }
+      ],
+      "given": "the hold is accepted and Priya, who cannot approve, wants a lower rollback bar",
+      "when": "her {bot} revises the hold with the reason \"Support asked for a lower bar during Resolve week\"",
+      "then": "the hold's page shows Changes proposed with the changed sections and lines, \"Proposed by Priya\" and her reason, View diff shows the full diff, and the accepted text stays current until Marcus accepts or rejects it",
+      "falsifier": "the panel shows the hold's rationale or a run of \"Amended:\" text instead of what changes, or the change applies before a decision"
     }
   ],
   "observed": {

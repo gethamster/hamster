@@ -43,7 +43,9 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
   const you = !!member && member.turnedOnBy.id === apiSession()?.user.id;
   const actor = you ? 'you' : member?.turnedOnBy.name;
   const their = you ? 'your' : 'their';
-  const state = !handoff ? '' : !handoff.on ? 'New incidents wait on the Signals page until a member starts work.'
+  const state = !handoff ? '' : !handoff.on ? (handoff.canManage
+    ? 'Off. Turn this on to run analysis with your project access.'
+    : 'Off. Ask a member who manages this project’s access to turn this on.')
     : handoff.stopped === 'signals' ? 'Stopped: Signals cannot be read for this project.'
     : handoff.operator ? (handoff.active ? 'Running, managed by this installation.'
       : 'Stopped: this installation’s agent connection expired or no longer reaches this project. Ask your instance operator.')
@@ -52,21 +54,28 @@ export function SignalsHandoff({ orgId, projectId }: { orgId: string; projectId:
     : `Stopped: ${you ? 'your' : `${handoff.turnedOnBy.name}’s`} Incident hand-off connection was revoked or has ended.`;
   // A manager runs it as themselves: turning it on, again once it stopped, or in place of another member.
   const turnOn = !member ? 'Turn on' : member.active ? (you ? null : 'Run as you') : member.stopped === 'signals' ? null : 'Turn on';
-  return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}
-    description="Chief analyzes each new incident and records it on its issue’s thread, as the member who turns this on. It starts work only with Start work on.">
+  return <SettingsSection label="Incident hand-off" aria-busy={busy || (!handoff && !error)}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {!handoff && !error && <LoadingPulse label="Loading…" />}
     {handoff && <DividedList card>
-      <SettingsRow label="Hand-off" description={state}
+      <SettingsRow label="Analyze new incidents" description={<>
+        <p className="m-0">Chief records each analysis on the incident’s issue thread.</p>
+        <p className="m-0">{state}</p>
+      </>}
         control={handoff.canManage && <>
           {turnOn && <Button type="button" size="sm" variant={member ? 'ghost' : 'outline'} disabled={busy}
             onClick={() => void act('PUT', 'telemetry:handoff-on')}>{turnOn}</Button>}
           {member && <Button type="button" size="sm" variant="outline" disabled={busy} aria-label="Turn incident hand-off off"
             onClick={() => void act('DELETE', 'telemetry:handoff-off')}>Turn off</Button>}
         </>} />
-      {member && <SettingsRow label="Start work" description={member.startWork
-        ? `When Chief recommends work on an incident and its thread has none, work starts there as ${actor}, with ${their} edit and approve permission. A person still approves and merges the change.`
-        : 'Incidents wait for a member to start work.'}
+      {member && <SettingsRow label="Start work" description={<>
+        {member.startWork
+          ? `When Chief recommends work and the issue’s thread has none, work starts there as ${actor}. It uses ${their} edit and approve permission. A person still approves and merges the change.`
+          : 'Off. Chief analyzes incidents without starting work. Turn this on to start work that Chief recommends.'}
+        {!member.canStartWork && (you
+          ? ' You need permission to manage this project’s access to change this setting.'
+          : ` Only ${member.turnedOnBy.name} can change this setting.`)}
+      </>}
         control={member.canStartWork && <Button type="button" size="sm" variant="outline" disabled={busy} aria-pressed={member.startWork}
           aria-label={member.startWork ? 'Turn Start work off' : 'Turn Start work on'}
           onClick={() => void act('PUT', 'telemetry:handoff-start-work', `${path}/start-work`, { on: !member.startWork })}>

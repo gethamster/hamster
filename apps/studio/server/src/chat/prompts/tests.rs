@@ -51,11 +51,11 @@ fn only_items_the_member_can_act_on_become_prompts() {
     }}));
     assert_eq!(message.len(), 1);
     assert!(!message[0].detail.to_string().contains("secret plans"));
-    // Approval: link only, and only when this member can approve.
-    let submitted = |can: bool| {
+    // Approval: link only, and only for a named reviewer. Who can merge sends no card.
+    let submitted = |reviewer: bool| {
         json!({"name": "thread.updated", "data": {
             "change": "submitted", "threadId": thread, "summary": "A change waits.",
-            "sourceChange": {"canApprove": can, "headSha": "abc", "studioUrl": "https://s/#releases"},
+            "sourceChange": {"canApprove": true, "forReviewer": reviewer, "headSha": "abc", "studioUrl": "https://s/#releases"},
         }})
     };
     assert!(items(&submitted(false)).is_empty());
@@ -842,7 +842,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         assert_eq!(
             text(&held.detail, None),
             format!(
-                "Chief needs your input:\nWhich repo?\nAnswer it in [Supabuild]({origin}/#system)."
+                "Chief needs your input:\nWhich repo?\nAnswer it in [Hamster]({origin}/#system)."
             )
         );
         // A reply or click on it gets a short note, and the prompt stays as it is.
@@ -857,7 +857,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         .await?;
         assert_eq!(
             note,
-            format!("This one is answered in [Supabuild]({origin}/#system).")
+            format!("This one is answered in [Hamster]({origin}/#system).")
         );
         assert_eq!(
             prompt(
@@ -1554,7 +1554,7 @@ fn submitted() -> Value {
     json!({"name": "thread.updated", "timestamp": "2026-11-26T01:00:00Z", "data": {
         "change": "submitted", "threadId": Uuid::new_v4(), "title": "Slack DM cards",
         "summary": "A change waits. Decide this in Supabuild.",
-        "sourceChange": {"canApprove": true, "headSha": "abc", "title": "Compact Slack DM cards",
+        "sourceChange": {"canApprove": false, "forReviewer": true, "headSha": "abc", "title": "Compact Slack DM cards",
             "studioUrl": "https://s/#releases", "fileCount": 2, "additions": 81, "deletions": 3},
     }})
 }
@@ -1580,6 +1580,24 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         "{all}"
     );
     assert!(blocks.iter().any(|b| b["type"] == "actions"));
+    // Named after the change is waiting: the same card, and only while it is pending.
+    let later = json!({"name": "thread.activity", "data": {
+        "change": "review_requested", "threadId": Uuid::new_v4(), "summary": "Asked to review.",
+        "about": {"kind": "change", "id": "submission:1"},
+        "reviewWith": {"tool": "read"},
+        "data": {"state": "pending", "headSha": "abc", "title": "Name the change",
+            "studioUrl": "https://s/#releases", "threadTitle": "Raise a branch"},
+    }});
+    let named = &items(&later)[0];
+    assert_eq!(named.kind, "approval");
+    assert_eq!(
+        named.detail["card"]["open"],
+        concat!("Review in ", studio_core::product_name!())
+    );
+    assert_eq!(named.detail["card"]["context"], "Change to approve · on “Raise a branch”");
+    let mut held = later;
+    held["data"]["data"]["state"] = json!("held");
+    assert!(items(&held).is_empty());
     // Settled anywhere: the title and how it ended.
     for (change, shown) in [("merged", "Approved · merged"), ("rejected", "Rejected")] {
         let mut detail = item.detail.clone();
@@ -1799,9 +1817,9 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// A member who chose Slack for their updates gets direct messages with the app's switch off,
-/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
-/// offer is gone. A teammate who did not choose gets nothing.
+/// A member who chose Slack for their updates gets direct messages with the app's switch off.
+/// An explicit All profile records a short line for an event that asks nothing of them.
+/// `read updates` shows Slack, and the offer is gone. A teammate who did not choose gets nothing.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -1844,6 +1862,9 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         };
         let done = json!({"eventId": "evt_done", "name": "thread.updated",
             "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         record(&state, &subscription, &done.to_string()).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
@@ -2171,6 +2192,171 @@ fn context_on_a_grouped_card_lists_the_earlier_messages_and_names_the_newest() {
     );
     // One message alone reads as before.
     assert!(!context_text("msg-3", &read, &[]).contains("Earlier messages"));
+}
+
+#[test]
+fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
+    let keep = [
+        json!({"name": "message.updated", "data": {"change": "received"}}),
+        json!({"name": "thread.updated", "data": {"change": "question"}}),
+        json!({"name": "discovery.updated", "data": {"change": "input_required"}}),
+        json!({"name": "decision.requested", "data": {"change": "requested"}}),
+        json!({"name": "thread.activity", "data": {"change": "review_requested"}}),
+        json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": true}}}),
+    ];
+    for event in &keep {
+        assert!(aimed_at(event, None), "{event}");
+    }
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}), None));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}}), None));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}}), None));
+    // A nudge or idle notice is kept for the member it is addressed to, and for no one else.
+    for change in ["nudge", "idle"] {
+        let event = json!({"name": "thread.activity", "data": {"change": change, "to": [{"memberId": "member-1"}]}});
+        assert!(aimed_at(&event, Some("member-1")), "{event}");
+        assert!(!aimed_at(&event, Some("member-2")), "{event}");
+        assert!(!aimed_at(&event, None), "{event}");
+    }
+}
+
+async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT profile FROM member_notification_profiles WHERE member_id=$1 AND target='slack'",
+    )
+    .bind(member)
+    .fetch_optional(pool)
+    .await?)
+}
+
+fn proposal(document: Uuid) -> Value {
+    json!({"name": "decision.requested", "data": {
+        "change": "requested", "documentId": document, "revision": "rev-1", "title": "One queue",
+        "summary": "Ana proposed One queue.", "studioUrl": "https://s/#doc",
+        "decideWith": {"tool": "update"}, "proposedBy": {"actor": "Ana"},
+    }})
+}
+
+fn direct_message(message: Uuid) -> Value {
+    json!({"name": "message.updated", "eventId": "evt_msg", "data": {
+        "change": "received", "messageId": message, "summary": "Hello",
+        "answerWith": {"tool": "update"}, "from": {"name": "Ana"},
+    }})
+}
+
+fn progress_notice(thread: Uuid) -> Value {
+    json!({"eventId": "evt_done", "name": "thread.updated", "data": {
+        "change": "completed", "threadId": thread, "summary": "Checkout finished.",
+    }})
+}
+
+/// An explicit All profile records a notice. No profile and no Slack choice does not.
+/// An explicit balanced profile records a proposal and a direct message and does not
+/// record a notice, even when the where-choice is Slack. An explicit none records nothing.
+/// A test still goes out when the profile is none.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_notification_profiles", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        let done = progress_notice(Uuid::new_v4());
+        record(&state, &subscription, &done.to_string()).await?;
+        assert!(prompts(&pool).await?.is_empty(), "no slack choice, no notice");
+
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert_eq!(prompts(&pool).await?, vec![("notice".to_owned(), "open".to_owned())]);
+
+        sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE member_id=$1 AND target='slack'")
+            .bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        record(&state, &subscription, &direct_message(Uuid::new_v4()).to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        let kinds: Vec<String> = prompts(&pool).await?.into_iter().map(|(kind, _)| kind).collect();
+        assert!(kinds.contains(&"proposal".to_owned()), "{kinds:?}");
+        assert!(kinds.contains(&"message".to_owned()), "{kinds:?}");
+        assert!(!kinds.contains(&"notice".to_owned()), "{kinds:?}");
+
+        sqlx::query("UPDATE member_notification_profiles SET profile='none' WHERE member_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        record(&state, &subscription, &done.to_string()).await?;
+        assert!(prompts(&pool).await?.is_empty(), "none records nothing");
+
+        let sent = send_test(&state, bob.org_id, bob.actor_id).await?;
+        assert!(sent.is_some(), "a test still goes out when the profile is none");
+        assert!(prompts(&pool).await?.iter().any(|(kind, _)| kind == "test"));
+        Ok(())
+    })
+    .await
+}
+
+/// No saved Slack profile is Balanced, even when Slack is where updates go: a proposal is
+/// recorded and a progress notice is not.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_slack_with_no_saved_profile_records_balanced_prompts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_slack_default_balanced", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        record(
+            &state,
+            &subscription,
+            &progress_notice(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "choosing Slack is not All; a completion stays off Balanced"
+        );
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("proposal".to_owned(), "open".to_owned())],
+            "Balanced still records a proposal"
+        );
+        Ok(())
+    })
+    .await
+}
+
+/// `/hamster dm off` stores none. `dm on` from none stores balanced. `dm on` from all leaves all.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_dm_profile", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        assert!(!sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
+        assert!(sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"));
+        Ok(())
+    })
+    .await
 }
 
 mod burst;

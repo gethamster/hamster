@@ -3431,6 +3431,236 @@
       "falsifier": "Each revision is its own line, a comment is hidden inside a group, revisions by two people or of two documents group together, a grouped entry loses the ids of the revisions it covers, or View changes compares only the last two versions"
     },
     {
+      "id": "the-docked-changes-scroll",
+      "label": "Docked changes scroll",
+      "title": "Max opens a long revision's changes in the side panel and scrolls them there, with its tabs kept in place",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-docked-changes",
+          "data": {
+            "side": "right",
+            "size": 520,
+            "span": 1200,
+            "scrolled": 0,
+            "thread": {
+              "id": "8ae4abff-2c3d-4e5f-8a6b-7c8d9e0f1a2b",
+              "projectId": "tessera",
+              "title": "Delivery sandboxes: Docker setting",
+              "viewerId": "max",
+              "members": [
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "role": "owner"
+                },
+                {
+                  "id": "edwin",
+                  "name": "Edwin",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Max",
+                  "authorId": "max",
+                  "text": "Sandboxes get a size and a Docker setting; people never see the word Kata.",
+                  "at": "2026-11-27T02:40:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Edwin",
+                  "authorId": "edwin",
+                  "text": "Show me what changed in the decision.",
+                  "at": "2026-11-27T02:45:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": [
+                {
+                  "entryId": "e-rev-2",
+                  "kind": "revision",
+                  "at": "2026-11-27T02:49:53Z",
+                  "by": {
+                    "memberId": "max",
+                    "name": "Max"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "sizes-decision",
+                    "title": "Delivery sandboxes have a size and a Docker setting"
+                  },
+                  "body": "Users never see the word Kata. People see a Docker setting beside the size.",
+                  "data": {
+                    "documentId": "sizes-decision",
+                    "revision": "r2",
+                    "previousDocumentId": "sizes-decision",
+                    "previousRevision": "r1",
+                    "from": 1,
+                    "to": 2,
+                    "changed": "18 lines added, 18 removed; changed: title, Decision, Sizes, Consequences"
+                  },
+                  "summary": "Max proposed changes to “Delivery sandboxes have a size and a Docker setting”",
+                  "level": "full"
+                }
+              ]
+            },
+            "entry": {
+              "entryId": "e-rev-2",
+              "kind": "revision",
+              "at": "2026-11-27T02:49:53Z",
+              "by": {
+                "memberId": "max",
+                "name": "Max"
+              },
+              "to": [],
+              "about": {
+                "kind": "document",
+                "id": "sizes-decision",
+                "title": "Delivery sandboxes have a size and a Docker setting"
+              },
+              "body": "Users never see the word Kata. People see a Docker setting beside the size.",
+              "data": {
+                "documentId": "sizes-decision",
+                "revision": "r2",
+                "previousDocumentId": "sizes-decision",
+                "previousRevision": "r1",
+                "from": 1,
+                "to": 2,
+                "changed": "18 lines added, 18 removed; changed: title, Decision, Sizes, Consequences"
+              },
+              "summary": "Max proposed changes to “Delivery sandboxes have a size and a Docker setting”",
+              "level": "full"
+            },
+            "loaded": {
+              "r1": "---\ntype: decision\ntitle: Delivery sandboxes have a size and a kind\n---\n\n# Delivery sandboxes have a size and a kind\n\n## Decision\n\n1. A sandbox at step 1 runs as a named kind, and Studio records it on every allocation.\n2. A sandbox at step 2 runs as a named kind, and Studio records it on every allocation.\n3. A sandbox at step 3 runs as a named kind, and Studio records it on every allocation.\n4. A sandbox at step 4 runs as a named kind, and Studio records it on every allocation.\n5. A sandbox at step 5 runs as a named kind, and Studio records it on every allocation.\n6. A sandbox at step 6 runs as a named kind, and Studio records it on every allocation.\n7. A sandbox at step 7 runs as a named kind, and Studio records it on every allocation.\n8. A sandbox at step 8 runs as a named kind, and Studio records it on every allocation.\n9. A sandbox at step 9 runs as a named kind, and Studio records it on every allocation.\n10. A sandbox at step 10 runs as a named kind, and Studio records it on every allocation.\n11. A sandbox at step 11 runs as a named kind, and Studio records it on every allocation.\n12. A sandbox at step 12 runs as a named kind, and Studio records it on every allocation.\n\n## Sizes\n\n| Size | vCPU / memory |\n|---|---|\n| Small | 2 / 4 GiB |\n| Standard | 4 / 8 GiB |\n| Large | 8 / 16 GiB |\n\n## Consequences\n\n- People see the kind in place 1.\n- People see the kind in place 2.\n- People see the kind in place 3.\n- People see the kind in place 4.\n- People see the kind in place 5.\n- People see the kind in place 6.\n",
+              "r2": "---\ntype: decision\ntitle: Delivery sandboxes have a size and a Docker setting\n---\n\n# Delivery sandboxes have a size and a Docker setting\n\n## Decision\n\n1. A sandbox at step 1 runs with or without Docker, and Studio records it on every allocation.\n2. A sandbox at step 2 runs with or without Docker, and Studio records it on every allocation.\n3. A sandbox at step 3 runs with or without Docker, and Studio records it on every allocation.\n4. A sandbox at step 4 runs with or without Docker, and Studio records it on every allocation.\n5. A sandbox at step 5 runs with or without Docker, and Studio records it on every allocation.\n6. A sandbox at step 6 runs with or without Docker, and Studio records it on every allocation.\n7. A sandbox at step 7 runs with or without Docker, and Studio records it on every allocation.\n8. A sandbox at step 8 runs with or without Docker, and Studio records it on every allocation.\n9. A sandbox at step 9 runs with or without Docker, and Studio records it on every allocation.\n10. A sandbox at step 10 runs with or without Docker, and Studio records it on every allocation.\n11. A sandbox at step 11 runs with or without Docker, and Studio records it on every allocation.\n12. A sandbox at step 12 runs with or without Docker, and Studio records it on every allocation.\n\n## Sizes\n\n| Size | vCPU / memory |\n|---|---|\n| Small | 2 / 4 GiB |\n| Standard | 4 / 8 GiB |\n| Large | 8 / 32 GiB |\n\n## Consequences\n\n- People see a Docker setting beside the size in place 1.\n- People see a Docker setting beside the size in place 2.\n- People see a Docker setting beside the size in place 3.\n- People see a Docker setting beside the size in place 4.\n- People see a Docker setting beside the size in place 5.\n- People see a Docker setting beside the size in place 6.\n"
+            }
+          }
+        },
+        {
+          "web": "thread-docked-changes",
+          "data": {
+            "side": "right",
+            "size": 520,
+            "span": 1200,
+            "scrolled": 320,
+            "thread": {
+              "id": "8ae4abff-2c3d-4e5f-8a6b-7c8d9e0f1a2b",
+              "projectId": "tessera",
+              "title": "Delivery sandboxes: Docker setting",
+              "viewerId": "max",
+              "members": [
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "role": "owner"
+                },
+                {
+                  "id": "edwin",
+                  "name": "Edwin",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Max",
+                  "authorId": "max",
+                  "text": "Sandboxes get a size and a Docker setting; people never see the word Kata.",
+                  "at": "2026-11-27T02:40:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Edwin",
+                  "authorId": "edwin",
+                  "text": "Show me what changed in the decision.",
+                  "at": "2026-11-27T02:45:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": [
+                {
+                  "entryId": "e-rev-2",
+                  "kind": "revision",
+                  "at": "2026-11-27T02:49:53Z",
+                  "by": {
+                    "memberId": "max",
+                    "name": "Max"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "sizes-decision",
+                    "title": "Delivery sandboxes have a size and a Docker setting"
+                  },
+                  "body": "Users never see the word Kata. People see a Docker setting beside the size.",
+                  "data": {
+                    "documentId": "sizes-decision",
+                    "revision": "r2",
+                    "previousDocumentId": "sizes-decision",
+                    "previousRevision": "r1",
+                    "from": 1,
+                    "to": 2,
+                    "changed": "18 lines added, 18 removed; changed: title, Decision, Sizes, Consequences"
+                  },
+                  "summary": "Max proposed changes to “Delivery sandboxes have a size and a Docker setting”",
+                  "level": "full"
+                }
+              ]
+            },
+            "entry": {
+              "entryId": "e-rev-2",
+              "kind": "revision",
+              "at": "2026-11-27T02:49:53Z",
+              "by": {
+                "memberId": "max",
+                "name": "Max"
+              },
+              "to": [],
+              "about": {
+                "kind": "document",
+                "id": "sizes-decision",
+                "title": "Delivery sandboxes have a size and a Docker setting"
+              },
+              "body": "Users never see the word Kata. People see a Docker setting beside the size.",
+              "data": {
+                "documentId": "sizes-decision",
+                "revision": "r2",
+                "previousDocumentId": "sizes-decision",
+                "previousRevision": "r1",
+                "from": 1,
+                "to": 2,
+                "changed": "18 lines added, 18 removed; changed: title, Decision, Sizes, Consequences"
+              },
+              "summary": "Max proposed changes to “Delivery sandboxes have a size and a Docker setting”",
+              "level": "full"
+            },
+            "loaded": {
+              "r1": "---\ntype: decision\ntitle: Delivery sandboxes have a size and a kind\n---\n\n# Delivery sandboxes have a size and a kind\n\n## Decision\n\n1. A sandbox at step 1 runs as a named kind, and Studio records it on every allocation.\n2. A sandbox at step 2 runs as a named kind, and Studio records it on every allocation.\n3. A sandbox at step 3 runs as a named kind, and Studio records it on every allocation.\n4. A sandbox at step 4 runs as a named kind, and Studio records it on every allocation.\n5. A sandbox at step 5 runs as a named kind, and Studio records it on every allocation.\n6. A sandbox at step 6 runs as a named kind, and Studio records it on every allocation.\n7. A sandbox at step 7 runs as a named kind, and Studio records it on every allocation.\n8. A sandbox at step 8 runs as a named kind, and Studio records it on every allocation.\n9. A sandbox at step 9 runs as a named kind, and Studio records it on every allocation.\n10. A sandbox at step 10 runs as a named kind, and Studio records it on every allocation.\n11. A sandbox at step 11 runs as a named kind, and Studio records it on every allocation.\n12. A sandbox at step 12 runs as a named kind, and Studio records it on every allocation.\n\n## Sizes\n\n| Size | vCPU / memory |\n|---|---|\n| Small | 2 / 4 GiB |\n| Standard | 4 / 8 GiB |\n| Large | 8 / 16 GiB |\n\n## Consequences\n\n- People see the kind in place 1.\n- People see the kind in place 2.\n- People see the kind in place 3.\n- People see the kind in place 4.\n- People see the kind in place 5.\n- People see the kind in place 6.\n",
+              "r2": "---\ntype: decision\ntitle: Delivery sandboxes have a size and a Docker setting\n---\n\n# Delivery sandboxes have a size and a Docker setting\n\n## Decision\n\n1. A sandbox at step 1 runs with or without Docker, and Studio records it on every allocation.\n2. A sandbox at step 2 runs with or without Docker, and Studio records it on every allocation.\n3. A sandbox at step 3 runs with or without Docker, and Studio records it on every allocation.\n4. A sandbox at step 4 runs with or without Docker, and Studio records it on every allocation.\n5. A sandbox at step 5 runs with or without Docker, and Studio records it on every allocation.\n6. A sandbox at step 6 runs with or without Docker, and Studio records it on every allocation.\n7. A sandbox at step 7 runs with or without Docker, and Studio records it on every allocation.\n8. A sandbox at step 8 runs with or without Docker, and Studio records it on every allocation.\n9. A sandbox at step 9 runs with or without Docker, and Studio records it on every allocation.\n10. A sandbox at step 10 runs with or without Docker, and Studio records it on every allocation.\n11. A sandbox at step 11 runs with or without Docker, and Studio records it on every allocation.\n12. A sandbox at step 12 runs with or without Docker, and Studio records it on every allocation.\n\n## Sizes\n\n| Size | vCPU / memory |\n|---|---|\n| Small | 2 / 4 GiB |\n| Standard | 4 / 8 GiB |\n| Large | 8 / 32 GiB |\n\n## Consequences\n\n- People see a Docker setting beside the size in place 1.\n- People see a Docker setting beside the size in place 2.\n- People see a Docker setting beside the size in place 3.\n- People see a Docker setting beside the size in place 4.\n- People see a Docker setting beside the size in place 5.\n- People see a Docker setting beside the size in place 6.\n"
+            }
+          }
+        }
+      ],
+      "given": "A decision on the thread was revised with a long change, and Max reads the thread in Studio with the side panel docked beside the chat, at any width, or as the drawer on his phone",
+      "when": "he presses View changes on the revision line and scrolls the changes, switches to Full text, and opens Current version",
+      "then": "the side panel shows the changes under its Changes and Full text tabs, Current version and close; only the content below them scrolls, with its scrollbar at the panel's edge, and the page, the chat and the tabs stay where they are; Full text and the current version scroll the same way, and on his phone the drawer scrolls the same way",
+      "falsifier": "The changes run off the bottom of the panel, scrolling them moves the page or the chat instead, the tabs scroll away with the content, the panel scrolls sideways, or the drawer does not scroll on a phone"
+    },
+    {
       "id": "an-agent-picks-up-the-comment",
       "label": "Picked up",
       "title": "Max's local session acts on Andrew's comment and says so under it, and only Andrew hears of it",
@@ -3441,9 +3671,9 @@
         }
       ],
       "given": "Andrew commented on the idea's thread and Max's local session read it through the thread's conversation (or the event that told Max of it)",
-      "when": "the session folds the comment into its work and sends create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session, with no body",
+      "when": "the session folds the comment into its work and sends create threads/<threadId>/conversation/<entryId>/pickups?key=<key>, with no body; Supabuild names the agent from the connection",
       "then": "Picked up by Max's local session shows under Andrew's bubble in Studio and in read threads/<threadId>/conversation as pickedUp; Andrew's agent hears of it once through thread.activity, naming who picked up which comment; the thread's other followers are not told and no timeline line is added; a teammate message is picked up the same way with create messages/<messageId>/pickups",
-      "falsifier": "The pickup shows as a line of its own or carries a note, names the wrong agent or person, reaches a follower who did not write the comment, is recorded twice on a retry, or anything says who read the comment"
+      "falsifier": "The pickup shows as a line of its own or carries a note, names an agent the connection is not (an MCP call claiming Chief or the delivery sandbox), adds a second line or a second notice for the same agent, reaches a follower who did not write the comment, or anything says who read the comment"
     }
   ],
   "observed": {
@@ -4905,6 +5135,42 @@
         }
       },
       {
+        "step": "the-docked-changes-scroll",
+        "title": "A long revision's changes scroll inside the docked side panel and the phone drawer; the page stays put",
+        "who": "Max",
+        "given": "A local cargo dev stack, a thread Chief opened from an ask over the live-eval MCP harness, and on it a 40-line decision the founder published, accepted and then revised over MCP so that the revision changed 55 lines",
+        "when": "The founder opened the thread in Studio, pressed View changes on the revision line and scrolled the changes with the mouse wheel over the panel, at 1600 by 1000 in light and dark and at 390 by 844; then Full text, Current version, its proposed changes and its Versions tab",
+        "then": "before: the diff's screen-reader labels escaped the panel and made the page 5,237 px tall, so the wheel scrolled the page 1,500 to 3,000 px and the thread went out of view, and at 390 px the drawer did not scroll; after: the panel body scrolled 1,200 px (4,814 px of content in 864 px) while the page stayed at 0 and no wider than the window, the tabs, Current version and close stayed at the panel's top, and the body reached the panel's edge with the text inset 12 px; Full text, Current version and its Versions tab scrolled the same way, and the drawer at 390 px scrolled 1,200 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread side panel",
+              "by": "Studio on cargo dev",
+              "title": "Delivery sandboxes have a size and a Docker setting",
+              "elements": [
+                "Changes · Full text · Current version · close, kept at the panel's top",
+                "Title, who proposed it and what changed, then the diff, scrolling below"
+              ],
+              "actions": [
+                "View changes",
+                "wheel down over the panel",
+                "Full text",
+                "Current version"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client (the live-eval harness) and signed in to Studio in headless Chrome (agent-browser, with a Playwright wheel at the panel's position), on a local cargo dev stack",
+        "departs": "The thread was opened by asking the local Chief over MCP rather than by Max's own delivery; the founder accepted the decision itself before revising it.",
+        "setup": "agent-browser's own wheel scrolls at the page's corner, so the wheel over the panel came from Playwright on the same browser. Headless Chrome hides scrollbars; the panel's edge is measured.",
+        "note": "Before and after screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Docked changes view doesn't scroll\").",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system b3931dd5"
+        }
+      },
+      {
         "step": "your-own-merge-reaches-you",
         "title": "update changes/<changeId>/approval as the founder merged the teammate's raised change; the founder's own webhook heard it",
         "who": "Lena",
@@ -5008,8 +5274,8 @@
         "title": "create threads/<threadId>/conversation/<entryId>/pickups puts Picked up by … under the comment; only its author hears of it",
         "who": "Max",
         "given": "A thread seeded with the studio operator command; the teammate had Contributor on the project; each member had a Studio webhook to a local receiver",
-        "when": "the teammate commented over MCP; the founder read the conversation and picked the comment up with agent=local-session, then again with the same key, then with agent=chat, and once with a body; the teammate's agent picked up a comment of the founder's; the founder picked up a teammate message that named the thread and one that did not",
-        "then": "the conversation listed the comment with pickedUp [Local founder's local session, Local founder's chat bot] and no picked_up line; the retry recorded nothing new; a body and agent=robot were refused; the teammate's receiver got one thread.activity picked_up per pickup on their comment or message (\"Local founder's local session picked up Demo teammate's comment “Retry three times, not two…”\") and the founder's receiver only the one on theirs; the thread message's pickup sat on its thread entry and the other message was acknowledged as seen; Studio showed Picked up by … under each bubble, light, dark and 390 px",
+        "when": "the teammate commented over MCP; the founder read the conversation and picked the comment up with agent=local-session, then again with the same key, then with agent=chat, and once with a body; the teammate's agent picked up a comment of the founder's; the founder picked up a teammate message that named the thread and one that did not; on a later run (founder connected as a client registered as Claude Code) the founder marked a comment with agent=chief, agent=delivery-sandbox, with no agent, then again with a new key, and the teammate's generic connection marked it with agent=local-session",
+        "then": "the conversation listed the comment with pickedUp [Local founder's local session, Local founder's chat bot] and no picked_up line; the retry recorded nothing new; a body and agent=robot were refused; the teammate's receiver got one thread.activity picked_up per pickup on their comment or message (\"Local founder's local session picked up Demo teammate's comment “Retry three times, not two…”\") and the founder's receiver only the one on theirs; the thread message's pickup sat on its thread entry and the other message was acknowledged as seen; Studio showed Picked up by … under each bubble, light, dark and 390 px; on the later run agent=chief and agent=delivery-sandbox were refused with nothing recorded, the first mark read Local founder's local session, the new key returned the same single line and the author got one notice, and the teammate's line read Demo teammate's agent",
         "screens": [
           {
             "wireframe": {
@@ -5036,7 +5302,7 @@
         "recorded": {
           "at": "2026-11-26",
           "on": "test instance",
-          "build": "oss-system 4247360d"
+          "build": "oss-system 0a905ff9"
         }
       }
     ]

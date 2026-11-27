@@ -5,6 +5,7 @@
 //! generation's binding and derived key, and reports each transition back.
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
+mod agent_activity;
 mod backoff;
 mod boot;
 mod cleanup;
@@ -30,6 +31,7 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
+mod size;
 mod state;
 mod step_timing;
 #[cfg(test)]
@@ -97,6 +99,8 @@ struct Owner {
     /// declined by the gateway or Access, so a failed probe learned nothing.
     refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
+    /// When each forwarded sandbox's agent last called through its relays.
+    activity: HashMap<String, std::sync::Arc<agent_activity::Activity>>,
     /// The model relay workers with a hosted call in hand, which a stop waits for.
     drain: drain::Drain,
     ingress: Arc<ingress::Ingress>,
@@ -363,10 +367,26 @@ const WORKSPACE_PORT_OFFSET: u16 = 40;
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// How long Studio must have seen a team workspace quiet before the owner moves it to
-/// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
+/// How long a team workspace must be quiet, to Studio or in its own relayed calls,
+/// before the owner moves it to a newly installed agent (see
+/// `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+
+/// How long a team workspace has been quiet, for moving it to a newly installed agent
+/// or workspace image: the longer of Studio's quiet clock and the time since its agent
+/// last called through this owner. Studio's clock also counts people reading
+/// conversations in Studio, so a team that keeps Chief open never looks quiet to Studio
+/// alone; the agent's own calls show whether a Chief turn runs. None of either while a
+/// relayed call is in progress counts as busy for the agent's part.
+fn workspace_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> Option<i64> {
+    let agent_quiet = agent_quiet.map(|quiet| i64::try_from(quiet).unwrap_or(i64::MAX));
+    match (studio_quiet, agent_quiet) {
+        (Some(studio), Some(agent)) => Some(studio.max(agent)),
+        (studio, agent) => studio.or(agent),
+    }
+}
+
 /// The longest a serving team workspace stays on an agent that is no longer the
 /// installed one when it is never quiet: the limit a workspace behind the installed
 /// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
@@ -466,6 +486,7 @@ fn thread_authority(
         actor: text(work, "actorId")?.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "conversationId")?.to_owned(),
+        size: Default::default(),
     })
 }
 
@@ -479,6 +500,7 @@ fn workspace_authority(
         actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
         organization: text(work, "organizationId")?.to_owned(),
         conversation: text(work, "projectId")?.to_owned(),
+        size: Default::default(),
     })
 }
 
@@ -544,6 +566,7 @@ impl Owner {
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
+            activity: HashMap::new(),
             drain: drain::Drain::default(),
             routes,
             next_check: HashMap::new(),
@@ -1300,13 +1323,9 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
+                let quiet = self.quiet(&key, env);
                 let checked = self
-                    .check(
-                        &key,
-                        generation,
-                        env["quietSeconds"].as_i64(),
-                        env["applicationRevision"].as_str(),
-                    )
+                    .check(&key, generation, quiet, env["applicationRevision"].as_str())
                     .await;
                 // A revision Studio reports unapplied, such as a first checkout's
                 // repository access, which the agent waits on. When this generation
@@ -1703,7 +1722,8 @@ impl Owner {
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
         let providers = self.environment_providers(work, false, &authority.actor);
-        let template = placement::THREAD_TEMPLATE.to_owned();
+        // A sandbox that stepped up keeps its size when it is placed again.
+        let template = authority.size.template(placement::THREAD_TEMPLATE);
         let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
         let command = command.iter().map(String::as_str).collect::<Vec<_>>();
         let created = self
@@ -2259,6 +2279,9 @@ impl Owner {
                     requests: vec![],
                     workspace_image_revision: Some(revision),
                     create: Some(create),
+                    size: None,
+                    step_up: false,
+                    admission_started: None,
                 }),
                 ..r
             })?;
@@ -2338,8 +2361,19 @@ impl Owner {
         self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
     }
 
+    /// [`workspace_quiet`] for the workspace `key` that Studio describes in `env`.
+    fn quiet(&self, key: &str, env: &Value) -> Option<i64> {
+        workspace_quiet(
+            env["quietSeconds"].as_i64(),
+            self.activity
+                .get(key)
+                .and_then(|activity| activity.quiet_seconds()),
+        )
+    }
+
     /// A running team workspace moves to a newly installed agent once Studio has seen
-    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
+    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
+    /// has made no call through this owner for as long (`workspace_quiet`), so the
     /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
     /// it is never quiet. Its generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
@@ -2392,8 +2426,12 @@ impl Owner {
             }
         };
         let behind = now.saturating_sub(since);
-        let quiet = env["quietSeconds"]
-            .as_i64()
+        let agent_quiet = self
+            .activity
+            .get(key)
+            .and_then(|activity| activity.quiet_seconds());
+        let quiet = self
+            .quiet(key, env)
             .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
         if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
@@ -2401,7 +2439,8 @@ impl Owner {
         self.store
             .record(json!({"event": "agent_upgrade", "subject": key,
             "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+            "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
+            "behindSeconds": behind}));
         let reason = if quiet {
             "installed agent changed while the workspace was quiet"
         } else {
@@ -2760,7 +2799,7 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `quiet_seconds` is how long the team workspace has been quiet ([`workspace_quiet`]);
     /// `signed_revision` is the application revision Studio signs for its generation.
     async fn observe(
         &mut self,
@@ -3147,6 +3186,7 @@ impl Owner {
         let mut record = self.store.get(key)?.clone();
         record.binding_id = Some(binding.to_owned());
         record.generation = Some(generation);
+        let activity = agent_activity::Activity::new();
         let task = relay::start(
             &record,
             self.config.system_url.clone(),
@@ -3154,8 +3194,10 @@ impl Owner {
             self.ingress.clone(),
             self.placement.clone(),
             self.drain.clone(),
+            activity.clone(),
         )?;
         self.relays.insert(key.to_owned(), task);
+        self.activity.insert(key.to_owned(), activity);
         Ok(())
     }
 
@@ -3167,6 +3209,7 @@ impl Owner {
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
+        self.activity.remove(key);
         if let Some(tunnels) = self.tunnels.remove(key) {
             tunnels.iter().for_each(JoinHandle::abort);
         }
@@ -3174,6 +3217,23 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod upgrade_quiet_tests {
+    use super::workspace_quiet;
+
+    /// On Foundry a team that kept Chief open in Studio held Studio's quiet clock under
+    /// a minute for 18 hours while its agent sat idle for hours at a time.
+    #[test]
+    fn an_idle_agent_is_quiet_even_while_people_read_its_conversations() {
+        assert_eq!(workspace_quiet(Some(5), Some(400)), Some(400));
+        assert_eq!(workspace_quiet(Some(400), Some(5)), Some(400));
+        // A relayed call in progress leaves Studio's clock to decide, as before.
+        assert_eq!(workspace_quiet(Some(5), None), Some(5));
+        assert_eq!(workspace_quiet(None, Some(30)), Some(30));
+        assert_eq!(workspace_quiet(None, None), None);
     }
 }
 

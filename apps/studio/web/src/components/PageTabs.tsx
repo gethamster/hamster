@@ -85,7 +85,7 @@ export function PageTabs<T extends string>({
     );
   }
   return (
-    <div className="page-tabs" role="group" aria-label={ariaLabel}>
+    <div className={cn("page-tabs", !settings && "my-4 -ms-3")} role="group" aria-label={ariaLabel}>
       {items.map((item) => (
         <Button
           key={item.value}

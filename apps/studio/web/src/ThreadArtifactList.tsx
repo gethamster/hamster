@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BookOpen, Box, FileText, Flag, GitPullRequest, Lightbulb, Scale, Sparkles, Target, TriangleAlert, type LucideIcon } from "lucide-react";
+import { Box, GitPullRequest } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { MarkdownView } from "./MarkdownView";
 import { DetailRow } from "./components/DetailRow";
@@ -12,7 +12,7 @@ import { StatusPill } from "./components/StatusPill";
 import { displayTitle } from "./display-title.mjs";
 import { memberName } from "./member-name.mjs";
 import { threadArtifacts, threadChanges, type ChangeArtifact, type ThreadArtifact } from "./thread-artifacts.mjs";
-import type { KnowledgeKind } from "./knowledge-kind.mjs";
+import { knowledgeIcon } from "./knowledge-icon";
 import { pausedDeliveries, spendLine, threadPullRequest, workRecoveryNotice } from "./work-summary-text.mjs";
 import type { TeamWorkAttention, TeamWorkStatus, ThreadDetail } from "./thread-shapes";
 import { TeamQuestionAnswer, type QuestionAnswering } from "./TeamQuestionAnswer";
@@ -71,18 +71,13 @@ function ChangeRow({ change }: { change: ChangeArtifact }) {
     href={change.href} trailing={<StatusPill tone={change.tone ?? undefined}>{change.label}</StatusPill>} />;
 }
 
-/** Each kind of knowledge its own mark, so a list of them reads at a glance. */
-const KIND_ICONS: Partial<Record<KnowledgeKind, LucideIcon>> = {
-  decision: Scale, scope: Target, lesson: Lightbulb, result: Flag, concern: TriangleAlert, feature: Sparkles, term: BookOpen,
-};
-
 function ArtifactRow({ artifact, thread, onOpenArtifact }: {
   artifact: ThreadArtifact;
   thread: Pick<ThreadDetail, "projectId" | "teamWork">;
   onOpenArtifact: (id: string) => void;
 }) {
   if (artifact.kind === "knowledge") {
-    const Icon = KIND_ICONS[artifact.type] ?? FileText;
+    const Icon = knowledgeIcon(artifact.type);
     const status = <StatusPill tone={artifact.tone ?? undefined}>{artifact.label}</StatusPill>;
     if (!artifact.artifactId && !artifact.href) return <DetailRow icon={<Icon size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status} />;
     return <li className="min-w-0">

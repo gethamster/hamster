@@ -121,6 +121,7 @@ impl Fixture {
                 actor: "actor".into(),
                 organization: "org".into(),
                 conversation: "conversation".into(),
+                size: Default::default(),
             },
             server,
             _identity: identity,

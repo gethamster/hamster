@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 16] = [
+pub const KINDS: [&str; 17] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -14,6 +14,7 @@ pub const KINDS: [&str; 16] = [
     "comment",
     "revision",
     "review_requested",
+    "review_withdrawn",
     "shared",
     "proposal",
     "decision",
@@ -398,7 +399,7 @@ mod postgres {
         assert_eq!(quoted, ["One.", "Two.", "Three."], "{batch}");
         let summary = batch["data"]["summary"].as_str().unwrap();
         assert!(
-            summary.starts_with("3 updates from Supabuild:\n1. Bob commented"),
+            summary.starts_with("3 updates from Hamster:\n1. Bob commented"),
             "{summary}"
         );
         assert!(summary.contains("\n3. Bob commented"), "{summary}");
