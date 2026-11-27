@@ -104,7 +104,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
                 <TooltipContent role="tooltip">{row.statusContext || row.status}</TooltipContent>
               </Tooltip> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
             </TableCell>
-            {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:flex-1 @max-xl/table:empty:hidden">
+            {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:basis-full @max-xl/table:order-last @max-xl/table:empty:hidden">
               {/* Done with an action means unreviewed commits, including when the action nudges their owner. */}
               {row.detail ? <span className={row.statusKey === "done" && row.action ? "block truncate text-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}
             </TableCell>}
