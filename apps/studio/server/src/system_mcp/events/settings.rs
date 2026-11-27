@@ -1408,14 +1408,14 @@ mod receiver_tests {
                 "{provider}: {instructions}"
             );
             assert!(
-                !instructions.contains("plus the Supabuild link"),
+                !instructions.contains("plus the Hamster link"),
                 "{provider}: {instructions}"
             );
         }
         for provider in ["grok", "cursor", "other"] {
             let instructions = routine_instructions(provider);
             assert!(
-                !instructions.contains("Supabuild link"),
+                !instructions.contains("Hamster link"),
                 "{provider}: {instructions}"
             );
         }

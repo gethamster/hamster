@@ -892,7 +892,7 @@ pub fn finish_summary(data: &mut Value) {
     if summary.contains(url) {
         return;
     }
-    data["summary"] = json!(format!("{summary} Open in {PRODUCT_NAME}: {url}"));
+    data["summary"] = json!(format!("{summary} {}", crate::chat::surface::open_line(url)));
 }
 
 type Facts = (String, bool, String, Option<(&'static str, Value)>);
@@ -2016,7 +2016,7 @@ mod tests {
         );
         assert!(
             failed.get("untrusted").is_none(),
-            "Supabuild wrote this error: {failed}"
+            "Hamster wrote this error: {failed}"
         );
         let mut stalled = invocation_payload(
             "progress",

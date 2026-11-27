@@ -217,7 +217,7 @@ fn render(origin: &str, shown: &[Shown]) -> String {
     let mut text = String::new();
     for thread in shown {
         text.push_str(&format!(
-            "\n\n**Media on {}** (sign in to Studio to open):",
+            "\n\n**Media on {}** (sign in to Hamster to open):",
             escape(&thread.title)
         ));
         for item in &thread.items {
@@ -303,7 +303,7 @@ mod tests {
             more: 2,
         }];
         let text = render("https://s.example/", &shown);
-        assert!(text.contains("**Media on Login \\[page\\]** (sign in to Studio to open):"));
+        assert!(text.contains("**Media on Login \\[page\\]** (sign in to Hamster to open):"));
         assert!(text.contains(&format!(
             "• [Sign-in form \\*after\\* the fix](https://s.example/api/v1/media/{image}) · [your link](https://s.example/m/x/original/1/sig)"
         )));

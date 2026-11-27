@@ -842,7 +842,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         assert_eq!(
             text(&held.detail, None),
             format!(
-                "Chief needs your input:\nWhich repo?\nAnswer it in [Supabuild]({origin}/#system)."
+                "Chief needs your input:\nWhich repo?\nAnswer it in [Hamster]({origin}/#system)."
             )
         );
         // A reply or click on it gets a short note, and the prompt stays as it is.
@@ -857,7 +857,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         .await?;
         assert_eq!(
             note,
-            format!("This one is answered in [Supabuild]({origin}/#system).")
+            format!("This one is answered in [Hamster]({origin}/#system).")
         );
         assert_eq!(
             prompt(
