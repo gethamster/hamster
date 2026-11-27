@@ -26,6 +26,8 @@ pub(super) struct Backoff {
     parked: HashMap<String, (String, String)>,
     /// The latest `resumeRequestedAt` Studio reported per subject (see `observe`).
     asked: HashMap<String, String>,
+    /// The latest `providerRevision` Studio reported per subject (see `observe_providers`).
+    providers: HashMap<String, String>,
     /// Consecutive counted losses per subject. A successful attempt does not clear
     /// them, because a boot that is reported lost minutes later is a success of the
     /// attempt that started it; only a healthy answer from the agent does.
@@ -167,6 +169,7 @@ impl Backoff {
             subjects: HashMap::new(),
             parked: HashMap::new(),
             asked: HashMap::new(),
+            providers: HashMap::new(),
             losses: HashMap::new(),
             cap,
         }
@@ -201,6 +204,20 @@ impl Backoff {
     pub(super) fn observe(&mut self, subject: &str, asked: &str) {
         if self.asked.get(subject).is_none_or(|seen| seen != asked) {
             self.asked.insert(subject.to_owned(), asked.to_owned());
+        }
+    }
+
+    /// Notes the provider revision Studio reports for the subject. A parked subject
+    /// whose providers changed gets one more attempt: a revoked or unselected
+    /// provider is a permanent refusal only until the selection changes again.
+    pub(super) fn observe_providers(&mut self, subject: &str, revision: &str) {
+        let changed = self
+            .providers
+            .insert(subject.to_owned(), revision.to_owned())
+            .is_some_and(|seen| seen != revision);
+        if changed && self.parked.remove(subject).is_some() {
+            self.losses.remove(subject);
+            self.subjects.remove(subject);
         }
     }
 
@@ -509,6 +526,30 @@ mod tests {
         backoff.park("old", "lost:1");
         backoff.resume_if_changed("old", "lost:1");
         assert!(backoff.parked("old", "lost:1"));
+    }
+
+    /// Foundry hosted, 27 Nov 2026: a team workspace's saved create listed an OpenRouter
+    /// connection that was later unselected; Studio refused it and the owner parked the
+    /// workspace for good. A provider change gives it one more attempt.
+    #[test]
+    fn a_parked_subject_resumes_when_its_providers_change() {
+        let mut backoff = Backoff::default();
+        backoff.observe_providers("w", "7");
+        backoff.park("w", "requested:3");
+        backoff.observe_providers("w", "7");
+        assert!(
+            backoff.parked("w", "requested:3"),
+            "the same providers stay parked"
+        );
+        backoff.observe_providers("w", "8");
+        assert!(
+            !backoff.parked("w", "requested:3"),
+            "a provider change resumes it"
+        );
+        // A first report is not a change.
+        backoff.park("x", "requested:1");
+        backoff.observe_providers("x", "2");
+        assert!(backoff.parked("x", "requested:1"));
     }
 
     #[test]

@@ -585,15 +585,22 @@ impl Owner {
                 policy.encode_to_vec() == create.policy,
                 "promotion policy bytes changed during decoding"
             );
-            // A release can change the operator's placement policy while a move waits.
-            // Access then denies the saved create ("placement differs from the
-            // operator-pinned template and policy") on every attempt. Nothing is placed
-            // under its name, so the move takes the next name with today's policy.
+            // A saved create can go stale while a move waits, and access then denies it
+            // on every attempt: a release changed the operator's placement policy
+            // ("placement differs from the operator-pinned template and policy"), or a
+            // provider it lists was revoked or unselected (Studio's placement check
+            // refuses any provider that is not selected). Nothing is placed under its
+            // name, so the move takes the next name with today's policy and providers.
             let current = self
                 .config
                 .placement_policy(create.authority.runtime, workspace)?
                 .encode_to_vec();
-            if observed.is_none() && create.policy != current {
+            let providers = self.environment_providers(work, workspace, &create.authority.actor);
+            let same_providers = providers.len() == create.providers.len()
+                && providers
+                    .iter()
+                    .all(|provider| create.providers.contains(provider));
+            if observed.is_none() && (create.policy != current || !same_providers) {
                 return self.renew_refused_promotion(&key, &source, work, intent, target_authority);
             }
             let command = create

@@ -3895,6 +3895,92 @@ async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_to
     );
 }
 
+/// Foundry hosted, 27 Nov 2026: a team workspace's saved create listed an OpenRouter
+/// connection that was later revoked. Studio refused every placement naming it, the
+/// owner parked the workspace and replayed the frozen create after each restart.
+/// A saved create whose providers are no longer selected is rebuilt from today's
+/// selection: the hosted default takes the removed provider's place, and a provider
+/// the member chose that is still selected stays. It never refuses or parks.
+#[tokio::test]
+async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
+    use crate::openshell::runtime::Runtime;
+    const REVOKED: &str = "system-provider-12e4a2560123456789abcdef01234567";
+    const CHOSEN: &str = "system-provider-0123456789abcdef0123456789abcdef";
+    const HOSTED: &str = "vertex-local";
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.config.model_provider = Some(HOSTED.into());
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let mut selected = desired("run", "lost");
+    selected["modelProviders"] = json!([REVOKED, CHOSEN]);
+    let create = h
+        .owner
+        .promotion_create(&source, &selected, false, "tm-thread1-4", false)
+        .unwrap();
+    assert!(create.providers.iter().any(|provider| provider == REVOKED));
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    // The connection is unselected: Studio's desired state no longer lists it.
+    let mut work = desired("run", "lost");
+    work["modelProviders"] = json!([CHOSEN]);
+    let renewed = h.owner.converge(&work).await;
+    assert!(
+        renewed.is_ok(),
+        "a stale create is renewed, not a failure: {renewed:?}"
+    );
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    let providers = &promotion.create.as_ref().unwrap().providers;
+    assert!(
+        !providers.iter().any(|provider| provider == REVOKED),
+        "{providers:?}"
+    );
+    assert!(
+        providers.iter().any(|provider| provider == HOSTED),
+        "the hosted default takes its place: {providers:?}"
+    );
+    assert!(
+        providers.iter().any(|provider| provider == CHOSEN),
+        "an explicit choice that is still selected stays: {providers:?}"
+    );
+    assert!(
+        h.placement.create_requests.lock().unwrap().is_empty(),
+        "the create naming the revoked provider is never sent"
+    );
+    let _ = h.owner.converge(&work).await;
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor with today's providers"
+    );
+}
+
 fn stale_base_report() -> Value {
     json!({"source": "thread-image", "reason": "stale-base",
         "image": format!("registry.example/thread-minion@sha256:{}", "c".repeat(64))})
@@ -4469,7 +4555,9 @@ async fn a_stopping_owner_boots_no_workspace_after_a_step() {
     assert!(h.sent("workspace_activate").await.is_empty());
     let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
     assert!(
-        journal.lines().any(|line| line.contains("\"start_deferred\"")),
+        journal
+            .lines()
+            .any(|line| line.contains("\"start_deferred\"")),
         "{journal}"
     );
 }
