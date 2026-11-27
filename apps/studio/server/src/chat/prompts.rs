@@ -531,8 +531,9 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
 /// (`member_update_choices`), which is their own opt-in.
 pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
 
-/// Slack profile `all` for this link: an explicit row wins; otherwise a Slack where-choice is all.
-const SLACK_ALL: &str = "COALESCE((SELECT p.profile='all' FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack'), EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+/// Slack profile `all` for this link: only an explicit saved row. No saved profile is Balanced,
+/// so choosing Slack as where updates go does not turn progress on.
+const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='all')";
 /// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
 const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
 
