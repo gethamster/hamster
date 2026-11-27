@@ -45,8 +45,8 @@ struct Use {
     target: String,
 }
 
+/// Not `deny_unknown_fields`: Studio adds the verified `_minionBinding` to every thread call.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Used {
     generation: i64,
     uses: Vec<Use>,
