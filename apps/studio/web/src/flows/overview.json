@@ -867,7 +867,7 @@
           "label": "A sandbox that runs out of memory moves up a size",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "a-sandbox-that-runs-out-of-memory-moves-up"
