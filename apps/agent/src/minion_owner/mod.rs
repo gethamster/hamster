@@ -2126,11 +2126,13 @@ impl Owner {
                 .await?;
         }
         steps.mark("previews");
-        // A thread minion starts with the published knowledge tree at its delegation's bound
-        // revision (ADR 0008).
+        // A thread minion starts with its knowledge at its delegation's bound revision
+        // (ADR 0008): the thread's guidance and an index, or the whole published tree.
         if let Some(thread) = binding.thread_id() {
             let bundle = self
-                .api(json!({"action": "thread_knowledge", "threadId": thread}))
+                // This agent has `system-agent knowledge`, so it can start from the thread's
+                // guidance and an index (decision 23d01bb1); Studio's install setting decides.
+                .api(json!({"action": "thread_knowledge", "threadId": thread, "accepts": "index"}))
                 .await?;
             steps.mark("knowledge_fetch");
             if boot::write_knowledge(&files, &bundle)? {
