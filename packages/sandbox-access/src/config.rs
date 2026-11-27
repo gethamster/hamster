@@ -31,6 +31,10 @@ impl DeploymentProfile {
     }
 }
 
+/// What this build's configuration accepts beyond the first release, one name a line
+/// for `sandbox-access --capabilities`: `owner-sizes` is an owner placement's `sizes`.
+pub const CAPABILITIES: &[&str] = &["owner-sizes"];
+
 /// The environments the lifecycle owner places: one per thread, one per project.
 pub const OWNER_TEMPLATES: [&str; 2] = [THREAD_TEMPLATE, "team-workspace"];
 /// The per-thread placement whose resources and policy project placements inherit.
