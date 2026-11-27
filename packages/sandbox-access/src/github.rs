@@ -358,7 +358,9 @@ pub async fn device_link(
     headers: HeaderMap,
     Json(input): Json<wire::DeviceLinkRequest>,
 ) -> Result<Json<wire::Linked>, Response> {
-    let studio = studio(&app, &headers).await.map_err(IntoResponse::into_response)?;
+    let studio = studio(&app, &headers)
+        .await
+        .map_err(IntoResponse::into_response)?;
     let (token, linked) = match app.device_flows.link(
         &studio.github, &input.handle, &studio.binding.tenant_id, input.member,
     ).await {
@@ -391,7 +393,9 @@ pub async fn device_link(
             return Err(github_error(error).into_response());
         }
     };
-    record_link(&app, &studio, input.member, token, linked).await.map_err(IntoResponse::into_response)
+    record_link(&app, &studio, input.member, token, linked)
+        .await
+        .map_err(IntoResponse::into_response)
 }
 
 /// Record a member's link and store their user token, as GitHub just gave it.

@@ -1166,9 +1166,16 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(Uuid::new_v4()).bind(org).bind(project).bind(approver).bind(role).execute(&pool).await?;
     let (reviewer, late) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO users(id,name) VALUES($1,'Reviewer'),($2,'Late')")
-        .bind(reviewer).bind(late).execute(&pool).await?;
+        .bind(reviewer)
+        .bind(late)
+        .execute(&pool)
+        .await?;
     sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2),($1,$3)")
-        .bind(org).bind(reviewer).bind(late).execute(&pool).await?;
+        .bind(org)
+        .bind(reviewer)
+        .bind(late)
+        .execute(&pool)
+        .await?;
     let (reader, comment) = (Uuid::new_v4(), Uuid::new_v4());
     sqlx::query("INSERT INTO authz_roles(id,org_id,name,actions) VALUES($1,$2,'Read Git',ARRAY['read','git_read']),($3,$2,'Comment',ARRAY['comment'])")
         .bind(reader).bind(org).bind(comment).execute(&pool).await?;
@@ -1384,8 +1391,12 @@ async fn approval_dm(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let conversation = Uuid::new_v4();
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id,data) VALUES($1,$2,$3,$3,'thread',$4,$5),($6,$2,$3,$1,'conversation',$4,'{}')")
         .bind(sandbox).bind(org).bind(project).bind(author).bind(json!({"title":"With a delivery"})).bind(conversation).execute(&pool).await?;
-    sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'With a delivery','A delivery')")
-        .bind(sandbox).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO workspace_threads(id,title,brief) VALUES($1,'With a delivery','A delivery')",
+    )
+    .bind(sandbox)
+    .execute(&pool)
+    .await?;
     sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
         .bind(conversation).bind(org).bind(sandbox).bind(project).bind(author).bind(sandbox.to_string()).execute(&pool).await?;
     sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256) VALUES($1,$2,$3,$4,$5,$6,'start','fixture')")

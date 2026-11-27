@@ -657,6 +657,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             direct: true,
             mention: false,
             mentions_other: false,
+            files: Vec::new(),
         };
         sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1700000000.000100' WHERE target_id=$1")
             .bind(message)
@@ -1594,7 +1595,10 @@ fn an_approval_card_is_a_link_with_a_size_and_no_approve_button() {
         named.detail["card"]["open"],
         concat!("Review in ", studio_core::product_name!())
     );
-    assert_eq!(named.detail["card"]["context"], "Change to approve · on “Raise a branch”");
+    assert_eq!(
+        named.detail["card"]["context"],
+        "Change to approve · on “Raise a branch”"
+    );
     let mut held = later;
     held["data"]["data"]["state"] = json!("held");
     assert!(items(&held).is_empty());
@@ -2204,9 +2208,15 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
     for event in &keep {
         assert!(aimed_at(event), "{event}");
     }
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}})));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}})));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "progress"}})
+    ));
+    assert!(!aimed_at(
+        &json!({"name": "thread.updated", "data": {"change": "completed"}})
+    ));
 }
 
 async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<String>> {
@@ -2245,7 +2255,8 @@ fn progress_notice(thread: Uuid) -> Value {
 /// A test still goes out when the profile is none.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
-async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() -> anyhow::Result<()> {
+async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() -> anyhow::Result<()>
+{
     studio_db::test_util::isolated("chat_notification_profiles", |pool| async move {
         use crate::system_mcp::events::updates;
         let state = events::state_for(pool.clone()).await?;
@@ -2298,15 +2309,38 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
         let install = app(&pool, &bob).await?;
         link(&pool, install, "U1", &bob).await?;
         assert_eq!(set_dm(&pool, install, "U1", false).await?, Some(()));
-        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
-        assert!(!sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        assert_eq!(
+            profile_of(&pool, bob.actor_id).await?.as_deref(),
+            Some("none")
+        );
+        assert!(
+            !sqlx::query_scalar::<_, bool>(
+                "SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
         assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
-        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
-        assert!(sqlx::query_scalar::<_, bool>("SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'").fetch_one(&pool).await?);
+        assert_eq!(
+            profile_of(&pool, bob.actor_id).await?.as_deref(),
+            Some("balanced")
+        );
+        assert!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT dm_prompts FROM chat_links WHERE external_user_id='U1'"
+            )
+            .fetch_one(&pool)
+            .await?
+        );
         sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
-            .bind(bob.actor_id).execute(&pool).await?;
+            .bind(bob.actor_id)
+            .execute(&pool)
+            .await?;
         assert_eq!(set_dm(&pool, install, "U1", true).await?, Some(()));
-        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"));
+        assert_eq!(
+            profile_of(&pool, bob.actor_id).await?.as_deref(),
+            Some("all")
+        );
         Ok(())
     })
     .await

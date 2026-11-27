@@ -58,7 +58,10 @@ async fn view(state: &AppState, org: Uuid, member: Uuid) -> AppResult<Value> {
     Ok(match own_link(state, org, member).await? {
         Some((_, _, enabled, admin_enabled)) => {
             let profile = crate::system_mcp::events::updates::effective_slack(
-                &state.pool, org, member, enabled,
+                &state.pool,
+                org,
+                member,
+                enabled,
             )
             .await?;
             json!({"installed": installed, "linked": true, "enabled": enabled, "adminEnabled": admin_enabled, "profile": profile})
@@ -85,7 +88,9 @@ async fn choose(
     Json(input): Json<Choice>,
 ) -> AppResult<Json<Value>> {
     let member = member(&state, &user, org).await?;
-    apply(&state, org, member, input.enabled, input.profile.as_deref()).await.map(Json)
+    apply(&state, org, member, input.enabled, input.profile.as_deref())
+        .await
+        .map(Json)
 }
 
 /// Turns `member`'s own direct messages on or off, as `/hamster dm` does.

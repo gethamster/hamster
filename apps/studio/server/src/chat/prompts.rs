@@ -2579,6 +2579,7 @@ pub(crate) async fn click(
         direct: install.provider.private_conversation(&click.conversation),
         mention: false,
         mentions_other: false,
+        files: Vec::new(),
     };
     let Some(prompt) = clicked(&state.pool, install.id, &click).await? else {
         worker::tell(
@@ -2724,7 +2725,8 @@ async fn write_slack(
         SlackWrite::Profile(profile) => (profile != "none", Some(profile.to_owned())),
         SlackWrite::Switch(false) => (false, Some("none".to_owned())),
         SlackWrite::Switch(true) => {
-            let from_none = current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
+            let from_none =
+                current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
             (true, from_none.then(|| "balanced".to_owned()))
         }
     };

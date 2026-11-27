@@ -477,7 +477,9 @@ async fn listing_checks_at_most_a_bounded_number_of_repositories_outside_reach()
     // Newest first: the highest ids, so a repository created since the link is
     // checked before older ones.
     assert!(
-        checked.iter().any(|path| path.contains("acme/filler-1497/")),
+        checked
+            .iter()
+            .any(|path| path.contains("acme/filler-1497/")),
         "{checked:?}"
     );
     assert!(

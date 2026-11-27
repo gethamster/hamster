@@ -118,12 +118,22 @@ async function run(theme) {
     await shot('connected');
     // Manage shows neither the Request URL nor the manifest for an app Studio made: Studio set them and keeps them current.
     await slack.getByRole('button', { name: 'Manage' }).click();
-    await slack.getByRole('button', { name: 'Replace credentials' }).waitFor();
+    const replaceCredentials = slack.getByRole('button', { name: 'Replace credentials' });
+    await replaceCredentials.waitFor();
+    assert.equal(await replaceCredentials.evaluate(button => !!button.closest('.rounded-lg.border.bg-surface-control')), false, 'Replace credentials and Disconnect sit outside the bordered panel');
     assert.equal(await slack.getByText(/^Advanced/).count(), 0, 'no Advanced block for an app Studio made');
     assert.equal(await slack.getByText('Request URL').count(), 0, 'no Request URL for an app Studio made');
     assert.equal(await slack.getByRole('button', { name: 'Copy manifest' }).count(), 0, 'no manifest for an app Studio made');
     assert.equal(await slack.getByRole('link', { name: 'Open Slack' }).count(), 0, 'no Open Slack for an app Studio made');
     await shot('manage');
+    await replaceCredentials.click();
+    await slack.getByText('After you reinstall the app or change its signing secret. Linked people stay.').waitFor();
+    await slack.getByRole('form', { name: 'Slack app credentials', exact: true }).waitFor();
+    await slack.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await slack.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await slack.getByRole('region', { name: 'Disconnect Slack', exact: true }).getByText('Disconnect Slack? The app stops answering and everyone\'s Slack link ends.').waitFor();
+    await slack.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await slack.getByRole('button', { name: 'Close', exact: true }).click();
 
     // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
     install = { ...installed, verifyUrl: null, verifiedAt: null };
@@ -158,7 +168,7 @@ async function run(theme) {
     await open();
     await slack.getByText('No one linked yet').waitFor();
     assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'a new install says how to try it');
-    assert.equal(await slack.getByText('/invite @Supabuild Fixture').count(), 1);
+    assert.equal(await slack.getByRole('status').getByText('/invite @Supabuild Fixture').count(), 1);
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true };
@@ -174,7 +184,10 @@ async function run(theme) {
     // Connected and verified.
     await open();
     await slack.getByText('2 people linked').waitFor();
-    assert.equal(await slack.getByText('Connected', { exact: true }).count(), 1, 'a Connected badge');
+    const connectedTitle = slack.locator('.list-row-title').filter({ hasText: 'Acme' });
+    assert.equal(await connectedTitle.getByText('2 people linked', { exact: true }).count(), 1, 'the workspace name and linked count share the title row');
+    assert.equal(await connectedTitle.locator('.bg-success').count(), 1, 'a green dot marks the connected workspace');
+    assert.equal(await slack.getByText('Connected', { exact: true }).count(), 0, 'the connected row does not say Connected');
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
     assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 0, 'the hint goes once someone is linked');
 
@@ -184,7 +197,7 @@ async function run(theme) {
     const quietWrites = () => writes.filter(write => write.path === cooldownPath);
     assert.equal(await quiet.inputValue(), '30');
     assert.equal(await directMessages.getAttribute('aria-checked'), 'true');
-    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), await slack.getByRole('form', { name: 'Thread list channel' }).getByRole('button', { name: 'Save', exact: true }).count(), 'quiet time has no Save button of its own');
     const manage = slack.getByRole('button', { name: 'Manage', exact: true });
     assert.equal(await manage.evaluate(button => getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)'), false, 'Manage uses a visible standard button surface');
     for (const width of [1280, 390]) {
@@ -195,6 +208,20 @@ async function run(theme) {
       const inputBox = await quiet.boundingBox();
       assert.ok(switchBox.x > switchLabel.x + switchLabel.width, `The switch stays right of its label at ${width}px`);
       assert.ok(inputBox.width <= 80, `Quiet time remains compact at ${width}px`);
+      await page.waitForFunction(wide => {
+        const title = [...document.querySelectorAll('.list-row-title')].find(node => node.textContent.includes('Acme') && node.textContent.includes('2 people linked'));
+        const name = title && [...title.querySelectorAll('span')].find(node => node.textContent === 'Acme');
+        const count = title && [...title.querySelectorAll('span')].find(node => node.textContent.trim() === '2 people linked');
+        if (!name || !count) return false;
+        const nameBox = name.getBoundingClientRect(), countBox = count.getBoundingClientRect();
+        const shared = Math.min(nameBox.bottom, countBox.bottom) - Math.max(nameBox.top, countBox.top);
+        if (!(shared > Math.min(nameBox.height, countBox.height) / 2)) return false;
+        if (!wide) return true;
+        const manageButton = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Manage');
+        if (!manageButton) return false;
+        const manageBox = manageButton.getBoundingClientRect();
+        return Math.min(nameBox.bottom, manageBox.bottom) - Math.max(nameBox.top, manageBox.top) > Math.min(nameBox.height, manageBox.height) / 2;
+      }, width >= 1280, { timeout: 3000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await shot(`controls-${width}`);
     }
