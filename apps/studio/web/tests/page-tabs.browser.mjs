@@ -13,9 +13,10 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const project = '11111111-1111-4111-8111-111111111111';
 const reply = (route, json) => route.fulfill({ json });
+let reader = false;
 await page.route('**/auth/session', route => reply(route, {
-  user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
-  organizations: [{ id: 'org', name: 'System', canManageOrganization: true }],
+  user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: !reader,
+  organizations: [{ id: 'org', name: 'System', canManageOrganization: !reader }],
   projects: [{ id: project, name: 'System', orgId: 'org', canReadGit: true }],
 }));
 await page.route('**/api/**', route => {
@@ -103,8 +104,23 @@ try {
       await page.screenshot({ path: `${process.env.PAGE_TABS_SCREENSHOTS}/${item.title.toLowerCase()}-${width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
     }
   }
+  reader = true;
+  for (const view of ['', '&view=builds']) {
+    current = { title: 'Releases with one view', view };
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}#releases?project=${project}${view}`);
+    await page.getByRole('heading', { name: 'Releases', exact: true }).waitFor();
+    if (!view) await page.locator('.list-panel-items').waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const shape = await page.evaluate(() => ({
+      tabs: document.querySelectorAll('[role="tablist"], [role="tab"], [role="tabpanel"]').length,
+      dangling: [...document.querySelectorAll('[aria-labelledby]')].filter(el => el.getAttribute('aria-labelledby').split(' ').some(id => !document.getElementById(id))).length,
+      panels: [...document.querySelectorAll('.list-panel-items[data-scroll-region]')].length,
+    }));
+    assert.deepEqual(shape, { tabs: 0, dangling: 0, panels: view ? 0 : 1 }, `Releases with one view shows no tab control${view ? ' and a link to a view it cannot see stays empty' : ''}`);
+  }
   assert.deepEqual(errors, []);
-  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Inference, Provider library, People and Security.');
+  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Inference, Provider library, People and Security; a page with one view shows no tab control.');
 } catch (error) {
   console.error(current, await page.evaluate(() => {
     const el = document.activeElement, list = el?.closest('[role=tablist]');
