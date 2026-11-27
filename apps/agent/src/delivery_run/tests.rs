@@ -3553,3 +3553,159 @@ fn a_blocked_question_keeps_chiefs_shape() {
     assert_eq!(result["links"][0]["label"], "Proposal");
     assert!(result["next"].as_str().unwrap().contains("as written"));
 }
+
+/// What the supervisor reports for a turn the workspace helper stopped with exit 125:
+/// `docker_move` is its `dockerMove`, or none when the helper held no Docker request.
+fn exit_125(docker_move: Option<&str>) -> Value {
+    let mut session = json!({"attemptId":"att-1","state":"failed","exitCode":125,"harness":"claude",
+        "lastError":"The session's process exited with code 125 and printed no error."});
+    if let Some(docker_move) = docker_move {
+        session["dockerMove"] = json!(docker_move);
+    }
+    session
+}
+
+/// A thread whose Claude session was stopped for a move to the Docker-capable sandbox.
+fn moving_thread(since: Option<i64>, sessions: Vec<Value>) -> Fake {
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        ..Fake::default()
+    };
+    *fake.progress.lock().unwrap() = Progress {
+        operation_id: "round-1".into(),
+        attempt_id: Some("att-1".into()),
+        harness: Some(Harness::Claude),
+        turns: 1,
+        docker_move_since: since,
+        ..Progress::default()
+    };
+    *fake.sessions.lock().unwrap() = sessions.into();
+    fake
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_stopped_for_a_docker_move_waits_for_the_move_and_is_not_replaced() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    };
+    *fake.sessions.lock().unwrap() = std::iter::repeat_with(|| exit_125(Some("pending")))
+        .take(40)
+        .collect();
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    // The move stops this agent with the sandbox; until then the round only waits.
+    assert_eq!(result["state"], "running", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("start:"), 1, "{calls:?}");
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("cancel:"), 0, "{calls:?}");
+    assert!(fake.count("inspect:") > 1, "{calls:?}");
+    let said: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("say:"))
+        .collect();
+    assert_eq!(
+        said,
+        ["say:Moving this sandbox to one that can run Docker; the work continues there."],
+        "{calls:?}"
+    );
+    let progress = fake.load();
+    assert_eq!(progress.process_retries, 0);
+    assert!(progress.unusable.is_empty());
+    assert_eq!(progress.harness, Some(Harness::Claude));
+    assert!(progress.docker_move_since.is_some());
+
+    // The same call again, still in the old sandbox, does not tell the thread twice.
+    let again = moving_thread(
+        progress.docker_move_since,
+        vec![exit_125(Some("pending")); 40],
+    );
+    run(&again, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(again.count("say:"), 0, "{:?}", again.calls());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_same_session_continues_in_the_sandbox_that_can_run_docker() {
+    let fake = moving_thread(
+        Some(0),
+        vec![
+            exit_125(Some("moved")),
+            json!({"attemptId":"att-1","state":"idle","harness":"claude"}),
+        ],
+    )
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("start:"), 0, "{calls:?}");
+    let steers: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("steer:"))
+        .collect();
+    assert_eq!(steers.len(), 1, "{calls:?}");
+    assert!(
+        steers[0].starts_with("steer:round-1:turn:2:Your sandbox moved to one that can run Docker")
+            && steers[0].contains("was not run again"),
+        "{}",
+        steers[0]
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "say:This sandbox can run Docker now. Claude continues the work."),
+        "{calls:?}"
+    );
+    let progress = fake.load();
+    assert_eq!(progress.process_retries, 0);
+    assert_eq!(progress.harness, Some(Harness::Claude));
+    assert_eq!(progress.docker_move_since, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_docker_move_that_never_happens_fails_without_replacing_the_session() {
+    let fake = moving_thread(Some(-DOCKER_MOVE_WAIT), vec![exit_125(Some("pending"))]);
+    let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"].as_str().is_some_and(
+            |what| what.contains("did not move to one that can run Docker within 15 minutes")
+        ),
+        "{result}"
+    );
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 0, "{:?}", fake.calls());
+    assert!(fake.load().unusable.is_empty());
+}
+
+#[tokio::test]
+async fn an_exit_125_without_a_docker_move_still_counts_as_a_failure() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    };
+    *fake.sessions.lock().unwrap() = vec![
+        exit_125(None),
+        exit_125(None),
+        json!({"attemptId":"att-2","state":"idle","harness":"codex"}),
+    ]
+    .into();
+    let fake = fake.with_reports(vec![delivered()]).with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    // One retry of the same session, then the next connected harness.
+    assert_eq!(fake.count("steer:"), 1, "{calls:?}");
+    assert_eq!(fake.count("start:"), 2, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:Claude could not run:")),
+        "{calls:?}"
+    );
+    assert_eq!(fake.count("say:Moving"), 0, "{calls:?}");
+}
