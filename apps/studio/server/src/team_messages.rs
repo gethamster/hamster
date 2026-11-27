@@ -836,8 +836,19 @@ struct List {
     #[serde(rename = "box")]
     mailbox: Option<String>,
     state: Option<String>,
+    /// Words that must appear in the body. Set, the list is the newest 100 in any state
+    /// unless `state` is also set, and `offset` is not used.
+    q: Option<String>,
     limit: Option<i64>,
     offset: Option<i64>,
+}
+
+/// Every word of `q` that is at least two characters appears in `body`, ignoring case.
+pub(crate) fn body_matches_query(body: &str, q: &str) -> bool {
+    let body = body.to_lowercase();
+    q.split_whitespace()
+        .filter(|word| word.chars().count() >= 2)
+        .all(|word| body.contains(&word.to_lowercase()))
 }
 
 /// The member's received messages (`box=inbox`, the default) or sent ones, newest first, from
@@ -860,7 +871,13 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
         )));
     }
     let limit = input.limit.unwrap_or(20);
-    let offset = input.offset.unwrap_or(0);
+    let q = input.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let offset = if q.is_some() {
+        0
+    } else {
+        input.offset.unwrap_or(0)
+    };
+    let scan = if q.is_some() { 100 } else { limit + 1 };
     // In the sent box, `state` matches a message any recipient left in that state.
     let mine = if sent {
         "t.sender_id=$2 AND ($3::text IS NULL OR EXISTS(SELECT 1 FROM team_message_recipients x WHERE x.message_id=t.id AND x.state=$3))"
@@ -875,14 +892,24 @@ async fn list(conn: &mut PgConnection, grant: &Grant, input: List) -> AppResult<
     .bind(grant.org_id)
     .bind(grant.actor_id)
     .bind(input.state.as_deref())
-    .bind(limit + 1)
+    .bind(scan)
     .bind(offset)
     .fetch_all(&mut *conn)
     .await?;
-    let more = ids.len() as i64 > limit;
+    let more = q.is_none() && ids.len() as i64 > limit;
     let mut messages = Vec::new();
-    for id in ids.into_iter().take(limit as usize) {
-        messages.push(summary(conn, grant, id).await?);
+    for id in ids
+        .into_iter()
+        .take(if q.is_some() { 100 } else { limit as usize })
+    {
+        let message = summary(conn, grant, id).await?;
+        if q.is_some_and(|q| !body_matches_query(message["body"].as_str().unwrap_or_default(), q)) {
+            continue;
+        }
+        messages.push(message);
+        if messages.len() as i64 >= limit {
+            break;
+        }
     }
     let next = more.then(|| offset + limit);
     Ok(json!({"messages": messages, "nextOffset": next}))
@@ -893,7 +920,7 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
     let row = sqlx::query(&format!("SELECT t.id,t.sender_id,s.name AS sender,t.body,t.body_sealed,t.key_version,t.reply_to,t.created_at,p.id AS project_id,p.name AS project,p.slug AS project_slug,t.thread_id,w.title AS thread_title,t.media_ids FROM team_messages t JOIN users s ON s.id=t.sender_id JOIN projects p ON p.id=t.project_id LEFT JOIN workspace_threads w ON w.id=t.thread_id WHERE t.id=$1 AND t.org_id=$2 AND {}", readable("$3")))
         .bind(id).bind(grant.org_id).bind(grant.actor_id)
         .fetch_optional(&mut *conn).await?.ok_or(AppError::NotFound)?;
-    let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
+    let recipients = sqlx::query("SELECT r.recipient_id,u.name,r.state,r.responded_at,r.acknowledged_connection FROM team_message_recipients r JOIN users u ON u.id=r.recipient_id WHERE r.message_id=$1 ORDER BY u.name,u.id")
         .bind(id).fetch_all(&mut *conn).await?;
     let sender: Uuid = row.get("sender_id");
     let yours = recipients
@@ -905,9 +932,13 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
     let to: Vec<Value> = recipients
         .iter()
         .map(|r| {
-            json!({"memberId": r.get::<Uuid, _>("recipient_id"), "name": r.get::<String, _>("name"),
-                   "state": r.get::<String, _>("state"),
-                   "respondedAt": r.get::<Option<DateTime<Utc>>, _>("responded_at")})
+            recipient_json(
+                r.get("recipient_id"),
+                &r.get::<String, _>("name"),
+                &r.get::<String, _>("state"),
+                r.get("responded_at"),
+                r.get("acknowledged_connection"),
+            )
         })
         .collect();
     let mut message = json!({
@@ -941,6 +972,27 @@ async fn summary(conn: &mut PgConnection, grant: &Grant, id: Uuid) -> AppResult<
         }
     }
     Ok(message)
+}
+
+/// One recipient as a message read shows them. `connection` is set only when that
+/// connection acknowledged the message.
+pub(crate) fn recipient_json(
+    member_id: Uuid,
+    name: &str,
+    state: &str,
+    responded_at: Option<DateTime<Utc>>,
+    connection: Option<Uuid>,
+) -> Value {
+    let mut recipient = json!({
+        "memberId": member_id,
+        "name": name,
+        "state": state,
+        "respondedAt": responded_at,
+    });
+    if let Some(connection) = connection {
+        recipient["connectionId"] = json!(connection);
+    }
+    recipient
 }
 
 /// A message's words: opened from `body_sealed`, or the plain `body` of a message stored
@@ -1008,8 +1060,8 @@ async fn respond(
         shown_media(state, grant, media).await?;
     }
     let Some((body, reply_media)) = rewritten else {
-        sqlx::query("UPDATE team_message_recipients SET state='acknowledged',responded_at=now() WHERE message_id=$1 AND recipient_id=$2 AND state='pending'")
-            .bind(input.message_id).bind(grant.actor_id).execute(&mut **conn).await?;
+        sqlx::query("UPDATE team_message_recipients SET state='acknowledged',responded_at=now(),acknowledged_connection=$3 WHERE message_id=$1 AND recipient_id=$2 AND state='pending'")
+            .bind(input.message_id).bind(grant.actor_id).bind(grant.id).execute(&mut **conn).await?;
         return get(conn, grant, input.message_id).await;
     };
     let sender: Uuid = row.get("sender_id");
@@ -1083,7 +1135,8 @@ pub(crate) async fn changed(
 
 #[cfg(test)]
 mod tests {
-    use super::Reach;
+    use super::{Reach, body_matches_query, recipient_json};
+    use serde_json::json;
     use uuid::Uuid;
 
     fn reach(connected: bool, listening: bool, failing: bool) -> Reach {
@@ -1149,5 +1202,26 @@ mod tests {
                 .unwrap()
                 .contains("not in their chat")
         );
+    }
+
+    #[test]
+    fn an_acknowledgement_names_the_connection_that_sent_it() {
+        let member = Uuid::nil();
+        let connection = Uuid::from_u128(7);
+        let seen = recipient_json(member, "Jeremiah", "acknowledged", None, Some(connection));
+        assert_eq!(seen["connectionId"], json!(connection));
+        let pending = recipient_json(member, "Jeremiah", "pending", None, None);
+        assert!(pending.get("connectionId").is_none(), "{pending}");
+    }
+
+    #[test]
+    fn a_word_query_matches_the_body_in_any_state() {
+        assert!(body_matches_query("Missing from the build", "missing"));
+        assert!(body_matches_query(
+            "missing from the build",
+            "Missing build"
+        ));
+        assert!(!body_matches_query("missing", "missing build"));
+        assert!(body_matches_query("anything", "a"));
     }
 }

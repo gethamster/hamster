@@ -2616,7 +2616,6 @@ CREATE TABLE public.member_notification_profiles (
     CONSTRAINT member_notification_profiles_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 64)))
 );
 
-
 --
 -- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
 --
@@ -3765,6 +3764,7 @@ CREATE TABLE public.team_message_recipients (
     recipient_id uuid NOT NULL,
     state text DEFAULT 'pending'::text NOT NULL,
     responded_at timestamp with time zone,
+    acknowledged_connection uuid,
     CONSTRAINT team_message_recipients_check CHECK (((state = 'pending'::text) = (responded_at IS NULL))),
     CONSTRAINT team_message_recipients_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'replied'::text, 'acknowledged'::text])))
 );
@@ -5659,7 +5659,6 @@ ALTER TABLE ONLY public.member_github_accounts
 ALTER TABLE ONLY public.member_notification_profiles
     ADD CONSTRAINT member_notification_profiles_pkey PRIMARY KEY (org_id, member_id, target);
 
-
 --
 -- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
@@ -6393,6 +6392,13 @@ ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_pkey PRIMARY KEY (thread_id, generation);
 
 --
+-- Name: team_message_recipients team_message_recipients_acknowledged_connection_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_acknowledged_connection_check CHECK (((acknowledged_connection IS NULL) OR (state = 'acknowledged'::text))) NOT VALID;
+
+--
 -- Name: team_message_recipients team_message_recipients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6509,7 +6515,7 @@ ALTER TABLE ONLY public.telemetry_alerts
 --
 
 ALTER TABLE public.thread_activity
-    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'review_withdrawn'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text]))) NOT VALID;
+    ADD CONSTRAINT thread_activity_kind_check CHECK ((kind = ANY (ARRAY['joined'::text, 'participant_added'::text, 'participant_removed'::text, 'message'::text, 'comment'::text, 'revision'::text, 'review_requested'::text, 'review_withdrawn'::text, 'shared'::text, 'proposal'::text, 'decision'::text, 'change'::text, 'outcome'::text, 'media'::text, 'picked_up'::text, 'nudge'::text, 'idle'::text]))) NOT VALID;
 
 --
 -- Name: thread_activity thread_activity_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9147,14 +9153,12 @@ ALTER TABLE ONLY public.member_github_accounts
 ALTER TABLE ONLY public.member_notification_profiles
     ADD CONSTRAINT member_notification_profiles_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
-
 --
 -- Name: member_notification_profiles member_notification_profiles_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.member_notification_profiles
     ADD CONSTRAINT member_notification_profiles_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
 
 --
 -- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -9988,6 +9992,13 @@ ALTER TABLE ONLY public.team_delivery_suspensions
 
 ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
+
+--
+-- Name: team_message_recipients team_message_recipients_acknowledged_connection_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_acknowledged_connection_fkey FOREIGN KEY (acknowledged_connection) REFERENCES public.agent_connections(id) ON DELETE SET NULL NOT VALID;
 
 --
 -- Name: team_message_recipients team_message_recipients_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

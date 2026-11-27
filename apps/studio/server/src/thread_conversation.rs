@@ -1036,6 +1036,8 @@ pub fn summary(entry: &Value) -> String {
                 .unwrap_or_default();
             format!("{by} added {what} to the thread{caption}")
         }
+        "nudge" => format!("{by} nudged {}", names(&entry["to"])),
+        "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
         "picked_up" => {
             let member = entry["by"]["name"].as_str();
             let agent = data["agent"].as_str().unwrap_or("agent");
@@ -1293,6 +1295,14 @@ mod tests {
                 json!({})
             ),
             "Edwin asked Ana to review the proposal “Retry policy”"
+        );
+        assert_eq!(
+            line("nudge", json!(null), json!([{"name": "Ana"}]), json!({})),
+            "Edwin nudged Ana"
+        );
+        assert_eq!(
+            line("idle", json!(null), json!([]), json!({})),
+            "The thread went idle: it has had no activity for 24 hours"
         );
         assert_eq!(
             line(
