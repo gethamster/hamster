@@ -39,7 +39,8 @@ const WATCH_SECONDS: u64 = 300;
 /// source and digest, so concurrent replicas at worst repeat idempotent work.
 pub async fn watch(state: AppState) {
     loop {
-        if let Err(error) = record::sweep_all(&state).await {
+        // Boxed: the sweep loads the knowledge graph, a large future for a worker's stack.
+        if let Err(error) = Box::pin(record::sweep_all(&state)).await {
             tracing::warn!(%error, "Vocabulary record sweep pending");
         }
         match inventory::watched_projects(&state).await {

@@ -61,7 +61,7 @@ pub async fn sweep_all(state: &AppState) -> AppResult<()> {
     .fetch_all(&state.pool)
     .await?;
     for (org, project) in projects {
-        if let Err(error) = sweep(state, org, project).await {
+        if let Err(error) = Box::pin(sweep(state, org, project)).await {
             tracing::warn!(%project, %error, "Vocabulary record sweep pending");
         }
     }
@@ -156,7 +156,8 @@ pub async fn sweep(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Swep
         swept.changes = changes(state, org, project, room).await?;
         room -= swept.changes as i64;
     }
-    let (documents, withdrawn) = documents(state, org, project, room.max(0), &mut people).await?;
+    let (documents, withdrawn) =
+        Box::pin(documents(state, org, project, room.max(0), &mut people)).await?;
     swept.documents = documents;
     swept.withdrawn = withdrawn;
     swept.requeued = requeue_corroborated(state, project, &people).await?;
