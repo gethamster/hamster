@@ -1453,6 +1453,17 @@
           }
         },
         {
+          "id": "E47",
+          "label": "Your vocabulary learns from what the team writes",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "16-project-learning.json",
+            "step": "vocabulary-learns-from-the-shared-record"
+          }
+        },
+        {
           "id": "E45",
           "label": "Chief keeps every knowledge file at any size",
           "actor": "system",

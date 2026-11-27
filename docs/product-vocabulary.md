@@ -16,12 +16,17 @@ learned, checked, served and undone.
   is not learned again from the same evidence. The panel also says whether learning is
   paused and which names are waiting for shared use.
 - **Evidence** is a person's own messages to Chief, typed in Studio or a chat bot or sent
-  by their own agent over MCP (shared in a thread, private in their own Chief chat), plus
-  code changes and names delivery invented.
+  by their own agent over MCP (shared in a thread, private in their own Chief chat), code
+  changes, names delivery reported, and the team's shared record: thread comments, thread
+  titles and briefs, change titles and descriptions, and published documents. Each item
+  records who wrote it: a person (their messages and comments, and documents they accepted
+  themselves in Studio or on a card), an agent (thread titles and briefs, unaccepted
+  documents, change descriptions, delivery sandbox comments and reports), or the code.
 - **Chief** uses preferred names, asks about ambiguous or new words, and records a
   correction in the same turn ("we call these pitches, not briefs").
 - **Delivery** gets a vocabulary block in its delegation, runs `terminology_check`
-  before completing, and lists names it had to invent as `newTerms` in its result.
+  before completing, and lists names the vocabulary lacks as `newTerms` in its result,
+  whether it made them up or took them from neighbouring code.
 
 ## How learning runs
 
@@ -35,12 +40,26 @@ separately from private dreaming's two slots. A project is due when:
 | Bootstrap | Its code was scanned for the first time; areas run one at a time |
 | Review | Daily, over up to 10 terms least recently reviewed |
 
+Every five minutes the vocabulary watch loop also reads each project's shared record since
+its watermarks: at most 100 new items per sweep, never filling the pending cap past 400 so
+people's messages keep room. Text already captured is not captured again. A document that
+leaves the current knowledge (retired, rejected or removed) has its evidence withdrawn.
+
 A run leases up to 20 evidence items: shared items, plus at most one author's private
 items, and runs in that author's isolated `vocabulary-dream:<project>` conversation. The
 agent reads `vocabulary_dream_snapshot`, proposes once with
-`vocabulary_dream_propose`, and Studio verifies the batch (see ADR 0012) and
-applies it as accepted by **System vocabulary**, or rejects it with reasons and returns
-the evidence to the queue (three attempts).
+`vocabulary_dream_propose`, and Studio checks each operation (see ADR 0012). Refused
+operations are dropped with their reasons and the rest applies as accepted by **System
+vocabulary**; evidence only dropped operations cited returns to the queue (three attempts).
+A batch is rejected whole only when its shape is wrong or nothing sound is left. A later
+run over the same evidence sees what was refused. While a full batch still waits, the
+project stays due (at most 24 runs a day).
+
+A brand-new name that only private or agent-written evidence uses is held until the code,
+a person's own shared words or an accepted document uses it; when a person later writes a
+held name, its evidence is read again. A new term that only names a code folder
+("Discovery" for `discovery/`) is dropped as `folder_name` unless prose uses the name and its
+definition says what the concept is rather than where it lives.
 
 Every project starts with seed terms Brief, Spec, Plan, Task and Release, applied by the
 loop for projects that have none.
@@ -70,7 +89,7 @@ learns from what changed; `GET` lists the newest scan of each repository.
 
 | Need | Do |
 | --- | --- |
-| Status | `read vocabulary/status` over the System MCP (also `vocabulary.status` from Chief): the REST status below plus each term with its origin and sources, evidence by source and state, and 30-day convergence gauges (thread titles naming no term, avoided names in delivery, undo rate, duplicate and clash refusals, merges). `GET /api/v1/projects/<project>/vocabulary` returns schedule, evidence by state, last runs and reasons, held names, inventories, 30-day changes, undos and corrections |
+| Status | `read vocabulary/status` over the System MCP (also `vocabulary.status` from Chief): the REST status below plus each term with its origin, sources and the runs and agent builds that changed it, held names by reason (private-only names are counted, never named), evidence by source and by who wrote it, and 30-day convergence gauges (thread titles naming no term, avoided names in delivery, undo rate, duplicate and clash refusals, merges, dropped operations by reason, folder names dropped). `GET /api/v1/projects/<project>/vocabulary` returns schedule, evidence by state, last runs and reasons, held names, inventories, 30-day changes, undos and corrections |
 | Pause learning for a project | `PATCH /api/v1/projects/<project>/vocabulary/settings` `{"paused":true}` (approve permission). Capture continues; nothing is claimed |
 | Stop capturing messages | `{"capture":false}`; existing evidence still expires |
 | Drive a run now (test stacks) | `UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id='<project>'` |
@@ -78,5 +97,6 @@ learns from what changed; `GET` lists the newest scan of each repository.
 
 Evidence is kept 30 days unprocessed, at most 500 pending per project; excerpts are
 cleared when settled. Forgetting a private memory (ADR 0011) does not delete a term that
-shared evidence still supports; a term resting only on withdrawn private evidence is
-retired by the next review.
+shared evidence still supports; a term resting only on withdrawn evidence (forgotten
+private messages, retired or removed documents) with no resolving code anchor is retired by
+the next review. Over the cap, agent-written items are dropped first and people's words last.
