@@ -313,6 +313,66 @@
       "falsifier": "The work stops and waits for a person, the sandbox moves above Large, the thread says nothing or names Kata, tables or ids, or it says so more than once for one move"
     },
     {
+      "id": "an-admin-sets-docker-and-sizes",
+      "label": "Delivery settings",
+      "title": "An admin sets the project's Docker and sandbox sizes",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot reads the project's delivery settings, shows the sizes this installation offers and saves Docker Off, Small to start and Large at most; Settings > Delivery shows the same choices, and hides the size pickers when the installation offers one size."
+        }
+      ],
+      "given": "Lena is an admin of the Tessera project, and the installation offers Small, Standard and Large sandboxes",
+      "when": "she asks her bot to turn Docker off for the project and to start sandboxes Small and let them grow to Large at most",
+      "then": "the bot saves those three settings, Settings > Delivery shows them with each size's CPU and memory, and they apply to delivery sandboxes that start afterwards; a teammate who is not an admin is refused",
+      "falsifier": "A size the installation does not offer is accepted or shown, a largest size below the default is saved, a non-admin's change is saved, or any screen or reply names Kata"
+    },
+    {
+      "id": "docker-off-says-so-and-the-work-carries-on",
+      "label": "Docker off",
+      "title": "With Docker off, docker says so and the work carries on",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The coding session runs docker in the project's delivery sandbox and reads “Docker is off for this project. A project admin can turn it on in Settings > Delivery.”; the sandbox does not move and the work goes on without Docker."
+        }
+      ],
+      "given": "Docker is off for the Tessera project and a delivery is running there",
+      "when": "the coding session runs a docker command",
+      "then": "the command prints “Docker is off for this project. A project admin can turn it on in Settings > Delivery.” and fails, the sandbox stays where it is, and the session carries on without Docker",
+      "falsifier": "The sandbox moves to Docker, the session waits for a move, or the message names Kata"
+    },
+    {
+      "id": "the-thread-shows-the-sandboxs-size-and-docker",
+      "label": "Sandbox size",
+      "title": "The thread shows its sandbox's size and whether it has Docker",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The thread's delivery sandbox reads “Small, without Docker” beside its status, then “Large, without Docker” after it moves up."
+        }
+      ],
+      "given": "A delivery runs in a sandbox Studio recorded at its size and Docker state",
+      "when": "Lena opens the thread, or her bot reads it",
+      "then": "the delivery sandbox shows its size and “with Docker” or “without Docker”, and shows the new size after it moves up",
+      "falsifier": "The thread shows no size, an old size after a move, or names Kata or a runtime"
+    },
+    {
+      "id": "a-step-up-stops-at-the-largest-size",
+      "label": "Size cap",
+      "title": "A sandbox never moves above the project's largest size",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "A sandbox that runs out of memory moves up one size at a time until the project's largest size; at that size the session gets the usual out-of-memory message and carries on."
+        }
+      ],
+      "given": "The Tessera project starts sandboxes Small and lets them grow to Standard at most",
+      "when": "a build runs out of memory in a Standard sandbox",
+      "then": "the sandbox stays Standard, the thread says nothing about a move, and the session gets the out-of-memory message and carries on with fewer build jobs",
+      "falsifier": "The sandbox moves above the project's largest size, or the work stops and waits for a person"
+    },
+    {
       "id": "the-sandbox-raises-its-own-change",
       "label": "Raise change",
       "title": "The delivery raises its own change with a title, a description and its screenshots",
