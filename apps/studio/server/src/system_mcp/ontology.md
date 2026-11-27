@@ -1071,15 +1071,28 @@ person gives.
 | update | `models/defaults/<job>?scope=personal\|instance&connection=<connectionId>` | the exact model ID | Sets that job's model. `instance` needs an instance provider. The `decisions` job (which key Jev decisions use) takes only `scope=instance`; its `connection` is `decisions.platformConnectionId` from `read models` (Hamster's platform key, billed) or an instance OpenRouter connection (the team's own key, unbilled), and the body is a model from `decisions.models`. |
 | update | `models/defaults/<job>/removal?scope=personal\|instance` | none | Clears that job's choice, so it falls back to Default, then the instance, then the installation default. |
 
+## notifications
+
+This connection's notification profile: All, Balanced, or None. It is this connection only, and it works with or without a webhook. No saved profile is All.
+
+{connectionLevelTable}
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `notifications` | none | `profile` (saved, or `all` when none is saved) and `levels` (each value with what it sends). |
+| update | `notifications?profile=all\|balanced\|none` | none | Saves this connection's profile. No body. A value outside the three is refused, and the refusal names each level and what it sends. |
+
 ## webhook
 
 This connection's own event webhook: the same one Settings > Agents shows. You can change
 only your own connection's webhook.
+What this connection is told is set with `notifications`.
+`profile=all|balanced|none` on `update webhook` saves that level in the same call. Left out, the saved profile stays. No saved profile is All. `read webhook` returns `profile`. What each level sends is in `notifications`.
 
 | Verb | Path | Body | What it does |
 |---|---|---|---|
-| read | `webhook` | none | Where events go (host only), which events, whether they come in batches (`batch`), and the latest delivery and its error. |
-| update | `webhook?url=<url>[&events=<event>,<event>][&batch=on\|off]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated`, `thread.activity` and `setup.updated` (all but `setup.updated` by default). `batch=off` sends one event per call; left out, the webhook keeps its setting, on by default. A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
+| read | `webhook` | none | Where events go (host only), which events, whether they come in batches (`batch`), `profile` (saved, or `all` when none is saved), and the latest delivery and its error. What each level sends is in `notifications`. |
+| update | `webhook?url=<url>[&events=<event>,<event>][&batch=on\|off][&profile=all\|balanced\|none]` | optional: the receiver's Authorization header value | Sends a signed test event that the receiver must answer with 2xx, then sends this connection's events there. Replaces the earlier webhook. `events` is any of `thread.updated`, `discovery.updated`, `decision.requested`, `message.updated`, `thread.activity` and `setup.updated` (all but `setup.updated` by default). `batch=off` sends one event per call; left out, the webhook keeps its setting, on by default. `profile` saves this connection's level in the same call; left out, the saved profile stays. A browser setup step also posts `setup.updated` here when a webhook is connected, whether or not it is listed. |
 | update | `webhook/removal` | none | Stops the webhook. |
 
 The body here is the Authorization value, sent with every event as given (for example

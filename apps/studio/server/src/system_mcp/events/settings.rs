@@ -77,7 +77,10 @@ async fn view(state: &AppState, grant: &Grant) -> AppResult<Value> {
             "lastDeliveryError": view.last_delivery_error,
         })
     });
-    Ok(json!({ "webhook": webhook }))
+    Ok(json!({
+        "webhook": webhook,
+        "profile": updates::shown_profile(&state.pool, grant.id).await?,
+    }))
 }
 
 /// `read`, `update` and `update webhook/removal`: the same webhook as Settings > Agents, set by the
@@ -115,9 +118,14 @@ pub(super) async fn execute_with(
                 authorization: Option<String>,
                 events: Option<Vec<String>>,
                 batch: Option<String>,
+                /// Left out, the saved profile stays. No saved row is All.
+                profile: Option<String>,
             }
             let input: Input = serde_json::from_value(args.clone())
                 .map_err(|_| AppError::Invalid("Provide the webhook URL as ?url=.".into()))?;
+            if let Some(chosen) = input.profile.as_deref() {
+                updates::require_level(chosen)?;
+            }
             let events = input.events.unwrap_or_else(|| {
                 vec![
                     THREAD_UPDATED.into(),
@@ -145,6 +153,16 @@ pub(super) async fn execute_with(
                 batch,
             };
             configure(state, grant, webhook, sender).await?;
+            if let Some(chosen) = input.profile.as_deref() {
+                updates::save_connection_profile(
+                    &state.pool,
+                    grant.org_id,
+                    grant.actor_id,
+                    grant.id,
+                    chosen,
+                )
+                .await?;
+            }
             let mut result = view(state, grant).await?;
             let host = result["webhook"]["host"]
                 .as_str()
@@ -159,8 +177,33 @@ pub(super) async fn execute_with(
             store::replace_studio(&state.pool, grant.id, None).await?;
             Ok(json!({ "webhook": null }))
         }
+        "notifications.get" | "notifications.save" => {
+            notifications(state, grant, operation, args).await
+        }
         _ => Err(AppError::Invalid("Unsupported webhook operation.".into())),
     }
+}
+
+/// This connection's notification profile. Saving needs no webhook.
+async fn notifications(
+    state: &AppState,
+    grant: &Grant,
+    operation: &str,
+    args: &Value,
+) -> AppResult<Value> {
+    if operation == "notifications.get" {
+        return Ok(json!({
+            "profile": updates::shown_profile(&state.pool, grant.id).await?,
+            "levels": updates::connection_levels(),
+        }));
+    }
+    let chosen = args["profile"].as_str().unwrap_or("");
+    updates::save_connection_profile(&state.pool, grant.org_id, grant.actor_id, grant.id, chosen)
+        .await?;
+    Ok(json!({
+        "profile": chosen,
+        "levels": updates::connection_levels(),
+    }))
 }
 
 #[derive(Deserialize)]

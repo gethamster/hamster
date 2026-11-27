@@ -342,6 +342,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.get"
         | "providers.subscription.status"
         | "webhook.get"
+        | "notifications.get"
         | "updates.get"
         | "teammates.list"
         | "messages.list"
@@ -413,6 +414,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
+        | "notifications.save"
         // Where the member's own updates go, a test of them, or a decline of the step.
         | "updates.choose"
         | "updates.decline"
@@ -603,6 +605,7 @@ fn search_and_read_split_queries_from_lookups() {
             "models.clear",
             "webhook.save",
             "webhook.remove",
+            "notifications.save",
             "updates.choose",
             "updates.decline",
             "memory.remember",
@@ -1806,10 +1809,31 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            "webhook?url=https://example.com/hook&profile=balanced".into(),
+            None,
+            "webhook.save",
+            json!({"url":"https://example.com/hook","profile":"balanced"}),
+        ),
+        (
+            Verb::Update,
             "webhook/removal".into(),
             None,
             "webhook.remove",
             json!({}),
+        ),
+        (
+            Verb::Read,
+            "notifications".into(),
+            None,
+            "notifications.get",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "notifications?profile=balanced".into(),
+            None,
+            "notifications.save",
+            json!({"profile":"balanced"}),
         ),
         (Verb::Read, "updates".into(), None, "updates.get", json!({})),
         (
@@ -2244,6 +2268,43 @@ fn each_path_and_verb_runs_its_studio_operation() {
                 && route.operation != "projects.list"),
         "work starts through Chief; whole-snapshot publishing and projects stay out"
     );
+}
+
+#[test]
+fn notifications_copy_is_the_connection_level_constant() {
+    let section = super::section("notifications");
+    assert!(section.contains("No saved profile is All"), "{section}");
+    for (value, label, meaning) in crate::system_mcp::events::updates::CONNECTION_LEVELS {
+        assert!(
+            section.contains(&format!("| {label} | {meaning} |")),
+            "{label} is missing from {section}"
+        );
+        assert!(section.contains(*value), "{section}");
+    }
+    let index = super::index(true);
+    assert!(
+        index.contains(
+            "- `notifications`: This connection's notification profile: All, Balanced, or None."
+        ),
+        "{index}"
+    );
+    let webhook = super::section("webhook");
+    assert!(
+        webhook.contains("What this connection is told is set with `notifications`."),
+        "{webhook}"
+    );
+    assert!(
+        webhook.contains("[&profile=all\\|balanced\\|none]"),
+        "{webhook}"
+    );
+    assert!(
+        webhook.contains("What each level sends is in `notifications`."),
+        "{webhook}"
+    );
+    let refused = crate::system_mcp::events::updates::refuse_profile("loud");
+    for (_, _, meaning) in crate::system_mcp::events::updates::CONNECTION_LEVELS {
+        assert!(refused.contains(meaning), "{refused}");
+    }
 }
 
 #[test]
