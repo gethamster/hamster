@@ -5,7 +5,10 @@ export function isStudioHeldConnection(clientId) {
   return STUDIO_HELD_CLIENTS.includes(clientId);
 }
 
-/** Connections the Agents page shows: this organization, still live, and not Studio-held. */
+/** Connections the Agents page shows: this organization, still live, and not Studio-held.
+ * @param {import('./agent-connections').AgentConnection[] | null | undefined} connections
+ * @param {string} orgId
+ * @returns {import('./agent-connections').AgentConnection[]} */
 export function shownAgentConnections(connections, orgId) {
   return (connections ?? []).filter(connection => connection.orgId === orgId && connection.status !== 'revoked' && !isStudioHeldConnection(connection.clientId));
 }
