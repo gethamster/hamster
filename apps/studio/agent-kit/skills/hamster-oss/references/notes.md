@@ -127,6 +127,12 @@ that document. A revision is the session's proposal for the work, as a new propo
 Optional, at close-out, after the change is raised on the thread: the change on the
 thread already shows what came of the work.
 
+For a heavy check only (a migration over real data, a load or metering run, or a long
+multi-step flow), the note carries a short summary on top and the full output in a
+fenced block, with tokens, keys and customer data scrubbed. Never upload a `.txt` file
+as media, and never commit logs to the branch. A shorter check stays on the "What was
+checked" line.
+
 - **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
   result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
 
@@ -147,6 +153,7 @@ supabuild:
 - **Change:** <the change's link on the thread>
 - **What changed:** <two or three sentences>
 - **What was checked:** <commands, live checks, evals>
+- **Heavy check:** <omit unless it was a migration over real data, a load or metering run, or a long multi-step flow: a short summary, then the full scrubbed output in a fenced block>
 - **Left out:** <what was not done, and why>
 - **Lessons:** <links, or none>
 - **Decisions proposed:** <links, or none>
