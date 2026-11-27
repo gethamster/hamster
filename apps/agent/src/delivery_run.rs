@@ -59,6 +59,17 @@ const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// references here a few seconds later (`minion_owner::providers::Refresh`).
 const SUBSCRIPTION_SETTLE: Duration = Duration::from_secs(60);
 const SUBSCRIPTION_POLL: Duration = Duration::from_secs(2);
+/// How long a round waits for its sandbox to move to one that can run Docker, in seconds.
+/// The move stops this agent with the sandbox; the agent in the new sandbox continues the
+/// session. A move still pending after this did not happen and will not by waiting.
+const DOCKER_MOVE_WAIT: i64 = 15 * 60;
+const DOCKER_MOVE_POLL: Duration = Duration::from_secs(5);
+/// What the thread is told when the session stops for a move to the Docker-capable sandbox.
+const DOCKER_MOVING: &str =
+    "Moving this sandbox to one that can run Docker; the work continues there.";
+/// What the session is told when it continues in the sandbox that can run Docker. The
+/// command was stopped and is not run again for it: it decides what to run.
+const DOCKER_MOVED: &str = "Your sandbox moved to one that can run Docker, because a command                             asked for Docker. That command was stopped and was not run again.                             Your files and commits are as you left them. Run the command again                             if you still need it, continue the task, then write the report.";
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
@@ -302,6 +313,9 @@ pub(crate) struct Progress {
     returned: Vec<String>,
     /// The screenshots this turn sent to the thread, by media id: the raised change's evidence.
     evidence: Vec<String>,
+    /// When the session stopped for a move to the Docker-capable sandbox (Unix seconds),
+    /// until it continues there. Kept across rounds, so the thread hears of a move once.
+    docker_move_since: Option<i64>,
 }
 
 /// The newest message sequence in a `team.get` status, delivered or still queued.
@@ -327,6 +341,7 @@ impl Progress {
             harness: self.harness,
             last_comment: self.last_comment,
             returned: self.returned,
+            docker_move_since: self.docker_move_since,
             ..Self::default()
         }
     }
@@ -415,6 +430,8 @@ enum Step {
     Replace(Harness),
     /// Return this result to the model.
     Done(Value),
+    /// The sandbox is moving: look at the session again after a pause.
+    Wait,
 }
 
 fn failed(what: impl Into<String>, next: &str) -> Value {
@@ -1770,6 +1787,9 @@ async fn after<E: Effects>(
     progress: &mut Progress,
     settled: &Value,
 ) -> anyhow::Result<Step> {
+    if let Some(step) = docker_move(effects, progress, settled).await? {
+        return Ok(step);
+    }
     let state = settled["state"].as_str().unwrap_or("unknown");
     if matches!(state, "failed" | "interrupted" | "exited_unobserved") {
         let why = settled["lastError"]
@@ -1917,6 +1937,59 @@ async fn after<E: Effects>(
             "Resolve what it names, then call delivery_run again with the same operationId.",
         ),
     }))
+}
+
+/// A session the workspace helper stopped because a command asked for Docker. The sandbox
+/// moves to one that can run Docker, which is not the session failing: it uses no retry and
+/// never switches the coding agent. `None` for any other stop.
+///
+/// Foundry, 27 November 2026, thread 75660cb6: Claude ran docker, the helper stopped it with
+/// exit 125 to move the sandbox, and delivery counted that as Claude failing. After one
+/// retry it started Codex, then the built-in session, and each stopped the same way.
+async fn docker_move<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    settled: &Value,
+) -> anyhow::Result<Option<Step>> {
+    match settled["dockerMove"].as_str() {
+        Some("pending") => {
+            let now = effects.now();
+            let since = match progress.docker_move_since {
+                Some(since) => since,
+                None => {
+                    progress.docker_move_since = Some(now);
+                    effects.save(progress)?;
+                    effects.say(DOCKER_MOVING).await;
+                    now
+                }
+            };
+            if now - since < DOCKER_MOVE_WAIT {
+                return Ok(Some(Step::Wait));
+            }
+            progress.docker_move_since = None;
+            Ok(Some(Step::Done(failed(
+                format!(
+                    "A command asked for Docker, and the sandbox did not move to one that can run Docker within {} minutes. The coding session did not fail and was not replaced.",
+                    DOCKER_MOVE_WAIT / 60
+                ),
+                "Record this with team_progress, tell the member with team_question that this sandbox could not move to one that can run Docker and that work needing Docker cannot continue until it can, and end the turn. Do not start another coding session for it.",
+            ))))
+        }
+        Some("moved") => {
+            progress.docker_move_since = None;
+            effects.save(progress)?;
+            let continues = progress
+                .harness
+                .map_or_else(|| "The coding session".to_owned(), sentence_start);
+            effects
+                .say(&format!(
+                    "This sandbox can run Docker now. {continues} continues the work."
+                ))
+                .await;
+            Ok(Some(Step::Turn(DOCKER_MOVED.to_owned())))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The sequence, against `effects`, waiting at most `limit` on the session.
@@ -2078,6 +2151,11 @@ pub(crate) async fn run<E: Effects>(
                     )
                     .await?,
                 );
+            }
+            Step::Wait => {
+                effects.save(&progress)?;
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                tokio::time::sleep(DOCKER_MOVE_POLL.min(left)).await;
             }
             Step::Replace(next) => {
                 retire(effects, input, &mut progress).await;
