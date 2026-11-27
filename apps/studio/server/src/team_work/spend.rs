@@ -139,7 +139,10 @@ pub(super) struct Allocated {
 }
 
 /// The seconds and estimated dollars of `allocations` at `rates`.
-pub(super) fn sandbox_price(rates: &sandbox_prices::Rates, allocations: &[Allocated]) -> (f64, f64) {
+pub(super) fn sandbox_price(
+    rates: &sandbox_prices::Rates,
+    allocations: &[Allocated],
+) -> (f64, f64) {
     allocations.iter().fold((0.0, 0.0), |(seconds, usd), a| {
         let s = a.seconds.max(0.0);
         (

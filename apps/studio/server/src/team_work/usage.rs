@@ -77,7 +77,9 @@ fn amounts(tokens: i64, seconds: f64, sandbox: f64, charging: bool) -> Value {
 /// yet.
 fn report(month: &str, uses: &[Use], rates: &super::sandbox_prices::Rates) -> Value {
     let charging = rates.charging;
-    let cost = |tokens: i64, sandbox: f64| spend::model_price(tokens) + if charging { sandbox } else { 0.0 };
+    let cost = |tokens: i64, sandbox: f64| {
+        spend::model_price(tokens) + if charging { sandbox } else { 0.0 }
+    };
     let group = |key: fn(&Use) -> &(Uuid, String)| {
         let mut sums: BTreeMap<Uuid, (&str, i64, f64, f64)> = BTreeMap::new();
         for u in uses {
@@ -414,7 +416,10 @@ mod tests {
         assert_eq!(report["threads"][1]["running"], false);
         assert_eq!(report["threadCount"], 3);
         // Not charged yet: sandbox time is estimated but off the bill, so models lead.
-        let report = report_off(&[row("cheap", a, ada, 1_000_000, 0.0), row("dear", b, bo, 0, 10.0)]);
+        let report = report_off(&[
+            row("cheap", a, ada, 1_000_000, 0.0),
+            row("dear", b, bo, 0, 10.0),
+        ]);
         assert!((report["total"]["billedUsd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
         assert!((report["total"]["sandboxUsd"].as_f64().unwrap() - 1.6).abs() < 1e-9);
         assert_eq!(report["threads"][0]["title"], "cheap");

@@ -187,7 +187,10 @@ mod tests {
         let table = table(&rates, &["small", "large"]);
         assert_eq!(table["charging"], false);
         assert_eq!(table["sizes"][1]["size"], "large");
-        assert!(close(table["sizes"][1]["withDockerUsdHour"].as_f64().unwrap(), 1.28));
+        assert!(close(
+            table["sizes"][1]["withDockerUsdHour"].as_f64().unwrap(),
+            1.28
+        ));
     }
 
     #[test]
