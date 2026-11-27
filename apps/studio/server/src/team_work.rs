@@ -1619,8 +1619,6 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.comment"
                     | "team.knowledge"
                     | "team.knowledge.used"
-                | "team.knowledge.read"
-                | "team.knowledge.search"
                     | "team.knowledge.read"
                     | "team.knowledge.search"
                     | "terminology.check"
@@ -1674,6 +1672,8 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.comment"
                 | "team.knowledge"
                 | "team.knowledge.used"
+                | "team.knowledge.read"
+                | "team.knowledge.search"
                 | "terminology.check"
         )
     });

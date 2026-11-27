@@ -33,6 +33,7 @@ use std::time::Duration;
 pub(crate) const FETCH_WAIT: Duration =
     Duration::from_secs(crate::system_relay::CALLBACK_WAIT.as_secs() / 2);
 /// The slowest search page measured live at 1,400 documents (cargo dev, 28 November 2026).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) const MEASURED_SEARCH_PAGE: Duration = Duration::from_millis(400);
 /// The relay paths the command calls.
 pub(crate) const READ_PATH: &str = "/_knowledge/read";

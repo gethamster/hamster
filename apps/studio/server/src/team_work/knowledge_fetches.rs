@@ -179,8 +179,8 @@ pub async fn run(state: AppState) {
 /// once escaped into its envelope.
 const READ_BYTES: usize = 900 * 1024;
 
+/// Not `deny_unknown_fields`: Studio adds the verified `_minionBinding`.
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Read {
     path: Option<String>,
     id: Option<Uuid>,
@@ -274,8 +274,9 @@ fn failed(target: &str) -> Fetch<'_> {
     }
 }
 
+/// Not `deny_unknown_fields`: Studio adds the verified `_minionBinding`.
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 struct Search {
     pattern: String,
     /// `words`: Studio's ranked word search; otherwise a line search as rg does it.
@@ -372,5 +373,31 @@ pub(crate) async fn search(
             log(state, binding, Some(revision), &[failed(&line)]).await?;
             Err(error)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Live, 27 November 2026: every call was refused with 400 because Studio adds the
+    /// verified binding to a thread call's arguments.
+    #[test]
+    fn thread_calls_accept_the_binding_studio_adds() {
+        let binding = json!(Uuid::nil());
+        assert!(
+            serde_json::from_value::<Used>(
+                json!({"generation": 1, "uses": [], "_minionBinding": binding})
+            )
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Read>(json!({"path": "a.md", "_minionBinding": binding}))
+                .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<Search>(json!({"pattern": "a", "_minionBinding": binding}))
+                .is_ok()
+        );
     }
 }
