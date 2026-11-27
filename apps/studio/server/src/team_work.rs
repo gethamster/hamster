@@ -2438,10 +2438,9 @@ async fn scoped_work(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let vocabulary = vocabulary_block(&binding["vocabulary"]);
     let lessons = lessons_block(&binding["lessons"]);
-    let work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+    let mut work = format!(
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -2455,6 +2454,11 @@ async fn scoped_work(
             format!("\nReferences:\n{}", pins("references"))
         },
     );
+    // The vocabulary is counted inside the start limit: it takes only the room left.
+    work.push_str(&vocabulary_block(
+        &binding["vocabulary"],
+        START_MESSAGE_MAX.saturating_sub(work.len()),
+    ));
     Ok((binding, work))
 }
 
@@ -3823,8 +3827,55 @@ pub(crate) fn lessons_block(lessons: &Value) -> String {
     )
 }
 
-fn vocabulary_block(terms: &Value) -> String {
-    let lines: Vec<String> = terms
+/// How much of each term a vocabulary block line says, most first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermDetail {
+    Full,
+    NoInstruction,
+    Names,
+}
+
+/// The delegation's vocabulary block in at most `budget` bytes: it drops instructions, then
+/// relations, then the last terms (saying how many) before it would pass the budget.
+fn vocabulary_block(terms: &Value, budget: usize) -> String {
+    const HEADER: &str = "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you name a concept that is not here, follow the neighbouring code's naming and list the name in your result's newTerms with what it means, whether you made it up or took it from the neighbouring code):\n";
+    let mut lines = Vec::new();
+    for detail in [
+        TermDetail::Full,
+        TermDetail::NoInstruction,
+        TermDetail::Names,
+    ] {
+        lines = vocabulary_lines(terms, detail);
+        if lines.is_empty() {
+            return String::new();
+        }
+        let size = HEADER.len() + lines.iter().map(|l| l.len() + 1).sum::<usize>();
+        if size <= budget {
+            return format!("{HEADER}{}", lines.join("\n"));
+        }
+    }
+    let total = lines.len();
+    let mut kept = Vec::new();
+    let mut size = HEADER.len() + 120;
+    for line in lines {
+        if size + line.len() + 1 > budget {
+            break;
+        }
+        size += line.len() + 1;
+        kept.push(line);
+    }
+    if kept.is_empty() {
+        return String::new();
+    }
+    let more = total - kept.len();
+    format!(
+        "{HEADER}{}\n- and {more} more terms: read them in the vocabulary folder of the knowledge tree.",
+        kept.join("\n")
+    )
+}
+
+fn vocabulary_lines(terms: &Value, detail: TermDetail) -> Vec<String> {
+    terms
         .as_array()
         .into_iter()
         .flatten()
@@ -3863,25 +3914,75 @@ fn vocabulary_block(terms: &Value) -> String {
                     anchors.join(", ").replace('"', "")
                 ));
             }
+            // Relations within the project only; they never carry rules.
+            let relations = match detail {
+                TermDetail::Names => None,
+                _ => term["relations"].as_array(),
+            };
+            for relation in relations.into_iter().flatten() {
+                if let (Some(says), Some(other)) =
+                    (relation["says"].as_str(), relation["preferred"].as_str())
+                {
+                    line.push_str(&format!("; {says} {other}"));
+                }
+            }
+            if let Some(instruction) = term["instruction"]
+                .as_str()
+                .filter(|_| detail == TermDetail::Full)
+            {
+                line.push_str(&format!("; when writing about it: {instruction}"));
+            }
             Some(line)
         })
-        .collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    format!(
-        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you name a concept that is not here, follow the neighbouring code's naming and list the name in your result's newTerms with what it means, whether you made it up or took it from the neighbouring code):\n{}",
-        lines.join("\n")
-    )
+        .collect()
 }
 
 #[cfg(test)]
 #[test]
 fn the_delegation_names_the_vocabulary_to_use_and_avoid() {
-    let block = vocabulary_block(&serde_json::json!([{
-        "path":"vocabulary/pitch.md","fileId":"f1",
-        "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
-    }]));
+    let block = vocabulary_block(
+        &serde_json::json!([{
+            "path":"vocabulary/pitch.md","fileId":"f1",
+            "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
+        }]),
+        START_MESSAGE_MAX,
+    );
     assert!(block.contains("- Pitch (vocabulary/pitch.md, file \"f1\"); also called \"spec\"; never say \"brief\"; lives in table:pitches"));
-    assert_eq!(vocabulary_block(&serde_json::Value::Null), "");
+    assert_eq!(
+        vocabulary_block(&serde_json::Value::Null, START_MESSAGE_MAX),
+        ""
+    );
+    let related = vocabulary_block(
+        &serde_json::json!([{
+            "path":"vocabulary/release.md","fileId":"f2",
+            "term":{"preferred":"Release","relations":[
+                {"rel":"part_of","says":"part of","termId":"t1","preferred":"Release lane"},
+                {"rel":"same_as_in","says":"the same as","termId":"t2","project":"p2"}],
+                "instruction":"Name the version it ships."}
+        }]),
+        START_MESSAGE_MAX,
+    );
+    assert!(related.contains("- Release (vocabulary/release.md, file \"f2\"); part of Release lane; when writing about it: Name the version it ships."), "{related}");
+    // 32 terms with long instructions never push the task past its limit: instructions go
+    // first, then relations, then the last terms.
+    let many = serde_json::Value::Array(
+        (0..32)
+            .map(|i| {
+                serde_json::json!({"path":format!("vocabulary/t{i}.md"),"fileId":format!("f{i}"),
+                "term":{"preferred":format!("Term {i}"),"aliases":["one","two"],
+                    "relations":[{"says":"part of","preferred":"Release lane"}],
+                    "instruction":"x".repeat(300)}})
+            })
+            .collect(),
+    );
+    let roomy = vocabulary_block(&many, START_MESSAGE_MAX);
+    assert!(roomy.len() <= START_MESSAGE_MAX && roomy.contains("when writing about it"));
+    let tight = vocabulary_block(&many, 3000);
+    assert!(tight.len() <= 3000, "{}", tight.len());
+    assert!(!tight.contains("when writing about it") && !tight.contains("part of"));
+    let tiny = vocabulary_block(&many, 1200);
+    assert!(
+        tiny.len() <= 1200 && tiny.contains("more terms: read them"),
+        "{tiny}"
+    );
 }

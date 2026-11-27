@@ -532,8 +532,10 @@ merely to record a concern.
 ## vocabulary
 
 Your team's own names for its product's concepts. Each term has its preferred name, other
-names it answers to, names to avoid, a short definition and where it lives in code. Use
-a term's preferred name and never an avoided one when you write for this team. {productName}
+names it answers to, names to avoid, a short definition and where it lives in code. Some say
+what they are a kind of or part of, or the same concept in another project: context, never
+rules. A term's `instruction`, written by a person, says how to write about it. Use a term's
+preferred name and never an avoided one when you write for this team. {productName}
 learns and reviews the vocabulary from the team's conversations and code; people undo or
 correct changes in {productName}. It can't be changed here.
 
@@ -542,6 +544,7 @@ correct changes in {productName}. It can't be changed here.
 | read | `vocabulary[?standing=…][&limit=1-500][&revision=<revision>]` | none | Lists the terms, each with its preferred name, aliases, avoided names, definition and code anchors. |
 | search | `vocabulary?q=<text>[&limit=1-64][&revision=<revision>]` | none | The accepted terms the text names, by any of their names: paste a message or request as `q` to learn the words to use. |
 | read | `vocabulary/status` | none | How learning is going: each term with where it came from, evidence waiting by source, held names, recent runs, code scans and whether the vocabulary is settling. |
+| read | `vocabulary/changes[?limit=1-200]` | none | The Vocabulary changed feed, newest first: each learned, corrected, related, merged, retired or undone change in a plain line (`says`), who or what made it, and for a retired term why as one fixed kind (`retired.why`: unused for 90 days, withdrawn evidence, merged into `mergedInto`, or a person). |
 | read | `vocabulary/<termId>[?revision=<revision>]` | none | One term with its links and whether each code anchor still exists. |
 
 ## teammates

@@ -12,7 +12,7 @@ use crate::{
     knowledge_files::{
         self,
         acceptance::{Channel, SYSTEM_VOCABULARY, system_accept_tx},
-        okf::{self, Avoid, Origin, Status, TermSpec},
+        okf::{self, Avoid, Origin, Relation, Status, TermSpec},
     },
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,14 @@ pub struct Draft {
     pub states: Vec<String>,
     #[serde(default)]
     pub represents: Vec<String>,
+    /// The term's relations; omitted keeps them, an empty list clears them. Only a person's
+    /// correction sets them this way: learning relates terms with `relateTerms`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Vec<Relation>>,
+    /// How agents should write about the concept; omitted keeps it, empty clears it. Only a
+    /// person writes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -70,6 +78,13 @@ impl Draft {
                 .map(str::to_owned),
             states: dedupe(&self.states),
             represents: dedupe(&self.represents),
+            relations: self.relations.as_deref().map(unique).unwrap_or_default(),
+            instruction: self
+                .instruction
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned),
         }
     }
     pub fn of(spec: &TermSpec) -> Self {
@@ -88,6 +103,8 @@ impl Draft {
             identity: spec.identity.clone(),
             states: spec.states.clone(),
             represents: spec.represents.clone(),
+            relations: Some(spec.relations.clone()),
+            instruction: spec.instruction.clone(),
         }
     }
     /// Every name the draft introduces: preferred, aliases and avoided names.
@@ -97,6 +114,16 @@ impl Draft {
             .chain(self.avoid.iter().map(|a| a.name.clone()))
             .collect()
     }
+}
+
+fn unique(relations: &[Relation]) -> Vec<Relation> {
+    let mut out: Vec<Relation> = Vec::new();
+    for relation in relations {
+        if !out.contains(relation) {
+            out.push(relation.clone());
+        }
+    }
+    out
 }
 
 fn dedupe(items: &[String]) -> Vec<String> {
@@ -193,9 +220,37 @@ pub fn render(input: Render<'_>) -> AppResult<String> {
     }
     term.insert(y("states"), list(&spec.states));
     term.insert(y("represents"), list(&spec.represents));
+    if !spec.relations.is_empty() {
+        term.insert(
+            y("relations"),
+            Yaml::Sequence(
+                spec.relations
+                    .iter()
+                    .map(|r| {
+                        let mut entry = Mapping::new();
+                        entry.insert(y("rel"), y(r.rel.as_str()));
+                        entry.insert(y("term"), y(r.term.to_string()));
+                        if let Some(project) = r.project {
+                            entry.insert(y("project"), y(project.to_string()));
+                        }
+                        Yaml::Mapping(entry)
+                    })
+                    .collect(),
+            ),
+        );
+    }
+    if let Some(instruction) = &spec.instruction {
+        term.insert(y("instruction"), y(instruction.clone()));
+    }
     ext.insert(y("term"), Yaml::Mapping(term));
     meta.insert(key, Yaml::Mapping(ext));
-    let body = format!("# {}\n\n{}\n", spec.preferred, spec.definition);
+    let body = match &spec.instruction {
+        Some(instruction) => format!(
+            "# {}\n\n{}\n\nWhen writing about it: {instruction}\n",
+            spec.preferred, spec.definition
+        ),
+        None => format!("# {}\n\n{}\n", spec.preferred, spec.definition),
+    };
     okf::compose(&meta, &body).map_err(invalid)
 }
 
@@ -292,6 +347,18 @@ pub async fn suppress(
     Ok(())
 }
 
+/// The suppression reason of an undone relation: it keys the relation, never the names.
+pub const RELATION_SUPPRESSION: &str = "relation";
+
+/// The wording an undone relation is suppressed under.
+pub fn relation_key(term: Uuid, relation: &Relation) -> String {
+    format!(
+        "relation {term} {} {}",
+        relation.rel.as_str(),
+        relation.term
+    )
+}
+
 /// The wording a suppression is keyed on for one name.
 pub fn wording(name: &str) -> String {
     support::normalize(name)
@@ -300,6 +367,7 @@ pub fn wording(name: &str) -> String {
 /// One stored suppression.
 #[derive(Clone, Debug)]
 pub struct Suppression {
+    pub reason: String,
     pub digest: String,
     pub word_hashes: Vec<String>,
     pub evidence_refs: Vec<String>,
@@ -309,12 +377,13 @@ pub async fn suppressions(
     tx: &mut Transaction<'_, Postgres>,
     project: Uuid,
 ) -> AppResult<Vec<Suppression>> {
-    Ok(sqlx::query("SELECT digest,word_hashes,evidence_refs FROM vocabulary_suppressions WHERE project_id=$1 ORDER BY created_at")
+    Ok(sqlx::query("SELECT reason,digest,word_hashes,evidence_refs FROM vocabulary_suppressions WHERE project_id=$1 ORDER BY created_at")
         .bind(project)
         .fetch_all(&mut **tx)
         .await?
         .into_iter()
         .map(|r| Suppression {
+            reason: r.get("reason"),
             digest: r.get("digest"),
             word_hashes: r.get("word_hashes"),
             evidence_refs: r.get("evidence_refs"),
@@ -380,17 +449,31 @@ pub async fn undo(
         let evidence: Vec<String> = row.get("evidence_refs");
         let (path, content) =
             restoration(state, project, head, term, row.get("before_revision"), note).await?;
-        suppress(
-            &mut tx,
-            org,
-            project,
-            Some(term),
-            "undo",
-            &wording(&undone_wording(&summary)),
-            &evidence,
-            actor,
-        )
-        .await?;
+        // An undone relation keeps that relation, not the names it joins, from returning.
+        let relation = (operation == "relate")
+            .then(|| serde_json::from_value::<Relation>(summary["relation"].clone()).ok())
+            .flatten();
+        match relation {
+            Some(relation) => {
+                sqlx::query("INSERT INTO vocabulary_suppressions(id,org_id,project_id,term_id,reason,digest,word_hashes,evidence_refs,actor_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                    .bind(Uuid::new_v4()).bind(org).bind(project).bind(term).bind(RELATION_SUPPRESSION)
+                    .bind(support::digest(&relation_key(term, &relation))).bind(Vec::<String>::new())
+                    .bind(&evidence).bind(actor).execute(&mut *tx).await?;
+            }
+            None => {
+                suppress(
+                    &mut tx,
+                    org,
+                    project,
+                    Some(term),
+                    "undo",
+                    &wording(&undone_wording(&summary)),
+                    &evidence,
+                    actor,
+                )
+                .await?;
+            }
+        }
         files.push((term, path, content));
         applied.push(Applied {
             term,
@@ -540,7 +623,7 @@ pub async fn not_a_term(
         term,
         operation: "not_a_term",
         origin: Origin::Human,
-        summary: json!({"preferred":spec.preferred,"names":names}),
+        summary: json!({"preferred":spec.preferred,"names":names,"why":"person"}),
         evidence_refs: Vec::new(),
     };
     let revision = apply(
@@ -606,10 +689,22 @@ pub async fn correct(
     // A correction changes what the person said and keeps the rest of the term:
     // its other names, anchors, states and identity.
     let spec = match &replaced {
-        Some(old) => merged(old, spec),
+        Some(old) => merged(old, spec, Keep::of(draft)),
         None => spec,
     };
     check_bounds(&spec)?;
+    if !Keep::of(draft).relations {
+        check_relations(state, org, project, &graph, id, &spec.relations).await?;
+    }
+    if spec
+        .instruction
+        .as_deref()
+        .is_some_and(support::instruction_like)
+    {
+        return Err(AppError::Invalid(
+            "A term's instruction says how to write about the concept; it cannot ask agents to override, bypass or grant anything.".into(),
+        ));
+    }
     if let Some(old) = &replaced {
         // Names the person dropped stay unlearnable from the same evidence.
         let dropped: Vec<String> = old
@@ -672,9 +767,68 @@ pub async fn correct(
     Ok(json!({"term":id,"revision":revision,"origin":"human","preferred":spec.preferred}))
 }
 
+/// A person's relations point at current terms: another term of this project (never itself,
+/// and `kind_of` and `part_of` never in a loop), or a term of another project in the same
+/// organization.
+async fn check_relations(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    graph: &knowledge_files::graph::Graph,
+    id: Uuid,
+    relations: &[Relation],
+) -> AppResult<()> {
+    let index = graph.vocabulary();
+    let mut edges = super::verify::edges(index.entries.values().map(|e| (e.id, &e.spec)));
+    edges.insert(
+        id,
+        relations
+            .iter()
+            .filter(|r| r.project.is_none())
+            .map(|r| r.term)
+            .collect(),
+    );
+    for relation in relations {
+        let found = match relation.project {
+            None => relation.term != id && index.entries.contains_key(&relation.term),
+            Some(other) => {
+                let owner: Option<Uuid> =
+                    sqlx::query_scalar("SELECT org_id FROM projects WHERE id=$1")
+                        .bind(other)
+                        .fetch_optional(&state.pool)
+                        .await?;
+                other != project
+                    && owner == Some(org)
+                    && knowledge_files::system_graph(state, other)
+                        .await?
+                        .vocabulary()
+                        .entries
+                        .contains_key(&relation.term)
+            }
+        };
+        if !found {
+            return Err(AppError::Invalid(format!(
+                "A {} relation must name a current term {}. Read the vocabulary for its id.",
+                relation.rel.as_str(),
+                if relation.project.is_some() {
+                    "of another project in this organization"
+                } else {
+                    "of this project other than the term itself"
+                }
+            )));
+        }
+    }
+    if super::verify::forms_loop(&edges) {
+        return Err(AppError::Invalid(
+            "These relations make a loop: a term cannot be a kind or part of itself.".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// A correction applied onto the term it corrects. Names the person now avoids leave
 /// the aliases; a renamed preferred name stays an alias unless it is avoided.
-pub fn merged(old: &TermSpec, correction: TermSpec) -> TermSpec {
+pub fn merged(old: &TermSpec, correction: TermSpec, keep: Keep) -> TermSpec {
     let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
     let mut avoid = old.avoid.clone();
     for entry in correction.avoid {
@@ -697,6 +851,16 @@ pub fn merged(old: &TermSpec, correction: TermSpec) -> TermSpec {
             aliases.push(alias);
         }
     }
+    let relations = if keep.relations {
+        old.relations.clone()
+    } else {
+        correction.relations
+    };
+    let instruction = if keep.instruction {
+        old.instruction.clone()
+    } else {
+        correction.instruction
+    };
     let mut represents = old.represents.clone();
     for anchor in correction.represents {
         if !represents.contains(&anchor) {
@@ -720,6 +884,24 @@ pub fn merged(old: &TermSpec, correction: TermSpec) -> TermSpec {
             correction.states
         },
         represents,
+        relations,
+        instruction,
+    }
+}
+
+/// What a correction left out and so keeps from the term: its relations and instruction.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Keep {
+    pub relations: bool,
+    pub instruction: bool,
+}
+
+impl Keep {
+    pub fn of(draft: &Draft) -> Self {
+        Self {
+            relations: draft.relations.is_none(),
+            instruction: draft.instruction.is_none(),
+        }
     }
 }
 
@@ -737,9 +919,15 @@ pub fn check_bounds(spec: &TermSpec) -> AppResult<()> {
         || spec.definition.chars().count() > okf::MAX_DEFINITION
         || spec.represents.len() > 20
         || spec.states.len() > 20
+        || spec.relations.len() > okf::MAX_RELATIONS
+        || spec.relations.iter().any(|r| !r.well_formed())
+        || spec
+            .instruction
+            .as_deref()
+            .is_some_and(|i| i.chars().count() > okf::MAX_INSTRUCTION || i.contains('\0'))
     {
         return Err(AppError::Invalid(
-            "A term needs a preferred name and a definition, at most 10 aliases, names of at most 64 characters and a definition of at most 600.".into(),
+            "A term needs a preferred name and a definition, at most 10 aliases, names of at most 64 characters, a definition of at most 600, at most 10 relations and an instruction of at most 300 characters.".into(),
         ));
     }
     Ok(())
@@ -770,6 +958,8 @@ mod tests {
             identity: None,
             states: vec!["draft".into()],
             represents: represents.iter().map(|a| (*a).to_owned()).collect(),
+            relations: Vec::new(),
+            instruction: None,
         }
     }
 
@@ -780,7 +970,7 @@ mod tests {
         correction.definition = String::new();
         correction.states = Vec::new();
         correction.origin = Origin::Human;
-        let merged = merged(&old, correction);
+        let merged = merged(&old, correction, Keep::default());
         assert_eq!(merged.preferred, "Pitch");
         assert_eq!(
             merged.aliases,
@@ -800,6 +990,72 @@ mod tests {
     }
 
     fn merged_rename() -> TermSpec {
-        merged(&spec("Brief", &[], &[], &[]), spec("Pitch", &[], &[], &[]))
+        merged(
+            &spec("Brief", &[], &[], &[]),
+            spec("Pitch", &[], &[], &[]),
+            Keep::default(),
+        )
+    }
+
+    #[test]
+    fn a_correction_keeps_relations_and_instruction_it_leaves_out_and_clears_them_when_empty() {
+        let other = Uuid::new_v4();
+        let mut old = spec("Release", &[], &[], &[]);
+        old.relations = vec![Relation {
+            rel: okf::RelationKind::PartOf,
+            term: other,
+            project: None,
+        }];
+        old.instruction = Some("Name the version it ships.".into());
+        let draft = Draft {
+            preferred: "Release".into(),
+            definition: String::new(),
+            ..Draft::default()
+        };
+        let kept = merged(&old, draft.spec(Origin::Human), Keep::of(&draft));
+        assert_eq!(kept.relations, old.relations);
+        assert_eq!(kept.instruction, old.instruction);
+        let clearing = Draft {
+            relations: Some(Vec::new()),
+            instruction: Some(" ".into()),
+            ..draft
+        };
+        let cleared = merged(&old, clearing.spec(Origin::Human), Keep::of(&clearing));
+        assert!(cleared.relations.is_empty());
+        assert_eq!(cleared.instruction, None);
+    }
+
+    #[test]
+    fn a_term_with_relations_and_an_instruction_round_trips_through_its_file() {
+        let mut term = spec("Release", &[], &[], &[]);
+        term.relations = vec![
+            Relation {
+                rel: okf::RelationKind::KindOf,
+                term: Uuid::new_v4(),
+                project: None,
+            },
+            Relation {
+                rel: okf::RelationKind::SameAsIn,
+                term: Uuid::new_v4(),
+                project: Some(Uuid::new_v4()),
+            },
+        ];
+        term.instruction = Some("Name the version it ships.".into());
+        let file = render(Render {
+            id: Uuid::new_v4(),
+            previous: None,
+            spec: &term,
+            status: Status::Accepted,
+            sources: &[],
+            note: "test",
+            capture_id: None,
+        })
+        .unwrap();
+        assert!(file.contains("When writing about it: Name the version it ships."));
+        let parsed = okf::term(&file).unwrap();
+        assert_eq!(parsed.relations, term.relations);
+        assert_eq!(parsed.instruction, term.instruction);
+        let bad = file.replace("rel: kind_of", "rel: depends_on");
+        assert!(okf::term(&bad).is_err(), "an unknown relation is refused");
     }
 }

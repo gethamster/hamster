@@ -11,7 +11,12 @@ export type Term = {
   identity?: string | null;
   states: string[];
   represents: string[];
+  /** Context about other terms, never rules. A term of another project has no name here. */
+  relations?: TermRelation[];
+  /** How to write about the concept, written by a person. */
+  instruction?: string | null;
 };
+export type TermRelation = { rel: "kind_of" | "part_of" | "same_as_in"; says?: string; termId?: string; term?: string; preferred?: string; project?: string };
 export type Summary = { id: string; updatedAt?: string | null; path: string; revision: string; type?: string | null; title?: string | null; status?: string | null; standing: Standing; appliesTo?: string[]; snippet?: string; score?: number; term?: Term };
 type Link = { rel: string; document: Summary };
 export type HistoryEntry = { revision: string; path: string; actor: string; actorId?: string; at: string; status?: "proposed" | "accepted" | "rejected" | "superseded" | "retired" | null;
