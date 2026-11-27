@@ -582,7 +582,8 @@ impl Owner {
                     admitted.start_image.map(|report| super::state::StartImage {
                         sandbox_id: admitted.sandbox_id,
                         report,
-                        promoted: !image_update,
+                        // Only a move to Docker reads as one; a step-up keeps its runtime.
+                        promoted: !image_update && !intent.step_up,
                     })
                 };
                 Record {

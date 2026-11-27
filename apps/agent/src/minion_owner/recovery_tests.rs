@@ -3476,6 +3476,7 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
             record
         })
         .unwrap();
+    *h.placement.start_image.lock().unwrap() = Some(stale_base_report());
     *h.placement.oom_kills.lock().unwrap() = Some(1);
     // Only a runtime whose operator declared the sizes steps up.
     h.owner.converge(&desired("run", "ready")).await.unwrap();
@@ -3534,7 +3535,10 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
         (authority.runtime, authority.size),
         (Runtime::Standard, Size::Large)
     );
-    assert_eq!(h.sent("activate").await[0]["sandboxId"], "tm-thread1-4-id");
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    // A step-up keeps its runtime: its start never reads as a move to Docker.
+    assert_eq!(activate[0]["startImage"]["promoted"], false);
     // Large is the ceiling for now: running out of memory again moves nothing.
     h.placement.sandboxes.lock().unwrap().insert(
         "tm-thread1-4".into(),
