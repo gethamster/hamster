@@ -1048,7 +1048,7 @@ async fn postgres_private_invitation_and_hosted_roles_have_day_one_permissions()
                 (thread, "execute", true, "workspace/commands.rs:270-281 / build, stop, retry"),
                 (project, "approve", true, "knowledge_files/acceptance.rs:165-176 / approve decision"),
                 (project, "git_merge", true, "source/submissions.rs:248,264 / approve and merge source"),
-                (org, "manage_org", administrator, "source/changes/github.rs:564 and authz/admin_overview.rs:20 / Source administration; People, Groups and Roles settings"),
+                (org, "manage_org", administrator, "source/changes/github.rs:564 and authz/admin_overview.rs:22 / Source administration; People, Groups and Roles settings"),
                 (project, "review", true, "project review"),
                 (project, "git_read", true, "project Git read"),
                 (project, "git_write", true, "project Git write"),
