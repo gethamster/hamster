@@ -103,11 +103,6 @@ export function waitingOnNames(members, viewerId) {
   return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
-/** A document's kind and standing as one small badge reads them, for example "Decision · Proposed". */
-export function kindAndStanding(type, standing) {
-  return `${knowledgeTypeLabel(type)} · ${standingLabel(standing)}`;
-}
-
 /** What Share says on a document: a proposal asks the person to review or decide it; anything
  * else only tells them. `name` is the person picked. */
 export function shareWords(standing, name) {
