@@ -47,7 +47,7 @@ export function SettingsRow({ label, description, htmlFor, control, controlLayou
     <div className={cn("flex min-w-0 items-center justify-between gap-x-4 gap-y-2", controlLayout === "responsive" && "flex-wrap")}>
       <div className={cn("grid min-w-0 flex-1 gap-0.5", controlLayout === "responsive" && "basis-48")}>
         {htmlFor ? <label className={labelClass} htmlFor={htmlFor}>{label}</label> : <div className={labelClass}>{label}</div>}
-        {description && <div className="text-xs text-muted-foreground wrap-anywhere">{description}</div>}
+        {description && <div className="min-w-0 overflow-hidden text-xs text-muted-foreground wrap-anywhere">{description}</div>}
       </div>
       {control && <div className={cn("ml-auto flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2", controlLayout === "responsive" ? "@max-md:ml-0 @max-md:basis-full @max-md:justify-start" : "shrink-0")}>{control}</div>}
     </div>

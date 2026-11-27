@@ -17,6 +17,7 @@ import { Choice, Field, formClass, reloadWarning } from './admin/AdminControls';
 import { AgentWebhook } from './AgentWebhook';
 import { AgentUpdates } from './AgentUpdates';
 import { SlackDirectMessages } from './SlackDirectMessages';
+import { shownAgentConnections } from './agent-connection-list.mjs';
 import { levelMeaning, NotificationLevel, type NotificationProfile } from './NotificationLevel';
 import { ProjectChecks } from './components/ProjectChecks';
 import {
@@ -265,7 +266,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     <Button type="button" size="sm" variant="secondary" className="justify-self-start" disabled={busy} onClick={closeSetup}>Done</Button>
   </fieldset>;
 
-  const visible = data?.connections.filter(connection => connection.orgId === orgId && connection.status !== 'revoked') ?? [];
+  const visible = shownAgentConnections(data?.connections, orgId);
   return <section aria-label="Agent connections" className="grid grid-cols-1 gap-5" aria-busy={busy}>
     <PanelContentHeader title={adding ? 'Connect agent' : 'Agents'} actions={<PanelAddAction label="Connect agent" open={adding} disabled={busy || (!adding && (!data?.mcpUrl || !projects.length))} onToggle={() => { if (adding) closeSetup(); else { setAdding(true); setOpen(null); setFormError(''); } }} />} />
     {profileUncertain?.scope === scope && <p key={profileUncertain.target} role="alert" className="text-sm text-destructive">{profileUncertain.message}</p>}
@@ -293,7 +294,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
       {!adding && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} change={updatesChange?.scope === scope ? updatesChange : undefined} />}
-      {!adding && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} onChanged={updatesChanged} />}
+      {!adding && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} projectName={data.connections.find(item => item.orgId === orgId && item.clientId === 'slack' && item.status !== 'revoked')?.projectName} onChanged={updatesChanged} />}
       {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}
   </section>;
