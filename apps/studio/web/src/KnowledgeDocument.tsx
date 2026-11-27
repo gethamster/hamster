@@ -76,8 +76,8 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
   </>;
   return <section className="knowledge-document flex h-full min-h-0 w-full flex-col">
       <DocumentPaneToolbar className="knowledge-document-toolbar" title={<PageTabs<View> ariaLabel="Knowledge document views" value={section} onChange={setSection} items={[
-        { value: "document", label: "Document" }, { value: "people", label: "People" },
-        { value: "links", label: "Links" }, { value: "activity", label: "Activity" },
+        { value: "document", label: "Document" }, { value: "links", label: "Links" },
+        { value: "activity", label: "Activity" }, { value: "people", label: "People" },
         { value: "versions", label: "Versions" },
       ]} />} actions={<>
         <DocumentShareAction projectId={projectId} documentId={view.document.id} orgId={orgId} standing={view.document.standing}
@@ -104,7 +104,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       <TimelineRun dates role="list" aria-label="Document activity" className="document-activity px-2">
         {activity.map(event => <TimelineRow key={event.id} role="listitem" icon={event.icon}
           date={<time dateTime={event.at}>{formatHistoryDate(event.at)}</time>}>
-          <strong className="font-medium">{event.actor}</strong>
+          <strong className="font-medium wrap-anywhere">{event.actor}</strong>
           <p className="m-0 text-xs text-muted-foreground">{event.detail}</p>
           {event.rationale && <p className="m-0 wrap-anywhere">{event.rationale}</p>}
         </TimelineRow>)}

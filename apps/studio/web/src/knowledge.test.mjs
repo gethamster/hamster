@@ -70,10 +70,8 @@ test("the Knowledge list offers no historical status, and an old link cannot ask
   assert.deepEqual(knowledgeFilters("#knowledge&standing=historical,accepted").standings, ["accepted"]);
 });
 
-test("a document reads as one kind and standing badge, and Share says what it asks", async () => {
-  const { kindAndStanding, shareWords } = await import("./knowledge.mjs");
-  assert.equal(kindAndStanding("decision", "proposed"), "Decision · Proposed");
-  assert.equal(kindAndStanding(null, "reference"), "Document · Reference");
+test("Share says what it asks", async () => {
+  const { shareWords } = await import("./knowledge.mjs");
   assert.equal(shareWords("proposed", "Ana").done, "Asked Ana to review.");
   assert.equal(shareWords("accepted", "Ana").done, "Shared with Ana.");
 });

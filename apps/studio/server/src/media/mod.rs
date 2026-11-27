@@ -106,7 +106,7 @@ pub(crate) use composer::{
 pub(crate) use kind::{Kind, MediaType};
 pub(crate) use listing::{Shown, can_add, on_target};
 pub(crate) use member_link::{
-    LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
+    ISSUING_AT_ONCE, LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,
     issue_for as issue_member_links_for,
 };
 pub(crate) use read::{Rendition, Served, read, readable};

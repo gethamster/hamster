@@ -107,9 +107,13 @@ pub(crate) async fn change_merged(
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
-/// The longest task `team.start` takes. Chief's delegation builds its task from the request and
-/// the guidance bound to it, and checks it against this before the thread exists.
+/// The longest task a connected client's `team.start` takes.
 const START_MESSAGE_MAX: usize = 16000;
+/// The longest task Studio builds itself for a thread start (Chief's delegation, an incident's
+/// fix): the request and the accepted guidance bound to it, which grows with the project's
+/// knowledge. Its delivery is a conversation message, so it takes that bound. Chief's delegation
+/// checks its task against it before the thread exists.
+const BUILT_START_MESSAGE_MAX: usize = conversations::MESSAGE_MAX;
 
 fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     args[key]
@@ -702,7 +706,15 @@ pub(crate) async fn external(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    admit_external(state, grant, operation, args)
+    admit_external(state, grant, operation, args, START_MESSAGE_MAX)
+        .await
+        .map_err(busy)
+}
+
+/// Starts a thread's work with a task Studio built from accepted guidance, as `external` does
+/// for a client's `team.start`, under [`BUILT_START_MESSAGE_MAX`].
+async fn start_built(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    admit_external(state, grant, "team.start", args, BUILT_START_MESSAGE_MAX)
         .await
         .map_err(busy)
 }
@@ -712,6 +724,7 @@ async fn admit_external(
     grant: &Grant,
     operation: &str,
     args: &Value,
+    start_message_max: usize,
 ) -> AppResult<Value> {
     let thread = id(args, "threadId")?;
     let permission = match operation {
@@ -807,7 +820,7 @@ async fn admit_external(
     // Conversation creation owns a separate transaction. Never invoke it while
     // holding the organization's authorization lock in this admission transaction.
     let conversation = if operation == "team.start" {
-        text(args, "message", START_MESSAGE_MAX)?;
+        text(args, "message", start_message_max)?;
         state
             .authz
             .check(grant.actor_id, grant.org_id, thread, "execute")
@@ -855,7 +868,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        let message = text(args, "message", START_MESSAGE_MAX)?;
+        let message = text(args, "message", start_message_max)?;
         let hash = format!("{:x}", Sha256::digest(message.as_bytes()));
         if let Some(row) = sqlx::query("SELECT actor_id,grant_id,start_operation,request_sha256 FROM team_work WHERE thread_id=$1").bind(thread).fetch_optional(&mut *tx).await? {
             if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
@@ -2336,9 +2349,9 @@ async fn delegate_thread(
     .await?;
     // A start refused after the thread exists leaves a thread with no work and no link to this
     // conversation, and a retry under a new operationId makes another one.
-    if work.len() > START_MESSAGE_MAX {
+    if work.len() > BUILT_START_MESSAGE_MAX {
         return Err(AppError::Invalid(format!(
-            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {START_MESSAGE_MAX}. No thread was started.",
+            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
             work.len()
         )));
     }
@@ -2358,10 +2371,9 @@ async fn delegate_thread(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
-    external(
+    start_built(
         state,
         &grant,
-        "team.start",
         &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
     )
     .await?;
@@ -2535,10 +2547,9 @@ pub(crate) async fn start_in_thread(
     )
     .await?;
     if !unbound {
-        external(
+        start_built(
             state,
             grant,
-            "team.start",
             &json!({"threadId":thread,"operationId":operation,"message":work}),
         )
         .await?;

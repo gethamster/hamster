@@ -3,6 +3,7 @@ import { LifecyclePanel } from "./LifecyclePanel";
 import { lifecycleFor, updateLifecycle } from "./lifecycle.mjs";
 import { ListRow } from "./components/ListRow";
 import { DividedList } from "./components/DividedList";
+import { EmptyList } from "./components/EmptyList";
 import { SubmitField } from "./components/SubmitField";
 import { PageTabs } from "./components/PageTabs";
 import { FileList } from "./components/FileList";
@@ -102,14 +103,16 @@ export function ContextPanel({ thread, command, showHeading = true }: Props & { 
           required
         />
       )}
-      <DividedList as="div" className="wp-link-list">
-        {links.map((link: { id: string; label: string; url: string }) => (
-          <ListRow key={link.id} href={link.url} singleLine
-            icon={<PlatformIcon url={link.url} />}
-            title={link.label}
-          />
-        ))}
-      </DividedList>
+      {links.length > 0 ? (
+        <DividedList as="div" className="wp-link-list">
+          {links.map((link: { id: string; label: string; url: string }) => (
+            <ListRow key={link.id} href={link.url} singleLine
+              icon={<PlatformIcon url={link.url} />}
+              title={link.label}
+            />
+          ))}
+        </DividedList>
+      ) : !adding && <EmptyList message="No links yet." />}
     </section>
   );
 }
