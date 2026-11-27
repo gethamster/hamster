@@ -65,8 +65,25 @@ try {
   assert.equal(profile, 'all');
   assert.equal(await picker.innerText(), 'All');
 
+  // A server that sends no levels: the picker still offers All, Balanced and None, and no row shows a meaning.
+  await page.unroute('**/api/v1/agent-connections');
+  await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [connection()], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [] }));
+  await page.reload();
+  await agentRow.waitFor();
+  for (const meaning of levels.map(level => level.meaning)) assert.equal(await page.getByText(meaning, { exact: true }).count(), 0);
+  await agentRow.getByRole('combobox', { name: 'Notifications', exact: true }).click();
+  for (const level of levels) {
+    const option = page.getByRole('option', { name: level.label, exact: true });
+    await option.waitFor();
+    assert.equal(await option.getAttribute('aria-describedby'), null);
+  }
+  const saved = page.waitForResponse(response => response.url().endsWith('/updates/profiles'));
+  await page.getByRole('option', { name: 'None', exact: true }).click();
+  await saved;
+  assert.equal(profile, 'none');
+
   assert.deepEqual(errors, []);
-  console.log('PASS Notification levels: agent and Slack rows show the API meaning as text, the picker describes each option, choosing one updates the row');
+  console.log('PASS Notification levels: agent and Slack rows show the API meaning as text, the picker describes each option, choosing one updates the row; with no levels from the server the picker still offers all three and no meaning shows');
 } finally {
   await browser.close();
   await server.close();

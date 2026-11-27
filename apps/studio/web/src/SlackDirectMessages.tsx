@@ -8,7 +8,7 @@ import { levelMeaning, NotificationLevel, type NotificationLevelInfo, type Notif
 import { userMessage } from './api-errors.mjs';
 
 /** The member's own Slack notification profile: the setting `/hamster dm off|on` writes. Hidden when the organization has no Slack app that sends direct messages. */
-export function SlackDirectMessages({ orgId, levels, onChanged }: { orgId: string; levels: NotificationLevelInfo[]; onChanged?: () => void }) {
+export function SlackDirectMessages({ orgId, levels, onChanged }: { orgId: string; levels?: NotificationLevelInfo[]; onChanged?: () => void }) {
   const [state, setState] = useState<State | null>(null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
