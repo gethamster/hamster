@@ -35,6 +35,8 @@ pub const RUNTIME_CAPABILITIES: &[&str] = &[
     "team.code_checkpoint",
     "team.suspend",
     "team.source.authorize_remote",
+    // The knowledge a delivery used, for the fetch log (`apps/agent/src/knowledge_use.rs`).
+    "team.knowledge.used",
 ];
 
 /// Port the thread agent serves on inside its sandbox. The sandbox entry

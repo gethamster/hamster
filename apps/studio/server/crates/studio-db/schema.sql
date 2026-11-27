@@ -4047,6 +4047,26 @@ CREATE TABLE public.thread_idle_notices (
 );
 
 --
+-- Name: thread_knowledge_fetches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_knowledge_fetches (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    thread_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    kind text NOT NULL,
+    target text NOT NULL,
+    document_id uuid,
+    revision uuid,
+    results bigint,
+    at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_knowledge_fetches_generation_check CHECK ((generation > 0)),
+    CONSTRAINT thread_knowledge_fetches_kind_check CHECK ((kind = ANY (ARRAY['opened'::text, 'searched'::text, 'read'::text, 'search'::text, 'words'::text, 'failed'::text]))),
+    CONSTRAINT thread_knowledge_fetches_results_check CHECK ((results >= 0)),
+    CONSTRAINT thread_knowledge_fetches_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 1000)))
+);
+
+--
 -- Name: thread_nudges; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6590,6 +6610,13 @@ ALTER TABLE ONLY public.thread_idle_notices
     ADD CONSTRAINT thread_idle_notices_pkey PRIMARY KEY (thread_id);
 
 --
+-- Name: thread_knowledge_fetches thread_knowledge_fetches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_knowledge_fetches
+    ADD CONSTRAINT thread_knowledge_fetches_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_nudges thread_nudges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7464,6 +7491,18 @@ CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (threa
 --
 
 CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_knowledge_fetches_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_knowledge_fetches_at ON public.thread_knowledge_fetches USING btree (at);
+
+--
+-- Name: thread_knowledge_fetches_thread_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_knowledge_fetches_thread_at ON public.thread_knowledge_fetches USING btree (thread_id, at);
 
 --
 -- Name: thread_nudges_recent; Type: INDEX; Schema: public; Owner: -
@@ -10274,6 +10313,13 @@ ALTER TABLE ONLY public.thread_idle_notices
 
 ALTER TABLE ONLY public.thread_idle_notices
     ADD CONSTRAINT thread_idle_notices_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_knowledge_fetches thread_knowledge_fetches_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_knowledge_fetches
+    ADD CONSTRAINT thread_knowledge_fetches_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id) ON DELETE CASCADE;
 
 --
 -- Name: thread_nudges thread_nudges_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

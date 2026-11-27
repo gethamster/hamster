@@ -235,6 +235,7 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.pickup"
             | "team.comment"
             | "team.knowledge"
+            | "team.knowledge.used"
             | "terminology.check"
     )
 }
@@ -264,6 +265,8 @@ fn minion_authority_excludes_chief_operations() {
         // (`team_work/sandbox_writes.rs`); never other knowledge.
         "team.comment",
         "team.knowledge",
+        // The knowledge a delivery used, for the fetch log (`team_work/knowledge_fetches.rs`).
+        "team.knowledge.used",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
@@ -511,6 +514,7 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.pickup",
         "team.comment",
         "team.knowledge",
+        "team.knowledge.used",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",
