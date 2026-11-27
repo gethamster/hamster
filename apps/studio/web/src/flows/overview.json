@@ -878,7 +878,7 @@
           "label": "An admin sets the project's Docker and sandbox sizes",
           "actor": "bot",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "an-admin-sets-docker-and-sizes"
@@ -889,7 +889,7 @@
           "label": "With Docker off, docker says so and the work carries on",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "docker-off-says-so-and-the-work-carries-on"
@@ -900,7 +900,7 @@
           "label": "The thread shows its sandbox's size and Docker",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "the-thread-shows-the-sandboxs-size-and-docker"
@@ -911,7 +911,7 @@
           "label": "A sandbox never moves above the project's largest size",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "a-step-up-stops-at-the-largest-size"
