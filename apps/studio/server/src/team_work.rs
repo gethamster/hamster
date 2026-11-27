@@ -422,9 +422,11 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
-    )
+    let mut status =
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    // On a billed instance, what the thread's models and sandbox time cost so far.
+    add_spend(state, thread, &mut status).await;
+    Ok(status)
 }
 /// The knowledge documents on the thread that `actor` can read, oldest first: what it
 /// published and what members put on it (`knowledge_files/thread.rs`).
