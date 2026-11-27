@@ -451,7 +451,8 @@ async fn execute_observed(
             Box::pin(crate::thread_conversation::operations::execute(state, grant, operation, args)).await
         }
         "help.get" => crate::system_mcp::events::settings::help(state, grant).await,
-        "webhook.get" | "webhook.save" | "webhook.remove" => {
+        "webhook.get" | "webhook.save" | "webhook.remove" | "notifications.get"
+        | "notifications.save" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
         }
         "updates.get" | "updates.choose" | "updates.decline" | "updates.test" => {

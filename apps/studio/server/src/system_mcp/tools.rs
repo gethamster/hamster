@@ -16,8 +16,14 @@ use studio_core::PRODUCT_NAME;
 /// The contract an agent reads: every path, what each verb does on it, and the rules. An
 /// installation the account site does not manage serves it without `SCOPE` (`whole`).
 /// `{productName}` in the file is the product name people read.
-pub static ONTOLOGY: LazyLock<String> =
-    LazyLock::new(|| include_str!("ontology.md").replace("{productName}", PRODUCT_NAME));
+pub static ONTOLOGY: LazyLock<String> = LazyLock::new(|| {
+    include_str!("ontology.md")
+        .replace("{productName}", PRODUCT_NAME)
+        .replace(
+            "{connectionLevelTable}",
+            &crate::system_mcp::events::updates::connection_level_table(),
+        )
+});
 pub const ONTOLOGY_URI: &str = "system://ontology";
 
 /// The two sentences, on one line of the ontology's opening and first in the instructions,
@@ -96,7 +102,7 @@ impl Verb {
                 concat!(
                     r#"Start each conversation with path "/". Read ontology/help once for the short starter guide and common read paths. Explain how the team can work together and encourage teammate involvement, then continue the requested work. Read further sections as needed for unfamiliar operations and writes. Read one item or list a collection in "#,
                     studio_core::product_name!(),
-                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
+                    r#" by path: threads, outstanding decisions and questions, Discovery asks, project feedback, published knowledge, the team's vocabulary, your own private memory, members of this instance (members), messageable teammates and permission grantors (teammates?grantors=approve|git_merge), messages, Source changes and setup, Signals telemetry and issues, incidents, the model each job runs on (models), how this connection hears about work, this connection's notification profile (notifications), and the agent kit that sets up Claude Code or Codex on the person's computer, or Grok Bot as their coordinator (agent-kit?client=claude-code|codex|grok-bot). Use this when the person asks what exists or where something stands. read with path "/" returns the rules and an index of every section; read ontology/<section> returns one section's paths and what each verb does on them. Returns JSON, with a "#,
                     studio_core::product_name!(),
                     r#" link where the item has one."#
                 )
@@ -117,7 +123,7 @@ impl Verb {
                     studio_core::product_name!(),
                     " by path, with the change as body: answer a thread's question, Chief's request in a Discovery ask or a teammate's message, record the person's decision on a knowledge document, replace the content of a reference document the person wrote (knowledge/<documentId>?key=<key>&revision=<revision>, with its full new OKF Markdown as body; to revise any other document under the same id, create knowledge/<documentId>/revisions), submit, approve and merge, or reject a Source change at its exact head (changes/<changeId>/submission, /approval or /rejection, with ?key=<key>&head=<headSha> and no body), close or reopen a thread as its owner or a project admin (threads/<threadId>/closure?key=<key>&reason=finished|replaced|dropped, threads/<threadId>/reopening?key=<key> with the reason as body), close an incident (incidents/<incidentId>/closure), revoke a pending invitation to this instance (invitations/<invitationId>/revocation), end something (threads/<threadId>/cancellation?key=<key> stops a thread for good, discovery/<invocationId>/cancellation, memory/<factId>/removal?key=<key>&version=<n>, grants/<grantId>/removal, webhook/removal), revoke a telemetry credential, correct one of your private facts (memory/<factId>?version=<n>), finish setup (source/repositories, github/installations, github/account, providers/subscription), start an export of an Our Git repository to GitHub, GitLab, Bitbucket or Gitea (source/export?kind=<host>&remote=<HTTPS address>, no body: the person enters the access token in ",
                     studio_core::product_name!(),
-                    ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), or set where this connection's events go (webhook?url=<url>, with the receiver's Authorization value as body). "
+                    ", or with the token as body if they chose to paste it in chat) or remove it (source/export/removal), choose or clear the model a job runs on (models/defaults/<job>?scope=personal|instance), set where this connection's events go (webhook?url=<url>[&profile=all|balanced|none], with the receiver's Authorization value as body), or set this connection's notification profile (notifications?profile=all|balanced|none, no body). "
                 ),
                 "Use this when the person answers a question, decides on a proposal or corrects a record. ",
                 people_decide!(),
@@ -986,11 +992,19 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "webhook.save",
             object(
-                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","thread.activity","setup.updated"]}},"batch":{"type":"string","enum":["on","off"]}}),
+                json!({"url":{"type":"string","minLength":1,"maxLength":2048},"authorization":{"type":"string","maxLength":4096},"events":{"type":"array","minItems":1,"items":{"type":"string","enum":["thread.updated","discovery.updated","decision.requested","message.updated","thread.activity","setup.updated"]}},"batch":{"type":"string","enum":["on","off"]},"profile":{"type":"string","minLength":1,"maxLength":16}}),
                 &["url"],
             ),
         ),
         ("webhook.remove", object(json!({}), &[])),
+        ("notifications.get", object(json!({}), &[])),
+        (
+            "notifications.save",
+            object(
+                json!({"profile":{"type":"string","minLength":1,"maxLength":16}}),
+                &["profile"],
+            ),
+        ),
         ("updates.get", object(json!({}), &[])),
         (
             "updates.choose",
