@@ -1619,6 +1619,10 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.comment"
                     | "team.knowledge"
                     | "team.knowledge.used"
+                | "team.knowledge.read"
+                | "team.knowledge.search"
+                    | "team.knowledge.read"
+                    | "team.knowledge.search"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1747,6 +1751,15 @@ pub(crate) async fn native(
     if operation == "team.knowledge.used" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return knowledge_fetches::used(state, binding, &args).await;
+    }
+    // Knowledge on demand, at the thread's bound revision under its permissions.
+    if operation == "team.knowledge.read" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::read(state, &current, binding, &args).await;
+    }
+    if operation == "team.knowledge.search" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::search(state, &current, binding, &args).await;
     }
     if operation == "team.knowledge" {
         binding.as_ref().ok_or(AppError::Forbidden)?;

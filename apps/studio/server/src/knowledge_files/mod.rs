@@ -7,6 +7,7 @@ pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
 mod drafts;
+pub(crate) mod grep;
 pub(crate) mod graph;
 pub(crate) mod guidance;
 mod lessons;
@@ -876,6 +877,34 @@ async fn execute_authorized(
             with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
+        // Line search for a delivery sandbox's `knowledge search` (`team.knowledge.search`);
+        // no client catalog offers it.
+        "knowledge.grep" => {
+            let revision: Option<Uuid> = serde_json::from_value(args["revision"].clone())
+                .map_err(|_| invalid("Give revision as a revision ID."))?;
+            let mut rest = args.clone();
+            if let Some(fields) = rest.as_object_mut() {
+                fields.remove("revision");
+            }
+            let input: grep::Grep = serde_json::from_value(rest).map_err(|_| {
+                invalid("Give pattern and optional regex, ignoreCase, word, path and after.")
+            })?;
+            let graph = retrieval::graph_at(state, grant, revision, storage).await?;
+            let mut result = grep::page(
+                &input,
+                graph.nodes.values().map(|node| {
+                    let summary = graph.summary(node.id);
+                    (
+                        node.path.as_str(),
+                        node.content.as_str(),
+                        json!({"id": node.id, "title": summary["title"], "type": summary["type"]}),
+                    )
+                }),
+            )
+            .map_err(|message| invalid(&message))?;
+            result["revision"] = json!(graph.revision);
+            Ok(result)
+        }
         "vocabulary.glossary"
         | "vocabulary.terms"
         | "vocabulary.term"

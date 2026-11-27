@@ -14,6 +14,7 @@ use super::minion::Binding;
 use crate::{
     AppState,
     error::{AppError, AppResult},
+    intelligence::ExecutionContext,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -170,6 +171,206 @@ pub async fn run(state: AppState) {
             Err(error) => {
                 tracing::warn!(%error, "Deleting expired delivery knowledge fetches pending")
             }
+        }
+    }
+}
+
+/// Largest document `team.knowledge.read` returns, under the sandbox relay's 2 MiB reply limit
+/// once escaped into its envelope.
+const READ_BYTES: usize = 900 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    path: Option<String>,
+    id: Option<Uuid>,
+}
+
+async fn bound(state: &AppState, thread: Uuid) -> AppResult<Uuid> {
+    bound_revision(state, thread).await?.ok_or_else(|| {
+        AppError::Conflict("This thread's delivery has no bound knowledge revision.".into())
+    })
+}
+
+/// `team.knowledge.read` (studio-agent-api level 20): one document at the thread's bound
+/// revision, under the thread's permissions and the document's read policy.
+pub(crate) async fn read(
+    state: &AppState,
+    context: &ExecutionContext,
+    binding: &Binding,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: Read = serde_json::from_value(args.clone())
+        .map_err(|_| AppError::Invalid("Give the document's path or id.".into()))?;
+    let path = input.path.as_deref().map(|p| p.trim_start_matches('/'));
+    let named = match (path, input.id) {
+        (Some(path), None) if !path.is_empty() && path.len() <= 512 => json!({"path": path}),
+        (None, Some(id)) => json!({"id": id}),
+        _ => {
+            return Err(AppError::Invalid(
+                "Give exactly one of the document's path or id.".into(),
+            ));
+        }
+    };
+    let what = path.map_or_else(|| input.id.unwrap_or_default().to_string(), str::to_owned);
+    let revision = bound(state, binding.thread).await?;
+    let mut get = named;
+    get["revision"] = json!(revision);
+    let found = crate::knowledge_files::execute_native(state, context, "knowledge.get", &get).await;
+    let found = match found {
+        Ok(found) => found,
+        Err(error) => {
+            let why = match &error {
+                AppError::NotFound => "not found",
+                AppError::Forbidden => "not readable on this thread",
+                _ => "Studio failed",
+            };
+            let target = format!("read {what}: {why}");
+            log(state, binding, Some(revision), &[failed(&target)]).await?;
+            return Err(error);
+        }
+    };
+    let document = &found["document"];
+    let content = document["content"].as_str().unwrap_or("");
+    if content.len() > READ_BYTES {
+        let target = format!("read {what}: larger than {READ_BYTES} bytes");
+        log(state, binding, Some(revision), &[failed(&target)]).await?;
+        return Err(AppError::Conflict(format!(
+            "This document is larger than {READ_BYTES} bytes, which a sandbox read carries. Search it with knowledge search instead."
+        )));
+    }
+    let id = serde_json::from_value::<Uuid>(document["id"].clone()).ok();
+    let path = document["path"].as_str().unwrap_or(&what);
+    log(
+        state,
+        binding,
+        Some(revision),
+        &[Fetch {
+            kind: "read",
+            target: path,
+            document: id,
+            results: Some(1),
+        }],
+    )
+    .await?;
+    Ok(json!({
+        "revision": revision,
+        "id": document["id"],
+        "path": path,
+        "title": document["title"],
+        "type": document["type"],
+        "status": document["status"],
+        "standing": document["standing"],
+        "content": content,
+    }))
+}
+
+fn failed(target: &str) -> Fetch<'_> {
+    Fetch {
+        kind: "failed",
+        target,
+        document: None,
+        results: None,
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Search {
+    pattern: String,
+    /// `words`: Studio's ranked word search; otherwise a line search as rg does it.
+    #[serde(default)]
+    words: bool,
+    #[serde(default)]
+    regex: bool,
+    #[serde(default)]
+    ignore_case: bool,
+    #[serde(default)]
+    word: bool,
+    path: Option<String>,
+    after: Option<String>,
+}
+
+impl Search {
+    /// The search as the log names it: the pattern with rg's flags.
+    fn target(&self) -> String {
+        let mut flags = String::new();
+        for (on, flag) in [
+            (self.regex, " --regex"),
+            (self.ignore_case, " -i"),
+            (self.word, " -w"),
+        ] {
+            if on {
+                flags.push_str(flag);
+            }
+        }
+        if let Some(path) = &self.path {
+            flags.push_str(&format!(" --path {path}"));
+        }
+        format!("{}{flags}", self.pattern)
+    }
+}
+
+/// `team.knowledge.search` (studio-agent-api level 20): a line search over every document the
+/// thread may read at its bound revision, as rg searches a copy (`knowledge_files::grep`), or
+/// with `words` Studio's ranked word search.
+pub(crate) async fn search(
+    state: &AppState,
+    context: &ExecutionContext,
+    binding: &Binding,
+    args: &Value,
+) -> AppResult<Value> {
+    let input: Search = serde_json::from_value(args.clone()).map_err(|_| {
+        AppError::Invalid(
+            "Give pattern and optional words, regex, ignoreCase, word, path and after.".into(),
+        )
+    })?;
+    let revision = bound(state, binding.thread).await?;
+    let target = input.target();
+    let result = if input.words {
+        let mut query = json!({"query": input.pattern, "revision": revision, "limit": 20});
+        if let Some(path) = &input.path {
+            query["path"] = json!(path);
+        }
+        crate::knowledge_files::execute_native(state, context, "knowledge.search", &query).await
+    } else {
+        let query = json!({"pattern": input.pattern, "regex": input.regex,
+            "ignoreCase": input.ignore_case, "word": input.word, "path": input.path,
+            "after": input.after, "revision": revision});
+        crate::knowledge_files::execute_native(state, context, "knowledge.grep", &query).await
+    };
+    let kind = if input.words { "words" } else { "search" };
+    match result {
+        Ok(result) => {
+            let count = if input.words {
+                result["results"].as_array().map_or(0, Vec::len)
+            } else {
+                result["documents"].as_u64().unwrap_or(0) as usize
+            };
+            log(
+                state,
+                binding,
+                Some(revision),
+                &[Fetch {
+                    kind,
+                    target: &target,
+                    document: None,
+                    results: Some(count as i64),
+                }],
+            )
+            .await?;
+            Ok(result)
+        }
+        Err(error) => {
+            let line = format!(
+                "{kind} {target}: {}",
+                match &error {
+                    AppError::Invalid(_) => "refused",
+                    _ => "Studio failed",
+                }
+            );
+            log(state, binding, Some(revision), &[failed(&line)]).await?;
+            Err(error)
         }
     }
 }

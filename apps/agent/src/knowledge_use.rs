@@ -18,6 +18,11 @@ use std::path::{Path, PathBuf};
 
 /// Where a delivery sandbox's knowledge copy is.
 pub(crate) const KNOWLEDGE: &str = "/sandbox/knowledge";
+/// The index of every document, in the knowledge directory, when the sandbox started with the
+/// thread's guidance and an index instead of the whole copy.
+pub(crate) const INDEX_FILE: &str = "INDEX.md";
+/// The thread's bound revision, in the knowledge directory.
+pub(crate) const REVISION_FILE: &str = ".revision";
 /// What the scanner already read of each turn's output, by its path.
 const STATE_FILE: &str = "knowledge-use.json";
 /// Most uses one `team.knowledge.used` call carries; Studio refuses more.
@@ -30,7 +35,8 @@ const READ_LIMIT: u64 = 8 * 1024 * 1024;
 /// One use of the knowledge copy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Use {
-    /// `opened`: a file read from the copy; `searched`: a search or listing over it.
+    /// `opened`: a file read from the copy; `searched`: a search or listing over it;
+    /// `failed`: an on-demand fetch Studio never answered.
     pub kind: &'static str,
     /// The file's path inside the copy, or the search as the session wrote it.
     pub target: String,
@@ -212,6 +218,33 @@ fn scan(attempts: &Path, state: &Path) -> (Vec<Use>, Offsets) {
     (found, offsets)
 }
 
+/// The offsets key for the failed-fetch file.
+const FAILED_KEY: &str = "failed";
+
+/// The failed fetches recorded after `from`, with where the file was read to.
+fn failures(file: &Path, from: u64) -> (Vec<Use>, u64) {
+    let Ok(text) = std::fs::read(file) else {
+        return (Vec::new(), from);
+    };
+    let Some(new) = text.get(from as usize..) else {
+        return (Vec::new(), from);
+    };
+    let whole = new.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+    let uses = String::from_utf8_lossy(&new[..whole])
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| line["target"].as_str().map(failed))
+        .collect();
+    (uses, from + whole as u64)
+}
+
+fn failed(target: &str) -> Use {
+    Use {
+        kind: "failed",
+        target: cut(target),
+    }
+}
+
 /// Whether Studio decided on the call, so sending it again would not help: an older
 /// Studio refuses an operation it does not know.
 fn decided(error: &anyhow::Error) -> bool {
@@ -223,7 +256,12 @@ fn decided(error: &anyhow::Error) -> bool {
 /// Sends the uses found since the last tick. Never fails the caller.
 pub(crate) async fn report(client: &StudioClient, root: &Path, generation: u64) {
     let state = root.join(STATE_FILE);
-    let (found, offsets) = scan(&root.join("attempts"), &state);
+    let (mut found, mut offsets) = scan(&root.join("attempts"), &state);
+    // On-demand fetches that failed before Studio could log them (`knowledge_fetch`).
+    let failed = Path::new(crate::knowledge_fetch::FAILED_FILE);
+    let (failures, read) = failures(failed, offsets.0.get(FAILED_KEY).copied().unwrap_or(0));
+    found.extend(failures);
+    offsets.0.insert(FAILED_KEY.into(), read);
     for batch in found.chunks(BATCH) {
         let sent = client
             .execute(

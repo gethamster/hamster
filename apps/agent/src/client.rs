@@ -833,7 +833,10 @@ fn call_of(capability: &str) -> Call {
 /// Knowledge calls fail at once instead: a delivery keeps working with what it has, and a
 /// use the log did not receive is sent again on the next tick (decision 23d01bb1).
 fn waits_for_studio(capability: &str) -> bool {
-    !matches!(capability, "budget.reserve" | "team.knowledge.used")
+    !matches!(
+        capability,
+        "budget.reserve" | "team.knowledge.used" | "team.knowledge.read" | "team.knowledge.search"
+    )
 }
 
 /// How far a failed call to Studio got. Studio never received a call that found no

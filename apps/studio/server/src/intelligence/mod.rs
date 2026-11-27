@@ -236,6 +236,8 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.comment"
             | "team.knowledge"
             | "team.knowledge.used"
+            | "team.knowledge.read"
+            | "team.knowledge.search"
             | "terminology.check"
     )
 }
@@ -267,6 +269,9 @@ fn minion_authority_excludes_chief_operations() {
         "team.knowledge",
         // The knowledge a delivery used, for the fetch log (`team_work/knowledge_fetches.rs`).
         "team.knowledge.used",
+        // Knowledge on demand at the thread's bound revision.
+        "team.knowledge.read",
+        "team.knowledge.search",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
@@ -515,6 +520,8 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.comment",
         "team.knowledge",
         "team.knowledge.used",
+        "team.knowledge.read",
+        "team.knowledge.search",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",

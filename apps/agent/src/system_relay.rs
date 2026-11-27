@@ -15,7 +15,10 @@ use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc, oneshot};
 use uuid::Uuid;
 
-const LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const LIMIT: usize = 2 * 1024 * 1024;
+/// How long the relay holds a callback for a host worker to answer before it gives up: a bare
+/// 504 when a worker took it, or "not received" when none did.
+pub(crate) const CALLBACK_WAIT: Duration = Duration::from_secs(40);
 /// A reply carries Studio's body of up to `LIMIT` bytes as a JSON string. Escaping its
 /// quotes and backslashes can double it, so the envelope may be twice as large.
 const REPLY_LIMIT: usize = 2 * LIMIT + 4096;
@@ -191,6 +194,25 @@ pub(crate) fn router() -> Router {
             SOURCE_AUTHORIZE,
             post(source_access).layer(axum::extract::DefaultBodyLimit::max(4096)),
         )
+        // The sandbox's `knowledge` command (`knowledge_fetch`).
+        .route(
+            crate::knowledge_fetch::READ_PATH,
+            post(|uri, headers, body| {
+                crate::knowledge_fetch::relay("team.knowledge.read", uri, headers, body)
+            })
+            .layer(axum::extract::DefaultBodyLimit::max(
+                crate::knowledge_fetch::REQUEST_LIMIT,
+            )),
+        )
+        .route(
+            crate::knowledge_fetch::SEARCH_PATH,
+            post(|uri, headers, body| {
+                crate::knowledge_fetch::relay("team.knowledge.search", uri, headers, body)
+            })
+            .layer(axum::extract::DefaultBodyLimit::max(
+                crate::knowledge_fetch::REQUEST_LIMIT,
+            )),
+        )
         .fallback(request)
         .layer(axum::extract::DefaultBodyLimit::max(LIMIT))
         .with_state(queue)
@@ -292,7 +314,7 @@ async fn request(
         queue.pending.lock().await.remove(&id);
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
-    let response = tokio::time::timeout(Duration::from_secs(40), receive).await;
+    let response = tokio::time::timeout(CALLBACK_WAIT, receive).await;
     // Removing the entry also withdraws a callback no worker has taken: `next` skips it,
     // so a caller that sends it again cannot have it run twice.
     let abandoned = queue.pending.lock().await.remove(&id);

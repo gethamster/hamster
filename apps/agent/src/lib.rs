@@ -47,6 +47,7 @@ pub mod knowledge_files;
 mod knowledge_list;
 mod knowledge_pages;
 mod knowledge_scan;
+pub mod knowledge_fetch;
 mod knowledge_use;
 mod lookups;
 pub mod media_files;
