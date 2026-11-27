@@ -385,6 +385,7 @@ pub(super) mod read {
             "path": entry.path,
             "revision": graph.revision,
             "standing": graph.standing(id),
+            "origin": entry.spec.origin.as_str(),
             "preferred": entry.spec.preferred,
             "aliases": entry.spec.aliases,
             "avoid": entry.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
@@ -401,6 +402,15 @@ pub(super) mod read {
         storage: &Storage,
     ) -> AppResult<Value> {
         let revision = args["revision"].as_str().and_then(|r| r.parse().ok());
+        if operation == "vocabulary.status" {
+            authorize(state, authority, "read").await?;
+            let graph = match head(state, authority.project_id).await? {
+                Some(_) => Some(retrieval::graph_at(state, authority, None, storage).await?),
+                None => None,
+            };
+            return crate::vocabulary::status::read(state, authority.project_id, graph.as_deref())
+                .await;
+        }
         if revision.is_none() && head(state, authority.project_id).await?.is_none() {
             authorize(state, authority, "read").await?;
             return Ok(match operation {

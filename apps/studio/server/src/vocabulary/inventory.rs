@@ -1,6 +1,6 @@
 //! Inventories of a project's code at a commit (`system_product_inventory`), computed
-//! by Studio from source it fetched itself: the project's GitHub repositories, or an
-//! operator-approved local checkout. Never accepted from an agent, because the
+//! by Studio from source it fetched itself: the project's Our Git and GitHub
+//! repositories, or an operator-approved local checkout. Never accepted from an agent, because the
 //! inventory is the vocabulary verifier's veto. Stored as digest-verified objects with
 //! a receipt row; a commit is scanned once.
 use crate::{
@@ -61,6 +61,8 @@ enum Location {
         full_name: String,
         branch: String,
     },
+    /// An Our Git repository selected for the project, read at its base branch head.
+    OurGit(Box<crate::source::ProjectSource>),
     Local {
         root: String,
     },
@@ -92,6 +94,18 @@ async fn sources(state: &AppState, org: Uuid, project: Uuid) -> AppResult<Vec<So
         }
     })
     .collect();
+    found.extend(
+        crate::source::project_sources(&state.pool, project)
+            .await?
+            .into_iter()
+            .filter(|s| s.binding.provider == crate::source::Provider::OurGit)
+            .filter(|s| !found.iter().any(|f| f.repo == s.binding.full_name))
+            .map(|s| Source {
+                repo: s.binding.full_name.clone(),
+                location: Location::OurGit(Box::new(s)),
+            })
+            .collect::<Vec<_>>(),
+    );
     found.extend(
         local_sources()
             .into_iter()
@@ -144,6 +158,18 @@ fn untar(bytes: &[u8]) -> AppResult<MemoryTree> {
 
 /// Reads an approved local checkout; its commit is the digest of what was read.
 fn walk(root: &str) -> AppResult<(String, MemoryTree)> {
+    let tree = read_tree(root)?;
+    let mut digest = Sha256::new();
+    for (path, content) in &tree.files {
+        digest.update(path.as_bytes());
+        digest.update([0]);
+        digest.update(Sha256::digest(content));
+    }
+    Ok((format!("tree-{}", hex::encode(digest.finalize())), tree))
+}
+
+/// Reads the files under `root`, skipping Git metadata and build output.
+fn read_tree(root: &str) -> AppResult<MemoryTree> {
     let mut tree = MemoryTree::default();
     let mut total = 0usize;
     let base = std::path::Path::new(root);
@@ -183,13 +209,19 @@ fn walk(root: &str) -> AppResult<(String, MemoryTree)> {
             "The vocabulary source {root} is empty or unreadable."
         )));
     }
-    let mut digest = Sha256::new();
-    for (path, content) in &tree.files {
-        digest.update(path.as_bytes());
-        digest.update([0]);
-        digest.update(Sha256::digest(content));
-    }
-    Ok((format!("tree-{}", hex::encode(digest.finalize())), tree))
+    Ok(tree)
+}
+
+/// The files of one Our Git commit, fetched one commit deep with Studio's credential.
+async fn our_git_tree(source: &crate::source::ProjectSource, commit: &str) -> AppResult<MemoryTree> {
+    let bundle = source.bundle(Some(commit)).await?;
+    let directory = tempfile::tempdir().map_err(|e| AppError::Internal(e.into()))?;
+    let root = directory.path().join("source");
+    bundle.checkout(&root, commit).await?;
+    let root = root.to_string_lossy().into_owned();
+    tokio::task::spawn_blocking(move || read_tree(&root))
+        .await
+        .map_err(anyhow::Error::from)?
 }
 
 /// The outcome of checking one repository.
@@ -300,6 +332,29 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
                     .map_err(anyhow::Error::from)??;
                 (commit, tree)
             }
+            Location::OurGit(project_source) => {
+                // One repository Our Git cannot serve right now leaves the others scanned;
+                // the next watch tries it again.
+                let commit = match project_source.tip().await {
+                    Ok(Some(commit)) => commit,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        tracing::warn!(%project, repo = %source.repo, %error, "Our Git vocabulary scan pending");
+                        continue;
+                    }
+                };
+                if let Some(scanned) = known(state, project, &source.repo, &commit).await? {
+                    results.push(scanned);
+                    continue;
+                }
+                match our_git_tree(project_source, &commit).await {
+                    Ok(tree) => (commit, tree),
+                    Err(error) => {
+                        tracing::warn!(%project, repo = %source.repo, %commit, %error, "Our Git vocabulary scan pending");
+                        continue;
+                    }
+                }
+            }
             Location::Local { root } => {
                 let root = root.clone();
                 tokio::task::spawn_blocking(move || walk(&root))
@@ -343,10 +398,13 @@ pub async fn scan_project(state: &AppState, org: Uuid, project: Uuid) -> AppResu
     Ok(results)
 }
 
-/// Projects with a code source: GitHub repositories or an approved local checkout.
+/// Projects with a code source: Our Git or GitHub repositories, or an approved local
+/// checkout.
 pub async fn watched_projects(state: &AppState) -> AppResult<Vec<(Uuid, Uuid)>> {
     let mut projects: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT DISTINCT org_id,project_id FROM project_repositories ORDER BY project_id",
+        "SELECT org_id,project_id FROM project_repositories \
+         UNION SELECT p.org_id,r.project_id FROM our_git_repositories r JOIN projects p ON p.id=r.project_id WHERE r.selected AND p.archived_at IS NULL \
+         ORDER BY 2",
     )
     .fetch_all(&state.pool)
     .await?;

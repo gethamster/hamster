@@ -331,6 +331,7 @@ fn effect(operation: &str) -> Effect {
         | "vocabulary.terms"
         | "vocabulary.glossary"
         | "vocabulary.term"
+        | "vocabulary.status"
         | "memory.recall"
         | "memory.search"
         | "help.get"
@@ -1884,6 +1885,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "vocabulary.term",
             json!({"id":D}),
+        ),
+        (
+            Verb::Read,
+            "vocabulary/status".into(),
+            None,
+            "vocabulary.status",
+            json!({}),
         ),
         (
             Verb::Search,
