@@ -2156,7 +2156,7 @@ mod tests {
             let admin: Uuid = serde_json::from_value(session["user"]["id"].clone())?;
             let org: Uuid = serde_json::from_value(session["organizations"][0]["id"].clone())?;
             let (unlinked, elsewhere, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-            for (user, name) in [(unlinked, "Unlinked"), (elsewhere, "Linked in Supabuild only")] {
+            for (user, name) in [(unlinked, "Unlinked"), (elsewhere, "Linked in Hamster only")] {
                 sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
                     .bind(user)
                     .bind(name)

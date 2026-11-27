@@ -3292,6 +3292,47 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Changing `DEFAULT_CONNECTION_PROFILE` fails this: a connection with no saved row is All.
+#[test]
+fn a_missing_connection_profile_is_all() {
+    assert_eq!(super::updates::DEFAULT_CONNECTION_PROFILE, "all");
+}
+
+/// An agent connection with no saved row stays All. Slack with no saved row is Balanced,
+/// including when Slack is where updates go. Direct messages off is None.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_for_slack()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_profile_defaults", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        assert_eq!(
+            super::updates::shown_profile(&pool, owner.id).await?,
+            "all",
+            "a connection with no saved row is All"
+        );
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, true).await?,
+            "balanced",
+            "Slack with no saved row and direct messages on is Balanced"
+        );
+        super::updates::choose(&pool, owner.org_id, owner.actor_id, "slack").await?;
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, true).await?,
+            "balanced",
+            "choosing Slack as where updates go does not raise a missing profile to All"
+        );
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, false).await?,
+            "none",
+            "Slack direct messages off is None"
+        );
+        Ok(())
+    })
+    .await
+}
+
 #[test]
 fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
     let decision = json!({"name": "decision.requested", "data": {"change": "requested"}});

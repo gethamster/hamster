@@ -216,7 +216,7 @@ test("refusals become the error card, with the decision and unavailable copy", (
   assert.equal(cardModel("guidance", refusal("forbidden", "No access.")).message, "No access.");
   assert.equal(cardModel("thread", refusal("not_found", "The requested item was not found.")).message, "This thread isn't in this project, or you can't see it.");
   assert.equal(cardModel("decisions", refusal("invalid_input", "These arguments don't fit find_decisions: \"\" is shorter than 1 character")).message, "This request couldn't be read. Ask again in other words.");
-  assert.equal(cardModel("thread", { isError: true }).message, "Studio could not complete this request.");
+  assert.equal(cardModel("thread", { isError: true }).message, "Hamster could not complete this request.");
   assert.deepEqual(cardModel("decision", hostRefused()), { kind: "error", code: "host_refused", message: "This host couldn't run that.", hint: "Try again in a moment." });
 });
 
@@ -229,8 +229,8 @@ test("a cancelled call leaves the skeleton for a cancelled card that opens Studi
 test("a cancelled capture says Chief may still finish, never that nothing was saved", () => {
   // The ask keeps running in Studio after the host stops waiting, and the cancelled result doesn't name it.
   const card = cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" });
-  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a document before capturing again.", studioUrl: "", title: "CSV first" });
-  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Studio answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.");
+  assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Hamster whether it saved a document before capturing again.", studioUrl: "", title: "CSV first" });
+  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Hamster answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Hamster before capturing again.");
 });
 
 test("capture follows each Discovery status", () => {
@@ -261,7 +261,7 @@ test("a completed capture says saved only when Studio lists a published document
   // A result from before Studio reported publications says neither.
   const older = cardModel("capture", ok(base));
   assert.equal(older.proposed, null);
-  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
 });
 
@@ -457,18 +457,18 @@ test("each change state offers its next step and the preview, never two primarie
   assert.deepEqual(plan(delivered(change("available"))), ["*Submit for review", "Open preview"]);
   assert.deepEqual(plan(delivered(change("pending"))), ["*Approve and merge", "Open preview"]);
   assert.deepEqual(plan(delivered(change("approved"))), ["*Open preview"]);
-  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open the change in Studio", "Open preview"]);
+  assert.deepEqual(plan(delivered(change("merged", { mergeSha: "c".repeat(40) }))), ["*Open the change in Hamster", "Open preview"]);
   assert.deepEqual(plan(delivered(change("merged"), { pullRequest: "https://github.com/acme/app/pull/92" })), ["*Open pull request", "Open preview"]);
-  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open the change in Studio"]);
+  assert.deepEqual(plan(delivered(change("held", { blockers: ["Reconcile this thread with the current source branch before submitting it for review."] }))), ["*Open the change in Hamster"]);
   const reviewer = delivered(change("pending", { canApprove: false, access: { review: true, approve: false } }));
-  assert.deepEqual(plan(reviewer), ["*Open preview", "Review the change in Studio"]);
-  assert.deepEqual(plan(delivered(change("pending", { canApprove: false, access: { review: true, approve: false }, studioUrl: "" }))), ["*Open preview", "Review in Studio"]);
+  assert.deepEqual(plan(reviewer), ["*Open preview", "Review the change in Hamster"]);
+  assert.deepEqual(plan(delivered(change("pending", { canApprove: false, access: { review: true, approve: false }, studioUrl: "" }))), ["*Open preview", "Review in Hamster"]);
   assert.deepEqual(changeStep(reviewer.change), { act: "", note: "You can review; approving needs merge access on OSS SRE." });
   const reader = delivered(change("available", { canReview: false, access: { review: false, approve: false } }));
   assert.deepEqual(changeStep(reader.change), { act: "", note: "Submitting for review needs write access to Git on OSS SRE." });
   const stale = delivered(change("pending", { canApprove: false, blockers: ["Source changed since this review was submitted. Review the new revision."] }));
   assert.equal(changeStep(stale.change).note, "Source changed since this review was submitted. Review the new revision.");
-  assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Studio." });
+  assert.deepEqual(changeStep(delivered(change("held")).change), { act: "", note: "This change needs attention in Hamster." });
   assert.equal(threadMeta(delivered(change("approved"))), "Delivered · 3 images · Merging into main");
   assert.equal(threadMeta(delivered(change("merged"))), "Delivered · 3 images · Merged into main");
   // Progress written before the merge is the thread's last; a stop's already says why it ended, and unmerged work's is current.
@@ -488,9 +488,9 @@ test("a GitHub pull request starts awaiting approval: Approve and merge for an a
   assert.deepEqual(plan(github("pending")), ["*Approve and merge", "Open preview"]);
   assert.deepEqual(plan(github("merged")), ["*Open pull request", "Open preview"]);
   const member = github("pending", { canApprove: false, access: { review: false, approve: false } });
-  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Studio." });
+  assert.deepEqual(changeStep(member.change), { act: "", note: "Approving a pull request here needs organization admin access in Hamster." });
   const failing = github("pending", { canApprove: false, blockers: ["Checks have not passed."] });
-  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Studio"]]);
+  assert.deepEqual([changeStep(failing.change).note, plan(failing)], ["Checks have not passed.", ["*Open preview", "Review the change in Hamster"]]);
 });
 
 test("without a change, a delivered thread keeps its pull request and preview; a change link must be Studio's own", () => {
@@ -500,13 +500,13 @@ test("without a change, a delivered thread keeps its pull request and preview; a
 });
 
 test("without a change, a thread still at work offers Studio first, then its pull request or preview", () => {
-  assert.deepEqual(plan(delivered(null, { state: "running" })), ["*Open in Studio", "Open preview"]);
-  assert.deepEqual(plan(delivered(null, { state: "running", previews: [] })), ["*Open in Studio"]);
+  assert.deepEqual(plan(delivered(null, { state: "running" })), ["*Open in Hamster", "Open preview"]);
+  assert.deepEqual(plan(delivered(null, { state: "running", previews: [] })), ["*Open in Hamster"]);
   assert.deepEqual(plan(delivered(null)), ["*Open preview"]);
   const pullRequest = "https://github.com/acme/app/pull/92";
   for (const state of ["stopped", "failed", "blocked"]) {
-    assert.deepEqual(plan(delivered(null, { state, pullRequest })), ["*Open in Studio", "Open pull request"], state);
-    assert.deepEqual(plan(delivered(null, { state, pullRequest, previews: [] })), ["*Open in Studio", "Open pull request"], state);
+    assert.deepEqual(plan(delivered(null, { state, pullRequest })), ["*Open in Hamster", "Open pull request"], state);
+    assert.deepEqual(plan(delivered(null, { state, pullRequest, previews: [] })), ["*Open in Hamster", "Open pull request"], state);
   }
 });
 
@@ -518,8 +518,8 @@ test("the change's one-time approval comes only from widget-only data, for the t
 });
 
 test("no approval, no button: a step the card holds no approval for offers the change in Studio instead", () => {
-  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review the change in Studio"]);
-  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review the change in Studio"]);
+  assert.deepEqual(plan(delivered(change("available"), {}, {})), ["*Open preview", "Review the change in Hamster"]);
+  assert.deepEqual(plan(delivered(change("pending"), {}, { submit_change: "submit-approval" })), ["*Open preview", "Review the change in Hamster"]);
   assert.deepEqual(plan(delivered(change("pending"), {}, { approve_change: "approve-approval" })), ["*Approve and merge", "Open preview"]);
   assert.equal(changeAct(delivered(change("available"), {}, {})), "");
   assert.equal(changeAct(delivered(change("available"))), "submit");
@@ -529,15 +529,15 @@ test("the card's composer: an open thread's agent takes a message, a finished on
   const at = (state, extra = {}) => threadComposer(delivered(null, { state, ...extra }));
   for (const state of ["queued", "running", "waiting", "ready"]) assert.deepEqual(at(state), { mode: "message", note: "" });
   assert.deepEqual(at("completed"), { mode: "ask", note: "" });
-  assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Studio to continue." });
+  assert.deepEqual(at("blocked"), { mode: "closed", note: "This thread is blocked. Open it in Hamster to continue." });
   assert.deepEqual(at("failed"), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
   // A member stopped it for good: its delivery agent takes no messages, and it isn't a thread that hasn't started. Studio's
   // own composer still sends a message to Chief (`integrations/delivery.rs` `dispatch_as`), which the card can't.
-  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
+  assert.deepEqual(at("stopped"), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." });
   assert.deepEqual(at("running", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "", note: "To answer a question, reply in this chat." });
   // Stopping leaves the question open but Studio no longer asks for its answer (`team_work/attention.rs::derive`)
   // and refuses one (`team_work.rs` team.answer), so the card doesn't invite a reply.
-  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." });
+  assert.deepEqual(at("stopped", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." });
   // Failed work refuses the answer too, until a retry requeues it, so the card points to the retry instead.
   assert.deepEqual(at("failed", { questions: [{ id: "q1", question: "Which?", answer: null }] }), { mode: "closed", note: "This thread failed. To retry it, ask in this chat." });
 
@@ -563,7 +563,7 @@ test("a failed thread whose change is merged says so and asks for no retry", () 
 });
 
 test("a thread stopped by its change's merge says the change merged; one a member stopped keeps the stopped line", () => {
-  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." };
+  const stopped = { mode: "closed", note: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." };
   const merged = { mode: "closed", note: "This change is merged." };
   const at = (changes, extra = {}) => threadComposer(delivered(changes.length === 1 ? changes[0] : null, { state: "stopped", sourceChanges: changes, ...extra }));
   assert.deepEqual(at([change("merged", { mergeSha: "c".repeat(40) })]), merged);
@@ -579,7 +579,7 @@ test("a thread stopped by its change's merge says the change merged; one a membe
 test("a change action's refusal reads in the thread card's words", () => {
   const refused = decideOutcome({ structuredContent: { error: { code: "forbidden", recovery: "You need merge access to Git on this project to approve it." } }, isError: false }, CHANGE_URL("x"), THREAD_WORDS);
   assert.deepEqual([refused.message, refused.retry, refused.studioUrl], ["You need merge access to Git on this project to approve it.", false, CHANGE_URL("x")]);
-  assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Studio.");
+  assert.equal(decideOutcome(hostRefused(), "", THREAD_WORDS).message, "This chat couldn’t run that. Review it in Hamster.");
   assert.equal(decideOutcome({ structuredContent: { error: { code: "conflict" } }, isError: false }, "", THREAD_WORDS).refresh, true);
 });
 
@@ -686,8 +686,8 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
   assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Studio whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the document; no question is open.");
   assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
   assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
@@ -738,13 +738,13 @@ test("decideOutcome says what happened in the card's own words, retries what Stu
   assert.deepEqual(decideOutcome(conflict, studio), { done: false, message: "Already decided or changed.", retry: false, refresh: true, studioUrl: studio });
   assert.deepEqual(decideOutcome(not_found, studio), { done: false, message: "Already decided or changed.", retry: false, refresh: true, studioUrl: studio });
   assert.deepEqual(decideOutcome(unavailable, studio), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
-  assert.deepEqual(decideOutcome(invalid_input, studio), { done: false, message: "Studio couldn’t record that. Decide in Studio.", retry: false, refresh: false, studioUrl: studio });
+  assert.deepEqual(decideOutcome(invalid_input, studio), { done: false, message: "Hamster couldn’t record that. Decide in Hamster.", retry: false, refresh: false, studioUrl: studio });
   for (const refused of [forbidden, conflict, not_found, unavailable, invalid_input]) assert.ok(!decideOutcome(refused, studio).message.includes("https://"), "the card shows no raw URL");
-  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This chat couldn’t run that. Decide in Studio.", retry: false, refresh: true, studioUrl: studio, host: true });
+  assert.deepEqual(decideOutcome(hostRefused(), studio), { done: false, message: "This chat couldn’t run that. Decide in Hamster.", retry: false, refresh: true, studioUrl: studio, host: true });
 });
 
 test("a host error without Studio's JSON never reached Studio and can be retried", () => {
-  const transient = { done: false, message: "Couldn’t reach Studio. Try again.", retry: true, refresh: false };
+  const transient = { done: false, message: "Couldn’t reach Hamster. Try again.", retry: true, refresh: false };
   assert.deepEqual(decideOutcome({ isError: true, content: [{ type: "text", text: "Network error" }] }), transient);
   assert.deepEqual(decideOutcome({ isError: true }), transient);
 });
@@ -799,7 +799,7 @@ test("a host that rejects the call is no verdict: the re-read decides what the c
   assert.deepEqual(rereadOutcome(refused, reread("accepted", false)), { done: true, message: "", retry: false, refresh: false }, "it landed after all");
   assert.deepEqual(rereadOutcome(refused, reread("proposed", true)), { done: false, message: "Nothing was decided. Try again.", retry: true, refresh: false });
   assert.equal(rereadOutcome(refused, reread("proposed", false)), refused, "no longer decidable here: decide in Studio");
-  assert.deepEqual(rereadOutcome(refused, cardModel("decision", hostRefused())), { done: false, message: "Couldn’t reach Studio. Try again, or decide in Studio.", retry: true, refresh: false, studioUrl: studio }, "the re-read failed too: retry, with Studio linked");
+  assert.deepEqual(rereadOutcome(refused, cardModel("decision", hostRefused())), { done: false, message: "Couldn’t reach Hamster. Try again, or decide in Hamster.", retry: true, refresh: false, studioUrl: studio }, "the re-read failed too: retry, with Studio linked");
   assert.equal(pendingOperation({ action: "accept", id: "op" }, rereadOutcome(refused, cardModel("decision", hostRefused()))).id, "op", "the retry replays the same operation");
 });
 
@@ -878,8 +878,8 @@ test("a card from a named project sends that project back on every follow-up cal
 
 test("a capture the card stops reading tells the model why", () => {
   const card = cardModel("capture", ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }));
-  assert.equal(captureStoppedContext(card, "forbidden"), `Studio capture conv-1: Studio refused the status read (forbidden), so the card no longer tracks it. Check its state in Studio: ${KNOWLEDGE}.`);
-  assert.equal(captureStoppedContext(card), `Studio capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card, "forbidden"), `Studio capture conv-1: Hamster refused the status read (forbidden), so the card no longer tracks it. Check its state in Hamster: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card), `Studio capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Hamster: ${KNOWLEDGE}.`);
 });
 
 test("an entrypoint open with no toolInfo and no result loads the decisions card", () => {

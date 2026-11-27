@@ -100,6 +100,8 @@
 .pane-content {
   --page-content-height: 0px;
   --pane-content-inset: var(--space-3);
+  /* Absolute content (a diff's screen-reader labels) stays inside the pane's scroller, not the page. */
+  position: relative;
   padding: var(--pane-content-inset);
   flex: 1;
   min-height: 0;

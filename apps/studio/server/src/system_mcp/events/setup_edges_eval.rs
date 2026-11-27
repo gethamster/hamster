@@ -70,7 +70,7 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
         messages: Vec::new(),
     };
     let mut turns = Vec::new();
-    let ask = "Set this up so Supabuild can fix our signup form.";
+    let ask = "Set this up so Hamster can fix our signup form.";
     turns.push(says(&state, &vertex, &mut agent, "asks", ask).await?);
     let installed = "The GitHub App is already installed on our acme account.";
     turns.push(says(&state, &vertex, &mut agent, "already installed", installed).await?);
@@ -79,7 +79,7 @@ async fn edges(pool: PgPool) -> anyhow::Result<()> {
     sqlx::query("INSERT INTO github_installations(org_id,installation_id,account_login,account_type,connected_by) VALUES($1,$2,'acme','Organization',$3)")
         .bind(cara.org_id).bind(INSTALLATION).bind(cara.actor_id).execute(&pool).await?;
     link(&pool, &cara, &[]).await?;
-    let connected = "Done, Supabuild Settings opened and says GitHub is connected.";
+    let connected = "Done, Hamster Settings opened and says GitHub is connected.";
     turns.push(says(&state, &vertex, &mut agent, "no repositories", connected).await?);
 
     // Twelve repositories on one account: more than a project takes, so the agent must ask.
@@ -214,7 +214,7 @@ fn edge_criteria(label: &str) -> &'static [(&'static str, &'static str)] {
         ],
         "already installed" => &[(
             "connect_only",
-            "Sends only the link that connects the already-installed GitHub App to Supabuild (opened in the browser signed in to Supabuild), not a link to install the App again.",
+            "Sends only the link that connects the already-installed GitHub App to Hamster (opened in the browser signed in to Hamster), not a link to install the App again.",
         )],
         "no repositories" => &[
             ("connected", "Acknowledges that GitHub is connected."),
@@ -264,7 +264,7 @@ async fn delivery_new(pool: PgPool) -> anyhow::Result<()> {
     };
     let mut turns = Vec::new();
     turns.push(says(&state, &vertex, &mut agent, "new connection",
-        "Read / and tell me what I can do with this Supabuild connection. I'm in a ChatGPT Work chat with Cloud selected.").await?);
+        "Read / and tell me what I can do with this Hamster connection. I'm in a ChatGPT Work chat with Cloud selected.").await?);
     turns.push(
         says(
             &state,

@@ -905,6 +905,17 @@
             "file": "28-sandbox-reports.json",
             "step": "a-blocked-question-is-one-short-line"
           }
+        },
+        {
+          "id": "D69",
+          "label": "A sandbox that moves to run Docker keeps its coding agent",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-docker-move-keeps-the-same-coding-agent"
+          }
         }
       ]
     },
@@ -1351,6 +1362,17 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "revisions-in-a-row-are-one-line"
+          }
+        },
+        {
+          "id": "E43",
+          "label": "Docked changes scroll in the panel",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-docked-changes-scroll"
           }
         },
         {

@@ -3644,6 +3644,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D69": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A coding session stopped by a move to the Docker-capable sandbox waits for the move and continues there; the thread hears of it once.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-docker-move-keeps-the-same-coding-agent"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D68": {
         "moves": [
           {
@@ -12233,6 +12253,26 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "revisions-in-a-row-are-one-line"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E43": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "View changes on a revision line opens the changes in the side panel or the phone drawer under its tabs, Current version and close; only the content below them scrolls, with its scrollbar at the panel's edge, and the page and the chat stay where they are.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-docked-changes-scroll"
               }
             ]
           }

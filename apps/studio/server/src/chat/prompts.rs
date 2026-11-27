@@ -34,7 +34,8 @@ const MAX_POSTS: i32 = 5;
 const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.
 const TEXT_MAX: usize = 2900;
-/// More options than this go as one select menu instead of buttons.
+/// Slack's button ceiling. Prompt blocks use the card caps under this: three for a
+/// question, two for accept, reject, submit, approve, and ask.
 pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
@@ -413,8 +414,8 @@ fn size(change: &Value) -> Option<String> {
 /// A proposal's two answers, as option ids [`acceptance::action_named`] reads.
 static DECIDE_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json!([
-        {"id": "accept", "label": "Accept", "style": "primary"},
-        {"id": "reject", "label": "Reject", "style": "danger"},
+        {"id": "accept", "label": super::surface::label("accept"), "style": "primary"},
+        {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
     ])
 });
 
@@ -531,8 +532,9 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
 /// (`member_update_choices`), which is their own opt-in.
 pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
 
-/// Slack profile `all` for this link: an explicit row wins; otherwise a Slack where-choice is all.
-const SLACK_ALL: &str = "COALESCE((SELECT p.profile='all' FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack'), EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+/// Slack profile `all` for this link: only an explicit saved row. No saved profile is Balanced,
+/// so choosing Slack as where updates go does not turn progress on.
+const SLACK_ALL: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='all')";
 /// An explicit Slack profile of `none` reaches nobody, even when the link still has prompts on.
 const SLACK_NONE: &str = "EXISTS(SELECT 1 FROM member_notification_profiles p WHERE p.org_id=i.org_id AND p.member_id=l.actor_id AND p.target='slack' AND p.profile='none')";
 
@@ -932,7 +934,7 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
         let open = if link.is_empty() {
             String::new()
         } else {
-            format!("[Open in {PRODUCT_NAME}]({link})")
+            format!("[{}]({link})", super::surface::label("openInStudio"))
         };
         return format!("{text}\n{}", [reply, open.as_str()].join(" ").trim());
     }

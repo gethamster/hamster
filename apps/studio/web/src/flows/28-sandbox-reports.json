@@ -423,6 +423,21 @@
       "when": "the delivery agent asks her",
       "then": "Lena sees one line naming the choice with two to four answers, worded as the session wrote it",
       "falsifier": "The question is a paragraph, names tables, paths or ids, or has no options"
+    },
+    {
+      "id": "a-docker-move-keeps-the-same-coding-agent",
+      "label": "Docker move",
+      "title": "A sandbox that moves to run Docker keeps the same coding agent",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The thread's status reads “Moving this sandbox to one that can run Docker; the work continues there.” while the sandbox moves, then “This sandbox can run Docker now. Claude continues the work.” once the same Claude session goes on there."
+        }
+      ],
+      "given": "Lena's delivery runs on Claude in a delivery sandbox that cannot run Docker",
+      "when": "Claude runs a docker command and the sandbox moves to one that can run Docker",
+      "then": "the thread says once that the sandbox is moving and the work continues there, then that Claude continues the work; the same Claude session goes on in the new sandbox and is told its docker command was stopped and not run again",
+      "falsifier": "The thread says Claude could not run, delivery starts Codex or the built-in session, or the docker command runs again without the session deciding to"
     }
   ],
   "observed": {

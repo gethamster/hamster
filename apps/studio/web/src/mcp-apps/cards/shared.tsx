@@ -36,14 +36,14 @@ export function Actions({ actions, max = 2, byline }: { actions: (Action | false
 }
 
 /** The card's Studio page as its primary action. */
-export function studioAction(url: string, label = "Open in Studio"): Action | false {
+export function studioAction(url: string, label = "Open in Hamster"): Action | false {
   return !!url && { label, primary: true, onClick: () => void bridge.open(url) };
 }
 
 /** A proposal is reviewed in Studio, where people accept or reject it, unless the card decides it itself;
  * anything else is opened there. */
 export function studioLabel(standing: string, decidable = false) {
-  return standing === "proposed" && !decidable ? "Review in Studio" : "Open in Studio";
+  return standing === "proposed" && !decidable ? "Review in Hamster" : "Open in Hamster";
 }
 
 /** One card action at a time, such as answering a question or deciding a proposal. `run(key, send)` marks the action
@@ -161,7 +161,7 @@ export function ErrorState({ card }: { card: ErrorCard }) {
 
 /** Every card's frame. Inline: a padded card, `ref` its root. Fullscreen: the title and the Studio link on top, one
  * scroll column under it. A host request that failed shows on top of either. */
-export function CardFrame({ full, studioUrl, studioLabel = "Open in Studio", ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
+export function CardFrame({ full, studioUrl, studioLabel = "Open in Hamster", ref, children }: { full: boolean; studioUrl?: string; studioLabel?: string; ref?: Ref<HTMLDivElement>; children: ReactNode }) {
   const { failure } = useSyncExternalStore(bridge.subscribe, bridge.getState);
   const title = bridge.title();
   const notice = failure && <ErrorState card={{ kind: "error", code: "host", message: failure, hint: "" }} />;
