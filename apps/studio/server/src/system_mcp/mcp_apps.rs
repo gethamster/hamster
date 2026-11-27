@@ -749,8 +749,7 @@ impl Kind {
         let nullable = |kind: &str| json!({"type":[kind,"null"]});
         let array = || json!({"type":"array"});
         let strings = || json!({"type":"array","items":{"type":"string"}});
-        let page =
-            || json!({"type":"string","description":"The project's Knowledge page in Supabuild"});
+        let page = || json!({"type":"string","description":concat!("The project's Knowledge page in ", studio_core::product_name!())});
         let standing =
             || json!({"type":"string","description":"accepted, proposed, historical or reference"});
         let object = |properties: Value, required: &[&str]| json!({"type":"object","properties":properties,"required":required});
