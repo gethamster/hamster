@@ -2205,11 +2205,18 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
         json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": true}}}),
     ];
     for event in &keep {
-        assert!(aimed_at(event), "{event}");
+        assert!(aimed_at(event, None), "{event}");
     }
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}})));
-    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}})));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}), None));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}}), None));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}}), None));
+    // A nudge or idle notice is kept for the member it is addressed to, and for no one else.
+    for change in ["nudge", "idle"] {
+        let event = json!({"name": "thread.activity", "data": {"change": change, "to": [{"memberId": "member-1"}]}});
+        assert!(aimed_at(&event, Some("member-1")), "{event}");
+        assert!(!aimed_at(&event, Some("member-2")), "{event}");
+        assert!(!aimed_at(&event, None), "{event}");
+    }
 }
 
 async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<String>> {

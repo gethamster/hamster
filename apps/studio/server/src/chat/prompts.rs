@@ -164,8 +164,9 @@ fn on_thread(title: &Value) -> String {
 
 /// Whether a balanced profile would keep this event. True only for the pairs [`items`] turns
 /// into a question, direct message, decision, proposal, or review. [`items`] still applies its
-/// own `answerWith`, `decideWith`, and `reviewWith` checks.
-pub(crate) fn aimed_at(event: &Value) -> bool {
+/// own `answerWith`, `decideWith`, and `reviewWith` checks. A nudge or idle notice counts when
+/// it is addressed to `viewer`: a nudge is a direct message to the person nudged.
+pub(crate) fn aimed_at(event: &Value, viewer: Option<&str>) -> bool {
     let data = &event["data"];
     let change = data["change"].as_str().unwrap_or_default();
     match (event["name"].as_str().unwrap_or_default(), change) {
@@ -175,6 +176,11 @@ pub(crate) fn aimed_at(event: &Value) -> bool {
         | ("decision.requested", "requested")
         | ("thread.activity", "review_requested") => true,
         ("thread.updated", "submitted") => data["sourceChange"]["forReviewer"] == true,
+        ("thread.activity", "nudge" | "idle") => data["to"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|member| viewer.is_some() && member["memberId"].as_str() == viewer),
         _ => false,
     }
 }
