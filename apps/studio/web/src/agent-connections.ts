@@ -14,7 +14,7 @@ export type AgentConnection = {
   expiresAt: string;
   lastUsedAt: string | null;
   status: 'pending' | 'connected' | 'expired' | 'revoked';
-  /** `all`, `balanced`, or `none`. A missing row is balanced. */
+  /** `all`, `balanced`, or `none`. A missing row is all, the reach before profiles. */
   profile?: 'all' | 'balanced' | 'none';
 };
 export type AgentConnectionsData = {

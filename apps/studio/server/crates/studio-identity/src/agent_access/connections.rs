@@ -19,10 +19,10 @@ pub(super) struct Connection {
     expires_at: DateTime<Utc>,
     last_used_at: Option<DateTime<Utc>>,
     status: String,
-    /// `all`, `balanced`, or `none`. A missing row is balanced.
+    /// `all`, `balanced`, or `none`. A missing row is `all`, the reach before profiles.
     profile: String,
 }
-const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status,COALESCE(n.profile,'balanced') AS profile FROM agent_connections c JOIN projects p ON p.id=c.project_id LEFT JOIN member_notification_profiles n ON n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text";
+const PROJECTION: &str = "SELECT c.id,c.client_id,c.label,c.org_id,c.project_id,CASE WHEN authz_permission_valid(c.org_id,c.actor_id,c.project_id,'read',false,ARRAY[]::uuid[]) THEN p.name ELSE 'Unavailable project' END AS project_name,COALESCE((SELECT jsonb_agg(jsonb_build_object('id',q.id,'name',q.name) ORDER BY q.name,q.id) FROM agent_connection_projects x JOIN projects q ON q.id=x.project_id AND q.org_id=x.org_id WHERE x.connection_id=c.id AND q.archived_at IS NULL AND authz_permission_valid(c.org_id,c.actor_id,q.id,'read',false,ARRAY[]::uuid[])),'[]'::jsonb) AS also_projects,c.created_at,c.expires_at,c.last_used_at,CASE WHEN c.revoked_at IS NOT NULL THEN 'revoked' WHEN c.expires_at<=now() THEN 'expired' WHEN c.last_used_at IS NULL THEN 'pending' ELSE 'connected' END AS status,COALESCE(n.profile,'all') AS profile FROM agent_connections c JOIN projects p ON p.id=c.project_id LEFT JOIN member_notification_profiles n ON n.org_id=c.org_id AND n.member_id=c.actor_id AND n.target=c.id::text";
 pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppResult<Connection> {
     sqlx::query_as(&format!("{PROJECTION} WHERE c.id=$1 AND c.actor_id=$2"))
         .bind(id)

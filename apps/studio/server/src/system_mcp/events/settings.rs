@@ -605,7 +605,7 @@ pub async fn help(state: &AppState, grant: &Grant) -> AppResult<Value> {
         } else if provider == "openai" {
             let profile = updates::connection_profile(&state.pool, grant.id)
                 .await?
-                .unwrap_or_else(|| "balanced".into());
+                .unwrap_or_else(|| updates::DEFAULT_CONNECTION_PROFILE.into());
             watch_suggestion(&profile)
         } else {
             where_updates_go(provider, receiver, &agents, slack)

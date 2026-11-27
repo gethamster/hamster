@@ -182,7 +182,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
   function rowActions(connection: AgentConnection) {
     const button = (mode: RowMode, text: string, prefetch?: () => void) => <Button onPointerEnter={prefetch} onFocus={prefetch} variant="secondary" size="sm" disabled={busy} aria-expanded={open?.id === connection.id && open.mode === mode} onClick={() => toggle(connection, mode)}>{text}</Button>;
     const editable = connection.status !== 'expired' && connection.clientId !== 'incident-handoff';
-    const profile = connection.profile ?? 'balanced';
+    const profile = connection.profile ?? 'all';
     return <>
       <span title={NOTIFICATION_COPY[profile]}>
         <NotificationLevel id={`connection-notifications-${connection.id}`} value={profile} disabled={busy || connection.status === 'revoked'}

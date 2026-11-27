@@ -397,7 +397,7 @@ mod postgres {
         assert_eq!(quoted, ["One.", "Two.", "Three."], "{batch}");
         let summary = batch["data"]["summary"].as_str().unwrap();
         assert!(
-            summary.starts_with("3 updates from Supabuild:\n1. Bob commented"),
+            summary.starts_with("3 updates from Hamster:\n1. Bob commented"),
             "{summary}"
         );
         assert!(summary.contains("\n3. Bob commented"), "{summary}");
