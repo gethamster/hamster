@@ -524,6 +524,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "vocabulary.term",
             object(json!({"id":uuid(),"revision":uuid()}), &["id"]),
         ),
+        ("vocabulary.status", object(json!({}), &[])),
         (
             "knowledge.context",
             object(
@@ -2092,6 +2093,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],
+        // Term names and their definitions' sources are learned from what people and code wrote.
+        "vocabulary.status" => &["terms", "held", "runs", "inventories"],
         "knowledge.context" => &[
             "request",
             "applicableDecisions",

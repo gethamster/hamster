@@ -1443,6 +1443,17 @@
         },
         {
           "id": "E44",
+          "label": "Your vocabulary learns from your team's code",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "16-project-learning.json",
+            "step": "vocabulary-grows-from-the-teams-code"
+          }
+        },
+        {
+          "id": "E45",
           "label": "Chief keeps every knowledge file at any size",
           "actor": "system",
           "built": true,
@@ -1453,7 +1464,7 @@
           }
         },
         {
-          "id": "E45",
+          "id": "E46",
           "label": "A busy workspace takes the new agent between turns",
           "actor": "system",
           "built": true,

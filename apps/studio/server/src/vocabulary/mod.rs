@@ -7,6 +7,7 @@ pub mod evidence;
 pub mod inventory;
 pub mod seed;
 pub mod settings;
+pub mod status;
 pub mod terminology;
 pub mod terms;
 #[cfg(test)]
@@ -413,7 +414,13 @@ pub async fn execute(
         "vocabulary.status" => {
             let project = ctx.project_id.ok_or(AppError::Forbidden)?;
             project_org(state, ctx.actor_id, project, "read").await?;
-            dreaming::status(state, project).await
+            let graph = match crate::knowledge_files::head(state, project).await? {
+                Some(_) => {
+                    Some(crate::knowledge_files::current_graph(state, ctx.actor_id, project).await?)
+                }
+                None => None,
+            };
+            status::read(state, project, graph.as_deref()).await
         }
         "vocabulary.correct" => correct_from_conversation(state, ctx, args).await,
         _ => Err(AppError::Invalid("Unknown vocabulary capability.".into())),

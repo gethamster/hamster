@@ -15,6 +15,9 @@ learned, checked, served and undone.
   term **Not a term**, or **Correct** it. Each writes a suppression, so the same wording
   is not learned again from the same evidence. The panel also says whether learning is
   paused and which names are waiting for shared use.
+- **Evidence** is a person's own messages to Chief, typed in Studio or a chat bot or sent
+  by their own agent over MCP (shared in a thread, private in their own Chief chat), plus
+  code changes and names delivery invented.
 - **Chief** uses preferred names, asks about ambiguous or new words, and records a
   correction in the same turn ("we call these pitches, not briefs").
 - **Delivery** gets a vocabulary block in its delegation, runs `terminology_check`
@@ -27,7 +30,7 @@ separately from private dreaming's two slots. A project is due when:
 
 | Trigger | When |
 | --- | --- |
-| Schedule | New evidence and 6 hours since the last run (waits while the project has delivery in progress) |
+| Schedule | New evidence and 6 hours since the last run, also while delivery is in progress (each delivery keeps the vocabulary it started with) |
 | Code moved | A new commit was scanned for one of its repositories |
 | Bootstrap | Its code was scanned for the first time; areas run one at a time |
 | Review | Daily, over up to 10 terms least recently reviewed |
@@ -46,6 +49,9 @@ loop for projects that have none.
 
 Studio checks each project's code every 5 minutes and scans a commit once:
 
+- Our Git: the project's selected Our Git repositories, at their base branch head,
+  fetched one commit deep with Studio's Our Git credential. A repository Our Git cannot
+  serve for the moment is skipped and tried at the next check.
 - GitHub: the project's selected repositories (Settings → Source), at their default
   branch head, through the GitHub App.
 - Local: an operator-approved checkout, for stacks without GitHub:
@@ -64,7 +70,7 @@ learns from what changed; `GET` lists the newest scan of each repository.
 
 | Need | Do |
 | --- | --- |
-| Status | `GET /api/v1/projects/<project>/vocabulary` (or `vocabulary.status` from Chief): schedule, evidence by state, last runs and reasons, held names, inventories, 30-day changes, undos and corrections |
+| Status | `read vocabulary/status` over the System MCP (also `vocabulary.status` from Chief): the REST status below plus each term with its origin and sources, evidence by source and state, and 30-day convergence gauges (thread titles naming no term, avoided names in delivery, undo rate, duplicate and clash refusals, merges). `GET /api/v1/projects/<project>/vocabulary` returns schedule, evidence by state, last runs and reasons, held names, inventories, 30-day changes, undos and corrections |
 | Pause learning for a project | `PATCH /api/v1/projects/<project>/vocabulary/settings` `{"paused":true}` (approve permission). Capture continues; nothing is claimed |
 | Stop capturing messages | `{"capture":false}`; existing evidence still expires |
 | Drive a run now (test stacks) | `UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id='<project>'` |
