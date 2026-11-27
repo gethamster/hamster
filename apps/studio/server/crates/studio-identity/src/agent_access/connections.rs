@@ -534,7 +534,7 @@ mod tests {
                     project_id: project,
                     client_id: client.into(),
                 };
-                insert(&mut tx, &grant, client, Some("token")).await?;
+                insert(&mut tx, &grant, client, Some(client)).await?;
                 ids.push((client.to_owned(), grant.id));
             }
             tx.commit().await?;
