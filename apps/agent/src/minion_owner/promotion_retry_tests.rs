@@ -51,6 +51,9 @@ async fn pending(workspace: bool) -> (Harness, String, Value) {
                 requests: vec!["interrupted-command".into()],
                 workspace_image_revision: revision,
                 create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
             });
             record
         })

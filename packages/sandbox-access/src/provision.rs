@@ -558,6 +558,9 @@ async fn remove_runtime(
     for placement in app.config.placements() {
         crate::templates::remove_named(&mut client, binding, placement.template).await?;
     }
+    for sized in app.config.sized_templates() {
+        crate::templates::remove_named(&mut client, binding, &sized).await?;
+    }
     crate::templates::remove_retired_project_templates(&mut client, binding).await?;
     membership::remove_members(&mut client, binding, app.config.deployment_profile).await?;
     client

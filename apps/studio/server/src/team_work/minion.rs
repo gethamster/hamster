@@ -1181,6 +1181,11 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 .bind(thread).execute(&mut *tx).await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='lost',lost_reason=$2,wake_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                 .bind(thread).bind(reason).execute(&mut *tx).await?;
+            // A sandbox that ran out of memory moves up one size; the thread says so.
+            if let Some(step_up) = input.get("stepUp") {
+                super::sandbox_writes::record_step_up(&mut tx, &env, thread, generation, step_up)
+                    .await?;
+            }
             json!({"lost":true,"threadId":thread,"generation":generation})
         }
         _ => return Err(AppError::Invalid("Unknown lifecycle action.".into())),

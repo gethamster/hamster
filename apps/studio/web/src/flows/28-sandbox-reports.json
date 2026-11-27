@@ -231,6 +231,88 @@
       "falsifier": "The lesson is lost, published twice, or published off the thread"
     },
     {
+      "id": "a-sandbox-that-runs-out-of-memory-moves-up",
+      "label": "Moves up",
+      "title": "A sandbox that runs out of memory moves up a size by itself",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "7c1e9a52-3d4b-4f6e-8a90-2b3c4d5e6f71",
+            "projectId": "tessera",
+            "title": "Build the search index for every project",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              },
+              {
+                "id": "marcus",
+                "name": "Marcus",
+                "role": "member"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Build the search index for every project and run its tests.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [],
+            "conversation": [
+              {
+                "entryId": "s1",
+                "kind": "comment",
+                "at": "2026-11-27T09:18:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "Moved this sandbox up to Large because the work ran out of memory.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              },
+              {
+                "entryId": "s2",
+                "kind": "comment",
+                "at": "2026-11-27T09:31:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "The index builds and its tests pass now that the sandbox has more memory. Next I'm raising the change.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": []
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's delivery runs in a Standard sandbox and a build in it runs out of memory",
+      "when": "the system ends the build's process for memory",
+      "then": "the work moves into a Large sandbox by itself, carries on there, and the thread says once, in plain words, “Moved this sandbox up to Large because the work ran out of memory.”",
+      "falsifier": "The work stops and waits for a person, the sandbox moves above Large, the thread says nothing or names Kata, tables or ids, or it says so more than once for one move"
+    },
+    {
       "id": "the-sandbox-raises-its-own-change",
       "label": "Raise change",
       "title": "The delivery raises its own change with a title, a description and its screenshots",
@@ -454,6 +536,41 @@
           "on": "test instance",
           "build": "oss-system 154838d7"
         }
+      },
+      {
+        "step": "a-sandbox-that-runs-out-of-memory-moves-up",
+        "title": "A delivery's command ran out of memory, the sandbox moved up to Large by itself, the thread said so, and the work carried on",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 3) on this branch with Large declared for thread sandboxes and step-up on, the seeded founder (as Lena) with a Codex sign-in connected; the request came from a Discovery ask over the live-eval MCP harness, and Chief started the delivery.",
+        "when": "The delivery ran a command that needs 10 GiB in its Standard 8 GiB sandbox and the system ended it for memory",
+        "then": "About 15 seconds later the sandbox moved to a Large one (8 vCPU, 16 GiB) with the work copied over, the thread showed “Moved this sandbox up to Large because the work ran out of memory.” once, and the delivery carried on there: the same command then printed its result and the delivery finished.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "The step-up on the thread",
+              "elements": [
+                "Delivery sandbox started · Started on the standard thread image",
+                "Work after this point was lost with the old delivery sandbox and is being redone.",
+                "Delivery sandbox · for Local founder: Moved this sandbox up to Large because the work ran out of memory.",
+                "Delivery sandbox started · Started on the standard thread image"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "On this Mac Docker gives each sandbox swap of twice its memory, so the harness set the Standard sandbox's swap equal to its memory, as on a production host. The thread image predated the Kata fix that carries absolute links through a move, so the harness removed the sandbox's absolute links (Codex's temporary links and the image's rustup link) once the memory kill had happened.",
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system d7669164"
+        },
+        "note": "Earlier runs that day found and fixed: thread sandboxes could not read their memory cgroup; a thread that finished before its move started got stuck retiring; the move checked for a Docker daemon in a sandbox that only grew; the new sandbox read as “Moved to the Docker runtime”. One run's move was cut by a restart of the lifecycle owner and resumed from its journal."
       }
     ]
   }

@@ -432,6 +432,8 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--sandbox-agent")
         .arg(&artifacts.sandbox_agent)
         .args(["--retain-replaced-workspaces", "true"])
+        // Access declares the Large thread size (`access.rs`).
+        .args(["--step-up-runtimes", "docker"])
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([
