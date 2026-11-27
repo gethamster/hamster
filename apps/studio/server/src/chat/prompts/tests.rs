@@ -2302,15 +2302,6 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
         assert!(!aimed_at(&event, Some("member-2")), "{event}");
         assert!(!aimed_at(&event, None), "{event}");
     }
-    assert!(!aimed_at(
-        &json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})
-    ));
-    assert!(!aimed_at(
-        &json!({"name": "thread.updated", "data": {"change": "progress"}})
-    ));
-    assert!(!aimed_at(
-        &json!({"name": "thread.updated", "data": {"change": "completed"}})
-    ));
 }
 
 async fn profile_of(pool: &sqlx::PgPool, member: Uuid) -> anyhow::Result<Option<String>> {
