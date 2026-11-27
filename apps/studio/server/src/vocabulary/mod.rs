@@ -445,7 +445,11 @@ async fn correct_from_conversation(
     .await?;
     tx.commit().await?;
     let Some((operation, text)) = message else {
-        return Err(AppError::Forbidden);
+        // No message the person typed themselves (an ask their agent relayed is evidence
+        // only): queue it for learning, which never writes an instruction or a relation.
+        settings::due_now(state, org, project, "code").await?;
+        return Ok(json!({"applied":false,"queued":true,
+            "detail":"This conversation has no message the person typed themselves, so the correction was not applied as theirs. Their words are evidence; the next vocabulary run learns names from them. An instruction or relation needs the person's own message in Studio or a chat app, or Correct on the term."}));
     };
     let trusted = crate::evidence_support::trusted_text(&text);
     let graph = crate::knowledge_files::system_graph(state, project).await?;
