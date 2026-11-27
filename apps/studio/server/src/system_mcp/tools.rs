@@ -790,6 +790,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["memberId", "groupId"],
             ),
         ),
+        (crate::system_mcp::delivery::GET, object(json!({}), &[])),
+        (
+            crate::system_mcp::delivery::SAVE,
+            object(
+                json!({"docker":{"type":"string","minLength":1,"maxLength":16},"size":{"type":"string","minLength":1,"maxLength":16},"largestSize":{"type":"string","minLength":1,"maxLength":16},"previewLinks":{"type":"string","enum":["on","off"]}}),
+                &[],
+            ),
+        ),
         (crate::system_mcp::variables::LIST, object(json!({}), &[])),
         (
             crate::system_mcp::variables::CREATE,

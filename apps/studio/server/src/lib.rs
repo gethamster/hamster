@@ -10,6 +10,7 @@ pub mod chat;
 pub mod cli;
 pub mod db_lock;
 pub mod db_watch;
+pub mod delivery_settings;
 pub mod dependency_preparations;
 pub mod evidence_support;
 pub mod github;
@@ -221,6 +222,7 @@ pub fn router(state: AppState) -> Router {
         .merge(source::router())
         .merge(dependency_preparations::router())
         .merge(variables::router())
+        .merge(delivery_settings::router())
         .merge(managed_releases::router())
         .merge(telemetry::router())
         .merge(alerts::router())

@@ -776,6 +776,23 @@ through this connection. `read variables` lists secrets without values.
 |---|---|---|---|
 | update | `secrets/<secretId>/removal?revision=<n>` | none | Revokes and deletes the secret. Confirm with the person first. |
 
+## delivery
+
+The project's delivery settings: Docker, the default and largest sandbox size, and preview links, as Settings > Delivery shows them.
+Only admins of this instance. `docker` is `automatic` (the default: Docker turns on the first time
+the work runs docker), `always` (every new sandbox starts with Docker) or `off` (the docker
+command says Docker is off and the work carries on without it). Sizes are `small`, `standard`,
+`large` and `extra-large`, but only the ones in `sizes` exist on this installation. A sandbox
+starts at `size` and, if it runs out of memory, moves up one size at a time, never above
+`largestSize`. Changes apply to sandboxes that start after the change. Say "with Docker" or
+"without Docker" to people. `previewLinks` lets the delivery agent start the app it changed and
+send a preview link.
+
+| Verb | Path | Body | What it does |
+|---|---|---|---|
+| read | `delivery` | none | `docker`, `size`, `largestSize`, the sizes this installation offers (`sizes`, each with its label and CPU and memory; `chooseSize` is false when it offers one), what each Docker mode does (`dockerModes`), `previewLinks` and whether sandbox time is billed (`billed`). |
+| update | `delivery?[docker=automatic\|always\|off][&size=<size>][&largestSize=<size>][&previewLinks=on\|off]` | none | Saves the settings given; the others stay. A size this installation does not offer, or a largest size below the default size, is refused with the sizes to choose from. The same values again change nothing. Confirm with the person first. |
+
 ## help
 
 A guide to connecting this instance, working as a team, and choosing the right tools.
