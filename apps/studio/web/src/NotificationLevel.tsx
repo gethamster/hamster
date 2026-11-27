@@ -1,22 +1,29 @@
 import { PillPicker } from './components/PillPicker';
 
-export type NotificationProfile = 'all' | 'balanced' | 'none';
+/** The three levels and their names. Fixed here so the picker always works; what each sends comes from the server. */
+export const NOTIFICATION_LEVELS = [
+  { value: 'all', label: 'All' },
+  { value: 'balanced', label: 'Balanced' },
+  { value: 'none', label: 'None' },
+] as const;
+
+export type NotificationProfile = (typeof NOTIFICATION_LEVELS)[number]['value'];
 /** One level as the server defines it: the Settings API returns these, in the order Settings shows them. */
 export type NotificationLevelInfo = { value: NotificationProfile; label: string; meaning: string };
 
-/** What the chosen level sends, as the server words it. */
-export const levelMeaning = (levels: NotificationLevelInfo[], value: NotificationProfile) =>
-  levels.find(level => level.value === value)?.meaning ?? '';
+/** What the chosen level sends, as the server words it; empty when the server sent no levels. */
+export const levelMeaning = (levels: NotificationLevelInfo[] | undefined, value: NotificationProfile) =>
+  levels?.find(level => level.value === value)?.meaning ?? '';
 
-/** All, Balanced, or None, each with what it sends. The same control on the Slack row and each agent connection. */
+/** All, Balanced, or None, each with what it sends when the server says. The same control on the Slack row and each agent connection. */
 export function NotificationLevel({ id, levels, value, disabled, onChange }: {
   id: string;
-  levels: NotificationLevelInfo[];
+  levels?: NotificationLevelInfo[];
   value: NotificationProfile;
   disabled?: boolean;
   onChange: (profile: NotificationProfile) => void;
 }) {
   return <PillPicker ariaLabel="Notifications" id={id} value={value} disabled={disabled}
-    options={levels.map(level => ({ value: level.value, label: level.label, description: level.meaning }))}
-    onChange={next => { const level = levels.find(item => item.value === next); if (level) onChange(level.value); }} />;
+    options={NOTIFICATION_LEVELS.map(level => ({ ...level, description: levelMeaning(levels, level.value) || undefined }))}
+    onChange={next => { const level = NOTIFICATION_LEVELS.find(item => item.value === next); if (level) onChange(level.value); }} />;
 }

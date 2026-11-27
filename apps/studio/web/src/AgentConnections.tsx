@@ -184,7 +184,7 @@ export function AgentConnections({ orgId }: { orgId: string }) {
     const editable = connection.status !== 'expired' && connection.clientId !== 'incident-handoff';
     const profile = connection.profile ?? 'all';
     return <>
-      <NotificationLevel id={`connection-notifications-${connection.id}`} levels={data?.levels ?? []} value={profile} disabled={busy || connection.status === 'revoked'}
+      <NotificationLevel id={`connection-notifications-${connection.id}`} levels={data?.levels} value={profile} disabled={busy || connection.status === 'revoked'}
           onChange={(next: NotificationProfile) => void act(async () => {
             const state = await saveNotificationProfile(orgId, connection.id, next);
             if (mounted.current && currentScope.current === scope) show({ ...connection, profile: next });
@@ -293,8 +293,8 @@ export function AgentConnections({ orgId }: { orgId: string }) {
       {!adding && data.mcpUrl && !projects.length && <SettingsStatus label="No projects available" />}
       {!adding && data.mcpUrl && projects.length > 0 && !visible.length && <SettingsStatus label="No agents connected" />}
       {!adding && data.mcpUrl && <AgentUpdates key={`updates:${orgId}`} orgId={orgId} change={updatesChange?.scope === scope ? updatesChange : undefined} />}
-      {!adding && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels ?? []} onChanged={updatesChanged} />}
-      {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && <span className="block truncate">{levelMeaning(data.levels ?? [], connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
+      {!adding && data.mcpUrl && <SlackDirectMessages key={`slack:${orgId}`} orgId={orgId} levels={data.levels} onChanged={updatesChanged} />}
+      {!adding && <DividedList card>{visible.map(connection => <DetailRow key={connection.id} icon={providers.find(item => item.value === data.oauthClients.find(client => client.clientId === connection.clientId)?.provider)?.glyph ?? <Plug size={16} />} title={title(connection)} meta={<>{[connection.status !== 'connected' && statuses[connection.status], projectNames(connection), connection.lastUsedAt && `Last used ${new Date(connection.lastUsedAt).toLocaleString(undefined, { year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`].filter(Boolean).join(' · ')}{connection.status !== 'revoked' && levelMeaning(data.levels, connection.profile ?? 'all') && <span className="block">{levelMeaning(data.levels, connection.profile ?? 'all')}</span>}</>} actions={rowActions(connection)} panel={open?.id === connection.id ? rowPanel(connection, open.mode, open.webhook ?? null) : renaming?.id === connection.id && formFeedback} />)}</DividedList>}
     </>}
   </section>;
 }
