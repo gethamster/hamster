@@ -260,6 +260,7 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)).
+  A backend change attaches one cropped terminal screenshot per check, before on the base and after on the branch, and the exact command goes in the change description's how it was checked line.
 - **Reach your developer yourself, never through Chief.** To ask the developer something, get
   their feedback or show them where the work stands, ask them in this session, and put progress
   and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
@@ -319,6 +320,7 @@ lists documents in `published`, put each on the thread with
    change, with `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>`.
    It reuses the items already on the thread and uploads nothing again
    ([media](references/media.md#evidence-on-the-change-at-close-out)).
+   A backend change attaches one cropped terminal screenshot per check, before on the base and after on the branch, and the exact command goes in the change description's how it was checked line.
 4. **Save any lessons** still marked unsaved.
 5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
    tell the developer and offer a concern note ([notes](references/notes.md#concern)).
