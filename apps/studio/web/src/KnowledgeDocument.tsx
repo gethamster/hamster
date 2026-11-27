@@ -76,8 +76,8 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
   </>;
   return <section className="knowledge-document flex h-full min-h-0 w-full flex-col">
       <DocumentPaneToolbar className="knowledge-document-toolbar" title={<PageTabs<View> ariaLabel="Knowledge document views" value={section} onChange={setSection} items={[
-        { value: "document", label: "Document" }, { value: "people", label: "People" },
-        { value: "links", label: "Links" }, { value: "activity", label: "Activity" },
+        { value: "document", label: "Document" }, { value: "links", label: "Links" },
+        { value: "activity", label: "Activity" }, { value: "people", label: "People" },
         { value: "versions", label: "Versions" },
       ]} />} actions={<>
         <DocumentShareAction projectId={projectId} documentId={view.document.id} orgId={orgId} standing={view.document.standing}
