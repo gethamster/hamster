@@ -5,6 +5,7 @@
 //! generation's binding and derived key, and reports each transition back.
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
+mod agent_activity;
 mod backoff;
 mod boot;
 mod cleanup;
@@ -97,6 +98,8 @@ struct Owner {
     /// declined by the gateway or Access, so a failed probe learned nothing.
     refused: HashMap<String, tunnel::Refused>,
     relays: HashMap<String, JoinHandle<()>>,
+    /// When each forwarded sandbox's agent last called through its relays.
+    activity: HashMap<String, std::sync::Arc<agent_activity::Activity>>,
     /// The model relay workers with a hosted call in hand, which a stop waits for.
     drain: drain::Drain,
     ingress: Arc<ingress::Ingress>,
@@ -363,10 +366,22 @@ const WORKSPACE_PORT_OFFSET: u16 = 40;
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// How long Studio must have seen a team workspace quiet before the owner moves it to
-/// a newly installed agent (see `Owner::upgrade_quiet_workspace`). A Chief turn
+/// How long a team workspace must be quiet, to Studio or in its own relayed calls,
+/// before the owner moves it to a newly installed agent (see
+/// `Owner::upgrade_quiet_workspace`). A Chief turn
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
+
+/// Whether a workspace behind the installed agent is quiet enough to move now: Studio
+/// saw no activity for [`AGENT_UPGRADE_QUIET`], or its agent made no call through this
+/// owner for as long. Studio's clock also counts people reading conversations in
+/// Studio, so a team that keeps Chief open never looks quiet to Studio alone; the
+/// agent's own calls show whether a Chief turn runs.
+fn upgrade_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> bool {
+    studio_quiet.is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64)
+        || agent_quiet.is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs())
+}
+
 /// The longest a serving team workspace stays on an agent that is no longer the
 /// installed one when it is never quiet: the limit a workspace behind the installed
 /// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
@@ -544,6 +559,7 @@ impl Owner {
             tunnels: HashMap::new(),
             refused: HashMap::new(),
             relays: HashMap::new(),
+            activity: HashMap::new(),
             drain: drain::Drain::default(),
             routes,
             next_check: HashMap::new(),
@@ -2339,7 +2355,8 @@ impl Owner {
     }
 
     /// A running team workspace moves to a newly installed agent once Studio has seen
-    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), so the
+    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
+    /// has made no call through this owner for as long (`upgrade_quiet`), so the
     /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
     /// it is never quiet. Its generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
@@ -2392,16 +2409,19 @@ impl Owner {
             }
         };
         let behind = now.saturating_sub(since);
-        let quiet = env["quietSeconds"]
-            .as_i64()
-            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
+        let agent_quiet = self
+            .activity
+            .get(key)
+            .and_then(|activity| activity.quiet_seconds());
+        let quiet = upgrade_quiet(env["quietSeconds"].as_i64(), agent_quiet);
         if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
         }
         self.store
             .record(json!({"event": "agent_upgrade", "subject": key,
             "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"], "behindSeconds": behind}));
+            "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
+            "behindSeconds": behind}));
         let reason = if quiet {
             "installed agent changed while the workspace was quiet"
         } else {
@@ -3147,6 +3167,7 @@ impl Owner {
         let mut record = self.store.get(key)?.clone();
         record.binding_id = Some(binding.to_owned());
         record.generation = Some(generation);
+        let activity = agent_activity::Activity::new();
         let task = relay::start(
             &record,
             self.config.system_url.clone(),
@@ -3154,8 +3175,10 @@ impl Owner {
             self.ingress.clone(),
             self.placement.clone(),
             self.drain.clone(),
+            activity.clone(),
         )?;
         self.relays.insert(key.to_owned(), task);
+        self.activity.insert(key.to_owned(), activity);
         Ok(())
     }
 
@@ -3167,6 +3190,7 @@ impl Owner {
         if let Some(task) = self.relays.remove(key) {
             task.abort();
         }
+        self.activity.remove(key);
         if let Some(tunnels) = self.tunnels.remove(key) {
             tunnels.iter().for_each(JoinHandle::abort);
         }
@@ -3174,6 +3198,24 @@ impl Owner {
         if let Some(record) = self.store.records.get(key) {
             self.routes.remove(&record.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod upgrade_quiet_tests {
+    use super::{AGENT_UPGRADE_QUIET, upgrade_quiet};
+
+    /// On Foundry a team that kept Chief open in Studio held Studio's quiet clock under
+    /// a minute for 18 hours while its agent sat idle for hours at a time.
+    #[test]
+    fn an_idle_agent_moves_even_while_people_read_its_conversations() {
+        let quiet = AGENT_UPGRADE_QUIET.as_secs();
+        assert!(upgrade_quiet(Some(5), Some(quiet)));
+        assert!(upgrade_quiet(Some(quiet as i64), None));
+        assert!(!upgrade_quiet(Some(5), Some(quiet - 1)));
+        // A call in progress (no agent quiet) and a busy Studio keep the turn running.
+        assert!(!upgrade_quiet(Some(5), None));
+        assert!(!upgrade_quiet(None, None));
     }
 }
 
