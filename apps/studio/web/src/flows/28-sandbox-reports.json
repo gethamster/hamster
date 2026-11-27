@@ -631,6 +631,140 @@
           "build": "oss-system d7669164"
         },
         "note": "Earlier runs that day found and fixed: thread sandboxes could not read their memory cgroup; a thread that finished before its move started got stuck retiring; the move checked for a Docker daemon in a sandbox that only grew; the new sandbox read as “Moved to the Docker runtime”. One run's move was cut by a restart of the lifecycle owner and resumed from its journal."
+      },
+      {
+        "step": "an-admin-sets-docker-and-sizes",
+        "title": "Lena's bot set Docker off, Small to start and Standard at most",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 5) at oss-system a9c27004, the seeded founder (as Lena) with a Codex sign-in connected, no repository; settings over the live-eval MCP harness and deliveries started from Discovery asks.",
+        "when": "Lena's bot read delivery, then updated it with docker=off, size=small and largestSize=standard",
+        "then": "read delivery listed Small, Standard and Large with their CPU and memory and chooseSize true; Extra large and a largest size below the default were refused with the sizes to choose from; the three values saved and read back; the teammate's bot was refused (403). Settings > Delivery showed the same values in light, dark and 390 px.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio",
+              "by": "Studio",
+              "title": "Lena's bot set Docker off, Small to start and Standard at most",
+              "elements": [
+                "Docker · Off · The docker command says Docker is off, and the work carries on without it.",
+                "Default size · Small",
+                "Largest size · Standard",
+                "Sandbox time is not billed on this installation.",
+                "Send a preview link"
+              ],
+              "actions": [
+                "Docker",
+                "Default size",
+                "Largest size"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The seeded founder stood in for Lena.",
+        "recorded": {
+          "at": "2026-11-28",
+          "on": "test instance",
+          "build": "oss-system a9c27004"
+        },
+        "note": "Over MCP the bot called read delivery, then update delivery?docker=off&size=small&largestSize=standard; the page shows what that saved."
+      },
+      {
+        "step": "docker-off-says-so-and-the-work-carries-on",
+        "title": "docker said Docker is off and the delivery carried on",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 5) at oss-system a9c27004, the seeded founder (as Lena) with a Codex sign-in connected, no repository; settings over the live-eval MCP harness and deliveries started from Discovery asks.",
+        "when": "the delivery ran docker run --rm hello-world in its sandbox",
+        "then": "The sandbox stayed put (no move requested), the delivery finished and reported Docker disabled for the project. The thread image's gate, probed on the same image, printed “Docker is off for this project. A project admin can turn it on in Settings > Delivery.” and exited 1.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio",
+              "by": "Studio",
+              "title": "docker said Docker is off and the delivery carried on",
+              "elements": [
+                "Delivery finished: The cgroup memory limit is 4 GiB; Docker is disabled for this project."
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The seeded founder stood in for Lena.",
+        "recorded": {
+          "at": "2026-11-28",
+          "on": "test instance",
+          "build": "oss-system a9c27004"
+        },
+        "note": "The owner placed the sandbox as thread-minion-small and wrote off for the gate. The exact line is from running the built image's docker with the gate set off; the session's report paraphrased it."
+      },
+      {
+        "step": "the-thread-shows-the-sandboxs-size-and-docker",
+        "title": "The thread showed Small, then Standard, without Docker; Always on showed with Docker",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 5) at oss-system a9c27004, the seeded founder (as Lena) with a Codex sign-in connected, no repository; settings over the live-eval MCP harness and deliveries started from Discovery asks.",
+        "when": "Lena opened the threads and her bot read them",
+        "then": "read threads/<id> gave sandbox {size, docker, words}: “Small, without Docker” for the Docker-off run, “Standard, without Docker” after the move up, and “Standard, with Docker” for a third run with Docker always on; the side panel showed the same words under Delivery sandbox in light, dark and 390 px.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio",
+              "by": "Studio",
+              "title": "The thread showed Small, then Standard, without Docker; Always on showed with Docker",
+              "elements": [
+                "Delivery sandbox · Standard, without Docker · Finished · paused, draft saved"
+              ],
+              "actions": [
+                "Details"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The seeded founder stood in for Lena.",
+        "recorded": {
+          "at": "2026-11-28",
+          "on": "test instance",
+          "build": "oss-system a9c27004"
+        },
+        "note": "This local stack runs one sandbox runtime and no Docker daemon inside sandboxes, so the Always-on run's docker reached the real client but no daemon; the move to a Docker runtime itself was not exercised here."
+      },
+      {
+        "step": "a-step-up-stops-at-the-largest-size",
+        "title": "A Small sandbox moved up to Standard and stayed there",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 5) at oss-system a9c27004, the seeded founder (as Lena) with a Codex sign-in connected, no repository; settings over the live-eval MCP harness and deliveries started from Discovery asks.",
+        "when": "a 5 GiB command was killed in the Small sandbox, then a 10 GiB command was killed in the Standard one",
+        "then": "The owner moved the work from Small to Standard once (the thread said “Moved this sandbox up to Standard because the work ran out of memory.”), and after the second kill made no further move; the delivery finished and said more is coming for what it could not check.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio",
+              "by": "Studio",
+              "title": "A Small sandbox moved up to Standard and stayed there",
+              "elements": [
+                "Moved this sandbox up to Standard because the work ran out of memory.",
+                "Delivery finished: Memory limits observed across sandbox replacement"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The seeded founder stood in for Lena. A watcher matched each sandbox's swap to its memory and removed absolute links under /sandbox after a memory kill, which the image's pinned kata-workspace cannot move (lesson f4386d88); the first run's move was refused for those links.",
+        "recorded": {
+          "at": "2026-11-28",
+          "on": "test instance",
+          "build": "oss-system a9c27004"
+        }
       }
     ]
   }

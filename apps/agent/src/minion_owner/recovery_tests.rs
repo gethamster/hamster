@@ -6751,8 +6751,10 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
 #[path = "workspace_image_tests.rs"]
 mod workspace_image_tests;
 
+/// The docker gate in the sandbox only words the refusal; something in the sandbox can call
+/// the request wrapper past it. That request must not move the sandbox either.
 #[tokio::test]
-async fn a_project_with_docker_off_never_moves_to_docker() {
+async fn a_project_with_docker_off_never_moves_to_docker_even_past_the_gate() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
     h.owner

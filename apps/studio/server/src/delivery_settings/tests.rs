@@ -164,7 +164,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect,source) SELECT $1,$2,$3,'user',$4,id,'allow','explicit' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
-        .bind(Uuid::new_v4()).bind(org).bind(project).bind(contributor).execute(&mut *tx).await?;
+        .bind(Uuid::new_v4()).bind(org).bind(org).bind(contributor).execute(&mut *tx).await?;
     tx.commit().await?;
 
     // Before any owner said, only the base size is offered and there is nothing to pick.
@@ -196,7 +196,7 @@ async fn exercise(state: &AppState) -> anyhow::Result<()> {
     assert_eq!(saved["previewLinks"]["enabled"], json!(true));
     assert_eq!(saved["chooseSize"], json!(true));
 
-    // A Contributor's agent cannot change them over MCP.
+    // A Contributor across the organization (not an admin) cannot change them over MCP.
     let grant = crate::agent_access::Grant {
         id: Uuid::new_v4(),
         actor_id: contributor,
