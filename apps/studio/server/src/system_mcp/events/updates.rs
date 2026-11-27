@@ -139,6 +139,85 @@ pub(crate) async fn effective_slack(
 /// existing webhook's progress events on 26 Nov 2026.
 pub(crate) const DEFAULT_CONNECTION_PROFILE: &str = "all";
 
+/// What each connection profile sends, in the order Settings shows them.
+/// `allows_event` is the filter: `all` sends every event, `none` sends none, and
+/// `balanced` sends only what [`crate::chat::prompts::aimed_at`] keeps. The ontology,
+/// `read notifications` and a refused value all use these lines.
+pub(crate) const CONNECTION_LEVELS: &[(&str, &str, &str)] = &[
+    (
+        "all",
+        "All",
+        "Every update, including progress and results.",
+    ),
+    (
+        "balanced",
+        "Balanced",
+        "Questions, direct messages, decisions, proposals, and reviews.",
+    ),
+    ("none", "None", "No updates."),
+];
+
+/// `read notifications`'s `levels`: each value with the name Settings shows and its meaning.
+pub(crate) fn connection_levels() -> Vec<serde_json::Value> {
+    CONNECTION_LEVELS
+        .iter()
+        .map(|(value, label, meaning)| json!({"value": value, "label": label, "meaning": meaning}))
+        .collect()
+}
+
+/// The ontology's level table. The same lines as [`connection_levels`] and [`refuse_profile`].
+pub(crate) fn connection_level_table() -> String {
+    let mut table = String::from("| Level | What it sends |\n|---|---|\n");
+    for (_, label, meaning) in CONNECTION_LEVELS {
+        table.push_str(&format!("| {label} | {meaning} |\n"));
+    }
+    table
+}
+
+/// A profile value this connection does not have. Names the three levels and what each sends.
+pub(crate) fn refuse_profile(given: &str) -> String {
+    let choices = CONNECTION_LEVELS
+        .iter()
+        .map(|(value, label, meaning)| format!("{label} (`{value}`): {meaning}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    format!("{given} is not a notification level. Choose one. {choices}")
+}
+
+/// Rejects a value outside [`CONNECTION_LEVELS`] with each level's meaning.
+pub(crate) fn require_level(profile: &str) -> AppResult<()> {
+    if CONNECTION_LEVELS
+        .iter()
+        .any(|(value, _, _)| *value == profile)
+    {
+        Ok(())
+    } else {
+        Err(AppError::Invalid(refuse_profile(profile)))
+    }
+}
+
+/// Saves this connection's profile. `webhook` and `notifications` both use this.
+pub(crate) async fn save_connection_profile(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    member: Uuid,
+    connection: Uuid,
+    profile: &str,
+) -> AppResult<()> {
+    require_level(profile)?;
+    let mut tx = pool.begin().await?;
+    save_profile(&mut tx, org, member, &connection.to_string(), profile).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// The profile `read notifications` and `read webhook` show. No saved row is All.
+pub(crate) async fn shown_profile(pool: &sqlx::PgPool, connection: Uuid) -> AppResult<String> {
+    Ok(connection_profile(pool, connection)
+        .await?
+        .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into()))
+}
+
 /// This connection's profile. A missing row is `DEFAULT_CONNECTION_PROFILE`. `None` when the
 /// connection is gone.
 pub(crate) async fn connection_profile(

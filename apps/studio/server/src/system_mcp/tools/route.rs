@@ -351,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 138] = [
+pub(super) static ROUTES: [Route; 140] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -1310,6 +1310,7 @@ pub(super) static ROUTES: [Route; 138] = [
             Query::Text("url", "url"),
             Query::List("events", "events"),
             Query::Text("batch", "batch"),
+            Query::Text("profile", "profile"),
         ],
         requires: Some("url"),
         ..base(&[Seg::Lit("webhook")], "webhook.save")
@@ -1320,6 +1321,14 @@ pub(super) static ROUTES: [Route; 138] = [
             &[Seg::Lit("webhook"), Seg::Lit("removal")],
             "webhook.remove",
         )
+    },
+    // This connection's notification profile. It does not need a webhook.
+    base(&[Seg::Lit("notifications")], "notifications.get"),
+    Route {
+        verb: Verb::Update,
+        query: &[Query::Text("profile", "profile")],
+        requires: Some("profile"),
+        ..base(&[Seg::Lit("notifications")], "notifications.save")
     },
     // Where the member's updates reach them, across their connections, and the setup step.
     base(&[Seg::Lit("updates")], "updates.get"),
