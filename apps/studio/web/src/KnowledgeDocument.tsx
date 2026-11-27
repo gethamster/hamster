@@ -83,7 +83,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
           currentUserId={currentUserId} sharedWith={view.sharedWith ?? []} onShared={onShared} />
         <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>
       </>} />
-    <div className="knowledge-document-body min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div className="knowledge-document-body relative -me-(--pane-content-inset) min-h-0 flex-1 overflow-y-auto overscroll-contain pe-(--pane-content-inset)">
     {pinned && <p className={`${meta} mb-4`} role="status">This link named an earlier version. This is the current version; earlier ones are in the version history.</p>}
     {section === "versions" && <KnowledgeVersions view={view} projectId={projectId} initial={version} />}
     {section === "document" && <>

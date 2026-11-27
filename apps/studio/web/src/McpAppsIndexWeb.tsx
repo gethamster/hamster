@@ -5,6 +5,8 @@ import "@/components/resize-handle.css";
 import { ChangeReviewActions, ChangeReviewHeader } from "@/ChangeReviewHeader";
 import { ChangeCollection } from "@/ChangeCollection";
 import type { ReleaseChange } from "@/release-changes";
+import { RevisionArtifact } from "@/RevisionArtifact";
+import type { RunEntry } from "@/revision-runs.mjs";
 import { Menu } from "@base-ui/react/menu";
 import { CircleCheck, FileText, History, KeyRound, MessageCircle, Plus, Share2 } from "lucide-react";
 import { Choice, Field, FormActions, formClass } from "@/admin/AdminControls";
@@ -170,6 +172,28 @@ export const WEB_SCREENS: Record<string, (data: unknown) => ReactNode> = {
       <div className="pane-resizer resize-handle" aria-hidden="true" />
       <section className="reorderable-panel" data-position={first ? 0 : 1} aria-label="Thread work pane">
         <div className="pane-content">{WEB_SCREENS["thread-artifacts"](thread)}</div>
+      </section>
+    </div>;
+  },
+  /** The thread page on a desktop with a revision line's View changes open in the side panel at `data.side`, as
+   * "thread-docked" draws it: `data.entry` is the timeline's revision entry and `data.loaded` each version's content by
+   * revision. The panel's tabs and actions stay put and its content scrolls; `data.scrolled` draws it scrolled that far. */
+  "thread-docked-changes": data => {
+    const { side, size, span, thread, entry, loaded, scrolled = 0 } = data as {
+      side: "left" | "right"; size: number; span: number; thread: ThreadDetail; entry: RunEntry; loaded: Record<string, string>; scrolled?: number;
+    };
+    const first = side === "left";
+    const share = Math.min(0.8, Math.max(0.2, size / span));
+    return <div className="reorderable-panels is-split h-[36rem]" data-orientation="horizontal"
+      style={{ "--pane-ratio": first ? share : 1 - share } as CSSProperties}>
+      <section className="reorderable-panel" data-surface="page" data-position={first ? 1 : 0} aria-label="Chat pane">
+        <div className="pane-content">{WEB_SCREENS["thread-timeline"]({ ...thread, conversationOnly: true })}</div>
+      </section>
+      <div className="pane-resizer resize-handle" aria-hidden="true" />
+      <section className="reorderable-panel" data-position={first ? 0 : 1} aria-label="Thread work pane">
+        <div className="pane-content" ref={pane => { const body = pane?.querySelector(".knowledge-document-body"); if (body) body.scrollTop = scrolled; }}>
+          <RevisionArtifact projectId="tessera" entry={entry} loaded={loaded} onOpenCurrent={nothing} onClose={nothing} />
+        </div>
       </section>
     </div>;
   },
