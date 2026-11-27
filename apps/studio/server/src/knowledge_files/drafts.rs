@@ -210,3 +210,51 @@ fn changes(base: &[ManifestFile], entries: Vec<Entry>) -> (Vec<Entry>, Vec<Uuid>
 fn digest_ref(object: &ObjectRef) -> String {
     digest(&serde_json::to_vec(object).unwrap_or_default())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn object(sha256: &str) -> ObjectRef {
+        serde_json::from_value(json!({"store":"s","key":"k","version":"v","sha256":sha256}))
+            .expect("object reference")
+    }
+
+    /// A restore asked for changes names what differs from the base and what is gone.
+    #[test]
+    fn a_restored_draft_is_its_changes_against_the_base() {
+        let (kept, edited, moved, gone, added) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let base = [
+            (kept, "a.md", "1"),
+            (edited, "b.md", "2"),
+            (moved, "c.md", "3"),
+            (gone, "d.md", "4"),
+        ]
+        .map(|(id, path, sha)| ManifestFile {
+            id,
+            path: path.into(),
+            object: object(sha),
+        });
+        let entry = |id, path: &str, sha| Entry {
+            id,
+            path: path.into(),
+            object: object(sha),
+        };
+        let tree = vec![
+            entry(kept, "a.md", "1"),
+            entry(edited, "b.md", "2b"),
+            entry(moved, "x/c.md", "3"),
+            entry(added, "e.md", "5"),
+        ];
+        let (changed, removed) = changes(&base, tree);
+        let changed: Vec<Uuid> = changed.iter().map(|e| e.id).collect();
+        assert_eq!(changed, vec![edited, moved, added]);
+        assert_eq!(removed, vec![gone]);
+    }
+}
