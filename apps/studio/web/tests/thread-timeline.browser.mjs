@@ -158,7 +158,7 @@ try {
     }));
     // One line for the change at its latest move; the join rides on it as its detail.
     assert.deepEqual(await texts(), [
-      'Grace Hopper · Retry payments · Awaiting review · it conflicts with its base branch',
+      'Grace Hopper · Retry payments · Awaiting review · conflicts with its base',
     ]);
     await conversation.getByText('Joined from a local session on shop grace/retry-payments', { exact: true }).waitFor();
     await capture('outside-change');
