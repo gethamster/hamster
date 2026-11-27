@@ -747,6 +747,9 @@ enum MessageOrigin {
     Ordinary(&'static str),
     Team,
 }
+/// The longest message a conversation takes, from a person, an agent or a thread start Studio
+/// built.
+pub(crate) const MESSAGE_MAX: usize = 32_000;
 
 async fn send_scoped(
     state: &AppState,
@@ -771,7 +774,7 @@ async fn send_scoped(
             ));
         }
     }
-    if (text.trim().is_empty() && files.is_empty()) || text.len() > 32_000 {
+    if (text.trim().is_empty() && files.is_empty()) || text.len() > MESSAGE_MAX {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
