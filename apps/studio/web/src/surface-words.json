@@ -1,0 +1,15 @@
+{
+  "accept": "Accept",
+  "reject": "Reject",
+  "accepted": "Accepted",
+  "rejected": "Rejected",
+  "submit": "Submit for review",
+  "approve": "Approve and merge",
+  "ask": "Ask for changes",
+  "openPreview": "Open preview",
+  "openPullRequest": "Open pull request",
+  "openInStudio": "Open in Hamster",
+  "reviewInStudio": "Review in Hamster",
+  "openChangeInStudio": "Open the change in Hamster",
+  "reviewChangeInStudio": "Review the change in Hamster"
+}

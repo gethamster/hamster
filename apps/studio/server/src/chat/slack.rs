@@ -595,10 +595,22 @@ fn cut(text: &str, max: usize) -> String {
     text.chars().take(max - 1).collect::<String>() + "…"
 }
 
+/// A question shows at most three buttons. Accept, reject, submit, approve, and ask show two.
+fn button_cap(options: &[Value]) -> usize {
+    let action = options.iter().all(|option| {
+        matches!(
+            option["id"].as_str(),
+            Some("accept" | "reject" | "submit" | "approve" | "ask")
+        )
+    });
+    let cap = if action { 2 } else { 3 };
+    cap.min(super::prompts::MAX_BUTTONS)
+}
+
 /// Prompt: the text, then one button per option, or one select menu when there are more than
-/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
-/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
-/// against the prompt's own message and member.
+/// the card allows. The primary option is first and is the green button. Each value names the
+/// prompt and the option (`<prompt>:<option id>`); the click is still checked against the
+/// prompt's own message and member.
 pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
     let Some(elements) = option_elements(prompt, options).filter(|e| !e.is_empty()) else {
         return Vec::new();
@@ -622,14 +634,18 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
     if options.is_empty() {
         return Some(Vec::new());
     }
+    let mut order: Vec<usize> = (0..options.len()).collect();
+    order.sort_by_key(|&index| usize::from(options[index]["style"].as_str() != Some("primary")));
     // The text above names no numbers when buttons show, so neither do the buttons.
     let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
-    if options.len() > super::prompts::MAX_BUTTONS {
-        let choices: Vec<Value> = options
+    if options.len() > button_cap(options) {
+        let choices: Vec<Value> = order
             .iter()
-            .zip(&values)
-            .map(|(option, value)| {
-                json!({"text": {"type": "plain_text", "text": labelled(option)}, "value": value})
+            .map(|&index| {
+                json!({
+                    "text": {"type": "plain_text", "text": labelled(&options[index])},
+                    "value": &values[index],
+                })
             })
             .collect();
         return Some(vec![json!({
@@ -640,16 +656,16 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
         })]);
     }
     Some(
-        options
+        order
             .iter()
-            .zip(&values)
             .enumerate()
-            .map(|(n, (option, value))| {
+            .map(|(n, &index)| {
+                let option = &options[index];
                 let mut button = json!({
                     "type": "button",
                     "action_id": format!("prompt_option_{n}"),
                     "text": {"type": "plain_text", "text": labelled(option)},
-                    "value": value,
+                    "value": &values[index],
                 });
                 if let Some(style) = option["style"]
                     .as_str()

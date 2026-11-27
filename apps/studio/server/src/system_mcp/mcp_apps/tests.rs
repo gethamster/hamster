@@ -1700,7 +1700,7 @@ async fn card_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
             next.starts_with(
                 "Delivered. Pull request: https://github.com/acme/shop/pull/42. Preview: "
             ) && next.ends_with(&format!(
-                "Supabuild: {}",
+                "Hamster: {}",
                 status["studioUrl"].as_str().unwrap()
             )),
             "the next step in words, after the JSON: {next}"

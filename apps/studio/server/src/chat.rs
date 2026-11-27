@@ -63,6 +63,7 @@ pub mod notice;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
+pub mod surface;
 pub mod update;
 pub mod worker;
 

@@ -43,7 +43,7 @@ pub(super) fn digest(token: &str) -> String {
 pub(super) fn one_time_token() -> AppResult<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes)
-        .map_err(|_| AppError::Unavailable("Studio could not make a one-time link.".into()))?;
+        .map_err(|_| AppError::Unavailable("Hamster could not make a one-time link.".into()))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
 
