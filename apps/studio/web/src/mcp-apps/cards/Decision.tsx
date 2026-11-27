@@ -176,6 +176,21 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
   const { document } = card;
   const { actions, notice } = useDecide(card, onDecided);
   const relations = useRef<HTMLElement>(null);
+  const recovered = useRef("");
+  // Fullscreen on some hosts arrives without the link titles (they survive only in a later read).
+  useEffect(() => {
+    const id = card.document.id;
+    if (!id || !bridge.isFullscreen() || recovered.current === id) return;
+    const titled = card.links.some(link => link.title && link.title !== "Untitled");
+    if (titled) return;
+    recovered.current = id;
+    let live = true;
+    void readDecision(id).then(({ result, model }) => {
+      if (!live || model.kind !== "decision" || !model.links.length) return;
+      bridge.showFollowUp(result);
+    });
+    return () => { live = false; };
+  }, [card.document.id, card.links]);
   const toRelations = () => {
     relations.current?.scrollIntoView({ block: "start" });
     relations.current?.focus({ preventScroll: true });

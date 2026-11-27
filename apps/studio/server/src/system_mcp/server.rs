@@ -1131,6 +1131,28 @@ impl SystemMcp {
         })
     }
 
+    /// When capture names a decision that already exists, ask Replace it or Keep both
+    /// instead of telling Chief to publish a second copy. A graph miss keeps the
+    /// ordinary ask; publication still refuses the duplicate.
+    async fn capture_match(&self, arguments: &Value, access: &Access) -> Option<Value> {
+        let title = mcp_apps::capture_decision_title(arguments)?;
+        let graph = match crate::knowledge_files::current_graph(
+            &self.state,
+            access.grant.actor_id,
+            access.grant.project_id,
+        )
+        .await
+        {
+            Ok(graph) => graph,
+            Err(error) => {
+                tracing::warn!(%error, "capture could not read decisions to check for an existing match");
+                return None;
+            }
+        };
+        let existing = crate::knowledge_files::find_same_decision(&graph, &title)?;
+        mcp_apps::rewrite_capture_for_match(arguments, &existing)
+    }
+
     /// One card tool call: its one path call, then the result shaped for the card.
     async fn card(
         &self,
@@ -1140,10 +1162,15 @@ impl SystemMcp {
         access: &Access,
         context: &RequestContext<RoleServer>,
     ) -> Result<Value, ErrorData> {
-        let translated = match card.request(arguments) {
+        let mut translated = match card.request(arguments) {
             Ok(translated) => translated,
             Err(refused) => return Ok(refused),
         };
+        if card == mcp_apps::Card::Capture {
+            if let Some(arguments) = self.capture_match(arguments, access).await {
+                translated.arguments = arguments;
+            }
+        }
         let call = match tools::route(translated.verb, &translated.arguments) {
             Ok(tools::Resolved::Call(call)) => call,
             Err(refused) => return Ok(refused),
