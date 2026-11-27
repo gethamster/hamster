@@ -172,42 +172,38 @@ fn shown_caption(item: &Value) -> String {
 }
 
 /// Each chosen item's preview as a JPEG that fits its share of the result. An item whose
-/// preview can't be read or fitted (a video without a poster) has none.
+/// preview can't be read or fitted (a video without a poster) has none. The previews are read
+/// and fitted together, so a read waits on the slowest one, not on each in turn.
 async fn previews(state: &AppState, actor: Uuid, chosen: &[&Value]) -> Vec<Option<Vec<u8>>> {
     let share = jpeg::BUDGET / chosen.len().max(1);
-    let mut fitted = Vec::with_capacity(chosen.len());
-    for item in chosen {
-        let Some(id) = item_id(item) else {
-            fitted.push(None);
-            continue;
-        };
-        let video_without_poster = item["kind"] == "video" && item["previewUrl"].is_null();
-        if video_without_poster {
-            fitted.push(None);
-            continue;
-        }
-        let bytes = match media::read(state, actor, id, media::Rendition::Preview).await {
-            Ok(served) => served.bytes,
-            Err(error) => {
-                tracing::debug!(media = %id, ?error, "A media preview can't be read for a tool result");
-                fitted.push(None);
-                continue;
-            }
-        };
-        let fit = tokio::task::spawn_blocking(move || jpeg::fit_preview(&bytes, share)).await;
-        fitted.push(match fit {
-            Ok(Ok(jpeg)) => jpeg,
-            Ok(Err(error)) => {
-                tracing::warn!(media = %id, %error, "A media preview can't be fitted for a tool result");
-                None
-            }
-            Err(error) => {
-                tracing::warn!(media = %id, %error, "Fitting a media preview stopped");
-                None
-            }
-        });
+    futures::future::join_all(chosen.iter().map(|item| preview(state, actor, item, share))).await
+}
+
+/// One chosen item's preview, fitted to `share`.
+async fn preview(state: &AppState, actor: Uuid, item: &Value, share: usize) -> Option<Vec<u8>> {
+    let id = item_id(item)?;
+    let video_without_poster = item["kind"] == "video" && item["previewUrl"].is_null();
+    if video_without_poster {
+        return None;
     }
-    fitted
+    let bytes = match media::read(state, actor, id, media::Rendition::Preview).await {
+        Ok(served) => served.bytes,
+        Err(error) => {
+            tracing::debug!(media = %id, ?error, "A media preview can't be read for a tool result");
+            return None;
+        }
+    };
+    match tokio::task::spawn_blocking(move || jpeg::fit_preview(&bytes, share)).await {
+        Ok(Ok(jpeg)) => jpeg,
+        Ok(Err(error)) => {
+            tracing::warn!(media = %id, %error, "A media preview can't be fitted for a tool result");
+            None
+        }
+        Err(error) => {
+            tracing::warn!(media = %id, %error, "Fitting a media preview stopped");
+            None
+        }
+    }
 }
 
 /// A thread read's media for the model and the card. With `images`, each chosen item's
