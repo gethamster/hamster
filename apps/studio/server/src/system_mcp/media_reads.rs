@@ -14,6 +14,7 @@
 //! in the card under the view's `media-src`.
 use crate::{AppState, agent_access::Grant, media, team_work::screenshot::jpeg};
 use base64::Engine;
+use futures::{StreamExt, stream};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use uuid::Uuid;
@@ -173,10 +174,18 @@ fn shown_caption(item: &Value) -> String {
 
 /// Each chosen item's preview as a JPEG that fits its share of the result. An item whose
 /// preview can't be read or fitted (a video without a poster) has none. The previews are read
-/// and fitted together, so a read waits on the slowest one, not on each in turn.
+/// and fitted a few at a time, in order, as many at once as links are issued
+/// ([`media::ISSUING_AT_ONCE`]), since each read holds a database connection.
 async fn previews(state: &AppState, actor: Uuid, chosen: &[&Value]) -> Vec<Option<Vec<u8>>> {
     let share = jpeg::BUDGET / chosen.len().max(1);
-    futures::future::join_all(chosen.iter().map(|item| preview(state, actor, item, share))).await
+    let reads: Vec<_> = chosen
+        .iter()
+        .map(|item| preview(state, actor, item, share))
+        .collect();
+    stream::iter(reads)
+        .buffered(media::ISSUING_AT_ONCE)
+        .collect()
+        .await
 }
 
 /// One chosen item's preview, fitted to `share`.

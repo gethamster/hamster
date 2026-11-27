@@ -159,8 +159,11 @@ async fn links(
     }))
 }
 
-/// How many items [`issue_for`] checks and records at once.
-const ISSUING_AT_ONCE: usize = 8;
+/// How many items [`issue_for`] checks and records at once, and how many previews a read
+/// fetches at once. Each holds a database connection while it runs, so one read takes at most
+/// a third of Studio's pool ([`crate::db_watch::MAX_CONNECTIONS`], 12) and other requests
+/// still get a connection while a thread with many images is read.
+pub(crate) const ISSUING_AT_ONCE: usize = 4;
 
 /// Stores the record for one link and returns its absolute URL. The same link issued twice
 /// is one record.
