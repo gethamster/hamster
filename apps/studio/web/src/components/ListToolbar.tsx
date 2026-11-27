@@ -21,9 +21,9 @@ export type ListToolbarProps = {
  * `list-panel-toolbar`, `list-panel-filters` and `list-panel-tools` are hooks for pages that adjust the row. */
 export function ListToolbar({ filters, tabs, pickers, search, actions }: ListToolbarProps) {
   return <div className="list-toolbar-container @container/list-toolbar">
-    <div className="compact-controls list-panel-toolbar mb-4 flex items-start gap-2">
+    <div className="compact-controls list-panel-toolbar mb-4 flex flex-wrap items-start gap-2">
       {search && <div className="flex w-60 min-w-24 shrink @max-2xl/list-toolbar:w-32 [&_.search-input]:w-full">{search}</div>}
-      {(filters?.length || tabs || pickers?.length) ? <div className="list-panel-filters flex min-w-0 flex-1 flex-wrap items-center gap-2 [&_.page-tabs]:m-0 [&>*]:min-w-0 [&>*]:shrink [&_.filter-pill-summary]:truncate">
+      {(filters?.length || tabs || pickers?.length) ? <div className="list-panel-filters flex min-w-min flex-1 basis-0 flex-wrap items-center gap-2 [&_.page-tabs]:m-0 [&>*]:min-w-0 [&>*]:shrink [&_.filter-pill-summary]:truncate">
         {filters?.map(filter => <FilterPill key={filter.ariaLabel} {...filter} />)}
         {tabs && <PageTabs {...tabs} />}
         {pickers?.map(picker => <PillPicker key={picker.ariaLabel} {...picker} />)}
