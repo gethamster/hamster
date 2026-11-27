@@ -23,7 +23,7 @@ const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
 const rows=[
   ['Keep internal services private','Decision','accepted','Only the authenticated, user-facing host is exposed publicly.'],
   ['Knowledge review and acceptance','Reference','reference','How proposals become guidance that agents can follow.'],
-  ['Make project handoffs easier to follow across long-running work','Proposal','proposed','A consistent handoff with the outcome, evidence, and remaining work.'],
+  ['Make project handoffs easier to follow across long-running work, so whoever picks up a thread next sees the outcome, the evidence and what is left','Proposal','proposed','A consistent handoff with the outcome, evidence, and remaining work.'],
   ['Studio owns durable workspace state','Decision','accepted','Ownership of project state, authorization, and conversation history.'],
   ['Local development notes','Reference','reference','Start a local environment and verify the affected user journey.'],
   ['Project','term','reference','The shared meaning of a project and its identity.'],
@@ -141,6 +141,11 @@ try{
     await page.locator('.knowledge-table').evaluate(table => { table.closest('[data-scroll-region]').scrollTop = 0; });
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});
   }
+  await page.setViewportSize({width:390,height:844});await painted();
+  // A long title stops after two lines with an ellipsis, as on the Threads list, and shows in full on hover.
+  const longTitle=await page.locator('.knowledge-title').filter({hasText:'Make project handoffs'}).evaluate(el=>({
+    lines:Math.round(el.clientHeight/parseFloat(getComputedStyle(el).lineHeight)),cut:el.scrollHeight>el.clientHeight,hover:el.title}));
+  assert.deepEqual(longTitle,{lines:2,cut:true,hover:rows[2].title},'a long title stops after two lines');
   await page.setViewportSize({width:1280,height:920});
   const alignment = await page.locator('.knowledge-table-title').evaluateAll(buttons=>buttons.map(button=>{
     const icon=button.querySelector('.knowledge-icon svg').getBoundingClientRect();
@@ -376,7 +381,7 @@ try{
     assert.equal(await row.locator('.knowledge-excerpt').count(),1,'each row shows an excerpt');
   }
   const firstTitle=page.locator('.knowledge-title').first();
-  assert.equal(await firstTitle.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'titles wrap, never truncate');
+  assert.equal(await firstTitle.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'titles wrap, never run off sideways');
   // j and k step through the rows and Esc closes the pane.
   await page.keyboard.press('j');
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();

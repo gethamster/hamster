@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { EmptyList } from "./components/EmptyList";
 import { LoadingPulse } from "./components/LoadingPulse";
 import { Button } from "./components/ui/button";
-import { TableTitle } from "./components/ui/table";
+import { TableTitle, TableTitleText } from "./components/ui/table";
 
 export function SignalResults({ loading, error, refresh, empty, children }: {
   loading: boolean;
@@ -40,8 +40,8 @@ export function SignalRowTitle({ title, detail, selected, onOpen, mobile }: {
   onOpen: () => void;
   mobile?: ReactNode;
 }) {
-  return <TableTitle className="signal-row-title h-auto whitespace-normal" onClick={onOpen}
+  return <TableTitle className="signal-row-title h-auto whitespace-normal" onClick={onOpen} title={title}
     aria-label={`Open ${title}`} aria-current={selected ? "true" : undefined}>
-    <span><strong>{title}</strong>{detail && <span>{detail}</span>}{mobile && <span className="signal-mobile-time">{mobile}</span>}</span>
+    <span><strong><TableTitleText>{title}</TableTitleText></strong>{detail && <span>{detail}</span>}{mobile && <span className="signal-mobile-time">{mobile}</span>}</span>
   </TableTitle>;
 }
