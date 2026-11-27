@@ -1590,7 +1590,7 @@ mod tests {
         );
         assert_eq!(error["failure"]["code"], "model_call_failed");
         assert_eq!(error["failure"]["errorId"], "01JDXV");
-        // Foundry, 25 November 2026: Studio could not admit the call. The ask says Studio
+        // Foundry, 25 November 2026: admission did not start the call. The ask says Hamster
         // failed, that sending it again will not help, and carries the error id.
         let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED",
             "message":"Hosted model broker is unavailable.",
@@ -1601,7 +1601,7 @@ mod tests {
             error["message"]
                 .as_str()
                 .unwrap()
-                .starts_with("Studio could not start the model call, so the model was not asked.")
+                .starts_with("Hamster could not start the model call, so the model was not asked.")
         );
         assert_eq!(error["failure"]["retryable"], false);
         let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;

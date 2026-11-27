@@ -3641,7 +3641,7 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
         // Only the code itself: text around it is the agent's and reads as a failed call.
