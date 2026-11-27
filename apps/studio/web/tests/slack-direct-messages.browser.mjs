@@ -29,7 +29,11 @@ try {
     projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }],
   }));
   await page.route('**/api/v1/git-connections', route => reply(route, { connections: [], gitUrl: 'https://studio.example.test/git' }));
-  await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [] }));
+  await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [], levels: [
+    { value: 'all', label: 'All', meaning: 'Every update, including progress and results.' },
+    { value: 'balanced', label: 'Balanced', meaning: 'Questions, direct messages, decisions, proposals, and reviews.' },
+    { value: 'none', label: 'None', meaning: 'No updates.' },
+  ] }));
   await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, updates));
   await page.route('**/api/v1/organizations/org-1/updates/tests', route => {
     assert.equal(route.request().method(), 'POST'); updateTests++;
@@ -48,6 +52,8 @@ try {
   });
   const row = () => page.locator('[data-slot="settings-row"]').filter({ hasText: 'Slack direct messages' })
     .getByRole('combobox', { name: 'Notifications', exact: true });
+  // The open list also shows each level's meaning, so the row's meaning is found inside the row.
+  const slackRow = () => page.locator('[data-slot="settings-row"]').filter({ hasText: 'Slack direct messages' });
   const choose = async label => {
     await row().click();
     await page.getByRole('option', { name: label, exact: true }).click();
@@ -66,7 +72,7 @@ try {
   await open();
   assert.equal(await row().innerText(), 'Balanced');
   await choose('None');
-  await page.getByText('No updates.', { exact: true }).waitFor();
+  await slackRow().getByText('No updates.', { exact: true }).waitFor();
   assert.deepEqual(puts, [{ profile: 'none' }]);
   assert.equal(await row().innerText(), 'None');
 
@@ -77,11 +83,11 @@ try {
   await sent;
   assert.equal(await row().isDisabled(), true, 'A pending profile save cannot be submitted again.');
   release(); putGate = null;
-  await page.getByText('Every update, including progress and results.', { exact: true }).waitFor();
+  await slackRow().getByText('Every update, including progress and results.', { exact: true }).waitFor();
   assert.equal(await row().innerText(), 'All');
 
   await choose('Balanced');
-  await page.getByText('Questions, direct messages, decisions, proposals, and reviews.', { exact: true }).waitFor();
+  await slackRow().getByText('Questions, direct messages, decisions, proposals, and reviews.', { exact: true }).waitFor();
   assert.equal(await row().innerText(), 'Balanced');
 
   // Keyboard selection reaches None and submits the profile rather than the former boolean contract.
@@ -90,9 +96,9 @@ try {
   await page.getByRole('listbox').waitFor();
   await page.waitForFunction(() => document.activeElement?.getAttribute('role') === 'option');
   await page.keyboard.press('End');
-  await page.waitForFunction(() => document.activeElement?.textContent === 'None');
+  await page.waitForFunction(() => document.activeElement?.querySelector('.overlay-item-label')?.textContent === 'None');
   await page.keyboard.press('Enter');
-  await page.getByText('No updates.', { exact: true }).waitFor();
+  await slackRow().getByText('No updates.', { exact: true }).waitFor();
   assert.equal(await row().innerText(), 'None');
   assert.deepEqual(puts, [{ profile: 'none' }, { profile: 'all' }, { profile: 'balanced' }, { profile: 'none' }]);
 

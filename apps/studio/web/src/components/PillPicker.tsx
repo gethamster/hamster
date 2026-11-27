@@ -1,4 +1,4 @@
-import { useState, type RefObject, type ReactNode } from "react";
+import { useId, useState, type RefObject, type ReactNode } from "react";
 import { Select } from "@base-ui/react/select";
 import { Combobox } from "@base-ui/react/combobox";
 import { Check, ChevronDown } from "lucide-react";
@@ -13,7 +13,8 @@ export type PillPickerProps = {
   defaultValue?: string;
   onChange?: (value: string) => void;
   /** `icon` is a decorative leading glyph shown on the option row and the trigger (non-searchable pickers). */
-  options: { value: string; label: string; disabled?: boolean; icon?: ReactNode; group?: string }[];
+  /** `description` is a one-line explanation under the option's name in the open list; the trigger shows only the name. */
+  options: { value: string; label: string; description?: string; disabled?: boolean; icon?: ReactNode; group?: string }[];
   ariaLabel: string;
   disabled?: boolean;
   autoFocus?: boolean;
@@ -32,9 +33,15 @@ export function PillPicker({ value, defaultValue, onChange, options, ariaLabel, 
   name, form, id, required, placeholder, variant = "compact", searchable = false, compactIcon }: PillPickerProps) {
   const field = variant === "field";
   const glyphs = options.some(option => option.icon);
-  const optionRow = (option: PillPickerProps['options'][number]) => <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option">
+  const describedBy = useId();
+  // The description is announced as the option's description, so its name stays the label.
+  const optionRow = (option: PillPickerProps['options'][number]) => <Select.Item key={option.value} value={option.value} disabled={option.disabled} className="overlay-item pill-picker-option"
+    aria-labelledby={option.description ? `${describedBy}-${option.value}-label` : undefined}
+    aria-describedby={option.description ? `${describedBy}-${option.value}` : undefined}>
     <span className="overlay-item-check"><Select.ItemIndicator><Check size={16} aria-hidden="true" /></Select.ItemIndicator></span>
-    {option.icon}<Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>
+    {option.icon}{option.description
+      ? <span className="pill-picker-option-text"><Select.ItemText id={`${describedBy}-${option.value}-label`} className="overlay-item-label">{option.label}</Select.ItemText><span id={`${describedBy}-${option.value}`} className="pill-picker-option-description">{option.description}</span></span>
+      : <Select.ItemText className="overlay-item-label">{option.label}</Select.ItemText>}
   </Select.Item>;
   const groups = [...new Set(options.map(option => option.group))];
   const grouped = options.some(option => option.group);
