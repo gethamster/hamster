@@ -46,6 +46,7 @@ pub mod conversation_sandbox;
 pub mod knowledge_files;
 mod knowledge_list;
 mod knowledge_pages;
+mod knowledge_scan;
 mod lookups;
 pub mod media_files;
 pub mod sandbox_media;

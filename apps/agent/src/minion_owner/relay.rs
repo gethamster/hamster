@@ -143,6 +143,8 @@ struct Callbacks {
     binding: uuid::Uuid,
     generation: i64,
     cached: CachedCredential,
+    /// When the agent last called through this relay (`super::agent_activity`).
+    activity: Arc<super::agent_activity::Activity>,
 }
 
 impl Callbacks {
@@ -368,9 +370,11 @@ impl Callbacks {
                 continue;
             };
             let id = request.id;
+            let call = self.activity.call();
             let response = self.dispatch(request).await;
             // Do not replay an ambiguous mutation. The caller reconciles its operation ID.
             self.reply(id, &response).await;
+            drop(call);
         }
     }
 }
@@ -382,6 +386,7 @@ pub(super) fn start(
     ingress: Arc<Ingress>,
     placement: Arc<dyn Placement>,
     drain: Drain,
+    activity: Arc<super::agent_activity::Activity>,
 ) -> Result<tokio::task::JoinHandle<()>> {
     let binding: uuid::Uuid = record
         .binding_id
@@ -408,6 +413,7 @@ pub(super) fn start(
             binding,
             generation,
             cached: CachedCredential::default(),
+            activity: activity.clone(),
         };
         let workers = futures::future::join_all((0..CALLBACK_WORKERS).map(|_| callbacks.worker()));
         if let Some(broker) = broker {
@@ -420,6 +426,7 @@ pub(super) fn start(
                 generation,
                 access: &placement,
                 drain: &drain,
+                activity: &activity,
             });
             tokio::join!(workers, models);
         } else {
@@ -494,6 +501,7 @@ mod tests {
             ingress: Arc::new(Ingress::new(system.uri(), vaults.path().join("vault")).unwrap()),
             binding: uuid::Uuid::new_v4(),
             generation: 1,
+            activity: super::super::agent_activity::Activity::new(),
             cached: tokio::sync::Mutex::new(Some(Credential {
                 access_token: "synthetic-callback-token".into(),
                 expires_at,
@@ -701,6 +709,7 @@ mod tests {
                 binding,
                 generation: 1,
                 cached: CachedCredential::default(),
+                activity: super::super::agent_activity::Activity::new(),
             };
             let reply = callbacks
                 .dispatch(crate::system_relay::Request {
@@ -744,6 +753,7 @@ mod tests {
             identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
             binding: uuid::Uuid::new_v4(),
             generation: 1,
+            activity: super::super::agent_activity::Activity::new(),
             cached: tokio::sync::Mutex::new(Some(Credential {
                 access_token: "synthetic-callback-token".into(),
                 expires_at: 4_000_000_000,
@@ -886,6 +896,7 @@ mod tests {
                 identity: system_identity::ServiceClient::load(&identity.path).unwrap(),
                 binding: uuid::Uuid::new_v4(),
                 generation: 1,
+                activity: super::super::agent_activity::Activity::new(),
                 cached: tokio::sync::Mutex::new(Some(Credential {
                     access_token: "synthetic-callback-token".into(),
                     expires_at: 4_000_000_000,

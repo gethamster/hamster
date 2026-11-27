@@ -1451,6 +1451,28 @@
             "file": "16-project-learning.json",
             "step": "vocabulary-grows-from-the-teams-code"
           }
+        },
+        {
+          "id": "E45",
+          "label": "Chief keeps every knowledge file at any size",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "chief-keeps-every-knowledge-file-at-any-size"
+          }
+        },
+        {
+          "id": "E46",
+          "label": "A busy workspace takes the new agent between turns",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-busy-workspace-takes-the-new-agent-between-turns"
+          }
         }
       ]
     }

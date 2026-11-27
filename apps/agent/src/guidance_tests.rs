@@ -396,3 +396,16 @@ fn a_delivery_sandbox_writes_on_its_thread_under_the_kits_rules() {
     assert!(skill.contains("(references/thread-writing.md)"));
     assert!(skill.contains("IS_SANDBOX=1"));
 }
+
+#[test]
+fn chief_lists_knowledge_alone_before_reading_it_from_bash() {
+    // Foundry, 27 November 2026: in a new conversation Chief ran `ls ~/knowledge/published`
+    // in the same step as knowledge_files list. The shell answered in 20 ms, before the
+    // list had created the folder, so Chief reported that no knowledge existed.
+    let chief = flat("agent/instructions.md");
+    let skill = flat("agent/skills/knowledge-authoring/SKILL.md");
+    for text in [&chief, &skill] {
+        assert!(text.contains("action list alone"), "{text}");
+        assert!(text.contains("~/knowledge"), "{text}");
+    }
+}

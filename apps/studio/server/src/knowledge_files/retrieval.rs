@@ -29,6 +29,8 @@ struct List {
     /// Only documents whose path starts with this, whatever else lists them.
     path: Option<String>,
     limit: Option<usize>,
+    /// The previous page's `next`: list the documents after this one.
+    after: Option<Uuid>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -189,12 +191,20 @@ pub(super) async fn execute(
             let prefix = path_prefix(input.path.as_deref())?;
             let graph = graph_at(state, authority, input.revision, storage).await?;
             let proposed = matches!(input.proposed, Some(Proposed::Any));
-            let mut documents: Vec<Value> = graph
+            let limit = input.limit.unwrap_or(100).clamp(1, 500);
+            // Pages in document ID order: a project may hold any number of documents, so a
+            // list that stops at its limit names the next page instead of ending silently.
+            let matching: Vec<&graph::Node> = graph
                 .nodes
                 .values()
+                .filter(|n| input.after.is_none_or(|after| n.id > after))
                 .filter(|n| graph.lists(n.id, &input.types, input.standing.as_deref(), proposed))
                 .filter(|n| graph.under(n.id, prefix))
-                .take(input.limit.unwrap_or(100).clamp(1, 500))
+                .collect();
+            let next = (matching.len() > limit).then(|| matching[limit - 1].id);
+            let mut documents: Vec<Value> = matching
+                .into_iter()
+                .take(limit)
                 // The body is already in the graph, so a one-line summary costs no read.
                 .map(|n| {
                     let mut document = graph.summary(n.id);
@@ -208,7 +218,7 @@ pub(super) async fn execute(
             if proposed || input.standing.as_deref() == Some("proposed") {
                 name_proposers(state, authority.project_id, &graph, &mut documents, storage).await;
             }
-            Ok(json!({"revision":graph.revision,"documents":documents}))
+            Ok(json!({"revision":graph.revision,"documents":documents,"next":next}))
         }
         "knowledge.get" => {
             let input: Get = serde_json::from_value(args.clone())

@@ -12343,6 +12343,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "E45": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief lists, reads and saves every knowledge document in pages, so nothing past a fixed number is dropped, and a publication removes only documents that were really deleted.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "chief-keeps-every-knowledge-file-at-any-size"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E46": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Once the team workspace's agent has made no call for five minutes, the workspace moves to the newly installed agent between Chief's turns, even while people read its conversations in Studio.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-busy-workspace-takes-the-new-agent-between-turns"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E42": {
         "moves": [
           {

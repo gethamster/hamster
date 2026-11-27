@@ -20,9 +20,8 @@ const STATE: &str = "/workspace/knowledge-copy.json";
 pub const PUBLISHED: &str = "/workspace/knowledge/published";
 pub const DRAFTS: &str = "/workspace/knowledge/drafts";
 pub const MAP: &str = "/workspace/knowledge/MAP.md";
-/// Studio's limits for one published revision; drafts are refused before they exceed them.
-const MAX_FILES: usize = 2048;
-const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Studio's limit for one document. A revision holds any number of documents.
+const MAX_FILE_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Decision {
@@ -387,36 +386,14 @@ async fn rescan(
     copy: &mut Copy,
     published: &[uuid::Uuid],
 ) -> anyhow::Result<()> {
-    // Commands run at the workspace root, whether or not /workspace is literal.
-    let listing = sandbox
-        .run(adam::sandbox::SandboxRunOptions::shell(
-            "cd /workspace 2>/dev/null; test -d knowledge/drafts || { echo __no_drafts__; exit 0; }; find knowledge/drafts -type f -name '*.md' | head -n 500",
-        ))
-        .await
-        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    ensure!(
-        listing.exit_code == 0,
-        "Could not list the draft tree on disk: {}",
-        listing.stderr.trim()
-    );
-    if listing.stdout.contains("__no_drafts__") {
+    let Some(paths) = crate::knowledge_scan::draft_paths(sandbox).await? else {
         // Nothing on disk yet: keep the recorded tree rather than emptying it.
         return Ok(());
-    }
-    let paths: Vec<String> = listing
-        .stdout
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("knowledge/drafts/"))
-        .map(|rest| format!("{DRAFTS}/{rest}"))
-        .collect();
+    };
     let mut files = Vec::new();
     let mut reissued = Vec::new();
     for found in paths {
-        let relative = found
-            .strip_prefix(&format!("{DRAFTS}/"))
-            .unwrap_or(&found)
-            .trim_start_matches("./")
-            .to_owned();
+        let relative = found.trim_start_matches("./").to_owned();
         if file_path(&relative).is_err() {
             continue;
         }
@@ -489,12 +466,120 @@ async fn autosave(client: &StudioClient, drafts: bool, copy: &Copy) -> anyhow::R
     }
     let digest = Sha256::digest(serde_json::to_vec(&(&copy.revision, &copy.files))?);
     let operation = format!("autosave-{}", &format!("{digest:x}")[..40]);
-    client
-        .execute(
-            "knowledge.draft",
-            json!({"action":"save","operationId":operation,"baseRevision":copy.revision,"files":copy.files}),
-        )
-        .await
+    save_draft(client, copy, &operation).await
+}
+
+/// Saves the draft tree as its changes against the base revision, so the request stays
+/// small whatever the size of the corpus. A Studio from before draft changes refuses that
+/// form as an invalid checkpoint; the whole tree is then sent, as before.
+async fn save_draft(client: &StudioClient, copy: &Copy, operation: &str) -> anyhow::Result<Value> {
+    let whole = json!({"action":"save","operationId":operation,"baseRevision":copy.revision,"files":copy.files});
+    let Some(revision) = &copy.revision else {
+        return client.execute("knowledge.draft", whole).await;
+    };
+    let base = base_files(client, revision).await?;
+    let (changed, removed) = delta(&base, &copy.files);
+    let changes = json!({"action":"save","operationId":operation,"baseRevision":revision,"changed":changed,"removed":removed});
+    match client.execute("knowledge.draft", changes).await {
+        Err(error) if refuses_draft_changes(&error) => {
+            client.execute("knowledge.draft", whole).await
+        }
+        result => result,
+    }
+}
+
+fn refuses_draft_changes(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<crate::client::CapabilityError>()
+        .is_some_and(|refused| {
+            refused.status == reqwest::StatusCode::BAD_REQUEST
+                && refused.message.contains("Invalid draft checkpoint")
+        })
+}
+
+/// The files a restored draft checkpoint holds: its changes applied over the base revision,
+/// or the whole tree from a Studio from before draft changes.
+async fn restored_files(client: &StudioClient, restored: &Value) -> anyhow::Result<Vec<File>> {
+    let Some(changed) = restored.get("changed") else {
+        return Ok(serde_json::from_value(restored["files"].clone())?);
+    };
+    let revision = restored["baseRevision"]
+        .as_str()
+        .context("A restored draft change has no base revision")?;
+    let changed: Vec<File> = serde_json::from_value(changed.clone())?;
+    let removed: Vec<uuid::Uuid> = serde_json::from_value(restored["removed"].clone())?;
+    Ok(apply_changes(
+        &base_files(client, revision).await?,
+        changed,
+        &removed,
+    ))
+}
+
+fn apply_changes(base: &[File], changed: Vec<File>, removed: &[uuid::Uuid]) -> Vec<File> {
+    let mut files: Vec<File> = base
+        .iter()
+        .filter(|f| !removed.contains(&f.id) && !changed.iter().any(|c| c.id == f.id))
+        .cloned()
+        .collect();
+    files.extend(changed);
+    files
+}
+
+/// The files published at `revision`, read in pages once per revision by this process:
+/// each draft save and checkpoint compares the working copy with its base.
+async fn base_files(client: &StudioClient, revision: &str) -> anyhow::Result<Vec<File>> {
+    static BASE: std::sync::Mutex<Option<(String, Vec<File>)>> = std::sync::Mutex::new(None);
+    if let Ok(cached) = BASE.lock()
+        && let Some((cached, files)) = cached.as_ref()
+        && cached == revision
+    {
+        return Ok(files.clone());
+    }
+    let files: Vec<File> =
+        serde_json::from_value(read_published(client, Some(revision)).await?["files"].clone())?;
+    if let Ok(mut cached) = BASE.lock() {
+        *cached = Some((revision.to_owned(), files.clone()));
+    }
+    Ok(files)
+}
+
+/// Refuses a checkpoint that would publish as removed a file still in the draft folder
+/// that the working copy does not hold: the rescan did not see it, and publishing would
+/// delete a document nobody removed.
+async fn refuse_unseen_removals(
+    sandbox: &dyn RuntimeSandboxSession,
+    base: &[File],
+    local: &[File],
+    removed: &[uuid::Uuid],
+) -> anyhow::Result<()> {
+    let removed: Vec<String> = base
+        .iter()
+        .filter(|file| removed.contains(&file.id))
+        .map(|file| file.path.clone())
+        .collect();
+    let kept: Vec<String> = local.iter().map(|file| file.path.clone()).collect();
+    let unseen = crate::knowledge_scan::unseen_removals(&removed, &kept, |path| async move {
+        Ok(sandbox
+            .read_binary_file(&file_path(&path)?)
+            .await
+            .map_err(|e| anyhow::anyhow!(e.to_string()))?
+            .is_some())
+    })
+    .await?;
+    ensure!(
+        unseen.is_empty(),
+        "This checkpoint would remove {} documents that are still in the draft folder (for \
+         example {}). Nothing was published. Run the checkpoint again; if this repeats, \
+         report it",
+        unseen.len(),
+        unseen
+            .iter()
+            .take(3)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    Ok(())
 }
 
 /// Every call checks current native authority before returning retained workspace bytes.
@@ -621,7 +706,10 @@ pub async fn execute(
             .any(|c| c == "knowledge.draft")
         {
             client
-                .execute("knowledge.draft", json!({"action":"restore"}))
+                .execute(
+                    "knowledge.draft",
+                    json!({"action":"restore","changes":true}),
+                )
                 .await?
         } else {
             json!({"checkpoint":null})
@@ -635,7 +723,7 @@ pub async fn execute(
         } else {
             (
                 restored["baseRevision"].as_str().map(str::to_owned),
-                serde_json::from_value::<Vec<File>>(restored["files"].clone())?,
+                restored_files(&client, &restored).await?,
             )
         };
         let copy = Copy {
@@ -810,12 +898,7 @@ pub async fn execute(
                 file.content = String::from_utf8(bytes.to_vec())?;
             }
             save(sandbox.as_ref(), &copy).await?;
-            let receipt = client
-                .execute(
-                    "knowledge.draft",
-                    json!({"action":"save","operationId":operation_id,"baseRevision":copy.revision,"files":copy.files}),
-                )
-                .await?;
+            let receipt = save_draft(&client, &copy, &operation_id).await?;
             Ok(json!({"draftCheckpoint":receipt,"published":false,"baseRevision":copy.revision}))
         }
         Input::List {
@@ -939,7 +1022,10 @@ pub async fn execute(
             );
             copy.checkpoint = None;
             let local = file_path(&path)?;
-            ensure!(content.len() <= MAX_BYTES, "File exceeds snapshot limit");
+            ensure!(
+                content.len() <= MAX_FILE_BYTES,
+                "The document is larger than 1 MiB; split it into smaller documents"
+            );
             ensure!(
                 !copy.files.iter().any(|f| f.path == path && f.id != id),
                 "Path belongs to another file"
@@ -958,11 +1044,6 @@ pub async fn execute(
                     content: content.clone(),
                 });
             }
-            ensure!(
-                copy.files.len() <= MAX_FILES
-                    && copy.files.iter().map(|f| f.content.len()).sum::<usize>() <= MAX_BYTES,
-                "Snapshot limit exceeded"
-            );
             sandbox
                 .write_text_file(&local, content)
                 .await
@@ -992,10 +1073,10 @@ pub async fn execute(
                 // Against a published base, send only what changed; Studio keeps the rest.
                 let request = match &copy.revision {
                     Some(revision) => {
-                        let base: Vec<File> = serde_json::from_value(
-                            read_published(&client, Some(revision)).await?["files"].clone(),
-                        )?;
+                        let base = base_files(&client, revision).await?;
                         let (changed, removed) = delta(&base, &copy.files);
+                        refuse_unseen_removals(sandbox.as_ref(), &base, &copy.files, &removed)
+                            .await?;
                         json!({"operationId":operation_id,"expectedRevision":revision,"changed":changed,"removed":removed})
                     }
                     None => {
@@ -1171,11 +1252,6 @@ fn merge_files(base: &[File], local: &[File], shared: &[File]) -> anyhow::Result
             merged.push(file.clone());
         }
     }
-    ensure!(
-        merged.len() <= MAX_FILES
-            && merged.iter().map(|f| f.content.len()).sum::<usize>() <= MAX_BYTES,
-        "Merged snapshot exceeds limits"
-    );
     Ok(merged)
 }
 
@@ -1411,6 +1487,24 @@ mod tests {
     }
 
     use super::*;
+    /// A restored draft is its changes over the base: kept, replaced, removed and added.
+    #[test]
+    fn restored_changes_apply_over_the_base() {
+        let file = |path: &str, content: &str| File {
+            id: uuid::Uuid::new_v4(),
+            path: path.into(),
+            content: content.into(),
+        };
+        let base = vec![file("a.md", "a"), file("b.md", "b"), file("c.md", "c")];
+        let replaced = File {
+            content: "b2".into(),
+            ..base[1].clone()
+        };
+        let added = file("d.md", "d");
+        let files = apply_changes(&base, vec![replaced.clone(), added.clone()], &[base[2].id]);
+        assert_eq!(files, vec![base[0].clone(), replaced, added]);
+    }
+
     #[test]
     fn a_suspension_outside_a_turn_names_the_copy_last_saved() {
         // No copy saved yet: a woken generation names none, and Studio records the

@@ -940,24 +940,25 @@ fn a_delta_is_refused_without_a_base_or_when_it_is_inconsistent() {
     assert!(proposed_files(&base, None, None, None, true).is_err());
 }
 
+/// A project's knowledge has no limit on the number of documents; only one document's
+/// size is limited.
 #[test]
-fn a_revision_holds_up_to_the_raised_limits() {
-    let files: Vec<File> = (0..MAX_FILES)
+fn a_revision_holds_any_number_of_documents_and_limits_only_one_file() {
+    let files: Vec<File> = (0..5000)
         .map(|i| File {
             id: Uuid::new_v4(),
             path: format!("notes/n{i}.md"),
             content: okf(&format!("Note {i}")),
         })
         .collect();
-    validate(&files).expect("a full revision at the file limit");
-    let over: Vec<File> = (0..=MAX_FILES)
-        .map(|i| File {
-            id: Uuid::new_v4(),
-            path: format!("notes/o{i}.md"),
-            content: okf("x"),
-        })
-        .collect();
-    assert!(validate(&over).is_err());
+    validate(&files).expect("a revision far past the old 2,048-file limit");
+    let large = File {
+        id: Uuid::new_v4(),
+        path: "notes/large.md".into(),
+        content: format!("{}{}", okf("Large"), "x".repeat(MAX_FILE_BYTES)),
+    };
+    let refused = validate(&[large]).unwrap_err().to_string();
+    assert!(refused.contains("notes/large.md"), "{refused}");
 }
 
 #[test]
