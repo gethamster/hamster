@@ -437,8 +437,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{receipts}"
     );
 
-    // One ask, retried under new operation keys while the task bound to it is longer than a
-    // thread start takes, starts no thread until a retry fits; then it starts one, and its
+    // A task Studio built past a client's 16,000-byte bound starts its thread, and the ask's
     // replay returns that same thread.
     let read = knowledge_files::execute_with_storage(
         &state,
@@ -493,20 +492,15 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .await
     };
     let before = all_threads(pool.clone()).await?;
-    for operation in ["studio-tests-a", "studio-tests-b", "studio-tests-c"] {
-        let refused = delegate_as(&state, &approver, ask(operation, "m".repeat(12000))).await;
-        let Err(AppError::Invalid(message)) = refused else {
-            anyhow::bail!("expected a task too long to start, got {refused:?}");
-        };
-        assert!(message.contains("No thread was started"), "{message}");
-        assert_eq!(all_threads(pool.clone()).await?, before, "{operation}");
-    }
-    let fits = ask(
-        "studio-tests-d",
-        "Run cargo test -p studio to green.".into(),
-    );
-    let started = delegate_as(&state, &approver, fits.clone()).await?;
-    let replay = delegate_as(&state, &approver, fits).await?;
+    let long = ask("studio-tests", "m".repeat(12000));
+    let started = delegate_as(&state, &approver, long.clone()).await?;
+    let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
+    let task: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert!(task.len() > START_MESSAGE_MAX, "{}", task.len());
+    let replay = delegate_as(&state, &approver, long).await?;
     assert_eq!(replay["threadId"], started["threadId"], "{replay}");
     assert_eq!(replay["replayed"], json!(true));
     assert_eq!(all_threads(pool.clone()).await?, before + 1);
