@@ -1,4 +1,4 @@
-use crate::authz::{ACTIONS, MEMBER_ACCESS, delegated_actions, tier_role_list};
+use crate::authz::{ACTIONS, MEMBER_ACCESS, delegated_actions, listing_snapshot, tier_role_list};
 use crate::{AppState, auth::CurrentUser, error::AppResult};
 use axum::{
     Json,
@@ -15,9 +15,11 @@ pub(super) async fn handler(
     u: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
-    let mut tx = s.pool.begin().await?;
+    // A read-only snapshot with a time limit, and no lock on the organization row: a slow
+    // overview must not hold back sign-in, MCP calls or model admission.
+    let mut tx = listing_snapshot(&s.pool).await?;
     s.authz
-        .check_in_tx(&mut tx, u.user_id, org, org, "manage_org")
+        .check_read_in_tx(&mut tx, u.user_id, org, org, "manage_org")
         .await?;
     let units = sqlx::query_scalar::<_, Value>(
         "SELECT to_jsonb(b)||jsonb_build_object('version',r.version) FROM business_units b JOIN resources r ON r.id=b.id AND r.org_id=b.org_id WHERE b.org_id=$1 ORDER BY b.name",
@@ -46,26 +48,45 @@ pub(super) async fn handler(
     let roles = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(r)-'tier' FROM authz_roles r WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
     let members = sqlx::query_scalar::<_,Value>(&format!("SELECT jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',{MEMBER_ACCESS}) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name LIMIT 500")).bind(org).fetch_all(&mut *tx).await?;
     let tiers = tier_role_list(&mut tx, org).await?;
+    // The resources the reader may read or manage, checked once as a set for the directory
+    // and the audit log, not once per row.
+    let shown = shown_resources(&mut tx, org, u.user_id).await?;
     let directory_sql = format!(
-        "SELECT jsonb_build_object('id',r.id,'name',{RESOURCE_NAME},'kind',r.kind,'parentId',r.parent_id,'projectId',r.project_id,'context',CASE WHEN authz_permission_valid($1,$2,parent.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,parent.id,'manage_access',false,ARRAY[]::uuid[]) THEN COALESCE(parent.data->>'title',pt.title,pp.name,pb.name,po.name) END) FROM resources r {RESOURCE_JOINS} LEFT JOIN resources parent ON parent.id=r.parent_id AND parent.org_id=r.org_id LEFT JOIN workspace_threads pt ON pt.id=parent.id LEFT JOIN projects pp ON pp.id=parent.id LEFT JOIN business_units pb ON pb.id=parent.id LEFT JOIN organizations po ON po.id=parent.id WHERE r.org_id=$1 AND (authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[])) ORDER BY r.kind,{RESOURCE_NAME},r.id LIMIT 500"
+        "SELECT jsonb_build_object('id',r.id,'name',{RESOURCE_NAME},'kind',r.kind,'parentId',r.parent_id,'projectId',r.project_id,'context',CASE WHEN parent.id=ANY($2) THEN COALESCE(parent.data->>'title',pt.title,pp.name,pb.name,po.name) END) FROM resources r {RESOURCE_JOINS} LEFT JOIN resources parent ON parent.id=r.parent_id AND parent.org_id=r.org_id LEFT JOIN workspace_threads pt ON pt.id=parent.id LEFT JOIN projects pp ON pp.id=parent.id LEFT JOIN business_units pb ON pb.id=parent.id LEFT JOIN organizations po ON po.id=parent.id WHERE r.org_id=$1 AND r.id=ANY($2) ORDER BY r.kind,{RESOURCE_NAME},r.id LIMIT 500"
     );
     let resources = sqlx::query_scalar::<_, Value>(&directory_sql)
         .bind(org)
-        .bind(u.user_id)
+        .bind(&shown)
         .fetch_all(&mut *tx)
         .await?;
     let audit_sql = format!(
-        "SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN r.id END,'targetName',CASE WHEN a.resource_id IS NULL THEN NULL WHEN r.id IS NULL THEN 'Removed resource' WHEN authz_permission_valid($1,$2,r.id,'read',false,ARRAY[]::uuid[]) OR authz_permission_valid($1,$2,r.id,'manage_access',false,ARRAY[]::uuid[]) THEN {RESOURCE_NAME} ELSE 'Restricted resource' END) FROM audit_events a LEFT JOIN users actor ON actor.id=a.actor_id LEFT JOIN resources r ON r.id=a.resource_id AND r.org_id=a.org_id {RESOURCE_JOINS} WHERE a.org_id=$1 AND a.action <> 'identity.login' ORDER BY a.id DESC LIMIT 100"
+        "SELECT jsonb_build_object('id',a.id,'action',a.action,'created_at',a.created_at,'actorId',a.actor_id,'actorName',COALESCE(actor.name,'Former member'),'resourceId',CASE WHEN r.id=ANY($2) THEN r.id END,'targetName',CASE WHEN a.resource_id IS NULL THEN NULL WHEN r.id IS NULL THEN 'Removed resource' WHEN r.id=ANY($2) THEN {RESOURCE_NAME} ELSE 'Restricted resource' END) FROM audit_events a LEFT JOIN users actor ON actor.id=a.actor_id LEFT JOIN resources r ON r.id=a.resource_id AND r.org_id=a.org_id {RESOURCE_JOINS} WHERE a.org_id=$1 AND a.action <> 'identity.login' ORDER BY a.id DESC LIMIT 100"
     );
     let audit = sqlx::query_scalar::<_, Value>(&audit_sql)
         .bind(org)
-        .bind(u.user_id)
+        .bind(&shown)
         .fetch_all(&mut *tx)
         .await?;
     tx.commit().await?;
     Ok(Json(
         json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"tiers":tiers,"members":members,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
     ))
+}
+
+/// The organization's resources `reader` may read or whose access they manage, each checked
+/// once, as two sets (`authz_permitted_resources`).
+pub(in crate::authz) async fn shown_resources(
+    conn: &mut sqlx::PgConnection,
+    org: Uuid,
+    reader: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar(
+        "WITH ids AS MATERIALIZED (SELECT ARRAY(SELECT id FROM resources WHERE org_id=$1) ids) SELECT id FROM ids,authz_permitted_resources($1,$2,ids.ids,'read') id UNION SELECT id FROM ids,authz_permitted_resources($1,$2,ids.ids,'manage_access') id",
+    )
+    .bind(org)
+    .bind(reader)
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 pub(super) async fn access_options(

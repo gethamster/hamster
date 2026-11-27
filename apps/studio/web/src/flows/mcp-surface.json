@@ -3624,6 +3624,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D69": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A coding session stopped by a move to the Docker-capable sandbox waits for the move and continues there; the thread hears of it once.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-docker-move-keeps-the-same-coding-agent"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D68": {
         "moves": [
           {

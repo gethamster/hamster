@@ -101,11 +101,17 @@ reuses the uploaded items and uploads nothing again:
 - Attach the **final state**. For a UI change, also attach a **before/after pair**: the
   same view before the change and after it, with `&side=before` / `&side=after` and one
   `&pair=<pair>`. Take the before shot from the base branch if you did not keep one.
+- A backend change attaches one cropped terminal screenshot per check. Show the exact
+  command and the few result lines that prove it, readable at a glance. Take that shot
+  before, on the base, and after, on the branch, as a pair (`&side=before` /
+  `&side=after`, one `&pair=<pair>`). The caption says what that pair proves. The exact
+  command also goes in the change description, on the line that says how it was checked.
+- A change with nothing to run (docs, comments, or a pure rename) is the only one that
+  skips this. Say that in the description, and mark the close-out item done as
+  "Evidence attached to the change (nothing to run)".
 - No uploads this session (`media: no`, or nothing was shared yet): create the items
   now with `target=change:<changeId>`, which also puts them on the thread.
-- Mark the work file's close-out item "Evidence attached to the change" done. For a
-  change with nothing to show (no UI and no visible behavior), mark it done as
-  "Evidence attached to the change (nothing to show)".
+- Mark the work file's close-out item "Evidence attached to the change" done.
 
 Raising the branch again at a new head keeps the evidence; reviewers see it labelled
 with the head it was taken at. Attach a new final state when the UI changed since.

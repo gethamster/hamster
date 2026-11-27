@@ -1,5 +1,7 @@
 #[path = "admin_overview.rs"]
 mod overview;
+#[cfg(test)]
+pub(super) use overview::shown_resources;
 #[path = "admin_projects.rs"]
 mod projects;
 #[path = "admin_structure.rs"]
