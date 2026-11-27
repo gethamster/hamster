@@ -94,6 +94,70 @@ pub(super) async fn comment(
     Ok(json!({"entryId": id, "threadId": thread}))
 }
 
+/// The name people see for a size the lifecycle owner reports (decision "Delivery sandboxes
+/// have a size and a Docker setting"). Unknown sizes have none.
+fn size_label(size: &str) -> Option<&'static str> {
+    match size {
+        "small" => Some("Small"),
+        "standard" => Some("Standard"),
+        "large" => Some("Large"),
+        "extra-large" => Some("Extra large"),
+        _ => None,
+    }
+}
+
+/// The plain comment for a step-up the lifecycle owner reported with a lost generation:
+/// `{"from":"standard","to":"large","because":"out_of_memory"}`. None for any other shape.
+pub(super) fn step_up_comment(step_up: &Value) -> Option<String> {
+    let to = size_label(step_up["to"].as_str()?)?;
+    (step_up["because"] == "out_of_memory")
+        .then(|| format!("Moved this sandbox up to {to} because the work ran out of memory."))
+}
+
+/// Records the step-up comment on `thread`, written as the member the delivery acts for and
+/// marked as the delivery sandbox's, once per lost generation. A closed thread gets none, and
+/// neither does finished work: a completed or stopped thread is never moved to a new sandbox.
+pub(super) async fn record_step_up(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    env: &sqlx::postgres::PgRow,
+    thread: Uuid,
+    generation: i64,
+    step_up: &Value,
+) -> AppResult<()> {
+    let Some(body) = step_up_comment(step_up) else {
+        return Ok(());
+    };
+    if matches!(
+        env.get::<String, _>("work_state").as_str(),
+        "completed" | "stopped"
+    ) {
+        return Ok(());
+    }
+    if crate::workspace::lifecycle::closed_as(&mut **tx, thread)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    crate::thread_conversation::record(
+        &mut **tx,
+        crate::thread_conversation::Entry {
+            org: env.get("org_id"),
+            project: Some(env.get("project_id")),
+            thread: Some(thread),
+            actor: Some(env.get("actor_id")),
+            kind: "comment",
+            subject: None,
+            addressed: Vec::new(),
+            body: Some(&body),
+            data: json!({"agent": AGENT, "mediaIds": [], "stepUp": step_up}),
+            operation: format!("sandbox-step-up:{thread}:{generation}"),
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 /// The member who asked for the thread's latest work: the author of its newest message to the
 /// delivery sandbox, or the member the delivery acts for.
 async fn requester(state: &AppState, thread: Uuid, member: Uuid) -> AppResult<Uuid> {
@@ -316,6 +380,22 @@ mod tests {
         assert!(!lesson.contains("status:"));
         assert!(crate::knowledge_files::okf::split(&lesson).is_ok());
         assert!(crate::knowledge_files::okf::split(&proposal).is_ok());
+    }
+
+    #[test]
+    fn a_step_up_reads_as_one_plain_sentence() {
+        assert_eq!(
+            step_up_comment(&json!({"from":"standard","to":"large","because":"out_of_memory"}))
+                .as_deref(),
+            Some("Moved this sandbox up to Large because the work ran out of memory.")
+        );
+        assert_eq!(
+            step_up_comment(&json!({"to":"extra-large","because":"out_of_memory"})).as_deref(),
+            Some("Moved this sandbox up to Extra large because the work ran out of memory.")
+        );
+        assert!(step_up_comment(&json!({"to":"huge","because":"out_of_memory"})).is_none());
+        assert!(step_up_comment(&json!({"to":"large","because":"docker"})).is_none());
+        assert!(step_up_comment(&json!("large")).is_none());
     }
 
     #[test]

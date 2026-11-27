@@ -21,6 +21,9 @@ pub struct Authority {
     pub organization: String,
     /// The thread's conversation, or the project for a team workspace.
     pub conversation: String,
+    /// The named size; the base template is Standard. A step-up changes it.
+    #[serde(default, skip_serializing_if = "super::size::Size::is_standard")]
+    pub size: super::size::Size,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +56,14 @@ pub struct Sandbox {
 pub struct Admitted {
     pub sandbox_id: String,
     pub start_image: Option<serde_json::Value>,
+}
+
+/// The `oom_kill` count in a cgroup v2 `memory.events` file.
+pub fn oom_kill_count(events: &str) -> Option<u64> {
+    events.lines().find_map(|line| {
+        line.strip_prefix("oom_kill ")
+            .and_then(|count| count.trim().parse().ok())
+    })
 }
 
 /// The operator-pinned workload template (image and resources) for each environment.
@@ -131,6 +142,21 @@ pub trait Placement: Send + Sync {
             ids.push(request.command_id);
         }
         Ok(ids)
+    }
+
+    /// Processes the memory limit has killed in this environment so far, from its
+    /// memory cgroup. A new sandbox starts at zero, so a step-up resets it.
+    async fn oom_kills(&self, authority: &Authority, name: &str, id: &str) -> Result<u64> {
+        let bytes = self
+            .capture(
+                authority,
+                name,
+                id,
+                vec!["cat".into(), "/sys/fs/cgroup/memory.events".into()],
+            )
+            .await?;
+        oom_kill_count(&String::from_utf8_lossy(&bytes))
+            .context("the memory cgroup reports no oom_kill count")
     }
 
     /// Counts the complete live export without quiescing; transfer validates frozen bytes.

@@ -16,8 +16,8 @@ pub use admin::{
 };
 pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in_tx};
 pub use people_access::{
-    LISTING_STATEMENT_TIMEOUT, MEMBER_ACCESS, MemberListing, listing_snapshot, managed_resources,
-    member_listing, tiers as tier_role_list,
+    LISTING_STATEMENT_TIMEOUT, MEMBER_ACCESS, MemberListing, listing_failure, listing_snapshot,
+    managed_resources, member_listing, tiers as tier_role_list,
 };
 pub use tiers::{
     ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,

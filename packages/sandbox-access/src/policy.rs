@@ -76,7 +76,7 @@ impl OwnerRules {
         Self {
             runtime: config.selected_runtime,
             provider_execution_scope: config.provider_execution_scope,
-            policies: config.owner_policies.clone(),
+            policies: sized_policies(config),
             installation_providers: config
                 .owner_installation_providers
                 .iter()
@@ -88,6 +88,24 @@ impl OwnerRules {
                 .collect(),
         }
     }
+}
+
+/// Each owner policy, and the same policy under every size its placement declared:
+/// a sized template places with exactly its base template's policy.
+fn sized_policies(config: &crate::config::Config) -> Vec<(String, Vec<u8>)> {
+    let mut policies = config.owner_policies.clone();
+    for placement in &config.owner_placements {
+        for sized in placement.sized_templates() {
+            policies.extend(
+                config
+                    .owner_policies
+                    .iter()
+                    .filter(|(template, _)| *template == placement.template)
+                    .map(|(_, bytes)| (sized.clone(), bytes.clone())),
+            );
+        }
+    }
+    policies
 }
 
 const RUNTIME_METHODS: &[&str] = &[
