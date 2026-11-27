@@ -544,22 +544,29 @@ fn stopped(turn: &[Value], origin: &str) -> (Value, Vec<Value>) {
 
 /// Delivery threads a turn started, from the results of its `create_thread` calls. The IDs
 /// and states are Studio's own, not agent-written text, and each link is built here from
-/// Studio's origin: Chief is never left to compose one.
+/// Studio's origin: Chief is never left to compose one. A retry that returned a thread the
+/// turn already started is the same thread, listed once with its latest state.
 fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
-    turn.iter()
+    let mut threads: Vec<Value> = Vec::new();
+    for result in turn
+        .iter()
         .filter(|e| e["type"] == "action.result")
-        .filter_map(|e| {
-            let result = &e["data"]["result"];
-            let thread = result["output"]["threadId"].as_str()?;
-            (result["toolName"] == "create_thread").then(|| {
-                let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
-                if let Ok(id) = Uuid::parse_str(thread) {
-                    started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
-                }
-                started
-            })
-        })
-        .collect()
+        .map(|e| &e["data"]["result"])
+        .filter(|result| result["toolName"] == "create_thread")
+    {
+        let Some(thread) = result["output"]["threadId"].as_str() else {
+            continue;
+        };
+        let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+        if let Ok(id) = Uuid::parse_str(thread) {
+            started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
+        }
+        match threads.iter_mut().find(|t| t["threadId"] == thread) {
+            Some(earlier) => *earlier = started,
+            None => threads.push(started),
+        }
+    }
+    threads
 }
 
 /// Documents a turn published, from the results of its `knowledge_files` calls that published.
@@ -1338,6 +1345,18 @@ mod tests {
             assert_eq!(started[0]["studioUrl"], format!("{origin}/#thread={id}"));
             assert!(started[1].get("studioUrl").is_none());
         }
+    }
+
+    /// A create_thread retry that returned the thread the turn already started counts once,
+    /// at its latest state.
+    #[test]
+    fn a_retried_thread_start_counts_once() {
+        let id = "13bd2396-7067-497c-9191-b55055d70eae";
+        let result = |state: &str| json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":id,"state":state}}}});
+        let turn = [result("queued"), result("queued"), result("running")];
+        let started = started_threads(&turn, "https://acme.example");
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0]["state"], "running");
     }
 
     /// A reply's Studio link on the wrong host leaves on Studio's origin; the rest of the

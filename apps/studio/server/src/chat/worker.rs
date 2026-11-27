@@ -406,11 +406,16 @@ async fn route(
     // "What's pending", alone in a new direct message, gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
     if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
-        let (text, total) =
-            super::prompts::waiting(state, install.id, &message.user, &grant).await?;
-        let origin = state.config.origin().trim_end_matches('/');
-        let button = (buttons(install) && !origin.is_empty() && total > 0)
-            .then_some((concat!("Open in ", studio_core::product_name!()), origin));
+        let super::prompts::Waiting {
+            text,
+            total,
+            messages,
+        } = super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        let open = super::prompts::summary_open(state.config.origin(), &messages);
+        let button = (buttons(install) && !open.is_empty() && total > 0).then_some((
+            concat!("Open in ", studio_core::product_name!()),
+            open.as_str(),
+        ));
         install
             .provider
             .post_note(
@@ -601,12 +606,13 @@ async fn chief_text(
     grant: &Grant,
 ) -> AppResult<String> {
     let text = super::addressee::ask_text(state, install, message).await;
-    Ok(
-        match super::prompts::message_context(state, install, message, grant).await? {
-            Some(context) => format!("{context}\n{text}"),
-            None => text,
-        },
-    )
+    if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
+        return Ok(format!("{context}\n{text}"));
+    }
+    if let Some(context) = super::prompts::inbox_quotes(state, grant, &text).await? {
+        return Ok(format!("{context}\n{text}"));
+    }
+    Ok(text)
 }
 
 /// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its

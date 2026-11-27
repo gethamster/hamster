@@ -1456,6 +1456,7 @@ pub(super) static ROUTES: [Route; 143] = [
         query: &[
             Query::Text("box", "box"),
             Query::Text("state", "state"),
+            Q,
             LIMIT,
             Query::Int("offset", "offset"),
         ],

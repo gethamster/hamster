@@ -106,6 +106,10 @@ pub(crate) async fn change_merged(
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
+/// The longest task `team.start` takes. Chief's delegation builds its task from the request and
+/// the guidance bound to it, and checks it against this before the thread exists.
+const START_MESSAGE_MAX: usize = 16000;
+
 fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     args[key]
         .as_str()
@@ -800,7 +804,7 @@ async fn admit_external(
     // Conversation creation owns a separate transaction. Never invoke it while
     // holding the organization's authorization lock in this admission transaction.
     let conversation = if operation == "team.start" {
-        text(args, "message", 16000)?;
+        text(args, "message", START_MESSAGE_MAX)?;
         state
             .authz
             .check(grant.actor_id, grant.org_id, thread, "execute")
@@ -848,7 +852,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        let message = text(args, "message", 16000)?;
+        let message = text(args, "message", START_MESSAGE_MAX)?;
         let hash = format!("{:x}", Sha256::digest(message.as_bytes()));
         if let Some(row) = sqlx::query("SELECT actor_id,grant_id,start_operation,request_sha256 FROM team_work WHERE thread_id=$1").bind(thread).fetch_optional(&mut *tx).await? {
             if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
@@ -2327,6 +2331,14 @@ async fn delegate_thread(
         Channel::Studio,
     )
     .await?;
+    // A start refused after the thread exists leaves a thread with no work and no link to this
+    // conversation, and a retry under a new operationId makes another one.
+    if work.len() > START_MESSAGE_MAX {
+        return Err(AppError::Invalid(format!(
+            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {START_MESSAGE_MAX}. No thread was started.",
+            work.len()
+        )));
+    }
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
