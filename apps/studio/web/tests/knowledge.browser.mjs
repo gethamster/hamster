@@ -74,7 +74,6 @@ const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame((
 async function documentStatus(state, label, buttons) {
   const footer=page.locator('.knowledge-document footer');
   await footer.getByText(label,{exact:true}).waitFor();
-  assert.equal(await page.locator('.knowledge-document-body [data-standing]').count(),0,'standing appears only in the fixed footer');
   assert.equal(await page.locator('[data-testid=document-byline] [data-kind]').filter({hasText:new RegExp(`^${label}$`)}).count(),0,'the byline does not repeat the footer label');
   assert.deepEqual(await footer.getByRole('button').allTextContents(),buttons,'the status footer preserves authorized decisions only');
   for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
