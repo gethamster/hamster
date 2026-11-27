@@ -68,12 +68,12 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
             ? "It reads from its work again. Say why it reopens."
             : "Closed is the end of the thread. New related work then starts a new thread that follows from it."}</DialogDescription>
         </DialogHeader>
-        {!closed && <fieldset className="grid gap-2">
+        {!closed && <fieldset className="grid min-w-0 gap-2">
           <legend className="mb-1 text-sm font-medium">Why</legend>
           {REASONS.map(([value, label]) => <label key={value} className="flex items-center gap-2 text-sm">
             <input type="radio" name={`close-reason-${threadId}`} value={value} checked={reason === value} onChange={() => void chooseReason(value)} />{label}
           </label>)}
-          {reason === "replaced" && <select aria-label="The thread that replaces it" className="h-8 rounded-md border bg-background px-2 text-sm" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
+          {reason === "replaced" && <select aria-label="The thread that replaces it" className="h-8 w-full min-w-0 max-w-full rounded-md border bg-background px-2 text-sm" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
             <option value="">{threads ? "Choose the thread" : "Loading threads…"}</option>
             {(threads ?? []).map(thread => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
           </select>}
