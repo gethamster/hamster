@@ -3707,6 +3707,106 @@
         "findings": [],
         "otherPaths": []
       },
+      "D75": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Settings > Delivery and the bot's delivery read show each offered sandbox size's hourly price without and with Docker, from the account site's current prices, and say when sandbox time is not charged yet.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "see-what-each-sandbox-size-costs"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D76": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The thread prices its sandbox time at each sandbox's recorded size and Docker state, and leaves it off the bill while charging is off.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "the-thread-shows-its-sandbox-cost"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D77": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The account site records each sandbox allocation the drivers report, with its Docker state, and charges, reserves and refuses nothing while sandbox charging is off.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "nothing-is-charged-until-charging-is-on"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D78": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "With sandbox charging on, the account site takes each minute after the switch from the organization's credits at the current price version's rate for the sandbox's size, with or without Docker.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "charging-takes-each-minute-from-credits"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D79": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A Standalone install shows no sandbox prices or costs, and says sandbox time is not billed.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "standalone-is-never-billed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D66": {
         "moves": [
           {
