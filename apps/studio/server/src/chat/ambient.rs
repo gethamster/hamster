@@ -697,9 +697,19 @@ fn note(cite: &Candidate, url: &str) -> String {
     } else {
         cite.kind.as_str()
     };
-    let standing = match cite.standing.as_str() {
-        "" | "reference" => String::new(),
-        s => format!("{s} "),
+    // A person reads an ended document by what ended it, never as "historical": the words Studio
+    // web shows in STATUS_WORDS (knowledge.mjs). This sentence is written on the server, so it is
+    // the one place those words exist a second time.
+    let mut ended = false;
+    let standing = match (cite.standing.as_str(), cite.status.as_str()) {
+        ("" | "reference", _) => String::new(),
+        ("historical", "retired") => "archived ".to_owned(),
+        ("historical", status @ ("superseded" | "rejected")) => format!("{status} "),
+        ("historical", _) => {
+            ended = true;
+            String::new()
+        }
+        (s, _) => format!("{s} "),
     };
     // The item's own words, without Markdown marks or list numbers. Dropped when it only
     // repeats the title or quotes a status line that may be stale.
@@ -720,8 +730,13 @@ fn note(cite: &Candidate, url: &str) -> String {
     if lower.starts_with("status:") || lower.starts_with(&title) || title.starts_with(&lower) {
         gist.clear();
     }
+    let in_force = if ended {
+        ", which is no longer in force"
+    } else {
+        ""
+    };
     let mut text = format!(
-        "This looks related to the {standing}{kind} \"{}\".",
+        "This looks related to the {standing}{kind} \"{}\"{in_force}.",
         cite.title
     );
     if !gist.is_empty() {
@@ -920,7 +935,10 @@ mod tests {
     #[test]
     fn the_word_floor_counts_the_whole_burst() {
         // 7 + 7 words: each line alone is too short, together they clear MIN_WORDS (12).
-        let (a, b) = ("how does the todo app store tasks?", "is there a doc on this somewhere?");
+        let (a, b) = (
+            "how does the todo app store tasks?",
+            "is there a doc on this somewhere?",
+        );
         assert!(too_short(a) && too_short(b));
         assert!(!too_short(&format!("{a}\n{b}\n")));
     }
@@ -991,6 +1009,7 @@ mod tests {
             title: "t".into(),
             kind: String::new(),
             standing: String::new(),
+            status: String::new(),
             snippet: String::new(),
             score: 1.0,
         };
@@ -1020,6 +1039,7 @@ mod tests {
             title: "Every chat app goes through one Studio flow".into(),
             kind: "decision".into(),
             standing: "accepted".into(),
+            status: String::new(),
             snippet:
                 "## Decision\n\n1. Studio's chat core runs the same stages for every provider. "
                     .repeat(10),
@@ -1053,6 +1073,28 @@ mod tests {
             note(&bare, "u"),
             "This looks related to the note \"Every chat app goes through one Studio flow\". u"
         );
+        let t = "\"Every chat app goes through one Studio flow\"";
+        for (status, said) in [
+            ("retired", format!("the archived decision {t}. u")),
+            ("superseded", format!("the superseded decision {t}. u")),
+            ("rejected", format!("the rejected decision {t}. u")),
+            (
+                "",
+                format!("the decision {t}, which is no longer in force. u"),
+            ),
+        ] {
+            let ended = Candidate {
+                kind: "decision".into(),
+                standing: "historical".into(),
+                status: status.into(),
+                ..bare.clone()
+            };
+            assert_eq!(
+                note(&ended, "u"),
+                format!("This looks related to {said}"),
+                "{status}"
+            );
+        }
     }
 
     #[test]
@@ -1065,6 +1107,7 @@ mod tests {
             title: "Billing webhook retries".into(),
             kind: "thread".into(),
             standing: "building".into(),
+            status: String::new(),
             snippet: "Stripe retries fail after the deploy.".into(),
             score: 4.0,
         };

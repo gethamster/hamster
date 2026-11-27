@@ -215,7 +215,8 @@ async fn postgres_google_broker_first_reservation_without_connection() -> anyhow
 }
 
 /// The web app's map (`apps/studio/web/src/model-refusals.json`) is exactly Studio's table:
-/// the same codes, each with Studio's own sentence, and the same earlier sentences.
+/// the same codes, each with Studio's own sentence and `retryable`, and the same earlier
+/// sentences.
 #[test]
 fn the_web_map_holds_studios_refusals_exactly() {
     use std::collections::BTreeMap;
@@ -234,9 +235,41 @@ fn the_web_map_holds_studios_refusals_exactly() {
         .map(|refusal| (refusal.code().into(), refusal.sentence().into()))
         .collect();
     assert_eq!(sentences, studio);
+    let retryable: BTreeMap<String, bool> =
+        serde_json::from_value(web["retryable"].clone()).unwrap();
+    let studio: BTreeMap<String, bool> = ModelRefusal::ALL
+        .iter()
+        .map(|refusal| (refusal.code().into(), refusal.retryable()))
+        .collect();
+    assert_eq!(retryable, studio);
     assert_eq!(
         web["earlierSentences"],
         json!(ModelRefusal::EARLIER_SENTENCES)
+    );
+}
+
+/// The web app's failed-turn sentences (`apps/studio/web/src/turn-failures.json`) are exactly
+/// Studio's (`TurnFailure`), so the Chief page reads a failure as MCP and Slack do.
+#[test]
+fn the_web_failed_turn_sentences_are_studios() {
+    use studio_core::turn_failure::{READER_SENTENCES, UNKNOWN};
+    let web: Value = serde_json::from_str(
+        &std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../web/src/turn-failures.json"
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let studio: serde_json::Map<String, Value> = READER_SENTENCES
+        .iter()
+        .map(|(code, reason, next)| ((*code).into(), json!({"reason":reason,"next":next})))
+        .collect();
+    assert_eq!(web["failures"], Value::Object(studio));
+    let (code, reason, next) = UNKNOWN;
+    assert_eq!(
+        web["unknown"],
+        json!({"code":code,"reason":reason,"next":next})
     );
 }
 
@@ -2379,6 +2412,130 @@ async fn postgres_a_45_second_outage_holds_one_call_and_a_resend_is_answered() -
         let lease = claimed(&state, &cfg, &resent, 302_048).await?;
         settle(&state, &cfg, &lease, "completed", 4000).await?;
         assert_eq!(window_usage(&pool, &scope).await?, (2, 302_048, 4000));
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// Model admission answers while every connection of the shared pool is held, as by a
+/// background job or slow reads (Foundry, 2026-11-25): reserve, claim and settle run on the
+/// admission pool, authorization checks included.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_admission_answers_while_the_shared_pool_is_full() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("admission_pool", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (seeded, scope) = hosted_conversation(&pool).await?;
+        let shared = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .acquire_timeout(std::time::Duration::from_millis(500))
+            .connect_with((*pool.connect_options()).clone())
+            .await?;
+        let held = shared.acquire().await?;
+        let starved = super::admission_pool::over(&seeded, &shared);
+        let cfg = policy(8192, 16_384);
+        let refused = permits::reserve(&starved, &cfg, &request(&scope, "a", 800)).await;
+        assert!(refused.is_err(), "the shared pool is full");
+        let admission = super::admission_pool::over(&starved, &pool);
+        let permit = permits::reserve(&admission, &cfg, &request(&scope, "a", 800)).await?;
+        let lease = claimed(&admission, &cfg, &permit, 800).await?;
+        settle(&admission, &cfg, &lease, "completed", 100).await?;
+        drop(held);
+        shared.close().await;
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A claim within its reservation does not wait for the instance's aggregate window, which
+/// every reservation locks; a claim that tops up still waits for it (Foundry, 2026-11-25:
+/// claims gave up behind slow reservations).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_claim_within_its_reservation_never_waits_for_the_windows() -> anyhow::Result<()>
+{
+    let scratch = studio_db::test_util::TestSchema::create("claim_unlocked", 6).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 16_384);
+        let within = permits::reserve(&state, &cfg, &request(&scope, "a", 800)).await?;
+        let above = permits::reserve(&state, &cfg, &request(&scope, "b", 800)).await?;
+        // A reservation in progress elsewhere holds the instance's window.
+        let mut holder = pool.begin().await?;
+        sqlx::query("SELECT id FROM model_aggregate_budgets FOR UPDATE")
+            .execute(&mut *holder)
+            .await?;
+        let lease = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            claimed(&state, &cfg, &within, 700),
+        )
+        .await
+        .expect("a claim within its reservation does not wait for the window")?;
+        assert_eq!(lease["max_input_bytes"], 800);
+        let topping_up = tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            claimed(&state, &cfg, &above, 900),
+        )
+        .await;
+        assert!(topping_up.is_err(), "a top-up waits for the window");
+        holder.rollback().await?;
+        let lease = claimed(&state, &cfg, &above, 900).await?;
+        assert_eq!(lease["max_input_bytes"], 900);
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
+/// A reservation behind a lock held elsewhere waits for it in 5 s attempts, so a hold that
+/// clears in time goes through; a longer one answers 503 in about 25 s, inside the agent's
+/// 30 s cutoff, instead of holding its connection and the organization row past it (local
+/// stack, 2026-11-26).
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL"]
+async fn postgres_a_reservation_behind_a_held_lock_waits_then_answers_busy_in_time()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("reserve_lock_wait", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, scope) = hosted_conversation(&pool).await?;
+        let cfg = policy(8192, 16_384);
+        let lock = "LOCK TABLE model_call_permits IN ACCESS EXCLUSIVE MODE";
+        let mut short = pool.begin().await?;
+        sqlx::query(lock).execute(&mut *short).await?;
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+            short.rollback().await
+        });
+        permits::reserve(&state, &cfg, &request(&scope, "a", 800)).await?;
+        release.await??;
+
+        let mut held = pool.begin().await?;
+        sqlx::query(lock).execute(&mut *held).await?;
+        let started = std::time::Instant::now();
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            permits::reserve(&state, &cfg, &request(&scope, "b", 800)),
+        )
+        .await
+        .expect("the reservation stops waiting on its own")
+        .expect_err("the lock is still held");
+        assert!(matches!(refused, AppError::Unavailable(_)), "{refused:?}");
+        let waited = started.elapsed();
+        assert!(
+            waited >= std::time::Duration::from_secs(20)
+                && waited < std::time::Duration::from_secs(28),
+            "{waited:?}"
+        );
+        held.rollback().await?;
+        permits::reserve(&state, &cfg, &request(&scope, "b", 800)).await?;
         anyhow::Ok(())
     }
     .await;

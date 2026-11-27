@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { statusGroupOrder, threadListPresentation, threadRows } from './thread-list-presentation.mjs';
+import { statusGroup, statusGroupOrder, threadListPresentation, threadRows } from './thread-list-presentation.mjs';
 const idle = { attention: { stage: 'Shape the idea', state: 'Needs you', waitingFor: null } };
 const owner = { title: 'Calculator', brief: 'Calculate everyday sums.', phase: 'discovery', teamWork: idle };
 const row = { title: 'Calculator', parentId: null, state: 'Needs you' };
 test('root description uses grounded brief and discovery requests input', () => {
-  assert.deepEqual(threadListPresentation(row, {}, owner), { description: owner.brief, status: 'Reply' });
+  assert.deepEqual(threadListPresentation(row, {}, owner), { description: owner.brief, status: 'Reply', statusKey: undefined, detail: '', action: null });
 });
 test('child descriptions skip duplicate headings and use document content', () => {
   const child = { ...row, title: 'Brief', parentId: 'root', object: {kind:'artifact'} };
@@ -26,7 +26,7 @@ test('Done needs completed work with no open change; stopped and no-change ends 
   const done = (key) => threadListPresentation({ ...row, state: 'Done' }, {}, { ...owner, teamWork: { attention: { key } } }).status;
   assert.equal(done('done'), 'Done');
   assert.equal(done('done_no_change'), 'Done');
-  assert.equal(done('stopped'), 'Stopped');
+  assert.equal(done('stopped'), 'Closed');
   assert.equal(done(undefined), 'Done');
   // Completed work with an open change is not Done: the server gives the change's own attention.
   const review = { ...owner, teamWork: { attention: { waitingFor: { kind: 'change_review', actionRequired: true } } } };
@@ -35,6 +35,30 @@ test('Done needs completed work with no open change; stopped and no-change ends 
   // No fallback reads "Needs your input" or "No action needed".
   assert.equal(threadListPresentation({ ...row, stage: 'Execution paused' }, {}, { ...owner, phase: 'building' }).status, 'Needs you');
   assert.equal(threadListPresentation({ ...row, stage: 'Waiting for your message' }, {}, { ...owner, phase: 'building' }).status, 'Reply');
+});
+test("the server's status names the label, reason and action of a root thread", () => {
+  const status = { key: 'done', label: 'Done', detail: "Commits on this thread's branch were not sent for review", waitingOn: null, action: { kind: 'send_for_review', repositoryId: 'r', head: 'abc' } };
+  const read = (extra) => threadListPresentation({ ...row, state: 'Done' }, {}, { ...owner, teamWork: { attention: { key: 'done_no_change', status, ...extra } } });
+  assert.deepEqual(read(), { description: owner.brief, status: 'Done', statusKey: 'done', detail: status.detail, action: status.action });
+  // Statuses never read the old words: Open and Not raised are gone.
+  const waiting = { key: 'waiting', label: 'Waiting on Bo', detail: null, waitingOn: { id: 'u' }, action: { kind: 'nudge', recipientId: 'u' } };
+  const result = threadListPresentation({ ...row, state: 'Working' }, {}, { ...owner, teamWork: { attention: { status: waiting } } });
+  assert.equal(result.status, 'Waiting on Bo');
+  assert.equal(result.action.kind, 'nudge');
+});
+test('waiting context keeps every name and the full question instead of the short status detail', () => {
+  const names = ['Ada Lovelace', 'Bo Tester', 'Cy Reviewer', 'Dee Owner'];
+  const message = 'Which option should we ship? '.repeat(8);
+  const status = { key: 'waiting', label: 'Waiting on Ada Lovelace, Bo Tester and 2 others', detail: 'Question: Which option…',
+    waitingOn: { id: 'u', members: names.map((name, id) => ({ id: String(id), name })) }, action: null };
+  const result = threadListPresentation(row, {}, { ...owner, teamWork: { attention: { status, waitingFor: { message } } } });
+  assert.equal(result.statusContext, `Waiting on ${names.join(', ')} · ${message}`);
+});
+test('each status key sorts into one of five groups, shown in a fixed order', () => {
+  assert.deepEqual(['needs_you', 'failed', 'waiting', 'in_progress', 'idle', 'not_started', 'done', 'closed', 'stopped'].map(statusGroup),
+    ['Needs you', 'Needs you', 'Waiting on others', 'In progress', 'In progress', 'In progress', 'Done', 'Closed', 'Closed']);
+  assert.equal(statusGroup('a-key-from-a-newer-server'), 'In progress');
+  assert.deepEqual(statusGroupOrder(new Map([['Done', []], ['In progress', []], ['Needs you', []], ['Waiting on others', []]])), ['Needs you', 'Waiting on others', 'In progress', 'Done']);
 });
 test('a record thread waits for nobody: in progress while worked on, open while quiet', () => {
   // Foundry, 2026-11-24: "A quieter thread timeline" (phase discovery, stage "Shape the idea", waitingFor null)
@@ -68,7 +92,7 @@ test('status groups follow the attention states every emitted stage maps to', ()
     ['Open', [row('Shape the idea', 'Open')]],
     ['Question for you', [row('Question for you', 'Needs you')]],
   ]);
-  assert.deepEqual(statusGroupOrder(grouped), ['Reply', 'Question for you', 'In progress', 'Open', 'Done', 'Unknown']);
+  assert.deepEqual(statusGroupOrder(grouped), ['In progress', 'Done', 'Reply', 'Unknown', 'Open', 'Question for you']);
 });
 test('the threads page lists only threads: a thread\'s documents, prototypes and discussions are not rows', () => {
   // Foundry, 2026-11-24: each thread's knowledge documents ("Result: …" notes, lessons, decisions) listed as rows.

@@ -10,9 +10,13 @@ use rmcp::{
 pub const SETUP: &str = "setup";
 pub const AGENT_KIT: &str = "agent-kit";
 
-const SETUP_TEXT: &str = "Set up this Supabuild instance for me, one step at a time. Call read with path / and follow its rules; while it includes ## Connections for coding work, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for.";
+const SETUP_TEXT: &str = concat!(
+    "Set up this ",
+    studio_core::product_name!(),
+    " instance for me, one step at a time. Call read with path / and follow its rules; while it includes ## Connections for coding work, do what its nextStep says, then read again after each step I finish. Stop when read source says setup is finished, then help me with what I asked for."
+);
 
-const AGENT_KIT_TEXT: &str = "Set up the Hamster OSS agent kit on this computer: call read with path agent-kit?client=<your client: claude-code or codex> and follow its steps, one at a time. Ask me once before anything is written. If I already have the kit, follow its update or doctor steps instead.";
+const AGENT_KIT_TEXT: &str = "Set up the Hamster OSS agent kit on this computer: call read with path agent-kit?client=<your client: claude-code or codex, or grok-bot when you are Grok Bot desktop> and follow its steps, one at a time. Ask me once before anything is written. If I already have the kit, follow its update or doctor steps instead.";
 
 /// `prompts/list`.
 pub fn list() -> Vec<Prompt> {

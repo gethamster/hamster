@@ -19,7 +19,9 @@ use sqlx::{PgConnection, Row};
 use uuid::Uuid;
 
 pub(crate) mod operations;
+pub(crate) mod pickups;
 pub(crate) mod quiet;
+pub(crate) mod runs;
 
 /// The event a member's connection subscribes to for the threads they follow.
 pub const EVENT: &str = "thread.activity";
@@ -35,6 +37,8 @@ pub enum Subject<'a> {
     Change(&'a str),
     Message(Uuid),
     Member(Uuid),
+    /// Another conversation entry: the comment or message a pickup is about.
+    Entry(Uuid),
 }
 
 impl Subject<'_> {
@@ -44,11 +48,14 @@ impl Subject<'_> {
             Self::Change(_) => "change",
             Self::Message(_) => "message",
             Self::Member(_) => "member",
+            Self::Entry(_) => "entry",
         }
     }
     fn id(self) -> String {
         match self {
-            Self::Document(id) | Self::Message(id) | Self::Member(id) => id.to_string(),
+            Self::Document(id) | Self::Message(id) | Self::Member(id) | Self::Entry(id) => {
+                id.to_string()
+            }
             Self::Change(id) => id.to_owned(),
         }
     }
@@ -113,6 +120,7 @@ pub enum Reason {
     Posted,
     Commented,
     Raised,
+    Decided,
     Decider,
     Reviewer,
     Addressed,
@@ -128,6 +136,7 @@ impl Reason {
             Self::Posted => "posted",
             Self::Commented => "commented",
             Self::Raised => "raised",
+            Self::Decided => "decided",
             Self::Decider => "decider",
             Self::Reviewer => "reviewer",
             Self::Addressed => "addressed",
@@ -161,6 +170,25 @@ pub async fn subscribe(
         .bind(thread).bind(org).bind(reason.as_str()).bind(members)
         .execute(&mut *conn).await?;
     Ok(())
+}
+
+/// `member` took part in `thread`: commented on it or on its proposal or change, or decided
+/// one of its proposals. They are listed among its people with role `member` (a role they
+/// hold keeps) and follow it. A member removed from the thread stays removed, and a thread with
+/// no thread record has no people list, so it is only followed.
+pub async fn take_part(
+    conn: &mut PgConnection,
+    org: Uuid,
+    thread: Uuid,
+    member: Uuid,
+    reason: Reason,
+) -> AppResult<()> {
+    sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) SELECT $1,$2,'member' WHERE EXISTS(SELECT 1 FROM workspace_threads WHERE id=$1) AND NOT EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=$1 AND s.member_id=$2 AND NOT s.subscribed AND s.reason='removed') ON CONFLICT(thread_id,user_id) DO NOTHING")
+        .bind(thread)
+        .bind(member)
+        .execute(&mut *conn)
+        .await?;
+    subscribe(conn, org, thread, &[member], reason).await
 }
 
 /// Stops `member` following `thread`, and keeps that against automatic subscription.
@@ -215,12 +243,23 @@ pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResu
 }
 
 /// Records that a change of a thread was raised, merged or rejected by `actor`, once per
-/// submission, state and head. Its raiser follows the thread.
+/// submission, state and head. Its raiser and its merger follow the thread.
 pub async fn record_change(
     conn: &mut PgConnection,
     submission: Uuid,
     state: &'static str,
     actor: Option<Uuid>,
+) -> AppResult<()> {
+    record_change_with(conn, submission, state, actor, Value::Null).await
+}
+
+/// [`record_change`] with more facts in the entry's data, such as where a release went.
+pub async fn record_change_with(
+    conn: &mut PgConnection,
+    submission: Uuid,
+    state: &'static str,
+    actor: Option<Uuid>,
+    extra: Value,
 ) -> AppResult<()> {
     type Row = (
         Uuid,
@@ -256,13 +295,23 @@ pub async fn record_change(
             subject: Some(Subject::Change(&change)),
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": state, "title": title, "description": description, "headSha": head}),
+            data: {
+                let mut data = json!({"state": state, "title": title, "description": description, "headSha": head});
+                if let (Some(data), Value::Object(extra)) = (data.as_object_mut(), extra) {
+                    data.extend(extra);
+                }
+                data
+            },
             operation: format!("change:{state}:{submission}:{head}"),
         },
     )
     .await?;
-    if let (Some(actor), "raised") = (actor, state) {
-        subscribe(conn, org, thread, &[actor], Reason::Raised).await?;
+    // Its raiser follows the thread, and so does whoever merged it: in one transaction with the
+    // entry, so they hear this merge and then its release.
+    match (actor, state) {
+        (Some(actor), "raised") => subscribe(conn, org, thread, &[actor], Reason::Raised).await?,
+        (Some(actor), "merged") => subscribe(conn, org, thread, &[actor], Reason::Decided).await?,
+        _ => {}
     }
     Ok(())
 }
@@ -368,7 +417,14 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
         counts
     }
-    let (before, after) = (count(old), count(new));
+    // Lines and sections of the body: the frontmatter changes with every decision and note.
+    let body = |text: &str| {
+        crate::knowledge_files::okf::split(text)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| text.to_owned())
+    };
+    let (old_body, new_body) = (body(old), body(new));
+    let (before, after) = (count(&old_body), count(&new_body));
     let added: i64 = after
         .iter()
         .map(|(line, n)| (n - before.get(line).copied().unwrap_or(0)).max(0))
@@ -377,14 +433,15 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         .iter()
         .map(|(line, n)| (n - after.get(line).copied().unwrap_or(0)).max(0))
         .sum();
-    let (old_sections, new_sections) = (sections(old), sections(new));
+    let (old_sections, new_sections) = (sections(&old_body), sections(&new_body));
     let mut changed: Vec<String> = Vec::new();
     for (heading, text) in &new_sections {
         let was = old_sections
             .iter()
             .find(|(h, _)| h == heading)
-            .map(|(_, t)| t);
-        if heading.is_empty() || was == Some(text) {
+            .map(|(_, t)| t.trim());
+        // Blank lines around a section are not a change to it.
+        if heading.is_empty() || was == Some(text.trim()) {
             continue;
         }
         changed.push(heading.clone());
@@ -395,19 +452,44 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
     }
     changed.truncate(12);
+    // The title the frontmatter names, else the level-one heading.
     let title = |text: &str| {
-        text.lines()
-            .find(|l| l.starts_with("# "))
-            .map(|l| l[2..].trim().to_owned())
+        crate::knowledge_files::okf::parse(text)
+            .ok()
+            .map(|c| c.title)
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                text.lines()
+                    .find(|l| l.starts_with("# "))
+                    .map(|l| l[2..].trim().to_owned())
+            })
     };
-    if title(old) != title(new) {
+    let (title_before, title_after) = (title(old), title(new));
+    let retitled = title_before != title_after;
+    if retitled {
         changed.insert(0, "title".to_owned());
     }
-    let mut said = format!("{added} lines added, {removed} removed");
-    if !changed.is_empty() {
-        said.push_str(&format!("; changed: {}", changed.join(", ")));
+    let said = changed_line(added, removed, &changed);
+    let mut out =
+        json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said});
+    if retitled {
+        out["titleBefore"] = json!(title_before);
+        out["titleAfter"] = json!(title_after);
     }
-    json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said})
+    out
+}
+
+/// "3 lines added, 1 removed; changed: Payload", or "title changed" when only the title did.
+pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> String {
+    let sections: Vec<&str> = sections.iter().map(AsRef::as_ref).collect();
+    if added + removed == 0 && sections == ["title"] {
+        return "title changed".to_owned();
+    }
+    let mut said = format!("{added} lines added, {removed} removed");
+    if !sections.is_empty() {
+        said.push_str(&format!("; changed: {}", sections.join(", ")));
+    }
+    said
 }
 
 /// The exchange a revision answers, as `actor` may cite it: a teammate message they sent or
@@ -586,10 +668,13 @@ pub async fn thread_entries(
     before: Option<DateTime<Utc>>,
     limit: i64,
 ) -> AppResult<Vec<Value>> {
-    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
+    let rows = sqlx::query(&format!("SELECT * FROM (SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE {ABOUT_THREAD} AND e.kind<>'picked_up' AND ($2::timestamptz IS NULL OR e.created_at<$2) ORDER BY e.created_at DESC,e.id DESC LIMIT $3) s ORDER BY created_at,id"))
         .bind(thread).bind(before).bind(limit)
         .fetch_all(&mut *conn).await?;
-    render(conn, &rows).await
+    let mut entries = render(conn, &rows).await?;
+    // What agents did with each bubble, under the bubble (`pickups`).
+    pickups::attach(conn, &mut entries).await?;
+    Ok(entries)
 }
 
 /// The entries about one subject (a document's or a change's discussion), oldest first.
@@ -601,7 +686,33 @@ pub async fn subject_entries(
     let rows = sqlx::query(&format!("SELECT {COLUMNS} FROM thread_activity e LEFT JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.subject_kind=$2 AND e.subject_id=$3 ORDER BY e.created_at,e.id LIMIT 200"))
         .bind(org).bind(subject.kind()).bind(subject.id())
         .fetch_all(&mut *conn).await?;
-    render(conn, &rows).await
+    let mut entries = render(conn, &rows).await?;
+    pickups::attach(conn, &mut entries).await?;
+    Ok(entries)
+}
+
+/// Who is a named reviewer of each change on a thread now. The newest request or withdrawal
+/// for a member decides, and a withdrawal takes them off.
+pub async fn reviewer_ids(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<std::collections::HashMap<String, Vec<Uuid>>> {
+    let rows: Vec<(String, String, Vec<Uuid>)> = sqlx::query_as("SELECT subject_id, kind, addressed FROM thread_activity WHERE org_id=$1 AND thread_id=$2 AND subject_kind='change' AND kind IN ('review_requested','review_withdrawn') AND subject_id IS NOT NULL ORDER BY created_at DESC, id DESC")
+        .bind(org).bind(thread).fetch_all(pool).await?;
+    let mut named: std::collections::HashMap<String, Vec<Uuid>> = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for (subject, kind, addressed) in rows {
+        for member in addressed {
+            if !seen.insert((subject.clone(), member)) {
+                continue;
+            }
+            if kind == "review_requested" {
+                named.entry(subject.clone()).or_default().push(member);
+            }
+        }
+    }
+    Ok(named)
 }
 
 /// One entry, with the thread it is on (its own, or its document's).
@@ -617,6 +728,7 @@ pub async fn entry(
     let thread: Option<Uuid> = row.get("on_thread");
     let project: Option<Uuid> = row.get("project_id");
     let mut rendered = render(conn, std::slice::from_ref(&row)).await?;
+    pickups::attach(conn, &mut rendered).await?;
     let mut value = rendered.pop().unwrap_or(Value::Null);
     value["threadId"] = json!(thread);
     Ok(Some((value, thread, project)))
@@ -627,8 +739,14 @@ pub async fn entry(
 /// person's next action.
 pub const SETTLE_SECONDS: i64 = 300;
 
+/// A change's outcomes. They are news about the change, not an echo of what someone wrote, so
+/// they reach every follower, the member who merged it included.
+pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
+
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
-/// recorded since they started following it, or addressed to them; never their own. A teammate
+/// recorded since they started following it, or addressed to them; never their own, except a
+/// change's [`OUTCOMES`] and what their delivery sandbox wrote (a comment it posts carries their
+/// name, and they follow the work through it). A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -648,7 +766,7 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND e.actor_id IS DISTINCT FROM $4 \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
         AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -657,10 +775,11 @@ pub async fn changed(
         AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
             AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$7))) \
         AND NOT (e.kind='message' AND $4=ANY(e.addressed)) \
+        AND (e.kind<>'picked_up' OR $4=ANY(e.addressed)) \
         AND ($5::uuid IS NULL OR t.thread=$5) \
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
-        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64)
+        .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
         .fetch_all(pool).await?)
 }
 
@@ -740,7 +859,17 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
 
 /// An entry in plain words, as a timeline line or an event's summary says it.
 pub fn summary(entry: &Value) -> String {
-    let by = entry["by"]["name"].as_str().unwrap_or("Someone");
+    // What a delivery sandbox wrote carries its member's name, and says whose sandbox it is.
+    let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
+        && entry["kind"] == "comment")
+        .then(|| {
+            let name = entry["by"]["name"].as_str().unwrap_or("A teammate");
+            let owner = if name.ends_with('s') { "'" } else { "'s" };
+            format!("{name}{owner} delivery sandbox")
+        });
+    let by = sandbox
+        .as_deref()
+        .unwrap_or_else(|| entry["by"]["name"].as_str().unwrap_or("Someone"));
     let names = |list: &Value| {
         let names: Vec<&str> = list
             .as_array()
@@ -820,13 +949,26 @@ pub fn summary(entry: &Value) -> String {
                 .as_str()
                 .map(|who| format!(", answering {who}"))
                 .unwrap_or_default();
+            // A run of revisions told as one line (`runs`) says how many it covers.
+            let times = match entry["revisions"].as_array().map_or(1, Vec::len) {
+                1 => String::new(),
+                n => format!(" {n} times"),
+            };
             if data["pending"] == true {
-                format!("{by} proposed changes to{title}{asked}")
+                format!("{by} proposed changes to{title}{times}{asked}")
+            } else if data["amended"] == true {
+                format!("{by} fixed the wording of{title}{times}{asked}")
             } else {
-                format!("{by} revised the proposal{title}: v{from} → v{to}{asked}")
+                format!("{by} revised the proposal{title}{times}: v{from} → v{to}{asked}")
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
+        "review_withdrawn" => {
+            format!(
+                "{by} took {} off the review of {what}{title}",
+                names(&entry["to"])
+            )
+        }
         "shared" => {
             let title = entry["about"]["title"]
                 .as_str()
@@ -850,13 +992,38 @@ pub fn summary(entry: &Value) -> String {
             };
             format!("{by} {verb} the proposal{title}")
         }
-        "change" => {
-            let verb = match data["state"].as_str() {
-                Some("merged") => "merged",
-                Some("rejected") => "rejected",
-                _ => "raised",
+        "change" => match data["state"].as_str() {
+            // Releases shipped it: no one did this, so no one is named.
+            Some("published") => format!("The change{title} is published"),
+            Some("deployed") => match data["environment"].as_str().filter(|e| !e.is_empty()) {
+                Some(environment) => format!("The change{title} is live in {environment}"),
+                None => format!("The change{title} is live"),
+            },
+            state => {
+                let verb = match state {
+                    Some("merged") => "merged",
+                    Some("rejected") => "rejected",
+                    _ => "raised",
+                };
+                format!("{by} {verb} the change{title}")
+            }
+        },
+        // A burst told as one entry (`runs`) counts its images and videos.
+        "media" if data["images"].is_number() => {
+            let count = |n: u64, one: &str, many: &str| match n {
+                0 => None,
+                1 => Some(one.to_owned()),
+                n => Some(format!("{n} {many}")),
             };
-            format!("{by} {verb} the change{title}")
+            let what = [
+                count(data["images"].as_u64().unwrap_or(0), "an image", "images"),
+                count(data["videos"].as_u64().unwrap_or(0), "a video", "videos"),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" and ");
+            format!("{by} added {what} to the thread")
         }
         "media" => {
             let what = match data["kind"].as_str() {
@@ -869,10 +1036,45 @@ pub fn summary(entry: &Value) -> String {
                 .unwrap_or_default();
             format!("{by} added {what} to the thread{caption}")
         }
+        "picked_up" => {
+            let member = entry["by"]["name"].as_str();
+            let agent = data["agent"].as_str().unwrap_or("agent");
+            // "The delivery sandbox picked up Andrew's comment for Max"
+            let (who, acting_for) = match agent {
+                "delivery-sandbox" => ("The delivery sandbox".to_owned(), member),
+                "chief" => ("Chief".to_owned(), member),
+                _ => (capitalized(&pickups::acted_as(agent, member)), None),
+            };
+            let whose = match entry["to"][0]["name"].as_str() {
+                Some(name) => format!("{name}'s"),
+                None => "a".to_owned(),
+            };
+            let words = data["excerpt"]
+                .as_str()
+                .map(|words| format!(" “{words}”"))
+                .unwrap_or_default();
+            let acting_for = acting_for
+                .map(|member| format!(" for {member}"))
+                .unwrap_or_default();
+            let what = match data["on"].as_str() {
+                Some("message") => "message",
+                _ => "comment",
+            };
+            format!("{who} picked up {whose} {what}{words}{acting_for}")
+        }
         "outcome" => {
             let line = match (data["state"].as_str(), entry["by"].is_object()) {
                 (Some("finished"), true) => format!("{by} marked the thread finished"),
                 (Some("finished"), false) => "Thread marked finished".to_owned(),
+                (Some("closed"), _) => match data["closedAs"].as_str() {
+                    Some("replaced") => format!("{by} closed the thread as replaced"),
+                    Some("finished") => format!("{by} closed the thread as finished"),
+                    _ => format!("{by} closed the thread as dropped"),
+                },
+                (Some("reopened"), _) => format!("{by} reopened the thread"),
+                // "More coming, because ...": the work goes on, nobody stopped it.
+                (Some("more_coming"), true) => format!("{by} said more is coming"),
+                (Some("more_coming"), false) => "More is coming".to_owned(),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),
@@ -889,9 +1091,40 @@ pub fn summary(entry: &Value) -> String {
     }
 }
 
+/// `text` with its first letter in capitals: "the delivery sandbox" starts a line as "The".
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::summary;
+
+    #[test]
+    fn a_pickup_says_who_acted_on_whose_comment() {
+        let line = summary(&json!({
+            "kind": "picked_up",
+            "by": {"memberId": "m", "name": "Max"},
+            "to": [{"name": "Andrew"}],
+            "data": {"agent": "local-session", "excerpt": "Retry three times"},
+        }));
+        assert_eq!(
+            line,
+            "Max's local session picked up Andrew's comment “Retry three times”"
+        );
+        let line = summary(&json!({
+            "kind": "picked_up", "by": {"name": "Max"}, "to": [{"name": "Edwin"}],
+            "data": {"agent": "delivery-sandbox", "on": "message"},
+        }));
+        assert_eq!(
+            line,
+            "The delivery sandbox picked up Edwin's message for Max"
+        );
+    }
     use serde_json::json;
 
     #[test]
@@ -972,6 +1205,26 @@ mod tests {
             changed["changed"],
             "2 lines added, 2 removed; changed: title, Decision"
         );
+        // A title the frontmatter names, changed alone, says so.
+        let doc = |title: &str| {
+            format!("---\ntype: decision\ntitle: {title}\n---\n## Decision\nWait 8 s.\n")
+        };
+        let retitled = super::what_changed(&doc("5 s"), &doc("8 s"));
+        assert_eq!(retitled["changed"], "title changed");
+        // A section added after another does not change the one before it.
+        let before = "## Payload\nOne batch.\n";
+        let after = "## Payload\nOne batch.\n\n## Opt out\nTurn it off.\n";
+        assert_eq!(
+            super::what_changed(before, after)["sections"],
+            serde_json::json!(["Opt out"])
+        );
+        assert_eq!(
+            (
+                retitled["titleBefore"].as_str(),
+                retitled["titleAfter"].as_str()
+            ),
+            (Some("5 s"), Some("8 s"))
+        );
     }
 
     #[test]
@@ -986,6 +1239,24 @@ mod tests {
         assert_eq!(
             line("message", json!(null), json!([{"name": "Max"}]), json!({})),
             "Edwin messaged Max"
+        );
+        assert_eq!(
+            line(
+                "outcome",
+                json!(null),
+                json!([]),
+                json!({"state": "more_coming", "reason": "The mobile check is left to the team."})
+            ),
+            "Edwin said more is coming: The mobile check is left to the team"
+        );
+        assert_eq!(
+            line(
+                "comment",
+                json!(null),
+                json!([]),
+                json!({"agent": "delivery-sandbox"})
+            ),
+            "Edwin's delivery sandbox commented on the thread"
         );
         assert_eq!(
             line(
@@ -1004,6 +1275,15 @@ mod tests {
                 json!({})
             ),
             "Edwin asked Ana and Max to review the change “Fix retries”"
+        );
+        assert_eq!(
+            line(
+                "review_withdrawn",
+                json!({"kind": "change", "title": "Fix retries"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin took Ana off the review of the change “Fix retries”"
         );
         assert_eq!(
             line(

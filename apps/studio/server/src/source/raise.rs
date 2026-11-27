@@ -36,7 +36,7 @@ const TITLE_MAX: usize = 200;
 
 /// The member's title as the change keeps it: one trimmed line of at most [`TITLE_MAX`]
 /// characters, with an isolated `+` read as a space. None when they gave none.
-fn title(title: Option<&str>) -> AppResult<Option<String>> {
+pub(super) fn title(title: Option<&str>) -> AppResult<Option<String>> {
     let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) else {
         return Ok(None);
     };
@@ -54,7 +54,7 @@ pub(crate) const DESCRIPTION_MAX: usize = 1000;
 
 /// The member's description as the change keeps it: trimmed Markdown of at most
 /// [`DESCRIPTION_MAX`] characters. None when they gave none.
-fn description(description: Option<&str>) -> AppResult<Option<String>> {
+pub(super) fn description(description: Option<&str>) -> AppResult<Option<String>> {
     let Some(description) = description.map(str::trim).filter(|text| !text.is_empty()) else {
         return Ok(None);
     };

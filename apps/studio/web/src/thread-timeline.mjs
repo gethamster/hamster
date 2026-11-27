@@ -13,6 +13,7 @@ import { displayTitle } from './display-title.mjs';
 import { splitFrontmatter } from './markdown.mjs';
 import { knowledgeHash } from './knowledge.mjs';
 import { kindLabel, kindWithArticle, knowledgeKind } from './knowledge-kind.mjs';
+import { revisionRuns } from './revision-runs.mjs';
 
 const valid = at => typeof at === 'string' && Number.isFinite(Date.parse(at));
 const changeHref = (projectId, id) => projectId ? `#releases?${new URLSearchParams({ project: projectId, change: id })}` : null;
@@ -119,9 +120,10 @@ function ending(thread) {
  */
 function changes(thread) {
   const work = thread.teamWork;
+  const shipped = id => released(thread, id);
   return (work?.sourceChanges ?? []).flatMap(change => {
     const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? null;
-    const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, null]
+    const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, shipped(change.id)]
       : change.state === 'rejected' ? [change.rejectedBy, 'dropped', change.rejectedAt ?? change.updatedAt, null]
         : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · it conflicts with its base branch']
           : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
@@ -134,6 +136,22 @@ function changes(thread) {
       raisedBy, branch: change.branch ?? null, heads: [change.headSha, change.mergeSha].filter(Boolean), results: [],
     }];
   });
+}
+
+/**
+ * Where Releases took a merged change, from its thread entries: "Live in production" once a
+ * deploy build carries it, "Published" once a publish build does, else null. The entries come
+ * one by one, or folded into the change's merged line as `data.release`.
+ */
+export function released(thread, id) {
+  const entries = (thread.conversation ?? []).flatMap(entry => entry?.kind === 'folded' ? entry.entries ?? [] : [entry]);
+  const stages = entries.filter(entry => entry?.kind === 'change' && entry.about?.id === id)
+    .map(entry => entry.data?.release ?? (['published', 'deployed'].includes(entry.data?.state) ? { state: entry.data.state, environment: entry.data.environment } : null))
+    .filter(Boolean);
+  const stage = stages.find(s => s.state === 'deployed') ?? stages.find(s => s.state === 'published');
+  if (!stage) return null;
+  if (stage.state === 'published') return 'Published';
+  return stage.environment ? `Live in ${stage.environment}` : 'Live';
 }
 
 const RESULT = /^results?$/i;
@@ -236,10 +254,11 @@ function waitingOn(entry) {
  * What people did around the thread that no other line shows, attributed: someone added or
  * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
  * and the exchange it answers), a review request, a document shared, and a proposal rejected or retired. Joins,
- * changes, acceptances and outcomes have their own lines above; messages are bubbles.
+ * changes, acceptances and outcomes have their own lines above; messages are bubbles. Back-to-back
+ * revisions of one document by one person are one line (`revisionRuns`).
  */
 function conversation(thread) {
-  return (thread.conversation ?? []).filter(entry => entry && valid(entry.at)).flatMap(entry => {
+  return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap(entry => {
     const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
     switch (entry.kind) {
       case 'participant_added':
@@ -256,10 +275,14 @@ function conversation(thread) {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
         // A line that carries its two versions opens on its changes in the side panel.
         const artifactId = thread.projectId && revisionVersions(entry) ? revisionRecordId(entry.entryId) : null;
-        return [{ ...base, artifactId, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+        // Its change note, the writer's reason, is quoted under the line.
+        return [{ ...base, artifactId, quote: entry.body ?? null, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
       case 'decision':
         return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
+      // Close and Reopen (decision 3b0dca1d): "<name> closed the thread as finished: <note>".
+      case 'outcome':
+        return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
       default:
         return [];
     }
@@ -331,11 +354,19 @@ export function exchangeMessages(thread) {
     const marked = [...String(entry.body ?? '').matchAll(MEDIA_MARK)].map(match => match[1]);
     const mediaIds = [...new Set([...(entry.data?.mediaIds ?? []), ...marked])];
     const about = aboutOf(thread, entry);
+    // A delivery sandbox writes as the member it works for: its bubble says whose sandbox it is,
+    // and it is never the viewer's own words.
+    const sandbox = entry.kind === 'comment' && entry.data?.agent === 'delivery-sandbox';
+    const author = sandbox
+      ? `Delivery sandbox · for ${entry.by?.name ?? 'a teammate'}`
+      : entry.by?.name ?? 'A teammate';
     return {
-      id: `entry:${entry.entryId}`, author: entry.by?.name ?? 'A teammate', authorId: entry.by?.memberId ?? undefined,
+      id: `entry:${entry.entryId}`, author, authorId: sandbox ? undefined : entry.by?.memberId ?? undefined,
       text: String(entry.body ?? '').replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
-      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
+      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(!sandbox && viewer && entry.by?.memberId === viewer),
       ...(mediaIds.length ? { mediaIds } : {}), ...(about ? { about } : {}),
+      // Which agents acted on it, under the bubble (`pickups.rs`).
+      ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),
     };
   });
 }

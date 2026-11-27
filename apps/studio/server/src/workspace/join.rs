@@ -83,6 +83,13 @@ pub(crate) async fn join_in_tx(
     if !recorded {
         return Err(AppError::Invalid(NO_RECORD.into()));
     }
+    // A Closed thread takes no new work: new work starts a new thread that follows from it
+    // (decision 3b0dca1d). Joining a Done thread is allowed and reopens it.
+    if let Some(reason) = super::lifecycle::closed_as(&mut **tx, thread).await? {
+        return Err(AppError::Conflict(format!(
+            "This thread is closed ({reason}). Start the new work as a new thread that follows from it: ask Chief to open one and name this thread. Its owner or a project admin can reopen it instead."
+        )));
+    }
     // An owner or reviewer keeps their role: joining never lowers or raises it.
     sqlx::query("INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member') ON CONFLICT(thread_id,user_id) DO NOTHING")
         .bind(thread)
@@ -259,7 +266,26 @@ pub(crate) async fn finish_in_tx(
     actor: Uuid,
     thread: Uuid,
     operation: &str,
+    more_coming: Option<&str>,
 ) -> AppResult<()> {
+    let reason = more_coming.map(str::trim).filter(|r| !r.is_empty());
+    if more_coming.is_some() && reason.is_none() {
+        return Err(AppError::Invalid(
+            "Say what is still coming in reason, or leave it out when the work is done.".into(),
+        ));
+    }
+    if reason.is_some_and(|r| r.chars().count() > 500) {
+        return Err(AppError::Invalid(
+            "Write the reason in 500 characters or fewer.".into(),
+        ));
+    }
+    // The newest close-out is the one that counts (`team_work/status.rs`).
+    sqlx::query("INSERT INTO thread_closeouts(thread_id,kind,reason) VALUES($1,$2,$3) ON CONFLICT (thread_id) DO UPDATE SET kind=EXCLUDED.kind,reason=EXCLUDED.reason,set_at=now()")
+        .bind(thread)
+        .bind(if reason.is_some() { "more_coming" } else { "done" })
+        .bind(reason)
+        .execute(&mut **tx)
+        .await?;
     let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
         .bind(thread)
         .fetch_one(&mut **tx)
@@ -275,7 +301,10 @@ pub(crate) async fn finish_in_tx(
             subject: None,
             addressed: Vec::new(),
             body: None,
-            data: json!({"state": "finished"}),
+            data: match reason {
+                Some(reason) => json!({"state": "more_coming", "reason": reason}),
+                None => json!({"state": "finished"}),
+            },
             operation: format!("finished:{thread}:{actor}:{operation}"),
         },
     )

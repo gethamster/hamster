@@ -296,6 +296,20 @@ pub fn sandbox() -> Export {
             Some("ax") => Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
                 Arc::new(crate::ax::AxBackend)
             }))),
+            // Chief's team workspace runs every conversation in one sandbox: each
+            // conversation's commands stay in its own directory.
+            Some("process")
+                if crate::minion::binding()
+                    .expect("Valid sandbox binding")
+                    .is_some_and(|binding| binding.kind == "workspace") =>
+            {
+                Some(adam::SandboxBackendSource::Factory(Arc::new(|| {
+                    Arc::new(
+                        crate::conversation_sandbox::ConfinedProcessBackend::new()
+                            .expect("The confined process sandbox backend is available"),
+                    )
+                })))
+            }
             Some(backend @ ("docker" | "process")) => Some(adam::SandboxBackendSource::Value(
                 adam_sandbox::find_backend(backend)
                     .expect("Configured SDK sandbox backend must be linked"),

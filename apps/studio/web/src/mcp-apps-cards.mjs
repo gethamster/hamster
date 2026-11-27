@@ -200,9 +200,6 @@ export function decisionCard(data) {
   };
 }
 
-/** The lifecycle words a decided document's frontmatter records. A standing alone reads "Historical" for each. */
-const OUTCOME_LABELS = { rejected: "Rejected", retired: "Retired", superseded: "Superseded" };
-
 /** "Nov 5" (or "Nov 5, 2025" in another year) in the host's locale; "" for a missing or bad time. */
 export function shortDate(at, locale = undefined, now = new Date()) {
   const date = new Date(at);
@@ -215,7 +212,7 @@ export function shortDate(at, locale = undefined, now = new Date()) {
  * (`standingLabel`), Activity lines from Studio's `receiptSentence`, and relation labels from RELATION_LABELS. */
 export const CARD_WORDS = {
   /** Who stands behind the document: the fact block's label, and the verb a screen reader says before the person. */
-  standsBehind: { proposed: "Proposed", accept: "Accepted", reject: "Rejected", retire: "Retired" },
+  standsBehind: { proposed: "Proposed", accept: "Accepted", reject: "Rejected", retire: "Archived" },
   /** The person as a screen reader says it, in a list row and in the card's byline: "Proposed by Jordan Kim, Nov 5". */
   personName: (verb, actor, date) => `${verb} by ${actor}${date ? `, ${date}` : ""}`,
   /** Before a rejecting or retiring person's note, for a screen reader. */
@@ -272,7 +269,7 @@ export function personChip(card, locale = undefined, now = new Date()) {
 
 /** A decision's pill: what happened to it when its frontmatter says so, else its standing. */
 export function decisionLabel(document) {
-  return OUTCOME_LABELS[document.status] ?? standingLabel(document.standing);
+  return standingLabel(document.standing, document.status);
 }
 
 /** What superseded the document, once that holds (the newer one is accepted, or this one says it was superseded):
@@ -373,6 +370,9 @@ export function captureCard(data, input) {
     status,
     resultText: text(object(source.result).text),
     errorMessage: text(error.message),
+    // A failed turn's typed failure (Studio's `TurnFailure`): the message already says what
+    // failed and what to do, so the card adds no step of its own.
+    errorTyped: Boolean(text(object(error.failure).code)),
     requests,
     activity: captureActivity(source.progress),
     pollAfterMs: typeof source.pollAfterMs === "number" ? source.pollAfterMs : 0,

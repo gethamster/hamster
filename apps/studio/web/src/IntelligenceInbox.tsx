@@ -1,5 +1,5 @@
 import { useEffect,useState } from "react";
-import { CheckCheck,MessageCircle } from "lucide-react";
+import { CheckCheck,ExternalLink,MessageCircleQuestion } from "lucide-react";
 import { Button } from "./components/ui/button";
 import { DetailRow } from "./components/DetailRow";
 import { DividedList } from "./components/DividedList";
@@ -41,8 +41,11 @@ function Input({conversationId,input:i,onReplied}:{conversationId:string;input:N
     if(sent==="ok"){clearAnswer();onReplied();}
   }
   const options=i.options||[];
-  return <DetailRow icon={i.kind==="tool-approval"?<CheckCheck size={17}/>:<MessageCircle size={17}/>} title={i.prompt||i.title} meta={i.targetVersion?`v${i.targetVersion}`:undefined}>
-    {action&&<EvidenceDisclosure label="Requested action"><p>{action.toolName||action.kind}</p>{action.input!==undefined&&<pre className="whitespace-pre-wrap break-all text-sm">{JSON.stringify(action.input,null,2)}</pre>}</EvidenceDisclosure>}
+  const question=i.kind==="question";
+  // A question reads as its one line with its links and options.
+  return <DetailRow icon={i.kind==="tool-approval"?<CheckCheck size={17}/>:<MessageCircleQuestion size={17}/>} title={question?i.question||i.prompt:i.prompt||i.title} meta={question?undefined:i.targetVersion?`v${i.targetVersion}`:undefined}>
+    {question&&!!i.links?.length&&<div className="flex flex-wrap gap-2">{i.links.map(link=><Button key={link.url} nativeButton={false} size="xs" variant="ghost" render={<a href={link.url} target="_blank" rel="noopener noreferrer"/>}><ExternalLink/>{link.label}</Button>)}</div>}
+    {!question&&action&&<EvidenceDisclosure label="Requested action"><p>{action.toolName||action.kind}</p>{action.input!==undefined&&<pre className="whitespace-pre-wrap break-all text-sm">{JSON.stringify(action.input,null,2)}</pre>}</EvidenceDisclosure>}
     {i.canReply&&options.length>0&&<div className="flex flex-wrap gap-2">{options.map(option=><Button key={option.id} size="sm" variant="outline" disabled={busy||!!cached&&cached.value.value.optionId!==option.id} onClick={()=>void reply({optionId:option.id})}>{option.label}</Button>)}</div>}
     {i.canReply&&(i.allowFreeform||options.length===0&&i.display==="text")&&<ChatComposer value={answer} label="Answer Chief" submitLabel={cached?"Retry answer":"Answer"} disabled={busy} error={answerError} textareaProps={{placeholder:"Your answer…",readOnly:!!pendingOperation(identity),onChange:event=>setAnswer(event.target.value)}} onSubmit={()=>void reply({text:answer})}/>}
     {i.unavailableReason&&<p role="status">{i.unavailableReason}</p>}{error&&<p role="alert">{error}</p>}

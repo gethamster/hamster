@@ -199,6 +199,62 @@ async fn postgres_a_conversation_keeps_its_title_outputs_and_ended_questions() -
         assert_eq!(reasons, ["dismissed", "replied"]);
         let listed = summary::list(&pool, org, project, actor, &all, "http://localhost").await?;
         assert_eq!((listed[0]["state"].as_str(), listed[0]["waiting"].as_i64()), (Some("ended"), Some(0)));
+
+        // An agent's ask about a thread, whose first turn's events were not kept: the backfill
+        // titled it "Conversation with Chief". It is titled again from the ask, once.
+        let ask = create_chief(
+            &state,
+            actor,
+            &Create {
+                org_id: org,
+                thread_id: None,
+                project_id: Some(project),
+                operation_id: Uuid::new_v4().to_string(),
+                scope: Some(ChiefScope::Personal),
+            },
+            ChiefScope::Personal,
+        )
+        .await?;
+        sqlx::query("UPDATE agent_conversations SET creation_operation='mcp-invocation-ask',started_by='own_agent',title='Conversation with Chief',title_source='message' WHERE id=$1")
+            .bind(ask).execute(&pool).await?;
+        sqlx::query("INSERT INTO backend_operations(org_id,resource_id,actor_id,operation_id,action,request,request_hash,state) VALUES($1,$2,$3,'op-ask','agent_message',$4,'h','complete')")
+            .bind(org).bind(ask).bind(actor)
+            .bind(json!({"text":format!("On the thread (http://localhost/#thread={thread}), please ask Max for feedback before the change is raised.")}))
+            .execute(&pool).await?;
+        sqlx::query("INSERT INTO conversation_sessions(conversation_id,generation,harness_session_id,state) VALUES($1,1,'a1','active')")
+            .bind(ask).execute(&pool).await?;
+        question(&pool, org, ask, actor, "a1", "r1", "Before the change is raised: is this the look you want?\n\nA long report follows.").await?;
+        assert!(summary::backfill_one(&pool).await?);
+        let (title, source): (String, String) = sqlx::query_as("SELECT title,title_source FROM agent_conversations WHERE id=$1")
+            .bind(ask).fetch_one(&pool).await?;
+        assert_eq!((title.as_str(), source.as_str()), ("Asked you: Before the change is raised: is this the look you want?", "question"));
+        let waiting = summary::Filter { waiting: true, limit: 25, ..Default::default() };
+        let listed = summary::list(&pool, org, project, actor, &waiting, "http://localhost").await?;
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0]["question"]["question"], "Before the change is raised: is this the look you want?");
+        assert_eq!(listed[0]["question"]["details"], "A long report follows.");
+
+        // Nothing moved on: the question still waits. Its thread closed out as done ends it.
+        assert_eq!(questions::end_moot(&pool, org, actor).await?, 0);
+        sqlx::query("INSERT INTO thread_closeouts(thread_id,kind) VALUES($1,'done')")
+            .bind(thread).execute(&pool).await?;
+        assert_eq!(questions::end_moot(&pool, org, actor).await?, 1);
+        assert_eq!(questions::end_moot(&pool, org, actor).await?, 0, "ending again does nothing");
+        assert!(summary::list(&pool, org, project, actor, &waiting, "http://localhost").await?.is_empty(), "it no longer needs you");
+        let ended = questions::ended(&pool, ask, actor).await?;
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert_eq!(ended[0]["ending"], "thread_done");
+        assert_eq!(ended[0]["question"], "Before the change is raised: is this the look you want?");
+        assert!(ended[0]["reason"].as_str().unwrap().starts_with("Its thread was closed out as done"));
+        assert!(questions::closed(&pool, ask, "r1").await?, "an answer to it is refused as gone");
+
+        // What a question was about is gone: it ends for good and can be dismissed.
+        question(&pool, org, ask, actor, "a1", "r2", "Keep the old label?").await?;
+        questions::end(&pool, ask, "r2", questions::Ending::SourceGone).await?;
+        let ended = questions::ended(&pool, ask, actor).await?;
+        assert_eq!(ended[1]["ending"], "source_gone");
+        questions::dismiss(&pool, ask, "r2", actor).await?;
+        assert_eq!(questions::ended(&pool, ask, actor).await?.len(), 1);
         Ok(())
     })
     .await

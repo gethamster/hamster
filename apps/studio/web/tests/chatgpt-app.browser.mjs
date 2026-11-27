@@ -851,13 +851,13 @@ function cells({ threadId, haveWorking, live }) {
       { state: 'fullscreen', mode: 'fullscreen', expectText: /Shard reads are what caused the July timeouts/ },
     ] },
     { variant: 'retired', kind: 'decision', tool: 'show_decision', args: { document_id: doc('24') }, states: [
-      { state: 'inline', expectText: /Retired[\s\S]*Retired by/ },
+      { state: 'inline', expectText: /Archived[\s\S]*Archived by/ },
     ] },
     { variant: 'capture', kind: 'capture', tool: 'capture', args: {}, states: [
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
       ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
       { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
-      { state: 'failed', result: 'capture-failed.shaped', expectText: /Change the wording to capture again/ },
+      { state: 'failed', result: 'capture-failed.shaped', expectText: /Studio could not start the model call/ },
       { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [
@@ -1091,7 +1091,7 @@ async function rereadOnScrollBack(browser, token) {
     await frame.getByText(rationale).waitFor({ timeout: 30_000 });
     assert.ok(await frame.evaluate(() => document.activeElement === document.body || document.activeElement === null), 'The re-read moves no focus.');
     assert.equal(await page.evaluate(() => window.scrollY), 0, 'The re-read moves no scroll.');
-    assert.ok(await frame.getByText('Proposal', { exact: true }).count() > 0, 'The card still shows the proposal.');
+    assert.ok(await frame.getByText('Proposed', { exact: true }).count() > 0, 'The card still shows the proposal.');
   });
   return id;
 }
@@ -1130,7 +1130,7 @@ async function staleRereadAfterAccept(browser, token) {
     await frame.getByText('Accepted', { exact: true }).first().waitFor({ timeout: 30_000 });
     release.resolve();
     await page.waitForTimeout(1_000);
-    assert.equal(await frame.getByText('Proposal', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
+    assert.equal(await frame.getByText('Proposed', { exact: true }).count(), 0, 'The stale re-read does not bring the proposal back.');
     assert.equal(await frame.locator('[data-actions]').getByRole('button', { name: /^(Accept|Reject)$/ }).count(), 0, 'An accepted card offers no Accept or Reject.');
   });
   await assertAccepted(token, id);

@@ -1,4 +1,5 @@
 import { ThreadQuestions } from "./ThreadArtifactList";
+import { FollowsFrom, ThreadClosure } from "./ThreadClosure";
 import { ThreadWork } from "./ThreadWork";
 import { ThreadActionsMenu, useTeamWorkActions, WorkStopConfirmation, type StopSurface } from "./TeamWorkActions";
 import { AGENT_TAKES_TEXT_ONLY, canStop, deliveryAgentTakes, messagesReachChief } from "./work-summary-text.mjs";
@@ -7,7 +8,8 @@ import { ThreadActivityIndicator } from "./components/ThreadActivityIndicator";
 import { FailedTurn } from "./components/FailedTurn";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import { recoveryDividerIndex, recoveryDividerText } from "./recovery-notice.mjs";
-import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type MessageAbout, type TimelineEvent } from "./thread-timeline.mjs";
+import { exchangeMessages, mergeJoins, shownMessages, timelineEvents, timelinePlacements, type MessageAbout, type Pickup, type TimelineEvent } from "./thread-timeline.mjs";
+import { PickupNotes } from "./components/PickupNotes";
 import { foldedNodes } from "./TimelineFold";
 import { AboutPill, ClampedText } from "./components/MessageAbout";
 import { inTimeOrder } from "./timeline-order.mjs";
@@ -34,6 +36,9 @@ import {
   ThreadMessageAction,
 } from "./components/ThreadNavigation";
 import { useThreadViewState } from "./components/useThreadViewState";
+import { useFollowLatest } from "./components/useFollowLatest";
+import { JumpToLatest } from "./components/JumpToLatest";
+import { useScrollbarSize } from "./components/useScrollbarSize";
 import {
   Link,
   UserPlus,
@@ -147,7 +152,7 @@ export function Detail({
     conversation.id === thread.id
       ? artifactTimeline(conversation.messages, thread.records?.artifacts || [])
       : [];
-  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout})[]=[
+  const merged:(typeof conversation.messages[number]&{assistant?:boolean;files?:typeof messageArtifacts[number];metadata?:string|null;exchange?:boolean;outgoing?:boolean;about?:MessageAbout;pickedUp?:Pickup[]})[]=[
     // Chief's opening line goes when it restates the title or the start line carries it (`shownMessages`).
     ...(conversation.id === thread.id ? shownMessages(thread, conversation.messages.map((message,index)=>({...message,files:messageArtifacts[index]})))
       : conversation.messages),
@@ -226,6 +231,14 @@ export function Detail({
     () => threadMessages.snapshot(outboxScope),
   );
   const bubbles = pendingBubbles(outbox, conversation.messages, currentUserId);
+  useScrollbarSize(scrollRef);
+  // The conversation reads like a chat: it opens at the latest and follows new activity only while the
+  // reader is at the bottom; anything arriving while they read further up waits behind the jump button.
+  const latestMessage = displayedConversation.messages.at(-1);
+  const follow = useFollowLatest(scrollRef, {
+    resetKey: conversation.id,
+    activity: [displayedConversation.messages.length, latestMessage?.id ?? latestMessage?.at ?? "", events.length, previews.length, media.length].join(":"),
+  });
   // A refused message's text and files go back to the field, also when it was refused while
   // elsewhere; its reason stays in the outbox (`outbox.refusal`) for every visit until the next Send.
   useMountEffect(() => {
@@ -458,8 +471,7 @@ export function Detail({
     command("comment", { text, mediaIds: uploaded.map(file => file.id) })
       .then(() => {
         flushSync(() => { setDraft(""); files.clear(); setComposerError(null); });
-        const scroller = scrollRef.current;
-        if (scroller) scroller.scrollTop = scroller.scrollHeight;
+        follow.jumpToLatest("instant");
       })
       .catch(error => {
         failed(error, text);
@@ -483,8 +495,7 @@ export function Detail({
       files.clear();
       setComposerError(null);
     });
-    const scroller = scrollRef.current;
-    if (scroller) scroller.scrollTop = scroller.scrollHeight;
+    follow.jumpToLatest("instant");
     sent.catch(error => failed(error, text.trim()));
   }
   function resend() {
@@ -567,7 +578,7 @@ export function Detail({
   const workBody = <>
           {pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           {view === "journey" && (
-            <PageContent align="start">
+            <PageContent>
             <Journey
               showHeading={false}
               thread={thread}
@@ -622,7 +633,7 @@ export function Detail({
           )}
           {view === "handoff" && (
             <PageContent>
-            <section className="handoff-card">
+            <section className="handoff-card mx-auto w-full">
               <PanelContentHeader title="Use in your assistant" />
               <p>
                 Copy the thread into your assistant, then bring its response
@@ -664,8 +675,10 @@ export function Detail({
 
   return (
     <article className="thread-detail flow-detail">
+      {/* One layout per viewer, shared by every thread: where the side panel is docked and its size. */}
       <ReorderablePanels
-        scope={`thread-panes:${thread.id}`}
+        scope={`thread-panes:viewer:${panelViewer || "anonymous"}`}
+        keepSize="page"
         className="workspace-panes"
       >
         <Panel id="chat" label="Chat" minWidth={320} contentWidth="wide" surface="page">
@@ -701,13 +714,17 @@ export function Detail({
                     <PanelOpenIcon size={17} aria-hidden="true" />
                   </Button>
                 )}
+                {conversation.id === thread.id && <ThreadClosure threadId={thread.id} orgId={thread.orgId} projectId={thread.projectId}
+                  status={thread.teamWork?.attention?.status} canClose={thread.closure?.canClose} command={command} />}
                 {stopSurface === "header" && <ThreadActionsMenu actions={workActions} />}
               </>
             }
           />
+          {conversation.id === thread.id && <FollowsFrom from={thread.followsFrom} />}
           {!pageCoversChat && <UncertainLines className="thread-uncertain mb-3" />}
           </PageContent>
           <section className="conversation" aria-label="Conversation">
+            <div className="relative flex min-h-0 flex-1 flex-col">
             <div ref={scrollRef} className="messages">
               <PageContent width="conversation">
               {inbox}
@@ -729,6 +746,8 @@ export function Detail({
                     id={m.exchange ? m.id : undefined}
                     // What a comment or reply is about, as a pill above the bubble.
                     about={m.about ? <AboutPill about={m.about} onOpenArtifact={openDocument} /> : undefined}
+                    // Which agents acted on a comment or message, quietly under its bubble.
+                    footer={m.pickedUp?.length ? <PickupNotes pickups={m.pickedUp} outgoing={!!m.outgoing} /> : undefined}
                     showAuthor={!!timestamp || !!m.exchange || !sameMessageAuthor(previous, m)}
                     assistant={m.assistant}
                     author={
@@ -825,6 +844,8 @@ export function Detail({
               {!ownConversation && <ThreadQuestions work={thread.teamWork} members={thread.members} answering={{ threadId: thread.id, command, currentUserId }} />}
               {(conversation.parentId === null || conversation.object?.kind === "prototype") && <LifecycleQuestions thread={thread} command={command} currentUserId={currentUserId} />}
               </PageContent>
+            </div>
+            <JumpToLatest visible={follow.away} unseen={follow.unseen} onJump={() => follow.jumpToLatest()} />
             </div>
             <PageContent width="conversation" className="conversation-composer shrink-0">
             {/* Ended work's status is the timeline's last delivery line, so the bar shows only live or waiting work. */}

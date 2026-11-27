@@ -58,6 +58,7 @@ pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
+pub mod mine;
 pub mod notice;
 pub mod prompts;
 pub mod setup;
@@ -69,6 +70,7 @@ use crate::{AppState, error::AppResult};
 use axum::http::HeaderMap;
 use serde_json::Value;
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 /// The chat providers Studio has an adapter for.
@@ -125,6 +127,8 @@ pub struct CommandCall {
     pub text: String,
     /// The provider's id of the workspace it ran in, when the request says.
     pub workspace: Option<String>,
+    /// Where an answer that takes longer than the provider waits can be sent, when there is one.
+    pub later: Option<String>,
 }
 
 /// Ask: one message a chat user sent the app.
@@ -210,8 +214,8 @@ impl Message {
     }
 }
 
-/// The name people call the app by when they do not mention it ("Supabuild, …").
-pub(crate) const APP_WORD: &str = "supabuild";
+/// The name people call the app by when they do not mention it ("Hamster, …").
+pub(crate) const APP_WORD: &str = "hamster";
 
 /// How a message that does not mention the app uses its name.
 #[derive(Debug, PartialEq)]
@@ -224,7 +228,7 @@ pub(crate) enum Named {
 }
 
 /// Whether `text` speaks to the app by name. `label` is the instance's own word in the app's
-/// name ("Supabuild foundry"), skipped after the name. Clear: the message starts with the name
+/// name ("Hamster foundry"), skipped after the name. Clear: the message starts with the name
 /// (after an optional greeting) and the name is followed by punctuation or the rest is a
 /// question. Unsure: it starts with the name otherwise, or names the app anywhere in a question.
 // ponytail: one fixed word plus the instance label; read the app's display name from the
@@ -391,23 +395,104 @@ impl Provider {
         }
     }
 
-    /// Prompt: posts to `user` in their direct conversation with the app: `section` above a
-    /// button for each of `options` when given, and `text` (the full prompt, options numbered)
+    /// Prompt: posts to `user` in their direct conversation with the app (under `thread` when
+    /// given): `section` above a button for each of `options` when given, and `text` (the full prompt, options numbered)
     /// where buttons do not show. Returns the conversation and the message's id there.
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
+        thread: Option<&str>,
         text: &str,
         section: &str,
         prompt: Uuid,
         options: &[Value],
+        card: Option<(&Value, &str)>,
     ) -> AppResult<(String, String)> {
         match self {
             Provider::Slack => {
-                let blocks = slack::prompt_blocks(section, prompt, options);
-                slack::api::post_blocks(&install.token, user, None, text, blocks).await
+                // A card (with its link) when there is one and Slack can show it.
+                let blocks = card
+                    .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
+                    .filter(|blocks| !blocks.is_empty())
+                    .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
+                slack::api::post_blocks(&install.token, user, thread, text, blocks).await
             }
+        }
+    }
+
+    /// Prompt: replaces a card that has no options (a teammate's messages) at `ts`.
+    async fn update_prompt(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        text: &str,
+        card: &Value,
+        link: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::prompt_card_blocks(card, Uuid::nil(), &[], link);
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Summary: posts `text` in `channel` (a user id opens the app's DM with them), under `thread`
+    /// when given, with a link `button` (label, URL) and a "Show them here" `show` value when given. Returns the conversation and the message's id there.
+    async fn post_note(
+        self,
+        install: &Install,
+        channel: &str,
+        thread: Option<&str>,
+        text: &str,
+        button: Option<(&str, &str)>,
+        show: Option<&str>,
+    ) -> AppResult<(String, String)> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::note_blocks(text, button, show);
+                slack::api::post_blocks(&install.token, channel, thread, text, blocks).await
+            }
+        }
+    }
+
+    /// Summary: replaces the note at `ts`. `false` when it can no longer be edited.
+    async fn update_note(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        text: &str,
+        button: Option<(&str, &str)>,
+        show: Option<&str>,
+    ) -> AppResult<bool> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::note_blocks(text, button, show);
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks).await
+            }
+        }
+    }
+
+    /// Summary: removes the app's own message at `ts`.
+    async fn delete_message(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::call(
+                &install.token,
+                "chat.delete",
+                serde_json::json!({"channel": conversation, "ts": ts}),
+            )
+            .await
+            .map(drop),
         }
     }
 
@@ -453,10 +538,25 @@ impl Provider {
         }
     }
 
+    /// Markdown as the provider's own markup, for a reply that is sent as plain text.
+    fn markup(self, text: &str) -> String {
+        match self {
+            Provider::Slack => adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text),
+        }
+    }
+
     /// The answer to a command, as the provider reads it: shown only to the person who ran it.
     fn private_reply(self, text: &str) -> Value {
         match self {
             Provider::Slack => serde_json::json!({"response_type": "ephemeral", "text": text}),
+        }
+    }
+
+    /// Sends a command's answer after the provider stopped waiting for it, to the address the
+    /// command gave (`CommandCall::later`). It replaces the first reply.
+    async fn late_reply(self, later: &str, text: &str) -> AppResult<()> {
+        match self {
+            Provider::Slack => slack::api::respond(later, &self.private_reply(text)).await,
         }
     }
 
@@ -789,7 +889,14 @@ impl AppAddress {
 
 /// The app's name from the instance's own address, as the GitHub App's is.
 fn app_name(origin: &str) -> String {
-    format!("Supabuild {}", app_label(origin))
+    let label = app_label(origin);
+    let mut chars = label.chars();
+    // Capitalized for display only; the label itself (the host's word) is not changed.
+    let shown: String = chars
+        .next()
+        .map(|c| c.to_uppercase().chain(chars).collect())
+        .unwrap_or_default();
+    format!("{PRODUCT_NAME} {shown}")
 }
 
 /// The instance's own word in the app's name: the first label of its host.
@@ -821,11 +928,59 @@ pub fn router() -> axum::Router<AppState> {
         .merge(app::router())
         .merge(update::router())
         .merge(link::router())
+        .merge(mine::router())
+}
+
+/// A Slack DM to member `actor` from the app, when their Slack is linked and DMs are on (the
+/// installation's setting and the member's own, as for question prompts). `Ok(false)`: no such
+/// link, or DMs are off, so nothing was sent. The text names no person but the sender.
+pub(crate) async fn direct_message(state: &AppState, actor: Uuid, text: &str) -> AppResult<bool> {
+    let linked: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
+         WHERE l.actor_id=$1 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled \
+         ORDER BY l.created_at DESC LIMIT 1",
+    )
+    .bind(actor)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((id, user)) = linked else {
+        return Ok(false);
+    };
+    let Some(install) = install(state, id).await? else {
+        return Ok(false);
+    };
+    install.provider.post_direct(&install, &user, text).await?;
+    Ok(true)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Message, Named, Provider, named};
+    use super::{Message, Named, Provider, app_label, app_name, named};
+
+    #[test]
+    fn the_app_name_capitalizes_the_instance_word_only_for_display() {
+        assert_eq!(
+            app_name("https://staging.tryhamster.dev"),
+            concat!(studio_core::product_name!(), " Staging")
+        );
+        assert_eq!(
+            app_name("https://Edwin-org.tryhamster.dev"),
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
+        assert_eq!(
+            app_name("not a url"),
+            concat!(studio_core::product_name!(), " Studio")
+        );
+        // Slack allows 35 characters; the label is cut at 20, so the name is at most 30.
+        let long = app_name("https://abcdefghijklmnopqrstuvwxyz0123.example.dev");
+        assert_eq!(
+            long,
+            concat!(studio_core::product_name!(), " Abcdefghijklmnopqrst")
+        );
+        assert!(long.chars().count() <= 35);
+        // The stored label, used to recognize mentions, stays as the host wrote it.
+        assert_eq!(app_label("https://staging.tryhamster.dev"), "staging");
+    }
 
     #[test]
     fn a_message_that_calls_the_app_by_name_is_answered_like_a_mention() {
@@ -833,27 +988,27 @@ mod tests {
             assert_eq!(named(text, "foundry"), Named::Clear(rest.into()), "{text}")
         };
         clear(
-            "Supabuild what do I need to focus on next?",
+            "Hamster what do I need to focus on next?",
             "what do I need to focus on next?",
         );
-        clear("supabuild foundry what is open?", "what is open?");
-        clear("Supabuild, summarize the release", "summarize the release");
-        clear("hey Supabuild: what changed today", "what changed today");
+        clear("hamster foundry what is open?", "what is open?");
+        clear("Hamster, summarize the release", "summarize the release");
+        clear("hey Hamster: what changed today", "what changed today");
         clear(
-            "@supabuild which threads are mine?",
+            "@hamster which threads are mine?",
             "which threads are mine?",
         );
-        clear("Supabuild?", "");
+        clear("Hamster?", "");
         for unsure in [
-            "Supabuild summarize the release",
-            "can supabuild tell me what changed?",
+            "Hamster summarize the release",
+            "can hamster tell me what changed?",
         ] {
             assert_eq!(named(unsure, "foundry"), Named::Unsure, "{unsure}");
         }
         for no in [
-            "I pushed it to supabuild yesterday",
+            "I pushed it to hamster yesterday",
             "what is next?",
-            "supabuilds are fun?",
+            "hamsters are fun?",
         ] {
             assert_eq!(named(no, "foundry"), Named::No, "{no}");
         }

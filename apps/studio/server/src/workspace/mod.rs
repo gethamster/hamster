@@ -6,6 +6,9 @@ pub(crate) mod commands;
 pub(crate) mod join;
 #[cfg(test)]
 mod join_smoke;
+pub(crate) mod lifecycle;
+#[cfg(test)]
+mod lifecycle_smoke;
 pub(crate) use commands::comment_operation;
 pub use commands::{Command, execute as execute_command};
 mod list;
@@ -31,7 +34,7 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
 };
-pub use list::list_threads;
+pub use list::{MAX_PAGE, list_thread_page, list_threads};
 pub(crate) use projection::{OPEN, open_questions, thread_attention};
 pub use projection::{project_thread, record_backend_state};
 use serde::Deserialize;
@@ -196,8 +199,13 @@ fn idea_title(idea: &str) -> String {
         return idea.to_owned();
     }
     let cut: String = idea.chars().take(TITLE_CHARS).collect();
-    let words = cut.rsplit_once(char::is_whitespace).map_or(cut.as_str(), |(head, _)| head);
-    format!("{}…", words.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c)))
+    let words = cut
+        .rsplit_once(char::is_whitespace)
+        .map_or(cut.as_str(), |(head, _)| head);
+    format!(
+        "{}…",
+        words.trim_end_matches(|c: char| c.is_whitespace() || ",;:.-".contains(c))
+    )
 }
 
 #[cfg(test)]
@@ -209,7 +217,10 @@ mod idea_title_tests {
         assert_eq!(idea_title("  Fix login  "), "Fix login");
         let long = "Redesign the version-history picker, and make the release record show who approved it and when";
         let title = idea_title(long);
-        assert!(title.ends_with("and make the release record show who approved…"), "{title}");
+        assert!(
+            title.ends_with("and make the release record show who approved…"),
+            "{title}"
+        );
         assert!(title.chars().count() <= 86);
         assert_eq!(idea_title(&"x".repeat(200)).chars().count(), 86);
     }
@@ -293,10 +304,7 @@ pub(crate) async fn create_thread_in_tx(
     sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,private,creator_id) VALUES($1,$2,$3,$5,'thread',false,$4)").bind(id).bind(input.org_id).bind(input.project_id).bind(actor).bind(scope).execute(&mut **tx).await?;
     sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,$2,$3)")
         .bind(id)
-        .bind(title.map_or_else(
-            || idea_title(&input.idea),
-            str::to_owned,
-        ))
+        .bind(title.map_or_else(|| idea_title(&input.idea), str::to_owned))
         .bind(input.idea.trim())
         .execute(&mut **tx)
         .await?;

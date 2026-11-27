@@ -538,13 +538,13 @@
       ],
       "given": "Lena's accepted decision is on the idea's thread, and Marcus and Lena can both edit the project's knowledge",
       "when": "Marcus's bot proposes changes to it (create knowledge/<documentId>/revisions?key=<key>&revision=<revision>), Lena's bot publishes an unrelated note, and Marcus's bot edits the proposal again",
-      "then": "the thread shows one “Marcus proposed changes” line per edit and none for Lena's note; each line counts lines against the version before it and opens, from View changes, on that version with the added and removed lines; over MCP each entry names both versions (data.documentId at data.revision, data.previousDocumentId at data.previousRevision), and both read back with read knowledge/<documentId>?revision=<revision>",
+      "then": "the thread shows a “Marcus proposed changes” line for each real edit (edits in a row with nothing else on the thread between them read as one line, as in revisions-in-a-row-are-one-line) and none for Lena's note; each line counts lines against the version before it and opens, from View changes, on that version with the added and removed lines; over MCP each entry names both versions (data.documentId at data.revision, data.previousDocumentId at data.previousRevision), and both read back with read knowledge/<documentId>?revision=<revision>",
       "falsifier": "Lena's unrelated publication adds a line, a line is attributed to someone who did not edit the proposal, its counts compare with the accepted original after the first edit, or a line cannot be opened on its changes"
     },
     {
       "id": "followers-hear-of-it",
       "label": "Followers hear",
-      "title": "Everyone on the thread hears what others did, not their own actions",
+      "title": "Everyone on the thread hears what others did; a change's outcome reaches the person who acted too",
       "who": "Marcus",
       "screens": [
         {
@@ -553,8 +553,53 @@
       ],
       "given": "Marcus follows the thread because Lena's message addressed him, and his connection has a Supabuild webhook",
       "when": "Lena replies and revises the proposal",
-      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own actions",
-      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own action"
+      "then": "Marcus's receiver gets one thread.activity event for each, with its summary and a link to the thread; Lena's gets none for her own words, only for her own change's outcomes (merged, published, live)",
+      "falsifier": "A follower hears nothing, hears the same entry twice, or a member hears of their own comment, message or proposal"
+    },
+    {
+      "id": "your-own-merge-reaches-you",
+      "label": "Own merge heard",
+      "title": "Lena approves and merges Marcus's change, and her own bot hears it merged",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot tells her \"You merged the change “Show Frankfurt on the label”\" with the thread's link, and Marcus's bot tells him \"Lena merged the change …\"."
+        }
+      ],
+      "given": "Marcus raised a change on Lena's thread, and Lena's connection has a Supabuild webhook",
+      "when": "Lena approves the change, so Studio merges it",
+      "then": "Lena's receiver gets thread.activity saying she merged it, and Marcus's says Lena merged it; approving put Lena on the thread's followers if she was not already",
+      "falsifier": "Lena hears nothing of her own merge, hears it twice, or hears an echo of her own comment"
+    },
+    {
+      "id": "the-change-goes-live",
+      "label": "Live heard",
+      "title": "Everyone on the thread, Lena included, hears the change is live in production, and the thread says so",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The bot says \"The change “Show Frankfurt on the label” is live in production\"; the thread's line reads \"Lena merged · Show Frankfurt on the label · Live in production\"."
+        }
+      ],
+      "given": "Lena merged the change and Releases runs the project's builds",
+      "when": "a succeeded deploy build of the merge commit, or of a later merge on the same branch, is recorded in Releases",
+      "then": "within 60 seconds every follower, Lena and Marcus included, gets thread.activity saying the change is live in that environment, once; a publish build says published; the thread's change line shows Live in production; with Releases off nothing is sent",
+      "falsifier": "the notice comes before a build carries the merge, comes twice, misses the person who merged, or the thread's line still ends at merged"
+    },
+    {
+      "id": "a-burst-is-one-call",
+      "label": "Burst batched",
+      "title": "A burst of activity reaches Lena's bot as one call, with every update in order",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Lena's bot gets one call named events.batch: \"4 updates from Supabuild: 1. … 2. … 3. … 4. …\", and each update whole in events, oldest first."
+        }
+      ],
+      "given": "Lena's connection has a Supabuild webhook, batching on as by default",
+      "when": "Marcus posts four comments on the thread within two seconds",
+      "then": "Lena's receiver gets one call: events.batch, version 2, a numbered summary of all four and each event whole in order, each with its own eventId; a lone event still arrives in the single-event shape; with batch=off each comes as its own call",
+      "falsifier": "the burst arrives as several calls, an update is missing or out of order, or a lone event comes wrapped as a batch"
     },
     {
       "id": "comment-on-the-proposal",
@@ -1800,6 +1845,346 @@
       "falsifier": "Two timeline lines differ in type size or indent, a system line reads as dark as a proposal, a link or time drops onto its own indented line, the rail breaks between two lines of one run, an opened fold indents its lines, a row's status or action squeezes its title into a narrow column, or the conversation scrolls sideways at 390 px"
     },
     {
+      "id": "the-panel-stays-where-you-left-it",
+      "label": "Panel stays put",
+      "title": "Max docks the thread's side panel and sizes it once, and every thread opens it that way",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-docked",
+          "data": {
+            "side": "right",
+            "size": 420,
+            "span": 1200,
+            "thread": {
+              "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+              "projectId": "tessera",
+              "title": "Slack ambient engagement",
+              "viewerId": "max",
+              "members": [
+                {
+                  "id": "edwin",
+                  "name": "Edwin",
+                  "role": "owner"
+                },
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Edwin",
+                  "authorId": "edwin",
+                  "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                  "at": "2026-11-23T05:50:00Z"
+                }
+              ],
+              "teamWork": {
+                "sourceChanges": [
+                  {
+                    "id": "submission:7d1a1116",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-shadow",
+                    "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                    "raisedAt": "2026-11-23T05:58:45Z",
+                    "state": "rejected",
+                    "requestedBy": "Edwin",
+                    "headSha": "7d1a11160000",
+                    "rejectedBy": "Edwin",
+                    "rejectedAt": "2026-11-23T18:37:04Z"
+                  },
+                  {
+                    "id": "submission:23c857c8",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/model-broker-typesafe",
+                    "subject": "feat(model-broker): decision calls go through the broker",
+                    "raisedAt": "2026-11-23T06:56:41Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "23c857c80000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T06:56:50Z"
+                  },
+                  {
+                    "id": "submission:8f33a543",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-post",
+                    "subject": "feat(studio): every channel takes part in ambient engagement",
+                    "raisedAt": "2026-11-23T18:09:16Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "8f33a5430000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:12:26Z"
+                  },
+                  {
+                    "id": "submission:ea6eb895",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-bot-engagement",
+                    "subject": "feat(studio): Jev decisions through the model broker",
+                    "raisedAt": "2026-11-23T18:09:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "ea6eb8950000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:13:19Z"
+                  },
+                  {
+                    "id": "submission:9c0ecab2",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/slack-ambient-modes",
+                    "subject": "feat(chat): per-channel ambient off, shadow and on",
+                    "raisedAt": "2026-11-23T20:27:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "9c0ecab20000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T20:31:52Z"
+                  },
+                  {
+                    "id": "submission:48fd2750",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/rabbitfish",
+                    "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                    "raisedAt": "2026-11-23T21:43:08Z",
+                    "state": "held",
+                    "requestedBy": "Edwin",
+                    "headSha": "48fd27500000",
+                    "updatedAt": "2026-11-24T00:05:10Z"
+                  },
+                  {
+                    "id": "submission:7ee7aeeb",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/cooldown-ambient",
+                    "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                    "raisedAt": "2026-11-24T00:01:46Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "7ee7aeeb0000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-24T01:12:56Z"
+                  }
+                ]
+              },
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "f",
+                    "fileId": "f",
+                    "title": "Slack and Teams bots",
+                    "path": "features/slack.md",
+                    "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                    "publishedAt": "2026-11-23T20:21:44Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r1",
+                    "fileId": "r1",
+                    "title": "Jev decision calls through OpenRouter",
+                    "path": "results/jev-openrouter.md",
+                    "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                    "publishedAt": "2026-11-23T21:43:23Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r2",
+                    "fileId": "r2",
+                    "title": "Credit-gated and billed at cost",
+                    "path": "results/jev-gate.md",
+                    "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                    "publishedAt": "2026-11-23T23:06:56Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "d",
+                    "fileId": "d",
+                    "title": "Jev through the install's own broker",
+                    "path": "decisions/own-broker.md",
+                    "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                    "publishedAt": "2026-11-24T01:06:08Z",
+                    "publishedBy": "Edwin",
+                    "acceptedAt": "2026-11-24T01:12:56Z",
+                    "acceptedBy": "Edwin"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        {
+          "web": "thread-docked",
+          "data": {
+            "side": "bottom",
+            "size": 260,
+            "span": 720,
+            "thread": {
+              "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+              "projectId": "tessera",
+              "title": "Slack ambient engagement",
+              "viewerId": "max",
+              "members": [
+                {
+                  "id": "edwin",
+                  "name": "Edwin",
+                  "role": "owner"
+                },
+                {
+                  "id": "max",
+                  "name": "Max",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Edwin",
+                  "authorId": "edwin",
+                  "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                  "at": "2026-11-23T05:50:00Z"
+                }
+              ],
+              "teamWork": {
+                "sourceChanges": [
+                  {
+                    "id": "submission:7d1a1116",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-shadow",
+                    "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                    "raisedAt": "2026-11-23T05:58:45Z",
+                    "state": "rejected",
+                    "requestedBy": "Edwin",
+                    "headSha": "7d1a11160000",
+                    "rejectedBy": "Edwin",
+                    "rejectedAt": "2026-11-23T18:37:04Z"
+                  },
+                  {
+                    "id": "submission:23c857c8",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/model-broker-typesafe",
+                    "subject": "feat(model-broker): decision calls go through the broker",
+                    "raisedAt": "2026-11-23T06:56:41Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "23c857c80000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T06:56:50Z"
+                  },
+                  {
+                    "id": "submission:8f33a543",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-ambient-post",
+                    "subject": "feat(studio): every channel takes part in ambient engagement",
+                    "raisedAt": "2026-11-23T18:09:16Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "8f33a5430000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:12:26Z"
+                  },
+                  {
+                    "id": "submission:ea6eb895",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/studio-slack-bot-engagement",
+                    "subject": "feat(studio): Jev decisions through the model broker",
+                    "raisedAt": "2026-11-23T18:09:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "ea6eb8950000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T18:13:19Z"
+                  },
+                  {
+                    "id": "submission:9c0ecab2",
+                    "repository": "gethamster/oss-system",
+                    "branch": "feat/slack-ambient-modes",
+                    "subject": "feat(chat): per-channel ambient off, shadow and on",
+                    "raisedAt": "2026-11-23T20:27:22Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "9c0ecab20000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-23T20:31:52Z"
+                  },
+                  {
+                    "id": "submission:48fd2750",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/rabbitfish",
+                    "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                    "raisedAt": "2026-11-23T21:43:08Z",
+                    "state": "held",
+                    "requestedBy": "Edwin",
+                    "headSha": "48fd27500000",
+                    "updatedAt": "2026-11-24T00:05:10Z"
+                  },
+                  {
+                    "id": "submission:7ee7aeeb",
+                    "repository": "gethamster/oss-system",
+                    "branch": "chowed/cooldown-ambient",
+                    "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                    "raisedAt": "2026-11-24T00:01:46Z",
+                    "state": "merged",
+                    "requestedBy": "Edwin",
+                    "headSha": "7ee7aeeb0000",
+                    "approvedBy": "Edwin",
+                    "approvedAt": "2026-11-24T01:12:56Z"
+                  }
+                ]
+              },
+              "records": {
+                "artifacts": [
+                  {
+                    "id": "f",
+                    "fileId": "f",
+                    "title": "Slack and Teams bots",
+                    "path": "features/slack.md",
+                    "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                    "publishedAt": "2026-11-23T20:21:44Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r1",
+                    "fileId": "r1",
+                    "title": "Jev decision calls through OpenRouter",
+                    "path": "results/jev-openrouter.md",
+                    "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                    "publishedAt": "2026-11-23T21:43:23Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "r2",
+                    "fileId": "r2",
+                    "title": "Credit-gated and billed at cost",
+                    "path": "results/jev-gate.md",
+                    "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                    "publishedAt": "2026-11-23T23:06:56Z",
+                    "publishedBy": "Edwin"
+                  },
+                  {
+                    "id": "d",
+                    "fileId": "d",
+                    "title": "Jev through the install's own broker",
+                    "path": "decisions/own-broker.md",
+                    "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                    "publishedAt": "2026-11-24T01:06:08Z",
+                    "publishedBy": "Edwin",
+                    "acceptedAt": "2026-11-24T01:12:56Z",
+                    "acceptedBy": "Edwin"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "given": "Two threads open in Studio on a desktop, with the side panel showing beside the chat",
+      "when": "Max drags the side panel to the bottom or the left and drags its edge to a new size, then opens the other thread, reloads the page, and opens it again in a smaller window",
+      "then": "every thread opens the side panel where Max docked it and at the size he left it: the same width beside the chat, or the same height at the bottom, kept apart so each comes back when he docks there again; in a smaller window the panel shrinks to fit and the chat keeps its minimum width; a teammate on the same browser keeps their own layout; where the browser refuses storage the panel still docks and resizes for the visit and says the layout could not be saved; at phone width the panel stays a full-width drawer",
+      "falsifier": "Opening another thread or reloading puts the panel back on the right at its default size, the size saved in a large window pushes the chat under its minimum in a small one, docking at the bottom takes the side panel's width as its height, one viewer's layout shows for another, or refused storage breaks docking"
+    },
+    {
       "id": "the-lists-line-up",
       "label": "Lists line up",
       "title": "Max browses the Threads list and Knowledge built from the same components as the thread page, at any width",
@@ -1872,6 +2257,43 @@
       "falsifier": "A list's text starts at a different edge from its search box, a status column squeezes names at phone width, a selected row loses its status pill, a page still loads its own stylesheet, or a filter, grouping or open behaves differently from before"
     },
     {
+      "id": "titles-keep-the-room",
+      "label": "Titles keep room",
+      "title": "Max reads whole thread titles on the Threads list at any width, with the side nav open",
+      "who": "Max",
+      "screens": [
+        {
+          "web": "thread-list",
+          "data": {
+            "rows": [
+              {
+                "id": "t1",
+                "title": "Accepting a revision proposal reports \"rejected\" in the decision.requested event",
+                "description": "A revision accept reads as rejected",
+                "status": "In progress"
+              },
+              {
+                "id": "t2",
+                "title": "Show each oss-verdict obligation as a report-only check with its evidence, explained for reviewers",
+                "description": "Verdict obligations as checks",
+                "status": "Idle"
+              },
+              {
+                "id": "t3",
+                "title": "Delivery skips Cursor for now and checks out every repository a round names",
+                "description": "Every named repository is checked out",
+                "status": "Done"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "A project with threads whose titles run to a full sentence, some Idle, Done or Stopped with a reason, open in Studio on a laptop with the side nav open, a narrower window, or a phone, in light or dark",
+      "when": "Max opens the Threads list, narrows the window, groups it by status and scrolls, then opens it on a phone and sorts it by title from Display",
+      "then": "the title takes the width the other columns leave and wraps to two lines before it is cut; Owner narrows to its avatar, Detail stays its own column and narrows, then hides when the table is too narrow or no row has one, Updated stays short; on a phone each row stacks the title, then status, detail and time; the header stays put while the rows scroll, grouping and column sorting behave as before, and Display sorts the stacked rows",
+      "falsifier": "At about 1100 px with the nav open a title is cut to a few characters while Detail, Owner or Updated keeps a wide column, Detail folds into the title, the header scrolls away, a phone row puts status beside a squeezed title, or the page scrolls sideways at 390 px"
+    },
+    {
       "id": "one-notice-for-the-decider",
       "label": "One notice",
       "title": "Marcus, who can approve, hears of Lena's proposal once, as a decision to make",
@@ -1885,6 +2307,87 @@
       "when": "the proposal starts waiting on them",
       "then": "Marcus's bot tells him once that the proposal waits for his decision; Priya's bot tells her it was brought to the thread, waiting on her; the thread still shows the proposal line to everyone",
       "falsifier": "Marcus hears of the same proposal twice, or Priya hears nothing"
+    },
+    {
+      "id": "a-late-decision-says-who-decided",
+      "label": "Already decided",
+      "title": "Marcus decides on a proposal Lena already accepted, and is told she did instead of getting an error",
+      "who": "Marcus",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-current",
+            "head": "fixture-current",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "updates-onboarding",
+              "type": "decision",
+              "title": "Offer updates during onboarding",
+              "standing": "accepted",
+              "status": "accepted",
+              "revision": "fixture-current",
+              "path": "decisions/updates-onboarding.md",
+              "content": "---\ntype: decision\ntitle: Offer updates during onboarding\nsupabuild:\n  status: accepted\n---\nRight after a person connects their bot, offer Supabuild updates in the same chat, once."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": [
+              {
+                "id": "r1",
+                "action": "accept",
+                "reviewedRevision": "fixture-proposed",
+                "revision": "fixture-current",
+                "rationale": "",
+                "actor": "Lena Fischer",
+                "actorId": "lena",
+                "at": "2026-11-25T20:24:00Z",
+                "superseded": [],
+                "channel": "studio"
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Marcus opened Lena's proposal from a notification and typed a reason, and Lena accepted it a minute later",
+      "when": "Marcus presses Reject (or his bot sends the same decision at the revision he read)",
+      "then": "nothing is recorded; Studio shows the current version with \"Lena Fischer accepted this on <date>\" in place of the buttons, and his bot is told Lena already accepted it and that no decision is needed",
+      "falsifier": "a raw server message or red error shows, the accepted decision is retired by his stale Reject, or his page keeps offering Accept and Reject"
+    },
+    {
+      "id": "a-changed-proposal-shows-the-latest",
+      "label": "Shows latest",
+      "title": "Lena revises the proposal while Marcus has it open, and his page catches up by itself",
+      "who": "Marcus",
+      "screens": [
+        {
+          "missing": "While a proposal waits for a decision, the open page reads it again on focus and every ten seconds; a change by someone else shows the new text with \"Lena Fischer updated this. Showing the latest.\" and keeps the reason Marcus typed."
+        }
+      ],
+      "given": "Marcus has Lena's proposal open with a reason typed, and nothing else in the project matters to his decision",
+      "when": "Lena revises the proposal, or anyone publishes an unrelated document",
+      "then": "within ten seconds his page shows the new text, says Lena updated it and keeps his reason; an unrelated publication changes nothing, and his decision on the unchanged text goes through",
+      "falsifier": "his page keeps the old text, his reason is lost, the inline editor saves the old text over hers, or an unrelated publication makes his decision fail"
+    },
+    {
+      "id": "deciding-puts-you-on-the-thread",
+      "label": "Decider joins",
+      "title": "Lena, who accepted a proposal on the thread, shows under its People and hears what follows",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "After Lena accepts a proposal on the thread, the thread's People lists her as a Participant and she follows it; a later comment by Marcus reaches her as thread.activity."
+        }
+      ],
+      "given": "Lena is not on the thread's People and does not follow it",
+      "when": "she accepts, rejects or archives a proposal on the thread, or comments on the thread or on one of its proposals or changes",
+      "then": "she is listed among the thread's People as a member and follows it, so Marcus's next comment reaches her; someone removed from the thread stays removed, and people who decided or commented before this are listed once",
+      "falsifier": "she is missing from People, hears nothing of later activity, or deciding puts back someone who was removed"
     },
     {
       "id": "the-thread-says-how-it-ended",
@@ -2160,6 +2663,787 @@
       "when": "Lena stops it from her bot with a short reason (update threads/<threadId>/cancellation?key=<key>, the reason as body), or the delivery fails on its own",
       "then": "the timeline ends with \"Lena stopped the delivery: <her reason>\" or \"Delivery failed: <what failed>\", and Marcus's bot tells him the same line",
       "falsifier": "The thread just says \"Delivery stopped\" with no name, a failure leaves no line, or a follower is not told"
+    },
+    {
+      "id": "the-thread-opens-at-the-latest",
+      "label": "Opens at latest",
+      "title": "Lena opens a long thread and lands on its newest message, like a chat",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "latest",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                },
+                {
+                  "id": "m2",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Two, with a short wait between them.",
+                  "at": "2026-11-24T09:08:00Z"
+                },
+                {
+                  "id": "m3",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Does the second retry wait longer?",
+                  "at": "2026-11-24T09:12:00Z"
+                },
+                {
+                  "id": "m4",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Yes, twice as long. I put it in the proposal.",
+                  "at": "2026-11-24T09:16:00Z"
+                },
+                {
+                  "id": "m5",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Who tells the customer when both fail?",
+                  "at": "2026-11-24T09:20:00Z"
+                },
+                {
+                  "id": "m6",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "The delivery line on the thread says so, and Priya's bot hears of it.",
+                  "at": "2026-11-24T09:24:00Z"
+                },
+                {
+                  "id": "m7",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Good. Can we try it on the staging queue first?",
+                  "at": "2026-11-24T09:28:00Z"
+                },
+                {
+                  "id": "m8",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "I'll run it there tonight and post what I see.",
+                  "at": "2026-11-24T09:32:00Z"
+                },
+                {
+                  "id": "m9",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Staging ran 140 deliveries; three retried once, none twice.",
+                  "at": "2026-11-24T09:36:00Z"
+                },
+                {
+                  "id": "m10",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Then I'm happy with two. Marcus?",
+                  "at": "2026-11-24T09:40:00Z"
+                },
+                {
+                  "id": "m11",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Accepting it now.",
+                  "at": "2026-11-24T09:44:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": []
+            }
+          }
+        }
+      ],
+      "given": "A thread with a long conversation, more than a screen of messages and timeline lines, that Lena has opened before and scrolled to the top of",
+      "when": "Lena opens the thread in Studio, on a desktop or at phone width",
+      "then": "the conversation shows its newest message at the bottom, just above the comment box, with no Jump to latest button, every time she opens it",
+      "falsifier": "The thread opens at its oldest message or where she last left it, or it opens at the bottom and then jumps somewhere else as images and lines load"
+    },
+    {
+      "id": "jump-back-to-the-latest",
+      "label": "Jump to latest",
+      "title": "Lena scrolls up to reread, and one button takes her back to the latest",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "away",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                },
+                {
+                  "id": "m2",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Two, with a short wait between them.",
+                  "at": "2026-11-24T09:08:00Z"
+                },
+                {
+                  "id": "m3",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Does the second retry wait longer?",
+                  "at": "2026-11-24T09:12:00Z"
+                },
+                {
+                  "id": "m4",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Yes, twice as long. I put it in the proposal.",
+                  "at": "2026-11-24T09:16:00Z"
+                },
+                {
+                  "id": "m5",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Who tells the customer when both fail?",
+                  "at": "2026-11-24T09:20:00Z"
+                },
+                {
+                  "id": "m6",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "The delivery line on the thread says so, and Priya's bot hears of it.",
+                  "at": "2026-11-24T09:24:00Z"
+                },
+                {
+                  "id": "m7",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Good. Can we try it on the staging queue first?",
+                  "at": "2026-11-24T09:28:00Z"
+                },
+                {
+                  "id": "m8",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "I'll run it there tonight and post what I see.",
+                  "at": "2026-11-24T09:32:00Z"
+                },
+                {
+                  "id": "m9",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Staging ran 140 deliveries; three retried once, none twice.",
+                  "at": "2026-11-24T09:36:00Z"
+                },
+                {
+                  "id": "m10",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Then I'm happy with two. Marcus?",
+                  "at": "2026-11-24T09:40:00Z"
+                },
+                {
+                  "id": "m11",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Accepting it now.",
+                  "at": "2026-11-24T09:44:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": []
+            }
+          }
+        }
+      ],
+      "given": "Lena is at the newest message of a long thread",
+      "when": "she scrolls up to reread the start, then presses Jump to latest",
+      "then": "a round Jump to latest button appears over the conversation as soon as she leaves the bottom, without covering the comment box; pressing it scrolls her back to the newest message and the button goes away",
+      "falsifier": "No way back to the latest except scrolling, the button shows while she is already at the bottom, covers the comment box or catches clicks while hidden, or pressing it stops short of the newest message"
+    },
+    {
+      "id": "new-activity-never-pulls-you-down",
+      "label": "Not pulled down",
+      "title": "Marcus comments while Lena reads further up: she stays where she is, and the button says something new arrived",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "new-activity",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                },
+                {
+                  "id": "m2",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Two, with a short wait between them.",
+                  "at": "2026-11-24T09:08:00Z"
+                },
+                {
+                  "id": "m3",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Does the second retry wait longer?",
+                  "at": "2026-11-24T09:12:00Z"
+                },
+                {
+                  "id": "m4",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Yes, twice as long. I put it in the proposal.",
+                  "at": "2026-11-24T09:16:00Z"
+                },
+                {
+                  "id": "m5",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Who tells the customer when both fail?",
+                  "at": "2026-11-24T09:20:00Z"
+                },
+                {
+                  "id": "m6",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "The delivery line on the thread says so, and Priya's bot hears of it.",
+                  "at": "2026-11-24T09:24:00Z"
+                },
+                {
+                  "id": "m7",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Good. Can we try it on the staging queue first?",
+                  "at": "2026-11-24T09:28:00Z"
+                },
+                {
+                  "id": "m8",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "I'll run it there tonight and post what I see.",
+                  "at": "2026-11-24T09:32:00Z"
+                },
+                {
+                  "id": "m9",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Staging ran 140 deliveries; three retried once, none twice.",
+                  "at": "2026-11-24T09:36:00Z"
+                },
+                {
+                  "id": "m10",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Then I'm happy with two. Marcus?",
+                  "at": "2026-11-24T09:40:00Z"
+                },
+                {
+                  "id": "m11",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Accepting it now.",
+                  "at": "2026-11-24T09:44:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": []
+            }
+          }
+        }
+      ],
+      "given": "Lena reads the start of a long thread in Studio while Marcus comments on it from his own bot, and later while she sits at its newest message",
+      "when": "Marcus's comment arrives, first while Lena is scrolled up, then again while she is at the bottom",
+      "then": "while she reads further up her view does not move and the button reads New activity; pressing it shows Marcus's comment at the bottom; when a comment arrives while she is at the bottom, it shows and she stays at the bottom; her own comment always takes her to the latest",
+      "falsifier": "A new comment, line or image pulls Lena down while she reads further up, nothing tells her something arrived, or one arriving while she is at the bottom lands below the fold"
+    },
+    {
+      "id": "the-scrollbar-runs-along-the-edge",
+      "label": "Scrollbar at edge",
+      "title": "Lena scrolls a long thread and the scrollbar runs along the pane's edge, clear of the messages",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "away",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                },
+                {
+                  "id": "m2",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Two, with a short wait between them.",
+                  "at": "2026-11-24T09:08:00Z"
+                },
+                {
+                  "id": "m3",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Does the second retry wait longer?",
+                  "at": "2026-11-24T09:12:00Z"
+                },
+                {
+                  "id": "m4",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Yes, twice as long. I put it in the proposal.",
+                  "at": "2026-11-24T09:16:00Z"
+                },
+                {
+                  "id": "m5",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Who tells the customer when both fail?",
+                  "at": "2026-11-24T09:20:00Z"
+                },
+                {
+                  "id": "m6",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "The delivery line on the thread says so, and Priya's bot hears of it.",
+                  "at": "2026-11-24T09:24:00Z"
+                },
+                {
+                  "id": "m7",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Good. Can we try it on the staging queue first?",
+                  "at": "2026-11-24T09:28:00Z"
+                },
+                {
+                  "id": "m8",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "I'll run it there tonight and post what I see.",
+                  "at": "2026-11-24T09:32:00Z"
+                },
+                {
+                  "id": "m9",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Staging ran 140 deliveries; three retried once, none twice.",
+                  "at": "2026-11-24T09:36:00Z"
+                },
+                {
+                  "id": "m10",
+                  "author": "Priya",
+                  "authorId": "priya",
+                  "text": "Then I'm happy with two. Marcus?",
+                  "at": "2026-11-24T09:40:00Z"
+                },
+                {
+                  "id": "m11",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "Accepting it now.",
+                  "at": "2026-11-24T09:44:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": []
+            }
+          }
+        }
+      ],
+      "given": "Lena reads a long thread in Studio, with the side panel open beside it, closed, or on her phone",
+      "when": "she scrolls the conversation",
+      "then": "its scrollbar runs along the conversation pane's edge (in the gap beside the side panel, or at the page's edge), with the messages inset from it; the messages, comment box, header and jump button keep one column",
+      "falsifier": "The scrollbar runs against the message bubbles, the messages move out of the comment box's column, or the page scrolls sideways"
+    },
+    {
+      "id": "revisions-in-a-row-are-one-line",
+      "label": "Revisions grouped",
+      "title": "Lena revises her proposal four times in a row, and the thread shows one line for all four; a comment between revisions starts a new line",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-at-latest",
+          "data": {
+            "state": "latest",
+            "thread": {
+              "id": "9d2f6a1c-3b4e-4f5a-8c6d-7e8f9a0b1c2d",
+              "projectId": "tessera",
+              "title": "Retry flaky deliveries",
+              "viewerId": "lena",
+              "members": [
+                {
+                  "id": "lena",
+                  "name": "Lena",
+                  "role": "owner"
+                },
+                {
+                  "id": "marcus",
+                  "name": "Marcus",
+                  "role": "member"
+                },
+                {
+                  "id": "priya",
+                  "name": "Priya",
+                  "role": "member"
+                }
+              ],
+              "messages": [
+                {
+                  "id": "m0",
+                  "author": "Lena",
+                  "authorId": "lena",
+                  "text": "Retry flaky deliveries before we call them failed.",
+                  "at": "2026-11-24T09:00:00Z"
+                },
+                {
+                  "id": "m1",
+                  "author": "Marcus",
+                  "authorId": "marcus",
+                  "text": "How many retries before we give up?",
+                  "at": "2026-11-24T09:04:00Z"
+                }
+              ],
+              "localSessions": [],
+              "records": {
+                "artifacts": []
+              },
+              "teamWork": null,
+              "knowledgeProposals": [],
+              "conversation": [
+                {
+                  "entryId": "r1",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:10:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v1 → v2",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 1,
+                    "to": 2,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Decision"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v2",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v1"
+                  }
+                },
+                {
+                  "entryId": "r2",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:14:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v2 → v3",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 2,
+                    "to": 3,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Decision"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v3",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v2"
+                  }
+                },
+                {
+                  "entryId": "r3",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:19:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v3 → v4",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 3,
+                    "to": 4,
+                    "linesAdded": 2,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Options",
+                      "Consequences"
+                    ],
+                    "changed": "2 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v4",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v3"
+                  }
+                },
+                {
+                  "entryId": "r4",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:23:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v4 → v5",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 4,
+                    "to": 5,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Consequences"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v5",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v4"
+                  }
+                },
+                {
+                  "entryId": "c1",
+                  "kind": "comment",
+                  "at": "2026-11-24T09:30:00Z",
+                  "summary": "Marcus commented on the thread",
+                  "by": {
+                    "memberId": "marcus",
+                    "name": "Marcus"
+                  },
+                  "to": [],
+                  "about": null,
+                  "body": "Should the customer hear about it before the second retry?",
+                  "data": {}
+                },
+                {
+                  "entryId": "r5",
+                  "kind": "revision",
+                  "at": "2026-11-24T09:34:00Z",
+                  "summary": "Lena revised the proposal “Retry flaky deliveries twice”: v5 → v6",
+                  "by": {
+                    "memberId": "lena",
+                    "name": "Lena"
+                  },
+                  "to": [],
+                  "about": {
+                    "kind": "document",
+                    "id": "retry",
+                    "title": "Retry flaky deliveries twice"
+                  },
+                  "data": {
+                    "from": 5,
+                    "to": 6,
+                    "linesAdded": 1,
+                    "linesRemoved": 1,
+                    "sections": [
+                      "Consequences"
+                    ],
+                    "changed": "1 lines added, 1 removed",
+                    "documentId": "retry",
+                    "revision": "v6",
+                    "previousDocumentId": "retry",
+                    "previousRevision": "v5"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      ],
+      "given": "Lena's proposal is on the thread and she revises it several times in a row from her bot, then Marcus comments and she revises it once more",
+      "when": "anyone reads the thread in Studio, or through their bot (read threads/<threadId> and threads/<threadId>/conversation)",
+      "then": "the four back-to-back revisions read as one line, “Lena revised the proposal “Retry flaky deliveries twice” 4 times: v1 → v5”, with their lines added and removed summed and the sections any of them changed; View changes opens the changes from v1 to v5, with each revision listed to open on its own; Marcus's comment then the later revision stand on their own; over MCP the grouped entry keeps its latest revision's id and lists every revision it covers (entryIds, revisions); followers still hear of each revision",
+      "falsifier": "Each revision is its own line, a comment is hidden inside a group, revisions by two people or of two documents group together, a grouped entry loses the ids of the revisions it covers, or View changes compares only the last two versions"
+    },
+    {
+      "id": "an-agent-picks-up-the-comment",
+      "label": "Picked up",
+      "title": "Max's local session acts on Andrew's comment and says so under it, and only Andrew hears of it",
+      "who": "Max",
+      "screens": [
+        {
+          "missing": "Under Andrew's bubble a quiet line reads Picked up by Max's local session. Several agents each keep their own line. There is no note, and nothing shows who read the comment."
+        }
+      ],
+      "given": "Andrew commented on the idea's thread and Max's local session read it through the thread's conversation (or the event that told Max of it)",
+      "when": "the session folds the comment into its work and sends create threads/<threadId>/conversation/<entryId>/pickups?key=<key>, with no body; Supabuild names the agent from the connection",
+      "then": "Picked up by Max's local session shows under Andrew's bubble in Studio and in read threads/<threadId>/conversation as pickedUp; Andrew's agent hears of it once through thread.activity, naming who picked up which comment; the thread's other followers are not told and no timeline line is added; a teammate message is picked up the same way with create messages/<messageId>/pickups",
+      "falsifier": "The pickup shows as a line of its own or carries a note, names an agent the connection is not (an MCP call claiming Chief or the delivery sandbox), adds a second line or a second notice for the same agent, reaches a follower who did not write the comment, or anything says who read the comment"
     }
   ],
   "observed": {
@@ -2923,6 +4207,836 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system 306538c2"
+        }
+      },
+      {
+        "step": "titles-keep-the-room",
+        "title": "Threads list with long real titles on a local stack at 1440, 1100 and 900 with the nav open and at 390 px, light and dark",
+        "who": "Max",
+        "given": "Fourteen threads seeded with the operator command, titled with real long thread titles from Foundry, four of them set by hand to Idle, Done or Stopped so they carry a Detail",
+        "when": "The founder opens the Threads list in headless Chrome at 1440, 1100, 900 and 390 px in light and dark, groups it by status and scrolls at 1100, and sorts by title from Display at 390 px",
+        "then": "at 1440 the table was 1140 px wide and the title column 628 px, with Detail at 192 px and Owner as an avatar; at 1100 (800 px table) the title had 368 px and wrapped to two lines, with Detail 144 px; at 900 (632 px) Detail hid and the title had 344 px; at 390 px the rows stacked with the title on its own line and status, detail and time below; the header stayed at the top while grouped rows scrolled; sorting by title from Display put \"A long Discovery ask…\" first; the threads read over MCP matched the page",
+        "screens": [
+          {
+            "web": "thread-list",
+            "data": {
+              "rows": [
+                {
+                  "id": "t1",
+                  "title": "Accepting a revision proposal reports \"rejected\" in the decision.requested event",
+                  "description": "A revision accept reads as rejected",
+                  "status": "In progress"
+                },
+                {
+                  "id": "t2",
+                  "title": "Show each oss-verdict obligation as a report-only check with its evidence, explained for reviewers",
+                  "description": "Verdict obligations as checks",
+                  "status": "Idle"
+                },
+                {
+                  "id": "t3",
+                  "title": "Delivery skips Cursor for now and checks out every repository a round names",
+                  "description": "Every named repository is checked out",
+                  "status": "Done"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client and Playwright screenshots on a local cargo dev stack (no sandboxes)",
+        "departs": null,
+        "setup": "The threads were seeded with `studio threads create`, because Chief needs sandboxes; the statuses were set by hand from the status pill.",
+        "note": "Screenshots at 1440, 1100, 900 and 390 px in light and dark are on the thread \"Threads list: Not raised state\" on Foundry and on its change.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 30b9f377"
+        }
+      },
+      {
+        "step": "the-panel-stays-where-you-left-it",
+        "title": "Side panel dock and size kept per viewer across threads and reloads on a local stack, light, dark and 390 px",
+        "who": "Max",
+        "ranBy": "The seeded founder standing in for Max, through a scripted MCP client (the live-eval harness) and agent-browser in headless Chrome on a local cargo dev stack (no sandboxes)",
+        "given": "A local cargo dev stack (no sandboxes) at oss-system b68ca02f plus this change, two threads seeded with the operator command and commented on over the live-eval MCP harness, the founder signed in to Studio in headless Chrome at 1440 by 900",
+        "when": "The founder dragged the side panel's edge to 577 px, opened the other thread and reloaded; docked the panel at the bottom from its move handle with the keyboard, dragged its edge to 273 px, switched threads and reloaded; docked it right again; shrank the window to 1000 by 700; resized with browser storage refusing writes; opened the thread at 390 px",
+        "then": "both threads and every reload showed the panel at 577 px wide on the right, then 273 px high at the bottom; docking right again brought back 577 px; at 1000 by 700 the panel showed 402 px and the chat kept its 320 px minimum, and 577 px came back at full size; with storage refused the panel still resized for the visit and the reload showed the last saved size; at 390 px the panel opened as the full-width drawer with no sideways scroll",
+        "departs": "Docking was done with the move handle's keyboard controls: dragging the handle with the automated pointer did not dock it, while dragging the edge to resize did.",
+        "setup": "The threads were seeded with `studio threads create`, because Chief needs sandboxes, and a teammate's own layout in the same browser was not tried.",
+        "note": "Screenshots in light, dark, a smaller window and 390 px are on the idea's thread on Foundry (\"The thread side panel remembers where it is docked and its size\").",
+        "screens": [
+          {
+            "web": "thread-docked",
+            "data": {
+              "side": "right",
+              "size": 420,
+              "span": 1200,
+              "thread": {
+                "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+                "projectId": "tessera",
+                "title": "Slack ambient engagement",
+                "viewerId": "max",
+                "members": [
+                  {
+                    "id": "edwin",
+                    "name": "Edwin",
+                    "role": "owner"
+                  },
+                  {
+                    "id": "max",
+                    "name": "Max",
+                    "role": "member"
+                  }
+                ],
+                "messages": [
+                  {
+                    "id": "m0",
+                    "author": "Edwin",
+                    "authorId": "edwin",
+                    "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                    "at": "2026-11-23T05:50:00Z"
+                  }
+                ],
+                "teamWork": {
+                  "sourceChanges": [
+                    {
+                      "id": "submission:7d1a1116",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-shadow",
+                      "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                      "raisedAt": "2026-11-23T05:58:45Z",
+                      "state": "rejected",
+                      "requestedBy": "Edwin",
+                      "headSha": "7d1a11160000",
+                      "rejectedBy": "Edwin",
+                      "rejectedAt": "2026-11-23T18:37:04Z"
+                    },
+                    {
+                      "id": "submission:23c857c8",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/model-broker-typesafe",
+                      "subject": "feat(model-broker): decision calls go through the broker",
+                      "raisedAt": "2026-11-23T06:56:41Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "23c857c80000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T06:56:50Z"
+                    },
+                    {
+                      "id": "submission:8f33a543",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-post",
+                      "subject": "feat(studio): every channel takes part in ambient engagement",
+                      "raisedAt": "2026-11-23T18:09:16Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "8f33a5430000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:12:26Z"
+                    },
+                    {
+                      "id": "submission:ea6eb895",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-bot-engagement",
+                      "subject": "feat(studio): Jev decisions through the model broker",
+                      "raisedAt": "2026-11-23T18:09:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "ea6eb8950000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:13:19Z"
+                    },
+                    {
+                      "id": "submission:9c0ecab2",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/slack-ambient-modes",
+                      "subject": "feat(chat): per-channel ambient off, shadow and on",
+                      "raisedAt": "2026-11-23T20:27:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "9c0ecab20000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T20:31:52Z"
+                    },
+                    {
+                      "id": "submission:48fd2750",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/rabbitfish",
+                      "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                      "raisedAt": "2026-11-23T21:43:08Z",
+                      "state": "held",
+                      "requestedBy": "Edwin",
+                      "headSha": "48fd27500000",
+                      "updatedAt": "2026-11-24T00:05:10Z"
+                    },
+                    {
+                      "id": "submission:7ee7aeeb",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/cooldown-ambient",
+                      "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                      "raisedAt": "2026-11-24T00:01:46Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "7ee7aeeb0000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-24T01:12:56Z"
+                    }
+                  ]
+                },
+                "records": {
+                  "artifacts": [
+                    {
+                      "id": "f",
+                      "fileId": "f",
+                      "title": "Slack and Teams bots",
+                      "path": "features/slack.md",
+                      "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                      "publishedAt": "2026-11-23T20:21:44Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r1",
+                      "fileId": "r1",
+                      "title": "Jev decision calls through OpenRouter",
+                      "path": "results/jev-openrouter.md",
+                      "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                      "publishedAt": "2026-11-23T21:43:23Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r2",
+                      "fileId": "r2",
+                      "title": "Credit-gated and billed at cost",
+                      "path": "results/jev-gate.md",
+                      "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                      "publishedAt": "2026-11-23T23:06:56Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "d",
+                      "fileId": "d",
+                      "title": "Jev through the install's own broker",
+                      "path": "decisions/own-broker.md",
+                      "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                      "publishedAt": "2026-11-24T01:06:08Z",
+                      "publishedBy": "Edwin",
+                      "acceptedAt": "2026-11-24T01:12:56Z",
+                      "acceptedBy": "Edwin"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "web": "thread-docked",
+            "data": {
+              "side": "bottom",
+              "size": 260,
+              "span": 720,
+              "thread": {
+                "id": "cfe07b07-4417-492e-8210-eb46cf0a44bc",
+                "projectId": "tessera",
+                "title": "Slack ambient engagement",
+                "viewerId": "max",
+                "members": [
+                  {
+                    "id": "edwin",
+                    "name": "Edwin",
+                    "role": "owner"
+                  },
+                  {
+                    "id": "max",
+                    "name": "Max",
+                    "role": "member"
+                  }
+                ],
+                "messages": [
+                  {
+                    "id": "m0",
+                    "author": "Edwin",
+                    "authorId": "edwin",
+                    "text": "Slack ambient engagement in trial (shadow) mode: buffer, retrieve, decide, record.",
+                    "at": "2026-11-23T05:50:00Z"
+                  }
+                ],
+                "teamWork": {
+                  "sourceChanges": [
+                    {
+                      "id": "submission:7d1a1116",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-shadow",
+                      "subject": "feat(studio): log Slack ambient decisions in trial mode",
+                      "raisedAt": "2026-11-23T05:58:45Z",
+                      "state": "rejected",
+                      "requestedBy": "Edwin",
+                      "headSha": "7d1a11160000",
+                      "rejectedBy": "Edwin",
+                      "rejectedAt": "2026-11-23T18:37:04Z"
+                    },
+                    {
+                      "id": "submission:23c857c8",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/model-broker-typesafe",
+                      "subject": "feat(model-broker): decision calls go through the broker",
+                      "raisedAt": "2026-11-23T06:56:41Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "23c857c80000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T06:56:50Z"
+                    },
+                    {
+                      "id": "submission:8f33a543",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-ambient-post",
+                      "subject": "feat(studio): every channel takes part in ambient engagement",
+                      "raisedAt": "2026-11-23T18:09:16Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "8f33a5430000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:12:26Z"
+                    },
+                    {
+                      "id": "submission:ea6eb895",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/studio-slack-bot-engagement",
+                      "subject": "feat(studio): Jev decisions through the model broker",
+                      "raisedAt": "2026-11-23T18:09:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "ea6eb8950000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T18:13:19Z"
+                    },
+                    {
+                      "id": "submission:9c0ecab2",
+                      "repository": "gethamster/oss-system",
+                      "branch": "feat/slack-ambient-modes",
+                      "subject": "feat(chat): per-channel ambient off, shadow and on",
+                      "raisedAt": "2026-11-23T20:27:22Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "9c0ecab20000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-23T20:31:52Z"
+                    },
+                    {
+                      "id": "submission:48fd2750",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/rabbitfish",
+                      "subject": "feat(model-broker): Jev decision calls go through OpenRouter",
+                      "raisedAt": "2026-11-23T21:43:08Z",
+                      "state": "held",
+                      "requestedBy": "Edwin",
+                      "headSha": "48fd27500000",
+                      "updatedAt": "2026-11-24T00:05:10Z"
+                    },
+                    {
+                      "id": "submission:7ee7aeeb",
+                      "repository": "gethamster/oss-system",
+                      "branch": "chowed/cooldown-ambient",
+                      "subject": "feat(studio): per-channel cooldown between unprompted bot posts",
+                      "raisedAt": "2026-11-24T00:01:46Z",
+                      "state": "merged",
+                      "requestedBy": "Edwin",
+                      "headSha": "7ee7aeeb0000",
+                      "approvedBy": "Edwin",
+                      "approvedAt": "2026-11-24T01:12:56Z"
+                    }
+                  ]
+                },
+                "records": {
+                  "artifacts": [
+                    {
+                      "id": "f",
+                      "fileId": "f",
+                      "title": "Slack and Teams bots",
+                      "path": "features/slack.md",
+                      "content": "---\ntype: feature\ntitle: Slack and Teams bots\n---\n",
+                      "publishedAt": "2026-11-23T20:21:44Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r1",
+                      "fileId": "r1",
+                      "title": "Jev decision calls through OpenRouter",
+                      "path": "results/jev-openrouter.md",
+                      "content": "---\ntype: result\ntitle: Jev decision calls through OpenRouter\n---\n",
+                      "publishedAt": "2026-11-23T21:43:23Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "r2",
+                      "fileId": "r2",
+                      "title": "Credit-gated and billed at cost",
+                      "path": "results/jev-gate.md",
+                      "content": "---\ntype: result\ntitle: Credit-gated\n---\n",
+                      "publishedAt": "2026-11-23T23:06:56Z",
+                      "publishedBy": "Edwin"
+                    },
+                    {
+                      "id": "d",
+                      "fileId": "d",
+                      "title": "Jev through the install's own broker",
+                      "path": "decisions/own-broker.md",
+                      "content": "---\ntype: decision\ntitle: Jev through the install's own broker\n---\n",
+                      "publishedAt": "2026-11-24T01:06:08Z",
+                      "publishedBy": "Edwin",
+                      "acceptedAt": "2026-11-24T01:12:56Z",
+                      "acceptedBy": "Edwin"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        ],
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system b68ca02f"
+        }
+      },
+      {
+        "step": "a-late-decision-says-who-decided",
+        "title": "A Reject pressed after the founder's accept shows who accepted it, at desktop and 390 px; over MCP the stale reject is refused naming the founder",
+        "who": "Marcus",
+        "given": "The teammate's proposal on the thread, open in the teammate's Studio with a reason typed; the founder read the same revision over MCP",
+        "when": "The founder accepts over MCP, and the teammate presses Reject before the page reads it again",
+        "then": "Studio's decision call answered 409 and the page showed \"Local founder accepted this on Nov 26th, 10:05AM.\" with no buttons and no error; the list row turned Accepted; over MCP the teammate's reject at the same revision was refused with \"Local founder already accepted this document on 25 Nov 2026 at 21:04 UTC. Nothing more is needed.\" and a recovery saying no decision is needed, and the document stayed accepted",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "fixture-current",
+              "head": "fixture-current",
+              "canDecide": false,
+              "canEdit": false,
+              "document": {
+                "id": "updates-onboarding",
+                "type": "decision",
+                "title": "Offer updates during onboarding",
+                "standing": "accepted",
+                "status": "accepted",
+                "revision": "fixture-current",
+                "path": "decisions/updates-onboarding.md",
+                "content": "---\ntype: decision\ntitle: Offer updates during onboarding\nsupabuild:\n  status: accepted\n---\nRight after a person connects their bot, offer Supabuild updates in the same chat, once."
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": [
+                {
+                  "id": "r1",
+                  "action": "accept",
+                  "reviewedRevision": "fixture-proposed",
+                  "revision": "fixture-current",
+                  "rationale": "",
+                  "actor": "Local founder",
+                  "actorId": "founder",
+                  "at": "2026-11-25T21:05:00Z",
+                  "superseded": [],
+                  "channel": "studio"
+                }
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, the founder through a scripted MCP client (the repository's live-eval harness) and the teammate in Studio in headless Chrome, on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the rows the studio operator command writes, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 7232c886"
+        }
+      },
+      {
+        "step": "a-changed-proposal-shows-the-latest",
+        "title": "An edit by the founder reaches the teammate's open page with who made it, keeping the typed reason",
+        "who": "Marcus",
+        "given": "A proposal open in the teammate's Studio with \"I'd rather use the project's own name.\" typed as the reason",
+        "when": "The founder revises the proposal over MCP",
+        "then": "within ten seconds the page showed the new text and \"Local founder updated this. Showing the latest.\" with the reason kept; the founder then accepted and the page replaced its buttons with \"Local founder accepted this on Nov 26th, 10:07AM.\" in light and dark; the first run showed the inline editor's raw \"Published knowledge changed\" error, fixed before this recording; earlier, the founder's accept at a revision older than an unrelated note went through",
+        "screens": [
+          {
+            "web": "knowledge-document",
+            "data": {
+              "revision": "fixture-current",
+              "head": "fixture-current",
+              "canDecide": true,
+              "canEdit": false,
+              "document": {
+                "id": "updates-onboarding",
+                "type": "decision",
+                "title": "Name the updates routine after the project",
+                "standing": "proposed",
+                "status": "proposed",
+                "revision": "fixture-current",
+                "path": "decisions/updates-onboarding.md",
+                "content": "---\ntype: decision\ntitle: Name the updates routine after the project\nsupabuild:\n  status: proposed\n---\nCall the updates routine after the project, for example Supabuild updates: Tessera."
+              },
+              "links": {
+                "outgoing": [],
+                "backlinks": [],
+                "unresolved": []
+              },
+              "history": [],
+              "receipts": []
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, the founder through a scripted MCP client (the repository's live-eval harness) and the teammate in Studio in headless Chrome, on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the rows the studio operator command writes, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 7232c886"
+        }
+      },
+      {
+        "step": "deciding-puts-you-on-the-thread",
+        "title": "The founder's accept lists them under the thread's People and their webhook hears the teammate's next comment",
+        "who": "Lena",
+        "given": "A thread owned by the teammate, the founder not on its People, and a local webhook receiver connected for the founder",
+        "when": "The founder accepts the teammate's proposal on the thread over MCP",
+        "then": "read threads/<threadId> listed Local founder with role member and the thread's People tab showed them as Participant; the founder's conversation read said subscribed with reason decided; the teammate's next comment reached the founder's receiver as thread.activity: \"Demo teammate commented on the thread (on a thread you follow).\"",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "MCP exchange",
+              "by": "live-eval harness",
+              "title": "update knowledge/<documentId>/decision, then read threads/<threadId>",
+              "elements": [
+                "involved.members: Demo teammate (owner), Local founder (member)",
+                "you: subscribed, reason decided",
+                "thread.activity: Demo teammate commented on the thread (on a thread you follow)"
+              ],
+              "actions": [
+                "update knowledge/<documentId>/decision?key=<key>&revision=<revision>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, the founder through a scripted MCP client (the repository's live-eval harness) and the teammate in Studio in headless Chrome, on a local cargo dev stack",
+        "departs": null,
+        "setup": "The thread was seeded with the rows the studio operator command writes, because Chief needs sandboxes this stack ran without.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 7232c886"
+        }
+      },
+      {
+        "step": "the-thread-opens-at-the-latest",
+        "title": "A 40-comment thread opens at its newest comment at 1440 px and at 390 px, with no Jump to latest button",
+        "who": "Lena",
+        "given": "A thread in the knowledge project with 40 comments from two members, the founder signed in at 1440 by 900",
+        "when": "The founder opens the thread, then opens it again at 390 by 844 and closes the side panel drawer",
+        "then": "both times the conversation sat 0 px from its bottom, the newest comment just above the comment box, the button hidden, and no sideways scroll at 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Teammate 40: How many retries before we tell the customer?",
+                "Leave a comment"
+              ],
+              "actions": [
+                "open #thread=<threadId>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (Playwright), and the seeded teammate standing in for Marcus through a scripted MCP client (the live-eval harness), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes, and 40 comments were posted over MCP by both members. Studio's debug build overflowed its thread stack on a comment over MCP, so the stack ran with RUST_MIN_STACK raised; that is unrelated to this page.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "jump-back-to-the-latest",
+        "title": "Scrolling up shows Jump to latest; pressing it returns to the newest comment and hides it",
+        "who": "Lena",
+        "given": "The founder at the newest comment of the 40-comment thread",
+        "when": "The founder scrolls up 2,000 px with the mouse wheel, then presses the button",
+        "then": "the button appeared centred above the comment box as soon as the view left the bottom; pressing it scrolled back to 0 px from the bottom and the button hid",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Jump to latest (round button, centred above the comment box)"
+              ],
+              "actions": [
+                "wheel up",
+                "Jump to latest"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (Playwright), and the seeded teammate standing in for Marcus through a scripted MCP client (the live-eval harness), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes, and 40 comments were posted over MCP by both members. Studio's debug build overflowed its thread stack on a comment over MCP, so the stack ran with RUST_MIN_STACK raised; that is unrelated to this page.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "new-activity-never-pulls-you-down",
+        "title": "A teammate's comment over MCP leaves a reader further up in place and turns the button into New activity; at the bottom it stays pinned",
+        "who": "Lena",
+        "given": "The founder scrolled up in the thread in Studio while the teammate comments through MCP",
+        "when": "The teammate posts create threads/<threadId>/comments while the founder reads further up, again after she jumped back, and the founder sends her own comment while scrolled up; then the same at 390 px",
+        "then": "while she read further up her scroll offset did not move (2248 px before and after) and the button read \"New activity. Jump to latest\"; at the bottom the next comment showed and she stayed 0 px from the bottom; her own comment took her to the latest; at 390 px the button showed New activity above the comment box and jumping returned to the bottom",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "• New activity ↓",
+                "Teammate 41: One retry, after a short wait."
+              ],
+              "actions": [
+                "create threads/<threadId>/comments?key=<key>",
+                "Jump to latest"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (Playwright), and the seeded teammate standing in for Marcus through a scripted MCP client (the live-eval harness), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes, and 40 comments were posted over MCP by both members. Studio's debug build overflowed its thread stack on a comment over MCP, so the stack ran with RUST_MIN_STACK raised; that is unrelated to this page.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8615bbf8"
+        }
+      },
+      {
+        "step": "the-scrollbar-runs-along-the-edge",
+        "title": "The conversation's scroller reaches the pane's edge while the content keeps the comment box's column",
+        "who": "Lena",
+        "given": "The founder reads a 40-comment thread in Studio, at 1440 px with the side panel open and closed, at 1100 px with it open, and at 390 px, in light and dark",
+        "when": "The founder scrolls up in the conversation",
+        "then": "with the side panel open the scroller ended at the pane's edge beside it (1012 px at 1440, 729 px at 1100; before, 996 and 713); closed, it ended at the page card's edge (1431 px, before 1399); at 390 px it ended at 381 px (before 369); the content column matched the comment box in every case (259–713 px at 1100, where before it was 259–703 with the scrollbar against the bubbles); no sideways scroll",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry checkout payments once before telling the customer",
+              "elements": [
+                "Scrollbar along the pane's edge, beside the side panel",
+                "Bubbles in the comment box's column"
+              ],
+              "actions": [
+                "wheel up"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, signed in to Studio in headless Chrome (agent-browser), on a local cargo dev stack without sandboxes",
+        "departs": null,
+        "setup": "The 40-comment thread from the earlier recorded runs, its comments posted over MCP by both members. Headless Chrome hides scrollbars, so the screenshots draw a 10 px scrollbar on the conversation; the measured edges are the same without it.",
+        "note": "Run on main at cf3e2f98 with this change's working tree. Before and after screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system cf3e2f98"
+        }
+      },
+      {
+        "step": "revisions-in-a-row-are-one-line",
+        "title": "A proposal revised four times in a row reads as one line over MCP and in Studio; a comment breaks the run",
+        "who": "Lena",
+        "given": "The founder published a decision proposal on a seeded thread over MCP",
+        "when": "The founder revised it four times in a row (create knowledge/<documentId>/revisions), commented on the thread, then revised it once more; the founder then opened the thread in Studio at 1440 px in light and dark and at 390 px",
+        "then": "read threads/<threadId>/conversation and read threads/<threadId> each gave one revision entry, \"Local founder revised the proposal “Retry flaky deliveries twice before calling them failed” 4 times: v1 → v5\", with \"9 lines added, 5 removed; changed: Decision, Options, Consequences\", the latest revision's entryId, entryIds naming all four and revisions listing each with its own versions; then the comment, then the later revision on its own (v5 → v6). Studio showed the same two lines; View changes on the grouped line opened the changes from v1 to v5, with All 4 revisions and each revision listed, and a revision opened on its own diff. The four revisions stayed four stored entries",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Retry flaky deliveries twice before calling them failed",
+              "elements": [
+                "Local founder revised the proposal … 4 times: v1 → v5 · View changes",
+                "9 lines added, 5 removed; changed: Decision, Options, Consequences",
+                "Should the customer hear about it before the second retry?",
+                "Local founder revised the proposal …: v5 → v6 · View changes"
+              ],
+              "actions": [
+                "create knowledge/<documentId>/revisions?key=<key>&revision=<revision>",
+                "read threads/<threadId>/conversation",
+                "View changes"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the live-eval harness) and signed in to Studio in headless Chrome (agent-browser), on a local cargo dev stack without sandboxes",
+        "departs": "The comment between the revisions was posted by the founder rather than Marcus; any entry between two revisions breaks the run the same way.",
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. Studio's debug build ran with RUST_MIN_STACK raised (see the earlier recorded runs).",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry (\"Thread page reads like a chat: opens at the latest, with jump to latest\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system c2b99e95"
+        }
+      },
+      {
+        "step": "your-own-merge-reaches-you",
+        "title": "update changes/<changeId>/approval as the founder merged the teammate's raised change; the founder's own webhook heard it",
+        "who": "Lena",
+        "given": "The teammate joined the thread from a local session and raised a pushed branch with create threads/<threadId>/changes; both members' connections had a webhook on a local receiver",
+        "when": "the founder called update changes/<changeId>/approval?key=<key>&head=<headSha>",
+        "then": "Studio merged the change; 11 seconds later the founder's receiver got one thread.activity event, \"You merged the change “Show Frankfurt on the label” (on a thread you follow)\", in the single-event shape, and the teammate's got \"Local founder merged the change …\" at the same moment",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Webhook receiver",
+              "by": "local receiver",
+              "title": "thread.activity",
+              "elements": [
+                "You merged the change “Show Frankfurt on the label” (on a thread you follow)"
+              ],
+              "actions": [
+                "update changes/<changeId>/approval?key=<key>&head=<headSha>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "The receiver transcript is on the idea's thread on Foundry (\"Own merges and releases reach webhooks; webhook deliveries are batched\").",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8e0eda80"
+        }
+      },
+      {
+        "step": "the-change-goes-live",
+        "title": "A succeeded deploy build of the merge commit in Releases became a live entry on the thread; both members heard it",
+        "who": "Lena",
+        "given": "The founder had merged the change; Studio pointed at a local Releases host",
+        "when": "a succeeded deploy build of the merge commit, environment production, was recorded in the Releases host",
+        "then": "within one 30-second pass Studio recorded the change as live; the founder's receiver got \"The change “Show Frankfurt on the label” is live in production (on a thread you follow)\" and the teammate's the same; the thread page's change line read \"Local founder merged · Show Frankfurt on the label · Live in production\" in light, dark and at 390 px",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Thread conversation",
+              "by": "Studio on cargo dev",
+              "title": "Show Frankfurt instead of Berlin on the label",
+              "elements": [
+                "Local founder merged · Show Frankfurt on the label · Live in production"
+              ],
+              "actions": [
+                "Show Frankfurt on the label"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": "Releases ran as a local releases-host with one seeded deploy build record instead of a real build; cargo dev passed STUDIO_MANAGED_RELEASES_URL, _TOKEN and _ORGANIZATIONS through to Studio.",
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "Screenshots in light, dark and at 390 px are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8e0eda80"
+        }
+      },
+      {
+        "step": "a-burst-is-one-call",
+        "title": "Four teammate comments in two seconds reached the founder's webhook as one events.batch call; batch=off gave one call each",
+        "who": "Lena",
+        "given": "The founder's webhook was saved with batching on, its default",
+        "when": "the teammate posted four comments with create threads/<threadId>/comments within two seconds; later the founder saved the webhook with batch=off and the teammate posted two more",
+        "then": "the founder's receiver got one call, name events.batch, version 2, webhook-id batch_…, data.summary \"4 updates from Supabuild: 1. … 4. …\" and the four thread.activity events whole and in order; the merge and live notices before it, each alone, came in the single-event shape; with batch=off the next two comments came as two separate thread.activity calls",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Webhook receiver",
+              "by": "local receiver",
+              "title": "events.batch",
+              "elements": [
+                "4 updates from Supabuild:",
+                "1. Demo teammate commented on the thread … “Release notes drafted for the Frankfurt label.”",
+                "events: 4 × thread.activity, oldest first"
+              ],
+              "actions": [
+                "create threads/<threadId>/comments?key=<key>",
+                "update webhook?url=<url>&batch=off"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena and the seeded teammate standing in for Marcus, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack without sandboxes, with a local webhook receiver for each; the founder also signed in to Studio in a real browser (agent-browser)",
+        "departs": null,
+        "setup": "The thread was seeded with `studio threads create`, because Chief needs sandboxes. The Our Git repository's enrollment needs the sandbox gateway, so it was marked connected in the slot database. Studio's debug build ran with RUST_MIN_STACK raised.",
+        "note": "With a quiet window equal to the sweep interval (5 s) a burst over consecutive sweeps split into two batches; the window is 8 s. Saving the webhook again replays the last 30 seconds of entries under new event ids.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 8e0eda80"
+        }
+      },
+      {
+        "step": "an-agent-picks-up-the-comment",
+        "title": "create threads/<threadId>/conversation/<entryId>/pickups puts Picked up by … under the comment; only its author hears of it",
+        "who": "Max",
+        "given": "A thread seeded with the studio operator command; the teammate had Contributor on the project; each member had a Studio webhook to a local receiver",
+        "when": "the teammate commented over MCP; the founder read the conversation and picked the comment up with agent=local-session, then again with the same key, then with agent=chat, and once with a body; the teammate's agent picked up a comment of the founder's; the founder picked up a teammate message that named the thread and one that did not; on a later run (founder connected as a client registered as Claude Code) the founder marked a comment with agent=chief, agent=delivery-sandbox, with no agent, then again with a new key, and the teammate's generic connection marked it with agent=local-session",
+        "then": "the conversation listed the comment with pickedUp [Local founder's local session, Local founder's chat bot] and no picked_up line; the retry recorded nothing new; a body and agent=robot were refused; the teammate's receiver got one thread.activity picked_up per pickup on their comment or message (\"Local founder's local session picked up Demo teammate's comment “Retry three times, not two…”\") and the founder's receiver only the one on theirs; the thread message's pickup sat on its thread entry and the other message was acknowledged as seen; Studio showed Picked up by … under each bubble, light, dark and 390 px; on the later run agent=chief and agent=delivery-sandbox were refused with nothing recorded, the first mark read Local founder's local session, the new key returned the same single line and the author got one notice, and the teammate's line read Demo teammate's agent",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "live-eval harness",
+              "title": "Picked up by",
+              "elements": [
+                "Demo teammate: Retry three times, not two…",
+                "Picked up by Local founder's local session",
+                "Picked up by Local founder's chat bot",
+                "teammate receiver: thread.activity picked_up"
+              ],
+              "actions": [
+                "create threads/<threadId>/conversation/<entryId>/pickups?key=<key>&agent=local-session",
+                "create messages/<messageId>/pickups?key=<key>"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Max's local session and the seeded teammate standing in for Andrew, each through a scripted MCP client (the repository's live-eval harness) on a local cargo dev stack; Studio as the teammate in a real browser",
+        "departs": null,
+        "setup": "The thread was seeded with the studio operator command, because Chief needs sandboxes this stack ran without. Chief's and the delivery sandbox's own tool is not released yet.",
+        "note": "Screenshots in light, dark and phone width are on the idea's thread on Foundry.",
+        "recorded": {
+          "at": "2026-11-26",
+          "on": "test instance",
+          "build": "oss-system 0a905ff9"
         }
       }
     ]

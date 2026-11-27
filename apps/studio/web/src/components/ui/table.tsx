@@ -13,16 +13,18 @@ const Table: React.FC<React.HTMLAttributes<HTMLTableElement> & { surface?: 'plai
   responsive,
   ...props
 }) => (
+  // The wrapper is the table's size container: columns adapt to the table's own width (`@…/table`), not the window's,
+  // so a table beside the side nav or in a pane gives way the same as a narrow window.
   <div
     data-surface={surface}
     className={cn(
-      'relative flex flex-1 flex-col overflow-auto rounded-lg in-data-scroll-region:overflow-visible',
+      '@container/table relative flex flex-1 flex-col overflow-auto rounded-lg in-data-scroll-region:overflow-visible',
       surface === 'filled' && 'bg-background',
     )}
   >
     <table
       data-responsive={responsive}
-      className={cn('group/table w-full border-separate border-spacing-0 caption-bottom text-sm data-[responsive=stacked]:max-md:block', className)}
+      className={cn('group/table w-full border-separate border-spacing-0 caption-bottom text-sm data-[responsive=stacked]:@max-xl/table:block', className)}
       {...props}
     />
   </div>
@@ -37,7 +39,7 @@ const TableHeader: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   <thead
     // Header rows are TableRow too, so they inherit the body row hover tint —
     // suppress it so the header keeps no highlight on hover.
-    className={cn('sticky top-0 z-10 bg-surface-panel in-data-[surface=filled]:bg-background [&_tr]:border-b-0 [&_tr]:hover:bg-transparent [&_th]:shadow-[inset_0_-1px_0_var(--border)] group-data-[responsive=stacked]/table:max-md:hidden', className)}
+    className={cn('sticky top-0 z-10 bg-surface-panel in-data-[surface=filled]:bg-background [&_tr]:border-b-0 [&_tr]:hover:bg-transparent [&_th]:shadow-[inset_0_-1px_0_var(--border)] group-data-[responsive=stacked]/table:@max-xl/table:hidden', className)}
     {...props}
   />
 );
@@ -46,7 +48,7 @@ const TableBody: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
   className,
   ...props
 }) => (
-  <tbody className={cn('[&_tr:last-child>td]:border-b-0 [&_tr:last-child]:border-0 group-data-[responsive=stacked]/table:max-md:block', className)} {...props} />
+  <tbody className={cn('[&_tr:last-child>td]:border-b-0 [&_tr:last-child]:border-0 group-data-[responsive=stacked]/table:@max-xl/table:block', className)} {...props} />
 );
 
 const TableFooter: React.FC<React.HTMLAttributes<HTMLTableSectionElement>> = ({
@@ -69,7 +71,7 @@ const TableRow: React.FC<React.HTMLAttributes<HTMLTableRowElement>> = ({
   <tr
     className={cn(
       'group/row transition-colors hover:bg-hover data-[state=selected]:bg-muted [&>th]:border-b [&>td]:border-b',
-      'group-data-[responsive=stacked]/table:max-md:flex group-data-[responsive=stacked]/table:max-md:flex-wrap group-data-[responsive=stacked]/table:max-md:items-center group-data-[responsive=stacked]/table:max-md:gap-x-3 group-data-[responsive=stacked]/table:max-md:gap-y-1 group-data-[responsive=stacked]/table:max-md:border-b group-data-[responsive=stacked]/table:max-md:p-2 group-data-[responsive=stacked]/table:max-md:[&>td]:border-b-0',
+      'group-data-[responsive=stacked]/table:@max-xl/table:flex group-data-[responsive=stacked]/table:@max-xl/table:flex-wrap group-data-[responsive=stacked]/table:@max-xl/table:items-center group-data-[responsive=stacked]/table:@max-xl/table:gap-x-3 group-data-[responsive=stacked]/table:@max-xl/table:gap-y-1 group-data-[responsive=stacked]/table:@max-xl/table:border-b group-data-[responsive=stacked]/table:@max-xl/table:p-2 group-data-[responsive=stacked]/table:@max-xl/table:[&>td]:border-b-0',
       className,
     )}
     {...props}
@@ -97,7 +99,10 @@ const TableCell: React.FC<React.TdHTMLAttributes<HTMLTableCellElement>> = ({
   <td
     className={cn(
       'h-11 p-2 align-middle last:text-right only:text-left [&>[role=checkbox]]:translate-y-[2px]',
-      'group-data-[responsive=stacked]/table:max-md:h-auto group-data-[responsive=stacked]/table:max-md:p-0 group-data-[responsive=stacked]/table:max-md:text-xs group-data-[responsive=stacked]/table:max-md:first:w-full group-data-[responsive=stacked]/table:max-md:first:text-sm group-data-[responsive=stacked]/table:max-md:last:ml-auto',
+      // Content never spills into the next column: a pill, button or label in a cell is at most as wide as the cell, and what still runs past it is clipped
+      // (with a margin that keeps focus rings), not drawn over the next column.
+      '[&>*]:max-w-full overflow-clip [overflow-clip-margin:4px]',
+      'group-data-[responsive=stacked]/table:@max-xl/table:h-auto group-data-[responsive=stacked]/table:@max-xl/table:p-0 group-data-[responsive=stacked]/table:@max-xl/table:text-xs group-data-[responsive=stacked]/table:@max-xl/table:first:w-full group-data-[responsive=stacked]/table:@max-xl/table:first:text-sm group-data-[responsive=stacked]/table:@max-xl/table:last:ml-auto',
       className,
     )}
     {...props}
@@ -126,11 +131,17 @@ function TableSortHead({ children, direction, onSort, ...props }: Omit<React.Com
   </TableHead>;
 }
 
-/** The same title hit target and baseline in every table; the row may also be clickable. */
+/** The same title hit target and baseline in every table; the row may also be clickable. The title wraps to two lines
+ * before it truncates (`TableTitleText`), with its icon on the first line. */
 function TableTitle({ children, onClick, className, ...props }: React.ComponentProps<typeof Button>) {
-  return <Button {...props} variant="ghost" className={cn('h-6 w-full min-w-0 justify-start gap-2 rounded-sm border-0 p-0 text-left hover:bg-transparent', className)} onClick={event => { event.stopPropagation(); onClick?.(event); }}>
+  return <Button {...props} variant="ghost" className={cn('h-auto min-h-6 w-full min-w-0 items-start justify-start gap-2 rounded-sm border-0 p-0 text-left whitespace-normal hover:bg-transparent [&>svg]:mt-0.5', className)} onClick={event => { event.stopPropagation(); onClick?.(event); }}>
     {children}
   </Button>;
+}
+
+/** A table title's words: up to two lines, then an ellipsis. */
+function TableTitleText({ className, ...props }: React.HTMLAttributes<HTMLSpanElement>) {
+  return <span className={cn('line-clamp-2 min-w-0 leading-5 break-words', className)} {...props} />;
 }
 
 export {
@@ -144,4 +155,5 @@ export {
   TableCaption,
   TableSortHead,
   TableTitle,
+  TableTitleText,
 };

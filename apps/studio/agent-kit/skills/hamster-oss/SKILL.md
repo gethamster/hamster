@@ -115,15 +115,20 @@ when a design choice the hooks point out was already settled.
    first time in the conversation. Tell the developer how many teammate messages are
    waiting, including none, and how long ago the oldest was sent. Offer to read them;
    do not open or answer them unasked.
-3. The instance root says when this sign-in ends (`connection.expiresAt`; a
+3. **Updates.** While the developer has nowhere for updates (teammates' messages,
+   questions, decisions, progress and results) and has not declined, the instance root
+   carries a suggestion: "Where should updates reach you?". Ask it once, with only the
+   choices this client can do, and follow it to its test round trip. A no is recorded on
+   the instance, so no session asks again.
+4. The instance root says when this sign-in ends (`connection.expiresAt`; a
    connection lasts 30 days and does not renew). When it warns that the end is near
    (`connection.detail`), tell the developer once and offer to reconnect. A refused
    call with `unauthorized` or `forbidden` on a path that worked before means the
    sign-in expired. Help them reconnect ([setup](references/setup.md#reconnect)) and
    continue.
-4. When the session-start context asks for it, `read source` and save the repository
+5. When the session-start context asks for it, `read source` and save the repository
    list (see "When this skill is on").
-5. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
+6. If a work file exists, resume it: read its thread (`read threads/<threadId>`) to see
    what changed since, join it again if this is a new session on another branch, and
    pick up any unsaved lessons. With a claim instead, follow
    [claims](references/claims.md#refresh).
@@ -134,7 +139,10 @@ Look for the same idea, using the developer's words and the team's terms for it:
 
 - **Threads:** `read threads?q=<words>` (every word must match the title or brief;
   try the team's term and the developer's words), then `read threads/<threadId>` for a
-  likely match. Its `involved` lists the members and the local sessions on it.
+  likely match. Its `involved` lists the members and the local sessions on it. Done
+  threads are normal matches: work within a Done thread's brief (a fix, polish, a
+  follow-up) joins it, and joining reopens it. Each listed thread says what new work
+  does with it in `newWork`.
 - **Open changes:** `read changes?state=available,pending,held`.
 - **Open proposals:** `read decisions` and `search knowledge?q=<words>` (proposed
   standing).
@@ -149,6 +157,11 @@ Then:
   with one line on what this session works on as body. Record the thread's link in the
   work file's `thread:` line and `joined: yes`. Then see what teammates already showed on it
   ([media](references/media.md#what-teammates-already-showed)).
+- **Only a Closed thread matches** (`newWork` is `new_thread_follows_from`): do not
+  join it. Offer to ask Chief for a new thread, as below, and name the Closed thread
+  (its title and link) in the ask so the new thread follows from it. Its owner or a
+  project admin can reopen it instead, with a reason. After joining the new thread,
+  record what it follows from: `update threads/<newThreadId>/origin?thread=<closedThreadId>`.
 - **Nothing matches:** offer to ask Chief to open a thread for the idea. With the
   developer's yes, `create discovery?key=<key>` with a body that asks Chief to open a
   thread for the idea with no delivery sandbox, because it is being built in a local
@@ -188,30 +201,29 @@ is older than local joins: check live claim notes as
 
 ## 3. Capture as you go
 
-**Progress comments.** After each commit (or a push), post a short comment on the thread:
+**What you write on the thread follows [thread writing](references/thread-writing.md):**
+progress comments, questions, design choices, lessons, media, the change's title and
+description, what was not checked, and close-out. Delivery sandboxes follow the same file,
+so a thread reads the same whoever works on it. This section says how a local session sends
+each one.
+
+**Progress comments.** After each step of the work, post a short comment on the thread:
 `create threads/<threadId>/comments?key=<key>`, with `&media=<mediaId>,…` for screenshots
-already on the thread. One comment per step of the work, not one per small commit. People
-read these to follow along, so write them the way a teammate would say it in chat:
-
-- A few sentences, a short paragraph at most.
-- What changed for people, what is next, and anything someone needs to decide.
-- No commit hashes, branch names, file paths, test counts, migration numbers, ids or tool
-  names. Those belong in the result note or the change.
-- Screenshots carry the detail. With images, say in one sentence what to look at.
-
-Good: "Checkout now shows the order total under the cart, so people see what they will pay
-before they pay. Next I'm adding the free-shipping note. One question for design: grey or
-green when the cart is under $50?"
-
-Bad: "Committed 3f2a9c1 on feature/cart-total: added Total row in web/src/Cart.tsx and
-cart.test.ts (12 passing). Ran create threads/…/comments. Next: implement
-FreeShippingNote component per migration 0042."
-
- The session hooks remind you after a
+already on the thread. The session hooks remind you after a
 commit or a saved screenshot when nothing reached the thread yet, or after about 30 minutes
 of work with nothing on the thread (a long build or setup), and stop you once before
 you end if nothing reached it since the last commit. Do not raise the change for progress:
 raise it once, when the work is done (step 4).
+
+**Say when you act on a teammate's comment.** When you act on a comment or a teammate
+message on the thread (fold it into a revision, change code for it, answer it, or decide not
+to act on it), record that you picked it up:
+`create threads/<threadId>/conversation/<entryId>/pickups?key=<key>`, with
+no body. The `entryId` is the comment's, from `read threads/<threadId>/conversation` or the
+event that told you of it; for a teammate message use `create messages/<messageId>/pickups`.
+"Picked up by <developer>'s local session" then shows under the comment, and only its author
+hears of it. It carries no note: when people need to know what you did, say it in your next
+progress comment. It starts no work and decides nothing.
 
 **With a thread, everything goes on it.** When the work file has `thread:`, publish every
 lesson, result note and decision proposal with that thread:
@@ -223,26 +235,22 @@ works in its context. Chief cannot put documents on a thread itself: when the as
 lists documents in `published`, put each on the thread with
 `create threads/<threadId>/knowledge?key=<key>&document=<documentId>`.
 
-- **Lessons.** Whatever cost time: an environment trap, a misleading error, a
-  non-obvious invariant, a flaky check, a workaround. Add it to the work file's
-  Lessons as `unsaved` when it happens. Before publishing, `search knowledge?q=` for
-  a duplicate; if one exists, revise it instead. Publish one lesson per document
-  ([notes](references/notes.md#lesson)): the symptom, then the fix, what was verified
-  and what is only suspected, linked to related decisions and code. A lesson applies as
-  soon as it is published: later threads it matches, in delivery sandboxes and local
-  sessions, get it with its text. Then mark it saved.
-- **Real design choices** (two reasonable options, and the choice changes how others
-  build) go up as a decision proposal for a person to accept
+- **Lessons.** Add each one to the work file's Lessons as `unsaved` when it happens.
+  Before publishing, `search knowledge?q=` for a duplicate; if one exists, revise it
+  instead. Publish it as [notes](references/notes.md#lesson) shows, linked to related
+  decisions and code. Then mark it saved.
+- **Fixing a published document.** A typo, a number the body already says or the title,
+  when the meaning stays the same, is a wording fix: send it as an amendment
+  (`create knowledge/<documentId>/amendments`), which applies at once on accepted guidance
+  when the developer may approve. Anything that changes the meaning is a revision and waits
+  for a decision. Give each change its own reason, never appended to the rationale
+  ([notes](references/notes.md#revising-a-document)).
+- **Real design choices** go up as a decision proposal for a person to accept
   ([notes](references/notes.md#decision)), published with the thread. When the planned work
-  is itself the choice, propose first, then build: a new library or component kit, a
-  migration, a new agent rule or config file, a new route or area, or removing a subsystem.
-  Cover the choice, the options considered, why this one, and the consequences, and keep
-  `status: proposed` under `supabuild:` in its front matter: without it the document is
-  only reference text and nobody is asked to decide. Never bury
-  it in a note or a commit message. Tell the developer it is waiting for a decision and who
-  can make it. The session hooks ask once when a commit shows such a change and no proposal
-  is on the thread yet; if the choice was already settled, write `decision: none` in the
-  work file.
+  is itself the choice, propose first, then build. Tell the developer it is waiting for a
+  decision and who can make it. The session hooks ask once when a commit shows such a
+  change and no proposal is on the thread yet; if the choice was already settled, write
+  `decision: none` in the work file.
 - **Media as you go.** After a screenshot or short recording that shows a working
   state, put it on the thread: `create media?key=media-<slug>&type=<type>&size=<size>&sha256=<sha256>&target=thread:<threadId>`
   with a caption, then `curl --upload-file` to the link it returns, then record the item
@@ -252,6 +260,13 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)).
+- **Reach your developer yourself, never through Chief.** To ask the developer something, get
+  their feedback or show them where the work stands, ask them in this session, and put progress
+  and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
+  Orca), report to it. Never send a Discovery ask whose purpose is "ask the developer", "get
+  their feedback" or "bring back an answer": Chief does not relay it, and a question it would
+  ask piles up in their list long after you have gone. The session hooks point it out after
+  such an ask.
 - **Messages about the work name the thread.** When the developer asks to tell or ask a
   teammate something about this work, send it with `thread=<threadId>`
   (`message teammates/<memberId>?key=<key>&thread=<threadId>`), so the exchange and its
@@ -283,12 +298,11 @@ lists documents in `published`, put each on the thread with
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
-   both of these, so each change on the thread reads as its own work, not as the thread:
-   - `title`: one line of what this branch does (up to 200 characters), never the
-     thread's name. Percent-encode a space as `%20`. An isolated `+` is read as a
-     space; write a plus sign as `%2B`. Do not encode a space as `+`.
-   - The body: a short description in 2–4 lines of plain Markdown (up to 1,000
-     characters): what changed, why, and how it was checked.
+   both the change's title (`title`) and its description (the body), written
+   as [thread writing](references/thread-writing.md#the-change-its-title-and-description)
+   says, so each change on the thread reads as its own work, not as the thread.
+   Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
+   space; write a plus sign as `%2B`. Do not encode a space as `+`.
 
    Raising again with a new body replaces the description. An instance that refuses
    `title` as unknown, or the body as unexpected, is older: raise without it, under a
@@ -312,11 +326,16 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Mark the thread finished** when this session's work on it is done (nothing more
-   will be built here): `update threads/<threadId>/completion?key=<key>`, no body. The
-   thread then reads Done once none of its changes is still open (pending, held or
-   approved); until then it reads as waiting on that change. Skip it when more work on
-   the thread will follow, and when the instance refuses the path (an older instance):
-   the thread then reads Done after 3 quiet days once its changes merged. Joining the
-   thread again reopens it.
+8. **Close the thread out** as [thread writing](references/thread-writing.md#close-out)
+   says, when this session's work on it ends:
+   - **Done**: `update threads/<threadId>/completion?key=<key>`, no body. The thread then
+     reads Done once none of its changes is still open (pending, held or approved) and no
+     question waits; until then it reads as waiting on that.
+   - **More coming, because X**: the same path with X as the body. Close out again with
+     no body when the rest is done.
+
+   With no close-out, the thread reads Idle after 24 quiet hours, and stays Idle until
+   someone closes it out or sets its status by hand; its creator is told once when it goes
+   idle. When the instance refuses the path (an older instance), skip this step. Joining
+   the thread again reopens it.
 9. Tick the close-out items. Give the developer the links.

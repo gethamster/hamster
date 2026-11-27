@@ -46,6 +46,21 @@ try {
   await page.getByText('Organization administrator').waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
 
+  // A rejected organization mutation stays inside and names its submitted form.
+  for (const [screen, add] of [['units', 'Add business unit'], ['projects', 'Add project'], ['groups', 'Add group'], ['roles', 'Add custom role']]) {
+    await page.route(`**/api/v1/admin/organizations/org-1/${screen}`, route => reply(route, { error: 'This name is already in use.' }, 409));
+    await open(screen);
+    await page.getByRole('button', { name: add, exact: true }).click();
+    const form = page.locator('form');
+    await form.getByLabel('Name', { exact: true }).fill('Existing name');
+    if (screen === 'roles') await form.getByRole('checkbox', { name: 'View', exact: true }).check();
+    await form.getByRole('button', { name: 'Create', exact: true }).click();
+    const failure = form.getByRole('alert').filter({ hasText: 'This name is already in use.' });
+    await failure.waitFor();
+    assert.equal(await form.getAttribute('aria-describedby'), await failure.getAttribute('id'));
+    assert.equal(await page.getByRole('alert').count(), 1, 'The rejection is shown only at its form');
+  }
+
   await open('access');
   assert.equal(await page.getByRole('combobox', { name: 'Resource' }).count(), 0, 'Access is managed on the current project only');
   await page.getByRole('alert').getByText(forbidden.error).waitFor();
@@ -76,8 +91,12 @@ try {
     grants: [], effectiveActions: ['read', 'manage_access'], canChangeInheritance: true,
   });
   await open('access');
-  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Change inheritance', exact: true }).waitFor();
+  await page.getByText(/^Your permissions:/).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Foundry', exact: true }).count(), 0, 'The project picker already names the access scope');
+  const inheritanceAction = page.getByRole('button', { name: 'Change inheritance', exact: true });
+  await inheritanceAction.waitFor();
+  assert.equal(await inheritanceAction.innerText(), 'Change');
+  assert.equal(await page.getByRole('button', { name: 'Change parent', exact: true }).innerText(), 'Change');
   await page.getByRole('button', { name: 'Add access', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).isDisabled(), true);
   await page.getByRole('combobox', { name: 'Role', exact: true }).click();
@@ -117,7 +136,7 @@ try {
   // A grantable role alone is not sufficient when no eligible subject exists.
   catalog.members = catalog.members.filter(member => member.kind === 'guest' || !member.active);
   await open('access');
-  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByText(/^Your permissions:/).waitFor();
   assert.equal(await page.getByRole('button', { name: 'Add access', exact: true }).count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Save access', exact: true }).count(), 0);
 
@@ -145,7 +164,7 @@ try {
   await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).click();
   await toastWith(page, conflict).waitFor();
   assert.equal(await page.getByRole('alert').filter({ hasText: conflict }).count(), 0, 'A failed change is not repeated inline');
-  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByText(/^Your permissions:/).waitFor();
 
   // A reload that fails after a saved change warns and keeps the access on screen.
   accessWrite = route => {
@@ -158,7 +177,7 @@ try {
   assert.equal(await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).count(), 0, 'The saved change still closes its form');
   assert.deepEqual([await page.getByText(unreachable).count(), await accessReload.locator('[data-description]').getByText(unreachable).count()], [1, 1],
     'The reload failure is the saved-change warning only, with the server’s sentence as its description');
-  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByText(/^Your permissions:/).waitFor();
   assert.equal(await page.getByText('Inherits access from its parent', { exact: true }).count(), 1, 'The last loaded access stays on screen');
 
   // A page reload that fails after a saved change warns that the change saved, and the change still closes its form.
@@ -176,7 +195,7 @@ try {
   await page.getByRole('button', { name: 'Restrict inherited access', exact: true }).waitFor({ state: 'detached' }); // the saved change still closes its form
   assert.deepEqual([await page.getByText(pageReloadFailure).count(), await organizationReload.locator('[data-description]').getByText(pageReloadFailure).count()], [1, 1],
     'The page reload failure is the saved-change warning only, with the server’s sentence as its description');
-  await page.getByRole('heading', { name: 'Foundry', exact: true }).waitFor();
+  await page.getByText(/^Your permissions:/).waitFor();
 
   // When both the page reload and the access reload fail after one change, one warning shows.
   accessWrite = route => {

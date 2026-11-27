@@ -1,20 +1,17 @@
-import { BookOpen, FileText, GraduationCap, Scale, StickyNote } from "lucide-react";
 import { cn } from "cn";
-import { Card } from "./components/ui/card";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
-import { Table, TableBody, TableCell, TableHeader, TableRow, TableSortHead, TableTitle } from "./components/ui/table";
 import { displayTitle } from "./display-title.mjs";
-import { knowledgeTypeLabel, standingLabel } from "./knowledge.mjs";
+import { relativeTime } from "./chief-search.mjs";
+import { knowledgeTypeLabel, listedDocuments, plainExcerpt, standingLabel } from "./knowledge.mjs";
+import { knowledgeIcon } from "./knowledge-icon";
 import type { Summary } from "./knowledge-types";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useRef } from "react";
 
 /** The type icon, in a box one body line tall so it sits on a title's first line. `knowledge-icon` is a test hook. */
-export function KnowledgeIcon({ item, large = false }: { item: Summary; large?: boolean }) {
-  const kind = item.type?.toLowerCase();
-  const Icon = kind === "term" ? BookOpen : kind === "decision" ? Scale
-    : kind === "note" ? StickyNote : kind === "lesson" ? GraduationCap : FileText;
-  return <span title={knowledgeTypeLabel(item.type)} className={cn("knowledge-icon flex shrink-0 items-center justify-center text-muted-foreground", large ? "size-8" : "h-5 w-4")}>
-    <Icon className={large ? "size-8" : "size-4"} strokeWidth={1.5} aria-hidden="true" />
+export function KnowledgeIcon({ item }: { item: Summary }) {
+  const Icon = knowledgeIcon(item.type);
+  return <span title={knowledgeTypeLabel(item.type)} className="knowledge-icon flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground">
+    <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
   </span>;
 }
 
@@ -23,51 +20,44 @@ const STANDING_TONES: Record<string, StatusTone> = { accepted: "done", proposed:
 export function KnowledgeStanding({ item, showReference = false, label }: { item: Summary; showReference?: boolean; label?: string }) {
   if (item.standing === "reference" && !showReference) return null;
   return <span className="knowledge-standing flex justify-end" data-standing={item.standing}>
-    <StatusPill tone={STANDING_TONES[item.standing ?? ""]}>{label ?? standingLabel(item.standing)}</StatusPill>
+    <StatusPill tone={STANDING_TONES[item.standing ?? ""]}>{label ?? standingLabel(item.standing, item.status)}</StatusPill>
   </span>;
 }
 
-/** The knowledge library as names and status, with type conveyed by its icon. The `knowledge-*` classes are test hooks. */
-export function KnowledgeList({ items, layout, selectedId, onOpen, onPrefetch, renderPreview }: {
-  items: Summary[]; layout: "grid" | "table"; selectedId?: string | null;
+/** The knowledge library as rows: type icon, the full title (it wraps, never truncates), a two-line excerpt, status
+ * and when it last changed. The `knowledge-*` classes are test hooks. */
+export function KnowledgeList({ items, selectedId, groupByType = false, showExcerpts = true, onOpen, onPrefetch }: {
+  items: Summary[]; selectedId?: string | null; groupByType?: boolean; showExcerpts?: boolean;
   onOpen: (id: string) => void; onPrefetch: (id: string) => void;
-  renderPreview?: (item: Summary) => ReactNode;
 }) {
-  const [sort, setSort] = useState<{ key: "title" | "standing"; direction: "asc" | "desc" } | null>(null);
-  const sortBy = (key: "title" | "standing") => setSort(current => ({ key, direction: current?.key === key && current.direction === "asc" ? "desc" : "asc" }));
-  const ordered = useMemo(() => !sort ? items : [...items].sort((left, right) => {
-    const value = (item: Summary) => sort.key === "title" ? displayTitle(item) : item.standing === "reference" ? "" : standingLabel(item.standing);
-    return (sort.direction === "asc" ? 1 : -1) * value(left).localeCompare(value(right));
-  }), [items, sort]);
+  const list = useRef<HTMLUListElement>(null);
+  // j and k move the selection; keep the chosen row on screen.
+  useEffect(() => {
+    if (selectedId) list.current?.querySelector(`[data-document-id="${CSS.escape(selectedId)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [selectedId]);
   const prefetch = (id: string) => ({ onFocus: () => onPrefetch(id), onPointerEnter: () => onPrefetch(id) });
-  if (layout === "grid") return <ul className="knowledge-cards m-0 grid min-h-0 list-none grid-cols-[repeat(auto-fill,minmax(min(12rem,100%),1fr))] content-start gap-4 overflow-y-auto overscroll-contain p-1" aria-label="Knowledge items">
-    {ordered.map(item => <li key={item.id} className="mx-auto w-full min-w-0 max-w-60">
-      <Card size="sm" className="knowledge-card relative aspect-4/5 gap-2 p-2 transition-colors hover:bg-hover-solid">
-        <div className="flex min-w-0 items-center gap-2"><KnowledgeIcon item={item} /><span className="knowledge-card-title min-w-0 truncate text-sm font-medium">{displayTitle(item)}</span></div>
-        <div className="knowledge-card-preview min-h-0 flex-1 overflow-hidden rounded-md bg-background">{renderPreview?.(item) ?? <div className="flex h-full items-center justify-center"><KnowledgeIcon item={item} large /></div>}</div>
-        <button type="button" className="absolute inset-0 cursor-pointer rounded-xl focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-          data-document-id={item.id} aria-label={displayTitle(item)} title={displayTitle(item)} aria-current={item.id === selectedId ? "true" : undefined} onClick={() => onOpen(item.id)} {...prefetch(item.id)} />
-      </Card>
-    </li>)}
+  return <ul ref={list} className="knowledge-table m-0 flex list-none flex-col p-0" aria-label="Knowledge items">
+    {listedDocuments(items, groupByType).flatMap(group => [
+      group.label && <li key={`group:${group.label}`} className="knowledge-group px-2 pb-1 pt-4 text-xs font-medium text-muted-foreground first:pt-1">{group.label}</li>,
+      ...group.items.map(item => {
+        const excerpt = showExcerpts ? plainExcerpt(item.snippet) : "";
+        const updated = item.updatedAt ? relativeTime(item.updatedAt) : "";
+        return <li key={item.id}>
+          <button type="button" data-document-id={item.id} aria-labelledby={`knowledge-title-${item.id}`} aria-describedby={excerpt ? `knowledge-excerpt-${item.id}` : undefined} aria-current={item.id === selectedId ? "true" : undefined}
+            className={cn("knowledge-table-title flex w-full cursor-pointer items-start gap-2 rounded-md px-2 py-2 text-left hover:bg-hover-solid focus-visible:bg-hover-solid focus-visible:outline-none aria-[current=true]:bg-hover-solid")}
+            onClick={() => onOpen(item.id)} {...prefetch(item.id)}>
+            <KnowledgeIcon item={item} />
+            <span className="knowledge-title-content grid min-w-0 flex-1 gap-0.5">
+              <span id={`knowledge-title-${item.id}`} className="knowledge-title wrap-anywhere font-medium" dir="auto">{displayTitle(item)}</span>
+              {excerpt && <span id={`knowledge-excerpt-${item.id}`} className="knowledge-excerpt line-clamp-2 wrap-anywhere text-sm text-muted-foreground" dir="auto">{excerpt}</span>}
+            </span>
+            <span className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
+              <KnowledgeStanding item={item} />
+              {updated && <span className="knowledge-updated" title={item.updatedAt ?? undefined}>{updated}</span>}
+            </span>
+          </button>
+        </li>;
+      }),
+    ])}
   </ul>;
-  return <Table surface="plain" className="knowledge-table table-fixed" aria-label="Knowledge items">
-    <TableHeader>
-      <TableRow>
-        <TableSortHead direction={sort?.key === "title" ? sort.direction : undefined} onSort={() => sortBy("title")}>Name</TableSortHead>
-        <TableSortHead className="w-40 max-sm:w-36" direction={sort?.key === "standing" ? sort.direction : undefined} onSort={() => sortBy("standing")}>Status</TableSortHead>
-      </TableRow>
-    </TableHeader>
-    <TableBody>{ordered.map(item => <TableRow key={item.id}>
-      <TableCell>
-        <TableTitle data-document-id={item.id} className="knowledge-table-title" title={displayTitle(item)}
-          onClick={() => onOpen(item.id)} {...prefetch(item.id)} aria-current={item.id === selectedId ? "true" : undefined}>
-          <KnowledgeIcon item={item} />
-          <span className="knowledge-title-content grid min-w-0 flex-1">
-            <span className="truncate font-medium">{displayTitle(item)}</span>
-          </span>
-        </TableTitle>
-      </TableCell>
-      <TableCell><KnowledgeStanding item={item} /></TableCell>
-    </TableRow>)}</TableBody>
-  </Table>;
 }

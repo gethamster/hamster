@@ -15,6 +15,8 @@ use uuid::Uuid;
 
 #[path = "our_git_backfill.rs"]
 pub(super) mod backfill;
+#[path = "our_git_heads.rs"]
+pub(super) mod heads;
 #[path = "our_git_metadata.rs"]
 mod metadata;
 #[path = "our_git_patch.rs"]
@@ -471,17 +473,19 @@ pub(super) async fn submission(
                 landing.clone(),
             ));
         }
-        if let Some(landing) = landing
-            && raised(&change)
-            && !head_moved
-            && matches!(change.state.as_str(), "pending" | "held")
-        {
-            // A member's branch behind its base merges with it when approved, so only a
-            // conflict holds it: record which.
-            settle_raised(state, org, project, id, &mut change, landing).await?;
-        } else if change.state == "pending" && (head_moved || base_moved) {
-            stale(&mut change, head_moved)?;
-        }
+        // The thread summary calls this same function (`status::submission_status`), so a base
+        // move cannot leave one read approvable and the other not.
+        against_base(
+            state,
+            org,
+            project,
+            id,
+            &mut change,
+            head_moved,
+            base_moved,
+            landing,
+        )
+        .await?;
     }
     Ok(change)
 }
@@ -549,6 +553,57 @@ pub(super) async fn landing_without_download(
     Some(landed)
 }
 
+/// Where a live change stands once its base or head may have moved. The change read and the
+/// thread summary both call this. A raised change whose head did not move is settled from
+/// `landing`: a clean merge stays approvable, and a conflict or a base that already contains
+/// the branch clears approval. Anything else whose head or base moved is stale. A raised
+/// change with no landing yet is left as its record reads; the caller fetches the landing
+/// and calls again.
+pub(super) async fn against_base(
+    state: &AppState,
+    org: Uuid,
+    project: Uuid,
+    id: Uuid,
+    change: &mut Change,
+    head_moved: bool,
+    base_moved: bool,
+    landing: Option<Landing>,
+) -> AppResult<()> {
+    match placement(change, head_moved, base_moved, landing.as_ref()) {
+        Placement::Raised(landing) => {
+            settle_raised(state, org, project, id, change, landing.clone()).await
+        }
+        Placement::Stale { head_moved } => stale(change, head_moved),
+        Placement::Same => Ok(()),
+    }
+}
+
+/// Which way [`against_base`] settles a change. One function, so the two reads cannot drift.
+pub(super) enum Placement<'a> {
+    Raised(&'a Landing),
+    Stale { head_moved: bool },
+    Same,
+}
+
+pub(super) fn placement<'a>(
+    change: &Change,
+    head_moved: bool,
+    base_moved: bool,
+    landing: Option<&'a Landing>,
+) -> Placement<'a> {
+    if raised(change)
+        && !head_moved
+        && matches!(change.state.as_str(), "pending" | "held")
+        && let Some(landing) = landing
+    {
+        return Placement::Raised(landing);
+    }
+    if change.state == "pending" && (head_moved || base_moved) && !(raised(change) && !head_moved) {
+        return Placement::Stale { head_moved };
+    }
+    Placement::Same
+}
+
 /// Settle a raised change at its frozen head against its base as it is now. One that merges
 /// cleanly is pending, and approving it merges it with the base. One that conflicts is held,
 /// and its blocker names the conflicting files. The record follows, so a listing that reads
@@ -604,14 +659,12 @@ pub(super) fn raised(change: &Change) -> bool {
 
 /// A pending submission whose branch or base moved since it was frozen: it can no longer be
 /// approved, and its blocker names what moves it on. A thread's branch is submitted again
-/// from its live change; a member's raised branch is raised again at its new head (its base
-/// moving alone does not make it stale).
+/// from its live change. A member's raised branch is raised again at its new head. A base
+/// move alone is not stale for a raised change: [`against_base`] settles that from the merge.
 pub(super) fn stale(change: &mut Change, head_moved: bool) -> AppResult<()> {
     change.can_approve = false;
     change.can_review = false;
     if raised(change) {
-        // A raised change whose base moved is settled against it (`settle_raised`): only
-        // its own branch moving makes it stale.
         if head_moved {
             change
                 .blockers
@@ -1291,6 +1344,52 @@ mod tests {
         assert_eq!(files[0]["additions"], 4);
         assert_eq!(files[1]["additions"], 0);
     }
+    #[test]
+    fn a_raised_change_is_settled_with_its_merge_not_marked_stale() {
+        let raised_change = project_submission(&json!({
+            "id": Uuid::new_v4(),
+            "thread": Uuid::new_v4(),
+            "state": "pending",
+            "head": "a".repeat(40),
+            "sourceBranch": "maxtuzz/fix",
+        }));
+        let clean = Landing::Tree("tree".into());
+        let conflict = Landing::Conflict(vec!["file.txt".into()]);
+        assert!(matches!(
+            placement(&raised_change, false, true, Some(&clean)),
+            Placement::Raised(_)
+        ));
+        assert!(matches!(
+            placement(&raised_change, false, true, Some(&conflict)),
+            Placement::Raised(_)
+        ));
+        assert!(matches!(
+            placement(&raised_change, false, true, Some(&Landing::Merged)),
+            Placement::Raised(_)
+        ));
+        // No landing yet: do not clear approval. The caller reads the merge and calls again.
+        assert!(matches!(
+            placement(&raised_change, false, true, None),
+            Placement::Same
+        ));
+        assert!(matches!(
+            placement(&raised_change, true, false, None),
+            Placement::Stale { head_moved: true }
+        ));
+        let mut thread_change = project_submission(&json!({
+            "id": Uuid::new_v4(),
+            "thread": Uuid::new_v4(),
+            "state": "pending",
+            "head": "b".repeat(40),
+        }));
+        assert!(matches!(
+            placement(&thread_change, false, true, None),
+            Placement::Stale { head_moved: false }
+        ));
+        stale(&mut thread_change, false).unwrap();
+        assert!(!thread_change.can_approve && !thread_change.can_review);
+    }
+
     #[test]
     fn a_submission_is_not_a_successful_build() {
         let change = project_submission(

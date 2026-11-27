@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use studio_core::PRODUCT_NAME;
 
 use crate::system_mcp::tools::{DISCOVERY_UNTRUSTED, THREAD_UNTRUSTED};
 
@@ -218,7 +219,13 @@ fn source_of(change: &Value) -> String {
         Some(state @ ("pending" | "approved" | "merged" | "held"))
             if id.starts_with("submission:") =>
         {
-            state.to_owned()
+            // The head is part of a pending change, so a new head is submitted again and the
+            // same head is not. A key stored before the head was recorded (`pending`) is the
+            // same change.
+            match (state, change["headSha"].as_str()) {
+                ("pending", Some(head)) if !head.is_empty() => format!("pending:{head}"),
+                _ => state.to_owned(),
+            }
         }
         Some("merged") if id.starts_with("github:") => "merged".to_owned(),
         Some("available") if id.starts_with("thread:") => "available".to_owned(),
@@ -231,13 +238,22 @@ fn source_of(change: &Value) -> String {
 
 /// The event a change's `source` moving to it makes: submitted, approved, merged or held.
 fn source_event(source: &str) -> Option<&'static str> {
+    if source == "pending" || source.starts_with("pending:") {
+        return Some("submitted");
+    }
     match source {
-        "pending" => Some("submitted"),
         "approved" => Some("approved"),
         "merged" => Some("merged"),
         "held" | "conflict" => Some("held"),
         _ => None,
     }
+}
+
+/// Whether two recorded source values are the same change. A pending value from before the
+/// head was stored matches the pending value that names that head, so the first sweep after
+/// the change does not announce every open change again.
+fn same_source(before: &str, now: &str) -> bool {
+    before == now || (before == "pending" && now.starts_with("pending:"))
 }
 
 /// The changes of a thread that spans several repositories, each with its own events.
@@ -350,7 +366,7 @@ impl ThreadKey {
                 _ => {}
             }
         }
-        if now.source != before.source {
+        if !same_source(&before.source, &now.source) {
             match now.source.as_str() {
                 // With the thread's own state event, that event says the change is ready.
                 "available" if now.state == before.state => out.push("available"),
@@ -381,6 +397,22 @@ impl ThreadKey {
 }
 
 impl ThreadKey {
+    /// Whether a source change that [`ThreadKey::moved_changes`] names should be announced.
+    /// One already in the last key moved, so it is news. One this subscription has not tracked
+    /// is news only when it moved inside the sweep window: the first time a thread with several
+    /// changes is read, an older merged change must not be announced again.
+    pub fn source_is_news(
+        previous: Option<&ThreadKey>,
+        id: &str,
+        updated_at: Option<chrono::DateTime<chrono::Utc>>,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> bool {
+        if previous.is_some_and(|key| key.sources.contains_key(id)) {
+            return true;
+        }
+        updated_at.is_none_or(|at| at > since)
+    }
+
     /// The change events of a thread that spans several repositories: one per change that
     /// moved, with that change's ID. A change read as merged after the thread said merged
     /// (`merge_ended`) is no news.
@@ -388,7 +420,13 @@ impl ThreadKey {
         let said_merged = previous.is_some_and(|p| p.merge_ended);
         now.sources
             .iter()
-            .filter(|(id, source)| previous.and_then(|p| p.sources.get(*id)) != Some(*source))
+            .filter(|(id, source)| {
+                let before = previous
+                    .and_then(|p| p.sources.get(*id))
+                    .map(String::as_str)
+                    .unwrap_or("");
+                !same_source(before, source)
+            })
             .filter(|(_, source)| !(said_merged && *source == "merged"))
             .filter_map(|(id, source)| Some((source_event(source)?, id.clone())))
             .collect()
@@ -553,10 +591,13 @@ pub fn thread_payload(change: &str, status: &Value) -> Value {
                 carried_change[key] = change[key].clone();
             }
         }
-        for key in ["canReview", "heldReason", "baseBranch"] {
+        for key in ["canReview", "heldReason", "baseBranch", "requestedById"] {
             if !change[key].is_null() {
                 carried_change[key] = change[key].clone();
             }
+        }
+        if change["forReviewer"] == true {
+            carried_change["forReviewer"] = json!(true);
         }
         if !spanning_changes(status).is_empty() && change["repository"].is_string() {
             carried_change["repository"] = change["repository"].clone();
@@ -659,6 +700,7 @@ impl DecisionKey {
 /// member can decide it now, with its title and who proposed it (`proposedBy` from
 /// `knowledge.get`). A document the member can no longer read carries nothing of it.
 pub fn decision_payload(change: &str, status: &Value) -> Value {
+    let change = decision_change(change, status);
     let document = &status["document"];
     let standing = document["standing"].as_str().unwrap_or(GONE);
     let mut data = json!({"documentId": document["id"], "change": change, "standing": standing, "untrusted": []});
@@ -694,6 +736,17 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
         data["decidedBy"] = json!({"actor": receipt["actor"], "at": receipt["at"]});
         data["receipt"] = json!({"id":receipt["id"],"action":receipt["action"],"reviewedRevision":receipt["reviewedRevision"],"revision":receipt["revision"]});
         data["reason"] = Value::Null;
+        // An accepted revision is folded into the document it revises; this one ends historical.
+        if change == "accepted"
+            && standing == "historical"
+            && let Some(target) = receipt["superseded"].as_array().and_then(|ids| {
+                ids.iter()
+                    .filter_map(Value::as_str)
+                    .find(|id| Some(*id) != document["id"].as_str())
+            })
+        {
+            data["mergedInto"] = json!(target);
+        }
         let mut choice = document.clone();
         choice["rationale"] = Value::Null;
         if let Some(text) = excerpt(&choice) {
@@ -711,6 +764,20 @@ pub fn decision_payload(change: &str, status: &Value) -> Value {
     }
     data["untrusted"] = json!(untrusted);
     data
+}
+
+/// The change that agrees with the newest receipt: a proposal that ends historical was rejected
+/// unless its newest receipt accepted it (a revision folded into the document it revises).
+pub fn decision_change<'a>(change: &'a str, status: &Value) -> &'a str {
+    let accepted = status["receipts"]
+        .as_array()
+        .and_then(|receipts| receipts.first())
+        .is_some_and(|receipt| receipt["action"] == "accept");
+    if change == "rejected" && accepted {
+        "accepted"
+    } else {
+        change
+    }
 }
 
 /// Longest `excerpt`, in characters: a chat line, not the document.
@@ -825,7 +892,7 @@ pub fn finish_summary(data: &mut Value) {
     if summary.contains(url) {
         return;
     }
-    data["summary"] = json!(format!("{summary} Open in Supabuild: {url}"));
+    data["summary"] = json!(format!("{summary} Open in {PRODUCT_NAME}: {url}"));
 }
 
 type Facts = (String, bool, String, Option<(&'static str, Value)>);
@@ -855,7 +922,10 @@ fn calls(
     };
     if event == super::DECISION_REQUESTED {
         let document = data["documentId"].as_str().unwrap_or_default();
-        let read = format!("knowledge/{document}");
+        let read = format!(
+            "knowledge/{}",
+            data["mergedInto"].as_str().unwrap_or(document)
+        );
         let revision = data["revision"].as_str().unwrap_or_default();
         return match change {
             "requested" => (
@@ -1005,7 +1075,16 @@ fn decision_notice(change: &str, data: &Value) -> (String, bool) {
             words(&data["proposedBy"]["actor"]).as_deref(),
             words(&data["excerpt"]).as_deref(),
         ),
-        "accepted" => proposal_outcome("accepted", "The proposal was accepted.", data),
+        "accepted" => {
+            let (mut line, written) =
+                proposal_outcome("accepted", "The proposal was accepted.", data);
+            if let Some(target) = data["mergedInto"].as_str() {
+                line.push_str(&format!(
+                    " It is now part of the accepted document {target}."
+                ));
+            }
+            (line, written)
+        }
         "rejected" => proposal_outcome("rejected", "The proposal was rejected.", data),
         _ => match title.as_deref() {
             Some(title) => (
@@ -1652,6 +1731,55 @@ mod tests {
             ThreadKey::moved_changes(Some(&working), &ended),
             vec![("merged", "submission:two".to_owned())]
         );
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-26T04:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let earlier = chrono::DateTime::parse_from_rfc3339("2026-11-24T06:17:39Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let raised = chrono::DateTime::parse_from_rfc3339("2026-11-26T04:09:29Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let first = ThreadKey::of(&json!({"state":"queued","sourceChanges":[
+            {"id":"submission:old","state":"merged"},
+            {"id":"submission:new","state":"pending"}]}));
+        assert!(!ThreadKey::source_is_news(
+            None,
+            "submission:old",
+            Some(earlier),
+            since
+        ));
+        assert!(ThreadKey::source_is_news(
+            None,
+            "submission:new",
+            Some(raised),
+            since
+        ));
+        assert!(ThreadKey::source_is_news(
+            Some(&first),
+            "submission:old",
+            Some(earlier),
+            since
+        ));
+        // A new head of a change already pending is submitted once. The same head again is
+        // not, and a key from before heads were stored does not announce the open change.
+        let at_head = |head: &str| {
+            ThreadKey::of(&json!({"state":"queued","sourceChanges":[
+                {"id":"submission:old","state":"merged"},
+                {"id":"submission:new","state":"pending","headSha":head}]}))
+        };
+        let first_head = at_head("aaa");
+        let next_head = at_head("bbb");
+        assert_eq!(
+            ThreadKey::moved_changes(Some(&first_head), &next_head),
+            vec![("submitted", "submission:new".to_owned())]
+        );
+        assert!(ThreadKey::moved_changes(Some(&next_head), &next_head).is_empty());
+        let mut headless = first_head.clone();
+        headless
+            .sources
+            .insert("submission:new".into(), "pending".into());
+        assert!(ThreadKey::moved_changes(Some(&headless), &next_head).is_empty());
         let unread = spanning("stopped", "approved", "merged");
         assert_eq!(ThreadKey::changes(Some(&working), &unread), vec!["merged"]);
         assert!(ThreadKey::changes(Some(&unread), &ended).is_empty());
@@ -2278,7 +2406,7 @@ mod tests {
         let mut unread = delivered(None);
         unread["state"] = json!("failed");
         let now = keep(&unread, Some(&pending));
-        assert_eq!(now.source, "pending");
+        assert_eq!(now.source, pending.source);
         assert_eq!(ThreadKey::changes(Some(&pending), &now), vec!["failed"]);
         assert_eq!(
             ThreadKey::changes(
@@ -2507,6 +2635,30 @@ mod tests {
             waiting.get("decidedBy").is_none(),
             "only outcomes name a decider"
         );
+    }
+
+    /// An accepted revision ends historical, folded into the document it revises: the event says
+    /// accepted, and where the accepted standing now lives.
+    #[test]
+    fn an_accepted_revision_is_reported_accepted() {
+        let status = json!({"document":{"id":"rev","standing":"historical","title":"T"},"receipts":[
+            {"id":"r1","action":"accept","actor":"Edwin","at":"2026-11-25T20:08:00Z","rationale":"","reviewedRevision":"a","revision":"b","superseded":["orig"]}]});
+        assert_eq!(decision_change("rejected", &status), "accepted");
+        let mut data = decision_payload("rejected", &status);
+        assert_eq!(data["change"], "accepted");
+        assert_eq!(data["receipt"]["action"], "accept");
+        assert_eq!(data["mergedInto"], "orig");
+        describe(
+            "decision.requested",
+            "accepted",
+            &mut data,
+            uuid::Uuid::nil(),
+        );
+        assert!(data["summary"].as_str().unwrap().contains("Edwin accepted"));
+        assert!(data["summary"].as_str().unwrap().contains("orig"));
+        assert_eq!(data["readWith"]["arguments"]["path"], "knowledge/orig");
+        let rejected = json!({"document":{"id":"rev","standing":"historical"},"receipts":[{"action":"reject"}]});
+        assert_eq!(decision_change("rejected", &rejected), "rejected");
     }
 
     /// The member who proposed a document hears how it ends, but is never asked to decide it
@@ -2745,7 +2897,11 @@ mod tests {
         finish_summary(&mut proposal);
         assert_eq!(
             proposal["summary"],
-            "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in Supabuild: https://studio.example/doc"
+            concat!(
+                "Alex proposed “Use Postgres for saved carts” for you to accept or reject. “Carts stay in the existing database.” Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/doc"
+            )
         );
         assert!(
             proposal["untrusted"]
@@ -2764,7 +2920,11 @@ mod tests {
         finish_summary(&mut asked);
         assert_eq!(
             asked["summary"],
-            "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
+            concat!(
+                "“Saved carts” needs your answer: “Should a saved cart follow the shopper across devices?” Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/thread"
+            )
         );
         assert!(asked.get("answerWith").is_some());
 
@@ -2778,7 +2938,11 @@ mod tests {
         finish_summary(&mut teammate);
         assert_eq!(
             teammate["summary"],
-            "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in Supabuild: https://studio.example/thread"
+            concat!(
+                "“Saved carts” asked a teammate: “Should a saved cart follow the shopper across devices?” Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/thread"
+            )
         );
         assert!(teammate.get("answerWith").is_none());
 
@@ -2799,7 +2963,11 @@ mod tests {
         finish_summary(&mut approval);
         assert_eq!(
             approval["summary"],
-            "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in Supabuild: https://studio.example/change"
+            concat!(
+                "On “Saved carts”, “Fix login” is awaiting your approval: 3 files, +40 -2. Open in ",
+                studio_core::product_name!(),
+                ": https://studio.example/change"
+            )
         );
 
         let mut ask = json!({
@@ -2849,10 +3017,11 @@ mod tests {
         }
     }
 
-    /// Nothing tells a member their change was released: until an event does, the "Deployed" step in
-    /// `web/src/flows/6-ship.json` stays a missing screen.
+    /// A release is a thread entry, told as `thread.activity` (`telemetry::signal_releases::watch`,
+    /// accepted decision "A change's outcomes reach every follower"): no event name of its own,
+    /// and `thread.updated` says nothing of it.
     #[test]
-    fn no_event_announces_a_release() {
+    fn a_release_is_a_thread_entry_not_its_own_event() {
         let names = super::super::OFFERS.map(|offer| offer.name);
         assert_eq!(
             names,

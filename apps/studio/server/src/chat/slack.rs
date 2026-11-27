@@ -8,10 +8,11 @@ use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 6;
+pub(crate) const MANIFEST_VERSION: i64 = 7;
 /// The first manifest version with interactivity: an app made from an older one gets prompts
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
@@ -51,7 +52,7 @@ fn manifest(app: &AppAddress) -> Value {
     json!({
         "display_information": {
             "name": app.name,
-            "description": "Ask your team's Supabuild agent from Slack; updates come back in the same thread."
+            "description": concat!("Ask your team's ", studio_core::product_name!(), " agent from Slack; updates come back in the same thread.")
         },
         "features": {
             "bot_user": {"display_name": app.name, "always_online": true},
@@ -60,7 +61,7 @@ fn manifest(app: &AppAddress) -> Value {
                 "command": "/hamster",
                 "url": command_url,
                 "description": "Set how the team's agent joins this channel, mute it, or stop direct-message questions",
-                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on",
+                "usage_hint": "ambient off|shadow|on · mute [channel|thread <link>] [for 1d|forever] · unmute · dm off|on · pending",
                 "should_escape": false
             }]
         },
@@ -128,6 +129,43 @@ fn configuration_token(token: &str) -> AppResult<&str> {
     Ok(token)
 }
 
+/// The app's picture: the Supabuild mark, black on white, 1024 px (Slack takes 512–2000 px).
+const ICON: &[u8] = include_bytes!("slack/icon.png");
+
+/// Slack manifests have no icon field, so the picture is set with `apps.icon.set` (a
+/// multipart upload with the configuration token). Best effort: the app works without it,
+/// so a refusal is logged and setup goes on.
+async fn set_icon(config_token: &str, app_id: &str) {
+    let boundary = "supabuild-icon-boundary";
+    let mut body = format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"app_id\"\r\n\r\n{app_id}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"icon.png\"\r\nContent-Type: image/png\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(ICON);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let sent = reqwest::Client::new()
+        .post(format!("{}/apps.icon.set", api::base()))
+        .bearer_auth(config_token)
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(body)
+        .timeout(std::time::Duration::from_secs(20))
+        .send()
+        .await;
+    let answer: Value = match sent {
+        Ok(response) => response.json().await.unwrap_or(Value::Null),
+        Err(error) => {
+            tracing::warn!(%error, app_id, "could not reach slack to set the app icon");
+            return;
+        }
+    };
+    if answer["ok"] != json!(true) {
+        tracing::warn!(slack_error = %answer["error"], app_id, "slack apps.icon.set refused");
+    }
+}
+
 /// Connect: makes the organization's app in Slack with the configuration token.
 pub(crate) async fn create_app(config_token: &str, app: &AppAddress) -> AppResult<Created> {
     let token = configuration_token(config_token)?;
@@ -149,9 +187,12 @@ pub(crate) async fn create_app(config_token: &str, app: &AppAddress) -> AppResul
     let text = |v: &Value| v.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let credentials = &response["credentials"];
     match (text(&response["app_id"]), text(&credentials["client_id"]), text(&credentials["client_secret"]), text(&credentials["signing_secret"])) {
-        (Some(app_id), Some(client_id), Some(client_secret), Some(signing)) => Ok(Created {
+        (Some(app_id), Some(client_id), Some(client_secret), Some(signing)) => {
+            set_icon(token, &app_id).await;
+            Ok(Created {
             app_id, client_id, client_secret, verification: Some(signing),
-        }),
+            })
+        }
         _ => Err(AppError::Unavailable("Slack created the app but did not send its credentials. Delete it in Slack and try again.".into())),
     }
 }
@@ -180,6 +221,7 @@ pub(crate) async fn update_app(
             _ => format!("Slack did not update the app ({code}). Try again."),
         }));
     }
+    set_icon(token, app_id).await;
     Ok(response["permissions_updated"] == json!(true))
 }
 
@@ -558,20 +600,46 @@ fn cut(text: &str, max: usize) -> String {
 /// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
 /// against the prompt's own message and member.
 pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
+    let Some(elements) = option_elements(prompt, options).filter(|e| !e.is_empty()) else {
+        return Vec::new();
+    };
+    vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+        json!({"type": "actions", "elements": elements}),
+    ]
+}
+
+/// The buttons (or one select menu) for a prompt's options. `None` when Slack cannot show them:
+/// too many options, or a value too long.
+fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> {
     let values: Vec<String> = options
         .iter()
         .map(|o| format!("{prompt}:{}", o["id"].as_str().unwrap_or_default()))
         .collect();
-    if options.is_empty()
-        || options.len() > SELECT_MAX
-        || values.iter().any(|v| v.len() > VALUE_MAX)
-    {
-        return Vec::new();
+    if options.len() > SELECT_MAX || values.iter().any(|v| v.len() > VALUE_MAX) {
+        return None;
+    }
+    if options.is_empty() {
+        return Some(Vec::new());
     }
     // The text above names no numbers when buttons show, so neither do the buttons.
-    let labelled =
-        |_: usize, option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
-    let elements: Vec<Value> = if options.len() <= super::prompts::MAX_BUTTONS {
+    let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
+    if options.len() > super::prompts::MAX_BUTTONS {
+        let choices: Vec<Value> = options
+            .iter()
+            .zip(&values)
+            .map(|(option, value)| {
+                json!({"text": {"type": "plain_text", "text": labelled(option)}, "value": value})
+            })
+            .collect();
+        return Some(vec![json!({
+            "type": "static_select",
+            "action_id": "prompt_select",
+            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
+            "options": choices,
+        })]);
+    }
+    Some(
         options
             .iter()
             .zip(&values)
@@ -580,7 +648,7 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
                 let mut button = json!({
                     "type": "button",
                     "action_id": format!("prompt_option_{n}"),
-                    "text": {"type": "plain_text", "text": labelled(n, option)},
+                    "text": {"type": "plain_text", "text": labelled(option)},
                     "value": value,
                 });
                 if let Some(style) = option["style"]
@@ -591,27 +659,93 @@ pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -
                 }
                 button
             })
-            .collect()
-    } else {
-        let choices: Vec<Value> = options
-            .iter()
-            .zip(&values)
-            .enumerate()
-            .map(|(n, (option, value))| {
-                json!({"text": {"type": "plain_text", "text": labelled(n, option)}, "value": value})
-            })
-            .collect();
-        vec![json!({
-            "type": "static_select",
-            "action_id": "prompt_select",
-            "placeholder": {"type": "plain_text", "text": "Choose an answer"},
-            "options": choices,
-        })]
+            .collect(),
+    )
+}
+
+/// Slack's own relative time ("5 minutes ago") for `at`, in seconds since 1970.
+fn ago(at: i64) -> String {
+    let fallback = chrono::DateTime::from_timestamp(at, 0)
+        .map(|t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_default();
+    format!("<!date^{at}^{{ago}}|{fallback}>")
+}
+
+fn context(text: String) -> Value {
+    json!({"type": "context", "elements": [{"type": "mrkdwn", "text": text}]})
+}
+
+/// A card's grey first line: what it is, who and where, then when.
+fn card_context(card: &Value) -> Option<Value> {
+    let mut line = escaped(card["context"].as_str().unwrap_or_default());
+    if let Some(at) = card["at"].as_i64() {
+        line = [line, ago(at)]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+    }
+    (!line.is_empty()).then(|| context(line))
+}
+
+/// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the words, a
+/// quoted reason, a grey source line, then the bold title on the option buttons and a button
+/// that opens `link`, and a grey hint on how to reply. Every word a person or an agent wrote
+/// is escaped.
+/// Empty when Slack cannot show the options, so the caller posts the text instead.
+pub(crate) fn prompt_card_blocks(
+    card: &Value,
+    prompt: uuid::Uuid,
+    options: &[Value],
+    link: &str,
+) -> Vec<Value> {
+    let Some(mut elements) = option_elements(prompt, options) else {
+        return Vec::new();
     };
-    vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
-        json!({"type": "actions", "elements": elements}),
-    ]
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
+    // apart from the one above it. The title is the line on the buttons, so they read as this
+    // card's.
+    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+        .chain(card_context(card))
+        .collect();
+    let mut lines = Vec::new();
+    if let Some(body) = words("body") {
+        lines.push(escaped(body));
+    }
+    if let Some(quote) = words("quote") {
+        lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
+    }
+    if let Some(why) = words("why") {
+        lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
+    }
+    if !lines.is_empty() {
+        let text = cut(&lines.join("\n"), 3000);
+        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
+    }
+    if let Some(source) = words("source") {
+        blocks.push(context(escaped(source)));
+    }
+    if let Some(title) = words("title") {
+        blocks.push(json!({
+            "type": "section",
+            "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
+        }));
+    }
+    if !link.is_empty() {
+        let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
+        elements.push(json!({
+            "type": "button", "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label}, "url": link,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+    }
+    if let Some(hint) = words("hint") {
+        blocks.push(context(escaped(hint)));
+    }
+    blocks
 }
 
 /// `<`, `>` and `&` as Slack's mrkdwn needs them, so typed words cannot mention or link.
@@ -636,30 +770,112 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
     });
     let link = detail["link"].as_str().unwrap_or_default();
     let supabuild = if link.is_empty() {
-        "Supabuild".to_owned()
+        studio_core::PRODUCT_NAME.to_owned()
     } else {
-        format!("<{link}|Supabuild>")
+        format!("<{link}|{PRODUCT_NAME}>")
     };
     let when = when.unwrap_or_default();
+    let open = if link.is_empty() {
+        String::new()
+    } else {
+        format!(" · <{link}|Open in {PRODUCT_NAME}>")
+    };
     // `by` is the chat user who answered here; `name` is who decided in Supabuild.
-    let line = match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
-        (Some(answer), Some(user), _) => {
-            format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+    let who = match (outcome["by"].as_str(), outcome["name"].as_str()) {
+        (Some(user), _) => format!(" by <@{user}>"),
+        (None, Some(name)) => format!(" by {}", escaped(name)),
+        (None, None) => String::new(),
+    };
+    let said = outcome["answer"].as_str().map(str::trim);
+    let line = if detail["decide"] == true {
+        // "Reject: two queues are clearer" reads as "Rejected by … — two queues are clearer".
+        let (action, reason) = said
+            .unwrap_or_default()
+            .split_once(": ")
+            .unwrap_or((said.unwrap_or_default(), ""));
+        let (mark, done) = match action {
+            "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
+            "Reject" | "Rejected" => ("", "Rejected"),
+            _ => ("", "Withdrawn"),
+        };
+        let reason = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" — {}", escaped(&cut(reason, 300)))
+        };
+        format!("{mark}*{done}*{who}{when}{reason}{open}")
+    } else if detail["card"]["kind"] == "approval" {
+        let done = said.unwrap_or("Settled");
+        let mark = if done.starts_with("Approved") {
+            ":white_check_mark: "
+        } else {
+            ""
+        };
+        format!("{mark}*{}*{when}{open}", escaped(done))
+    } else if detail["from"].is_string() && outcome["by"].is_null() {
+        // A teammate's message (or several on one card) settled away from this card: what the
+        // member did, and where, when no reply was recorded here.
+        match answer {
+            Some(answer) => format!(":white_check_mark: {answer}{when}"),
+            None => format!(":white_check_mark: Answered in {supabuild}{when}"),
         }
-        (Some(answer), None, Some(name)) => format!(
-            ":white_check_mark: {answer} by {} in {supabuild}{when}",
-            escaped(name)
-        ),
-        (Some(answer), None, None) => format!(":white_check_mark: {answer} in {supabuild}{when}"),
-        (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
-        (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
+    } else {
+        match (answer, outcome["by"].as_str(), outcome["name"].as_str()) {
+            (Some(answer), Some(user), _) => {
+                format!(":white_check_mark: {answer} — answered by <@{user}>{when}")
+            }
+            (Some(answer), None, Some(name)) => format!(
+                ":white_check_mark: {answer} by {} in {supabuild}{when}",
+                escaped(name)
+            ),
+            (Some(answer), None, None) => {
+                format!(":white_check_mark: {answer} in {supabuild}{when}")
+            }
+            (None, Some(user), _) => format!(":white_check_mark: Answered by <@{user}>{when}"),
+            (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
+        }
     };
     let text = format!("{question}\n{}", api::plain(&line));
+    // A card collapses to its title; an older prompt keeps its question.
+    let title = detail["card"]["title"]
+        .as_str()
+        .map(|title| format!("*{}*", escaped(title)))
+        .unwrap_or_else(|| api::bounded_section(question));
     let blocks = vec![
-        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(question)}}),
+        json!({"type": "divider"}),
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
         json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
     ];
     (text, blocks)
+}
+
+/// A note with an optional link button below it: the summary of what waits. `show` is the
+/// value of a "Show them here" button that posts what waits as cards (`prompts::show_here`).
+pub(crate) fn note_blocks(
+    text: &str,
+    button: Option<(&str, &str)>,
+    show: Option<&str>,
+) -> Vec<Value> {
+    let mut blocks = vec![
+        json!({"type": "section", "text": {"type": "mrkdwn", "text": api::bounded_section(text)}}),
+    ];
+    let mut elements = Vec::new();
+    if let Some((label, url)) = button {
+        elements.push(json!({
+            "type": "button", "action_id": "open_link",
+            "text": {"type": "plain_text", "text": label}, "url": url,
+        }));
+    }
+    if let Some(value) = show {
+        elements.push(json!({
+            "type": "button", "action_id": "prompt_show",
+            "text": {"type": "plain_text", "text": "Show them here"}, "value": value,
+        }));
+    }
+    if !elements.is_empty() {
+        blocks.push(json!({"type": "actions", "elements": elements}));
+    }
+    blocks
 }
 
 /// A note with one button below it. A link button opens its URL; an action button sends its
@@ -698,6 +914,10 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
                 conversation: call.channel_id,
                 text: call.text.trim().to_owned(),
                 workspace: call.team_id,
+                // Only Slack's own address is ever called back.
+                later: call
+                    .response_url
+                    .filter(|url| url.starts_with("https://hooks.slack.com/")),
             })
         }
         _ => None,
@@ -912,8 +1132,28 @@ mod tests {
                 conversation: "C1".into(),
                 text: "mute for 1d".into(),
                 workspace: Some("T1".into()),
+                later: None,
             })
         );
+        // A late answer goes only to Slack's own address.
+        let slack = b"team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1%2F1%2Fx";
+        assert_eq!(
+            command(slack).unwrap().later.as_deref(),
+            Some("https://hooks.slack.com/commands/T1/1/x")
+        );
+        // Another host, a look-alike host, plain HTTP or a userinfo trick is never called back.
+        for other in [
+            "https%3A%2F%2Fhooks.slack.com.evil.example%2Fcommands",
+            "https%3A%2F%2Fevil.example%2Fhooks.slack.com%2F",
+            "http%3A%2F%2Fhooks.slack.com%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%40evil.example%2Fcommands",
+            "https%3A%2F%2Fhooks.slack.com%3A8443%2Fcommands",
+        ] {
+            let body = format!(
+                "team_id=T1&channel_id=C1&user_id=U1&command=%2Fhamster&text=pending&response_url={other}"
+            );
+            assert_eq!(command(body.as_bytes()).unwrap().later, None, "{other}");
+        }
         assert_eq!(command(br#"{"type":"event_callback"}"#), None);
         assert_eq!(command(b"command=%2Fhamster&text=x"), None);
     }
@@ -934,6 +1174,12 @@ mod tests {
     }
 
     #[test]
+    fn the_app_icon_is_a_square_png_slack_accepts() {
+        let size = image::load_from_memory(super::ICON).unwrap();
+        assert_eq!((size.width(), size.height()), (1024, 1024));
+    }
+
+    #[test]
     fn manifest_points_slack_at_this_instance() {
         let address = |request: &str, redirect: &str| AppAddress {
             name: super::super::app_name("https://edwin-org.tryhamster.dev"),
@@ -948,10 +1194,13 @@ mod tests {
         ))["manifest"]
             .clone();
         // Named after its instance, so several instances' apps in one workspace are told apart.
-        assert_eq!(m["display_information"]["name"], "Supabuild edwin-org");
+        assert_eq!(
+            m["display_information"]["name"],
+            concat!(studio_core::product_name!(), " Edwin-org")
+        );
         assert_eq!(
             m["features"]["bot_user"]["display_name"],
-            "Supabuild edwin-org"
+            concat!(studio_core::product_name!(), " Edwin-org")
         );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],

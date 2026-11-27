@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, knowledgeListPath, knowledgeFilters, receiptSentence, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";
@@ -24,8 +24,13 @@ test("a pinned revision opens the current version; only a version link names one
 
 test("standing labels distinguish guidance from proposals and history", () => {
   assert.equal(standingLabel("accepted"), "Accepted");
-  assert.equal(standingLabel("proposed"), "Proposal");
-  assert.equal(standingLabel("historical"), "Historical");
+  assert.equal(standingLabel("proposed"), "Proposed");
+  assert.equal(standingLabel("historical"), "No longer in force");
+  assert.equal(standingLabel("historical", "retired"), "Archived");
+  assert.equal(standingLabel("historical", "superseded"), "Superseded");
+  assert.equal(standingLabel("historical", "accepted"), "No longer in force");
+  assert.equal(statusLabel("retired"), "Archived");
+  assert.equal(statusLabel("proposed"), "Proposed");
   assert.equal(standingLabel("other"), "Reference");
 });
 test("filters round-trip in document links and page requests pin their revision", () => {
@@ -43,12 +48,12 @@ test("filters round-trip in document links and page requests pin their revision"
 
 test("a receipt reads in Studio's Activity words, with the card channel named", () => {
   assert.equal(receiptSentence({ action: "accept", channel: "studio" }), "Accepted this version");
-  assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Rejected this version");
+  assert.equal(receiptSentence({ action: "retire", channel: "system" }), "Archived this version");
   assert.equal(receiptSentence({ action: "reject", channel: "mcp-app" }), "Rejected this version from a card in chat");
 });
 
 test("the standings' group labels are the Knowledge list's", () => {
-  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted"], ["proposed", "Proposals"], ["historical", "Historical"], ["reference", "Reference"]]);
+  assert.deepEqual(STANDING_GROUPS, [["accepted", "Accepted"], ["proposed", "Proposed"], ["historical", "No longer in force"], ["reference", "Reference"]]);
 });
 
 test("the Knowledge list offers no historical status, and an old link cannot ask for one", () => {
@@ -70,4 +75,51 @@ test("a file's frontmatter gives its kind and standing", async () => {
   assert.deepEqual(documentFacts("---\ntype: decision\ntitle: 'A thread''s panel'\nsupabuild:\n  status: proposed\n---\nBody"), { type: "decision", standing: "proposed" });
   assert.deepEqual(documentFacts("---\ntype: note\n---\nBody"), { type: "note", standing: "reference" });
   assert.deepEqual(documentFacts("Body"), { type: null, standing: "reference" });
+});
+
+test("excerpts are one plain line", () => {
+  assert.equal(plainExcerpt("Use **Archive** for [old docs](https://x.y) and `code`.\n\n> quoted"), "Use Archive for old docs and code. quoted");
+  assert.equal(plainExcerpt(null), "");
+});
+
+test("display choices fall back to the defaults", () => {
+  assert.deepEqual(normalizeDisplay(null), { sort: "updated", group: "None", excerpts: true });
+  assert.deepEqual(normalizeDisplay({ sort: "title", group: "Type", excerpts: false }), { sort: "title", group: "Type", excerpts: false });
+  assert.equal(normalizeDisplay({ sort: "bogus" }).sort, "updated");
+  assert.equal(normalizeDisplay({ group: "Owner" }).group, "None");
+  assert.equal(normalizeDisplay({ groupByType: true }).group, "Type", "an earlier saved on/off choice carries over");
+});
+
+test("j and k move through the rows and stop at the ends", () => {
+  const ids = ["a", "b", "c"];
+  assert.equal(neighborDocument(ids, null, 1), "a");
+  assert.equal(neighborDocument(ids, null, -1), "c");
+  assert.equal(neighborDocument(ids, "a", 1), "b");
+  assert.equal(neighborDocument(ids, "c", 1), "c");
+  assert.equal(neighborDocument(ids, "a", -1), "a");
+  assert.equal(neighborDocument([], "a", 1), null);
+});
+
+test("rows group by type label in order", () => {
+  const items = [{ id: 1, type: "note" }, { id: 2, type: "decision" }, { id: 3, type: "note" }];
+  assert.deepEqual(listedDocuments(items, false), [{ label: null, items }]);
+  assert.deepEqual(listedDocuments(items, true).map(g => [g.label, g.items.map(i => i.id)]), [["Decision", [2]], ["Note", [1, 3]]]);
+});
+
+test("the list path asks for the updated order only when chosen", () => {
+  const filters = { query: "", standings: [], types: [], includeSystem: false };
+  assert.ok(knowledgeListPath(project, filters, { offset: 0 }, "updated").includes("sort=updated"));
+  assert.ok(!knowledgeListPath(project, filters).includes("sort="));
+});
+
+test("the Changes proposed panel says what changed, title first", async () => {
+  const { pendingChangeLines, reasonItems } = await import("./knowledge.mjs");
+  assert.deepEqual(pendingChangeLines({ linesAdded: 0, linesRemoved: 0, sections: ["title"], titleBefore: "Debounced (5 s quiet)", titleAfter: "Debounced (8 s quiet)" }),
+    ["Title: “Debounced (5 s quiet)” → “Debounced (8 s quiet)”"]);
+  assert.deepEqual(pendingChangeLines({ linesAdded: 3, linesRemoved: 1, sections: ["Payload", "Opt out"] }),
+    ["Sections changed: Payload, Opt out", "3 lines added, 1 removed"]);
+  assert.deepEqual(pendingChangeLines(null), []);
+  assert.deepEqual(reasonItems("Amended: Every webhook batches.\n\nAmended: Live run.\n\nTitle: says 8 s."),
+    ["Every webhook batches.", "Live run.\n\nTitle: says 8 s."]);
+  assert.deepEqual(reasonItems("Title says 8 s."), ["Title says 8 s."]);
 });

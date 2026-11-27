@@ -12,6 +12,9 @@
 //!   direct messages still work. It affects only the person who runs it.
 //! - `/hamster dm off|on`: whether the app sends this person questions and messages that wait
 //!   for them in a direct message (`prompts`). It works anywhere, a direct message included.
+//! - `/hamster updates`: the person chooses Slack for all their Supabuild updates (decision
+//!   "Where should updates reach you?"): questions, decisions and teammates' messages, and a short
+//!   line for progress and results. An unlinked person gets the link first. It works anywhere.
 //!
 //! Slack cannot run a slash command inside a thread and sends no thread id, so a thread is named
 //! by a link to any message in it.
@@ -24,17 +27,20 @@ use super::{
 use crate::{AppState, error::AppResult};
 use chrono::{Duration, Utc};
 use sqlx::Row;
+use studio_core::PRODUCT_NAME;
 use uuid::Uuid;
 
 const DEFAULT_MUTE: Duration = Duration::days(1);
 const LONGEST_MUTE: Duration = Duration::days(365);
 
-pub(crate) const USAGE: &str = "Commands:\n\
+pub(crate) const USAGE: &str = concat!("Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
     • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
-    • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.
-    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.";
+    • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
+    • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
+    • `/hamster pending` shows what waits for you.\n\
+    • `/hamster updates` sends all your ", studio_core::product_name!(), " updates to you here, in direct messages.");
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -53,6 +59,10 @@ pub(crate) enum Command {
     Quiet(bool),
     /// Direct-message prompts on or off for the person who ran it.
     Dm(bool),
+    /// What waits for the person who ran it.
+    Pending,
+    /// `/hamster updates`: all of the person's updates as direct messages.
+    Updates,
 }
 
 /// Reads the text after `/hamster`. The error is the sentence to show the person.
@@ -71,11 +81,16 @@ pub(crate) fn parse(text: &str, channel: &str) -> Result<Command, String> {
             (Some("off"), None) => Ok(Command::Quiet(false)),
             _ => Err("Say `/hamster quiet on` or `/hamster quiet off`.".into()),
         },
+        Some("updates") => match words.next() {
+            None => Ok(Command::Updates),
+            Some(_) => Err("Say `/hamster updates`.".into()),
+        },
         Some("dm") => match (words.next().map(str::to_lowercase).as_deref(), words.next()) {
             (Some("on"), None) => Ok(Command::Dm(true)),
             (Some("off"), None) => Ok(Command::Dm(false)),
             _ => Err("Say `/hamster dm off` or `/hamster dm on`.".into()),
         },
+        Some("pending") if words.next().is_none() => Ok(Command::Pending),
         Some(verb @ ("mute" | "unmute")) => {
             let mute = verb == "mute";
             let mut scope = Scope::Channel;
@@ -174,6 +189,11 @@ pub(crate) async fn run(
 ) -> AppResult<String> {
     let command = match parse(text, conversation) {
         Ok(command) => command,
+        // `/hamster ambient` with no mode is how a person asks what this channel does now.
+        Err(_) if ambient_query(text) && !provider.private_conversation(conversation) => {
+            let mode = channels::mode(&state.pool, install, conversation).await?;
+            return Ok(ambient_status(mode));
+        }
         Err(sentence) => return Ok(sentence),
     };
     if let Command::Dm(on) = command {
@@ -181,9 +201,15 @@ pub(crate) async fn run(
             match super::prompts::set_dm(&state.pool, install, user, on).await? {
                 None => "Link your account first: send me a direct message, and I will send you the link.".into(),
                 Some(()) if on => dm_on_reply(super::prompts::dm_enabled(&state.pool, install).await?).into(),
-                Some(()) => "I will not send you questions in a direct message. Find them in Supabuild. Run `/hamster dm on` to start again.".into(),
+                Some(()) => concat!("I will not send you questions in a direct message. Find them in ", studio_core::product_name!(), ". Run `/hamster dm on` to start again.").into(),
             },
         );
+    }
+    if command == Command::Pending {
+        return pending(state, provider, install, user).await;
+    }
+    if command == Command::Updates {
+        return updates(state, install, org, user).await;
     }
     if provider.private_conversation(conversation) {
         return Ok("Commands work in channels. In a direct message I answer every message.".into());
@@ -236,7 +262,9 @@ pub(crate) async fn run(
             })
         }
         // Answered before the channel check above.
-        Command::Dm(_) => unreachable!("dm is handled before the channel check"),
+        Command::Dm(_) | Command::Pending | Command::Updates => {
+            unreachable!("dm, pending and updates are handled before the channel check")
+        }
         Command::Unmute(scope) => {
             let thread = thread_of(&scope);
             let was = channels::unmute(&state.pool, install, conversation, thread).await?;
@@ -252,6 +280,38 @@ pub(crate) async fn run(
             })
         }
     }
+}
+
+/// `/hamster pending`: what waits for the person, read as the member they are linked to.
+async fn pending(
+    state: &AppState,
+    provider: Provider,
+    install: Uuid,
+    user: &str,
+) -> AppResult<String> {
+    const LINK_FIRST: &str =
+        "Link your account first: send me a direct message, and I will send you the link.";
+    let connection: Option<Uuid> = sqlx::query_scalar(
+        "SELECT connection_id FROM chat_links WHERE install_id=$1 AND external_user_id=$2 AND revoked_at IS NULL",
+    )
+    .bind(install)
+    .bind(user)
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(connection) = connection else {
+        return Ok(LINK_FIRST.into());
+    };
+    let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
+        return Ok(LINK_FIRST.into());
+    };
+    let (text, total) = super::prompts::waiting(state, install, user, &grant).await?;
+    let origin = state.config.origin().trim_end_matches('/');
+    let open = if total > 0 && !origin.is_empty() {
+        format!("\n{}", super::prompts::in_supabuild("Open them", origin))
+    } else {
+        String::new()
+    };
+    Ok(provider.markup(&format!("{text}{open}")))
 }
 
 fn thread_of(scope: &Scope) -> Option<&str> {
@@ -299,11 +359,66 @@ async fn is_admin(state: &AppState, install: Uuid, org: Uuid, user: &str) -> App
 
 /// The `/hamster dm on` reply. With the app's setting off, the person's own switch is saved but
 /// questions still stay in Supabuild, so the reply says so instead of promising DMs.
+/// `/hamster updates`: a linked member's updates now come as direct messages; an unlinked chat
+/// user gets the one-time link first.
+async fn updates(state: &AppState, install: Uuid, org: Uuid, user: &str) -> AppResult<String> {
+    let Some(member) = linked_member(state, install, user).await? else {
+        return Ok(
+            match super::link::offer(state, install, user, None).await? {
+                Some(url) => format!(
+                    "First link your Slack account to {PRODUCT_NAME}: open this link while signed in to {PRODUCT_NAME}. It works once, for 15 minutes: {url}\nThen run `/hamster updates` again."
+                ),
+                None => concat!(
+                    "I sent you a link a moment ago. Open it while signed in to ",
+                    studio_core::product_name!(),
+                    ", then run `/hamster updates` again."
+                )
+                .into(),
+            },
+        );
+    };
+    crate::system_mcp::events::updates::choose(&state.pool, org, member, "slack").await?;
+    super::prompts::set_dm(&state.pool, install, user, true).await?;
+    Ok(UPDATES_ON.into())
+}
+
+/// What `/hamster updates` says once the member's updates come here.
+pub(crate) const UPDATES_ON: &str = concat!(
+    "Your ",
+    studio_core::product_name!(),
+    " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop."
+);
+
+/// `/hamster ambient` and nothing else: the person wants the channel's current mode.
+fn ambient_query(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    matches!(
+        (
+            words.next().map(|word| word.eq_ignore_ascii_case("ambient")),
+            words.next(),
+        ),
+        (Some(true), None)
+    )
+}
+
+fn ambient_status(mode: Mode) -> String {
+    let now = match mode {
+        Mode::On => "Ambient engagement is on in this channel. I may add a short note or a reaction when something relevant comes up.",
+        Mode::Shadow => "Ambient engagement is in shadow mode in this channel. I judge messages and record each decision, but I post nothing.",
+        Mode::Off => "Ambient engagement is off in this channel. I answer mentions and direct messages only.",
+    };
+    format!("{now} An organization admin changes it with `/hamster ambient off`, `shadow` or `on`.")
+}
+
 fn dm_on_reply(install_enabled: bool) -> &'static str {
     if install_enabled {
         "I will send you questions and messages that wait for you here, in a direct message. Reply under one to answer it. Run `/hamster dm off` to stop."
     } else {
-        "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+        concat!(
+            "Your direct messages are on. Questions still stay in ",
+            studio_core::product_name!(),
+            " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+        )
     }
 }
 
@@ -320,7 +435,11 @@ mod tests {
         let off = dm_on_reply(false);
         assert_eq!(
             off,
-            "Your direct messages are on. Questions still stay in Supabuild until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+            concat!(
+                "Your direct messages are on. Questions still stay in ",
+                studio_core::product_name!(),
+                " until an admin turns on Questions in direct messages in Slack settings. Run `/hamster dm off` to turn your own direct messages off."
+            )
         );
         assert!(!off.contains("here, in a direct message"));
         println!("install on:  {}\ninstall off: {off}", dm_on_reply(true));

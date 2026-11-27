@@ -81,3 +81,9 @@ test("a document body drops its leading H1 even when it differs from the title, 
   assert.deepEqual(documentBody("Plain body"), { heading: null, body: "Plain body" });
   assert.deepEqual(documentBody("# Only a heading"), { heading: "Only a heading", body: "" });
 });
+
+test("a titled body puts the frontmatter title first, so a title fix shows in a diff", async () => {
+  const { titledBody } = await import("./markdown.mjs");
+  assert.equal(titledBody("---\ntitle: Batch (8 s)\ntype: decision\n---\n## Decision\nWait.\n"), "# Batch (8 s)\n\n## Decision\nWait.\n");
+  assert.equal(titledBody("No frontmatter."), "No frontmatter.");
+});

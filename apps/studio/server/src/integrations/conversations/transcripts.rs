@@ -452,14 +452,14 @@ async fn store(
         return Ok(0);
     };
     let mut tx = pool.begin().await?;
-    let copied = sqlx::query("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT $1,$2,i,e FROM unnest($3::bigint[],$4::jsonb[]) AS t(i,e) ON CONFLICT DO NOTHING")
+    let inserted: Vec<i64> = sqlx::query_scalar("INSERT INTO conversation_events(conversation_id,generation,harness_index,event) SELECT $1,$2,i,e FROM unnest($3::bigint[],$4::jsonb[]) AS t(i,e) ON CONFLICT DO NOTHING RETURNING harness_index")
         .bind(conversation)
         .bind(generation)
         .bind(&indexes)
         .bind(events)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+        .fetch_all(&mut *tx)
+        .await?;
+    let copied = inserted.len() as u64;
     sqlx::query("UPDATE conversation_sessions SET synced_index=greatest(synced_index,$3),synced_at=now(),last_activity_at=now() WHERE conversation_id=$1 AND generation=$2")
         .bind(conversation)
         .bind(generation)
@@ -472,6 +472,7 @@ async fn store(
         super::summary::record(&mut tx, conversation, events).await?;
     }
     tx.commit().await?;
+    log_failed_turns(conversation, generation, start, events, &inserted);
     if copied > 0
         && crate::tenant_activity::workspace_events(pool, conversation, generation, last, copied)
             .await
@@ -480,6 +481,43 @@ async fn store(
         tracing::warn!("Managed tenant workspace activity could not be recorded");
     }
     Ok(copied)
+}
+
+/// Logs each failed turn this copy stored first, once: concurrent readers copy the same events,
+/// and only the insert that stored an event logs it. The line carries the conversation (a
+/// Discovery ask's id), its generation and turn, the failure's code and effect, whether sending
+/// again can help, and the error id the person sees, so an operator can find it from a
+/// screenshot.
+fn log_failed_turns(
+    conversation: Uuid,
+    generation: i64,
+    start: i64,
+    events: &[Value],
+    inserted: &[i64],
+) {
+    for &index in inserted {
+        let Some(event) = usize::try_from(index - start)
+            .ok()
+            .and_then(|offset| events.get(offset))
+        else {
+            continue;
+        };
+        let Some(failure) = studio_core::turn_failure::TurnFailure::from_event(event) else {
+            continue;
+        };
+        tracing::warn!(
+            conversation = %conversation,
+            generation,
+            harness_index = index,
+            event = event["type"].as_str().unwrap_or_default(),
+            turn = event["data"]["turnId"].as_str().unwrap_or_default(),
+            code = %failure.code,
+            effect = failure.effect.as_deref().unwrap_or("unstated"),
+            retryable = failure.retryable,
+            error_id = failure.error_id.as_deref().unwrap_or_default(),
+            "agent turn failed"
+        );
+    }
 }
 
 /// What one step of a live read produced.
@@ -809,6 +847,9 @@ async fn adopt(pool: &PgPool) -> AppResult<()> {
     Ok(())
 }
 
+/// How many busy sync ticks pass between two backfill steps.
+const BACKFILL_EVERY: u64 = 30;
+
 /// Copies one recently active session that has not been synced in the last two seconds.
 pub async fn sync_due(state: &AppState) -> AppResult<bool> {
     adopt(&state.pool).await?;
@@ -820,6 +861,14 @@ pub async fn sync_due(state: &AppState) -> AppResult<bool> {
         return super::summary::backfill_one(&state.pool).await;
     };
     sync_conversation(state, conversation).await?;
+    // A busy instance is rarely idle: title one waiting conversation every so often anyway.
+    static TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if TICKS
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(BACKFILL_EVERY)
+    {
+        super::summary::backfill_one(&state.pool).await?;
+    }
     Ok(true)
 }
 

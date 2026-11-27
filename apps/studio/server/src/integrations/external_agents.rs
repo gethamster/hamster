@@ -63,10 +63,12 @@ pub(crate) async fn perform(
     result
 }
 
-/// Run one MCP tool operation. A Discovery ask (`chief.start`) then holds the call until the
-/// turn completes, fails or asks for input, up to `wait` (`chief::ASK_WAIT`, or
-/// `chief::ASK_WAIT_WITH_PROGRESS` when the client receives progress), so clients usually get
-/// the answer without polling.
+/// Run one MCP tool operation. A Discovery ask (`chief.start`), and a read of a working ask the
+/// caller started (`chief.get`), then hold the call until the turn completes, fails or asks for
+/// input, up to `wait` (`chief::ASK_WAIT` over MCP, whether or not the client receives
+/// progress). Every common MCP client gives up on a call within minutes however much progress
+/// arrives, so a longer hold can lose the ask: an ask still working returns with `follow`, and
+/// each read of it waits again.
 ///
 /// The wait reads the ask's session as it runs (`transcripts::Live`): events are stored as they
 /// arrive and the ask is re-read only when one can change its status. Each re-read is its own
@@ -100,9 +102,12 @@ where
         .await
         .unwrap_or_else(|_| {
             Err(AppError::Unavailable(
-                "Supabuild could not confirm in time that Chief has the ask. \
+                concat!(
+                    studio_core::product_name!(),
+                    " could not confirm in time that Chief has the ask. \
                      Send it again with the same key: it applies once."
-                    .into(),
+                )
+                .into(),
             ))
         })
     } else {
@@ -148,7 +153,11 @@ where
         guard.commit().await?;
     }
     let first = first?;
-    if operation != "chief.start" || first["status"] != "working" {
+    if wait.is_zero()
+        || !holds(operation, arguments)
+        || first["status"] != "working"
+        || first["teammateAsk"] == true
+    {
         return Ok(first);
     }
     let Some(id) = first["invocationId"]
@@ -164,10 +173,10 @@ where
     };
     let live = match tokio::time::timeout_at(deadline, open).await {
         Ok(Ok(Some(live))) => tokio::sync::Mutex::new(live),
-        Ok(Ok(None)) | Err(_) => return Ok(first),
+        Ok(Ok(None)) | Err(_) => return Ok(follow(state, grant, first).await),
         Ok(Err(error)) => {
             tracing::warn!(%error, "returning a working Discovery ask for the client to poll");
-            return Ok(first);
+            return Ok(follow(state, grant, first).await);
         }
     };
     let invocation = json!({ "invocationId": first["invocationId"] });
@@ -184,10 +193,45 @@ where
             Read::Lost => chief::Signal::Lost,
         })
     };
-    Ok(chief::settle(first, deadline, next, reread, |activity| {
+    let settled = chief::settle(first, deadline, next, &reread, |activity| {
         report(started.elapsed(), activity)
     })
-    .await)
+    .await;
+    // The last re-read can be up to `ASK_REVALIDATE` old: progress for the person is read now.
+    let settled = if settled["status"] == "working" {
+        match tokio::time::timeout(FRESH_READ, reread()).await {
+            Ok(Ok(now)) => now,
+            _ => settled,
+        }
+    } else {
+        settled
+    };
+    Ok(follow(state, grant, settled).await)
+}
+
+/// Longest the last progress read before a held call returns may take.
+const FRESH_READ: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// `chief::with_follow` for this connection: its receivers are read only for an ask still
+/// working.
+async fn follow(state: &AppState, grant: &Grant, value: Value) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    let receiving = chief::receives_updates(state, grant).await;
+    chief::with_follow(value, receiving)
+}
+
+/// Whether `operation` holds for the ask to settle: a new ask or follow-up, or a plain read of
+/// an ask (not of one question, nor of question outcomes).
+fn holds(operation: &str, arguments: &Value) -> bool {
+    match operation {
+        "chief.start" => true,
+        "chief.get" => {
+            arguments.get("requestId").is_none() && arguments["questionOutcomes"] != true
+        }
+        _ => false,
+    }
 }
 
 /// The application state an operation runs under: authorization scoped to the grant's project.
@@ -263,8 +307,11 @@ fn select_threads(threads: Value, args: &Value) -> Value {
         "needsYou" => "Needs you",
         "working" => "Working",
         "open" => crate::workspace::OPEN,
+        "closed" => "Closed",
         _ => "Done",
     });
+    // Closed (a stopped delivery included) is its own state, not Done.
+    let closed = |item: &Value| item["teamWork"]["attention"]["status"]["key"] == "closed";
     let offset = args["offset"].as_u64().unwrap_or(0) as usize;
     let limit = args["limit"]
         .as_u64()
@@ -272,12 +319,32 @@ fn select_threads(threads: Value, args: &Value) -> Value {
     Value::Array(
         items
             .into_iter()
-            .filter(|item| wanted.is_none_or(|state| item["state"] == state))
+            .filter(|item| {
+                wanted.is_none_or(|state| match state {
+                    "Closed" => closed(item),
+                    "Done" => item["state"] == state && !closed(item),
+                    _ => item["state"] == state,
+                })
+            })
             .filter(|item| matches_words(item, &words))
             .skip(offset)
             .take(limit)
+            .map(with_new_work)
             .collect(),
     )
+}
+
+/// What new related work does with a listed thread (decision 3b0dca1d): it joins an open thread,
+/// joins and reopens a Done one, and starts a new thread that follows from a Closed one.
+fn with_new_work(mut item: Value) -> Value {
+    item["newWork"] = json!(
+        match item["teamWork"]["attention"]["status"]["key"].as_str() {
+            Some("closed") => "new_thread_follows_from",
+            Some("done") => "join_reopens",
+            _ => "join",
+        }
+    );
+    item
 }
 
 fn operation_id(args: &Value) -> AppResult<&str> {
@@ -387,6 +454,9 @@ async fn execute_observed(
         "webhook.get" | "webhook.save" | "webhook.remove" => {
             crate::system_mcp::events::settings::execute(state, grant, operation, args).await
         }
+        "updates.get" | "updates.choose" | "updates.decline" | "updates.test" => {
+            Box::pin(crate::system_mcp::events::updates::execute(state, grant, operation, args)).await
+        }
         "memory.recall" | "memory.search" | "memory.remember" | "memory.forget" => {
             crate::intelligence::memory::execute_client(state, grant, operation, args).await
         }
@@ -439,14 +509,34 @@ async fn execute_observed(
                     "Give q as words of up to {THREAD_QUERY_MAX} characters."
                 )));
             }
-            let threads = workspace::list_threads(
+            // A search or a state filter reads every thread, not only the newest page: Done and
+            // Closed threads are usually older, and finding them is how new work joins or
+            // follows from them (decision 3b0dca1d).
+            // ponytail: pages through the whole project; a title index in SQL if projects outgrow it.
+            let every = args["q"].is_string() || args["state"].is_string();
+            let (mut threads, mut next) = workspace::list_thread_page(
                 state,
                 grant.actor_id,
                 Some(grant.org_id),
                 Some(grant.project_id),
+                None,
+                workspace::MAX_PAGE,
             )
             .await?;
-            Ok(select_threads(threads, args))
+            while let (true, Some(cursor)) = (every, next.take()) {
+                let (page, after) = workspace::list_thread_page(
+                    state,
+                    grant.actor_id,
+                    Some(grant.org_id),
+                    Some(grant.project_id),
+                    Some(&cursor),
+                    workspace::MAX_PAGE,
+                )
+                .await?;
+                threads.extend(page);
+                next = after;
+            }
+            Ok(select_threads(Value::Array(threads), args))
         }
         "threads.get" => {
             let thread = target(state, grant, args, "threadId").await?;
@@ -504,11 +594,54 @@ async fn execute_observed(
                     operation_id: operation_id(args)?.into(),
                     expected_version: None,
                     action: "finish".into(),
-                    payload: json!({}),
+                    // "More coming, because X": the thread stays out of Done and shows X.
+                    payload: json!({"reason": args.get("reason").filter(|v| !v.is_null())}),
                 },
             )
             .await?;
-            Ok(json!({"threadId": thread, "finished": true}))
+            Ok(json!({"threadId": thread, "finished": args.get("reason").is_none_or(Value::is_null)}))
+        }
+        // Close and Reopen (`workspace::lifecycle`): the thread's owner or a project admin, with a reason.
+        "threads.close" | "threads.reopen" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let close = operation == "threads.close";
+            let payload = if close {
+                json!({"reason": args.get("reason"), "replacedBy": args.get("replacedBy"), "note": args.get("note")})
+            } else {
+                json!({"reason": args.get("reason")})
+            };
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: operation_id(args)?.into(),
+                    expected_version: None,
+                    action: if close { "close" } else { "reopen" }.into(),
+                    payload,
+                },
+            )
+            .await?;
+            let detail = workspace::project_thread(state, grant.actor_id, thread).await?;
+            Ok(json!({"threadId": thread, "status": detail["teamWork"]["attention"]["status"], "studioUrl": crate::team_work::actions::thread_link(state, thread)}))
+        }
+        // The thread this one follows from (`workspace::lifecycle::follow_in_tx`).
+        "threads.follow" => {
+            let thread = target(state, grant, args, "threadId").await?;
+            let from = id(args, "followsFrom")?;
+            workspace::execute_command(
+                state,
+                grant.actor_id,
+                thread,
+                workspace::Command {
+                    operation_id: format!("follow:{thread}:{from}"),
+                    expected_version: None,
+                    action: "follow".into(),
+                    payload: json!({"threadId": from}),
+                },
+            )
+            .await?;
+            Ok(json!({"threadId": thread, "followsFrom": workspace::lifecycle::follows_from(state, grant.actor_id, thread).await?}))
         }
         // Threads start only from Chief (decision ee25dd77, rule 4): an old client is told
         // where the idea goes instead of opening a bare thread record.
@@ -582,7 +715,7 @@ mod chief;
 pub(crate) mod decisions;
 pub(crate) mod features;
 pub(crate) use chief::{
-    ASK_WAIT, ASK_WAIT_WITH_PROGRESS, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
+    ASK_WAIT, LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED,
     creation_operation as ask_creation_operation, invocation as discovery_invocation, keep_alive,
     studio_ask,
 };
@@ -622,6 +755,29 @@ mod select_threads_tests {
             )),
             ["b", "d"]
         );
+        // Closed is its own state; Done leaves it out. Each row says what new work does with it.
+        let status = |key: &str| json!({"attention":{"status":{"key":key}}});
+        let ended = json!([
+            {"id":"done","state":"Done","teamWork":status("done")},
+            {"id":"closed","state":"Done","teamWork":status("closed")},
+            {"id":"busy","state":"Working","teamWork":status("in_progress")},
+        ]);
+        assert_eq!(
+            ids(select_threads(ended.clone(), &json!({"state":"done"}))),
+            ["done"]
+        );
+        assert_eq!(
+            ids(select_threads(ended.clone(), &json!({"state":"closed"}))),
+            ["closed"]
+        );
+        let all = select_threads(ended, &json!({}));
+        let work: Vec<&str> = all
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["newWork"].as_str().unwrap())
+            .collect();
+        assert_eq!(work, ["join_reopens", "new_thread_follows_from", "join"]);
         // A record thread with nothing under way and nothing waiting is open, not "Needs you".
         let with_open = json!([{"id":"a","state":"Needs you"},{"id":"e","state":"Open"}]);
         assert_eq!(

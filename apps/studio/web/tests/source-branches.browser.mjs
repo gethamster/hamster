@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -17,6 +18,9 @@ const ourGitRepositories=[
   {repositoryId:'our-2',fullName:'example/second',baseBranch:'release/2026'},
 ];
 let ourGitSelection=[];
+let sourceExports=[];
+let creationAvailable=false;
+const remoteWrites=[];
 // Milliseconds each settings read takes; a live GitHub listing asks GitHub for every installation's repositories.
 let readDelay=0;
 const slow=()=>new Promise(resolve=>setTimeout(resolve,readDelay));
@@ -33,9 +37,15 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source'
   if(failSourceRead)return reply(route,{error:'Could not load the project source.'},400);
   const provider=ourGitSelection.length?'our_git':'github';
   const repositories=provider==='our_git'
-    ?ourGitRepositories.filter(r=>ourGitSelection.includes(r.repositoryId)).map(r=>({...r,defaultBranch:r.baseBranch}))
+    ?ourGitRepositories.filter(r=>ourGitSelection.includes(r.repositoryId)).map(r=>({...r,defaultBranch:r.baseBranch,cloneUrl:`https://git.example.test/${r.fullName}.git`}))
     :selections.map(r=>({repositoryId:String(r.id),fullName:r.fullName,defaultBranch:r.baseBranch}));
-  return reply(route,{provider,ourGitAvailable:true,ourGitRepositories,repositories});
+  return reply(route,{provider,ourGitAvailable:true,ourGitCreationAvailable:creationAvailable,ourGitRepositories,repositories,exportAvailable:true,exports:sourceExports});
+});
+await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/repositories/*/export',route=>{
+  remoteWrites.push({method:route.request().method(),body:route.request().postDataJSON()});
+  const input=route.request().postDataJSON();
+  sourceExports=route.request().method()==='DELETE'?[]:[{repositoryId:'our-1',kind:input.kind,remote:input.remote,state:'current',pushedSha:'a'.repeat(40),detail:null,updatedAt:'2026-11-26T12:00:00Z'}];
+  return reply(route,{});
 });
 await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/source/our-git/selection',route=>{
   if(failOurGitSelection)return reply(route,{error:'Our Git could not save that selection.'},400);
@@ -48,9 +58,35 @@ await page.route('**/api/v1/admin/organizations/org-1/projects/project-1/reposit
   selections=body.repositories.map(r=>({...repository,projectId:'project-1',baseBranch:r.baseBranch}));
   return reply(route,{projectId:'project-1',repositories:selections.map(r=>r.fullName)});
 });
+const captureDirectory=process.env.PROJECT_SETTINGS_SCREENSHOTS;
+async function capture(name){
+  if(!captureDirectory)return;
+  await mkdir(captureDirectory,{recursive:true});
+  const original=page.viewportSize();
+  for(const [theme,width] of [['light',1280],['dark',1280],['light',390],['dark',390]]){
+    await page.setViewportSize({width,height:1000});
+    await page.evaluate(theme=>document.documentElement.classList.toggle('dark',theme==='dark'),theme);
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    await page.waitForFunction(()=>!document.getAnimations().some(animation=>animation.playState==='running'&&animation.effect?.getComputedTiming().iterations!==Infinity));
+    const cloneSection=page.getByRole('region',{name:'Clone address',exact:true});
+    if(await cloneSection.count()){
+      const aligned=await cloneSection.evaluate(section=>{
+        const note=section.querySelector('[data-slot="settings-note"]'),range=document.createRange();
+        range.selectNodeContents(note);
+        const heading=section.querySelector('h3').getBoundingClientRect(),row=section.querySelector('[data-settings-row]');
+        return {note:range.getClientRects()[0].x,heading:heading.x,row:row.getBoundingClientRect().x+parseFloat(getComputedStyle(row).paddingLeft)};
+      });
+      assert.ok(Math.abs(aligned.note-aligned.heading)<=1&&Math.abs(aligned.note-aligned.row)<=1,`Clone help, section heading, and card text share the same inset: ${JSON.stringify(aligned)}`);
+    }
+    await page.screenshot({path:`${captureDirectory}/${name}-${theme}-${width}.png`,animations:'disabled'});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),`${name} fits ${width}px`);
+  }
+  await page.setViewportSize(original);
+  await page.evaluate(()=>document.documentElement.classList.remove('dark'));
+}
 try{
   await page.goto(`${server.resolvedUrls.local[0]}tests/source-branches.html`);
-  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/repo',exact:true}).check();
   const branch=page.getByLabel('example/repo base branch',{exact:true});
   assert.equal(await branch.inputValue(),'main');
@@ -64,7 +100,7 @@ try{
   assert.equal(await page.getByText('Repositories saved.',{exact:true}).count(),0,'the row shows the saved selection; no success line repeats it');
   readDelay=0;
   assert.equal(selections[0].baseBranch,'release/preview');
-  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   assert.equal(await branch.inputValue(),'release/preview');
   await branch.fill('missing');
   await page.getByRole('button',{name:'Save',exact:true}).click();
@@ -74,8 +110,8 @@ try{
   assert.equal(await page.getByRole('alert').count(),0);
   await page.getByText('example/repo: release/preview',{exact:true}).waitFor();
   await page.getByRole('combobox',{name:'Source provider settings'}).click();
-  await page.getByRole('option',{name:'Our Git',exact:true}).click();
-  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('option',{name:'Built-in Git',exact:true}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
   await page.getByRole('checkbox',{name:'example/second',exact:true}).check();
   assert.equal(await page.getByLabel('example/first base branch',{exact:true}).inputValue(),'main');
@@ -84,14 +120,14 @@ try{
   await save.waitFor({state:'detached'});
   await page.getByText('example/first: main, example/second: release/2026',{exact:true}).waitFor();
   assert.deepEqual(ourGitSelection,['our-1','our-2']);
-  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).uncheck();
   await save.click();
   await save.waitFor({state:'detached'});
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   assert.deepEqual(ourGitSelection,['our-2']);
   // A failed Our Git save is said inline and keeps the picker open on the choice.
-  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
   failOurGitSelection=true;
   await save.click();
@@ -102,7 +138,7 @@ try{
   await page.getByRole('button',{name:'Cancel',exact:true}).click();
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   // A save whose reload fails: one warning says it saved, and the row stays as it was.
-  await page.getByRole('button',{name:'Choose',exact:true}).click();
+  await page.getByRole('button',{name:'Select repositories',exact:true}).click();
   await page.getByRole('checkbox',{name:'example/first',exact:true}).check();
   failSourceRead=true;
   await save.click();
@@ -112,6 +148,54 @@ try{
   assert.deepEqual([...ourGitSelection].sort(),['our-1','our-2']);
   await page.getByText('example/second: release/2026',{exact:true}).waitFor();
   assert.equal(await page.getByRole('alert').filter({hasText:'Could not load the project source.'}).count(),0,'a failed reload after a save says nothing inline');
+  // A connected remote copies reviewed branches and later base-branch merges; its controls remain usable after the rename.
+  await page.reload();
+  const remotes=page.getByRole('region',{name:'Remote repositories',exact:true});
+  const remoteRow=remotes.getByRole('listitem').filter({hasText:'example/first'});
+  await remoteRow.getByRole('button',{name:'Connect remote',exact:true}).click();
+  await remoteRow.getByRole('combobox',{name:'Git host',exact:true}).click();
+  await page.getByRole('option',{name:'GitLab',exact:true}).click();
+  await remoteRow.getByLabel('Repository address',{exact:true}).fill('https://gitlab.com/example/first.git');
+  await remoteRow.getByLabel('Access token',{exact:true}).fill('fixture-remote-token');
+  await remoteRow.getByText('The repository there must be empty, with no README.',{exact:false}).waitFor();
+  await remoteRow.getByRole('button',{name:'Connect',exact:true}).click();
+  await remoteRow.getByText('GitLab: https://gitlab.com/example/first.git',{exact:true}).waitFor();
+  assert.deepEqual(remoteWrites[0],{method:'PUT',body:{kind:'gitlab',remote:'https://gitlab.com/example/first.git',token:'fixture-remote-token'}});
+  await remoteRow.getByRole('button',{name:'Disconnect',exact:true}).click();
+  const disconnect=remoteRow.getByRole('region',{name:'Disconnect remote',exact:true});
+  await disconnect.getByText('The repository there stays as it is.',{exact:false}).waitFor();
+  await disconnect.getByRole('button',{name:'Disconnect remote',exact:true}).click();
+  await remoteRow.getByRole('button',{name:'Connect remote',exact:true}).waitFor();
+  assert.equal(remoteWrites.at(-1).method,'DELETE');
+  creationAvailable=true;
+  await page.reload();
+  const repositories=page.getByRole('region',{name:'Repositories',exact:true});
+  for(const name of ['Select repositories','Create repository','Import repository'])await repositories.getByRole('button',{name,exact:true}).waitFor();
+  const provider=page.getByRole('combobox',{name:'Source provider settings'});
+  const alignment=await provider.evaluate(control=>{
+    const row=control.closest('[data-settings-row]');
+    return {gap:row.getBoundingClientRect().right-control.getBoundingClientRect().right,inset:parseFloat(getComputedStyle(row).paddingRight),width:control.getBoundingClientRect().width};
+  });
+  assert.ok(Math.abs(alignment.gap-alignment.inset)<1,'provider control aligns with the row’s right inset');
+  assert.ok(alignment.width<200,'provider uses a compact picker');
+  await capture('source-selected');
+  await repositories.getByRole('button',{name:'Select repositories',exact:true}).click();
+  await repositories.getByLabel('example/first base branch',{exact:true}).waitFor();
+  await capture('source-selection');
+  await repositories.getByRole('button',{name:'Cancel',exact:true}).click();
+  for(const [action,submit,state] of [['Create repository','Create and use repository','create'],['Import repository','Import','import']]){
+    await repositories.getByRole('button',{name:action,exact:true}).click();
+    await repositories.getByLabel('Repository name',{exact:true}).waitFor();
+    await repositories.getByRole('button',{name:submit,exact:true}).waitFor();
+    assert.equal(await repositories.getByRole('button',{name:'Cancel',exact:true}).count(),1,'one Cancel closes the repository form');
+    await capture(`source-${state}`);
+    await repositories.getByRole('button',{name:'Cancel',exact:true}).click();
+  }
+  ourGitSelection=[];
+  selections=[];
+  await page.reload();
+  await repositories.getByText('No repositories selected',{exact:true}).waitFor();
+  await capture('source-empty');
   await page.setViewportSize({width:390,height:844});
   await page.getByRole('heading',{name:'Source',exact:true}).waitFor();
   if(process.env.SOURCE_BRANCH_SCREENSHOT)await page.screenshot({path:process.env.SOURCE_BRANCH_SCREENSHOT});

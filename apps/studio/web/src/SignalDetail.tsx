@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, SearchCheck } from "lucide-react";
+import { Activity, ArrowUpRight, CircleAlert, Copy, GitPullRequest, History, MessagesSquare, SearchCheck } from "lucide-react";
 import { post } from "./api";
 import { TimelineRun, TimelineRow } from "./components/TimelineRail";
 import { formatHistoryDate } from "./history-timeline.mjs";
@@ -171,7 +171,7 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
         {data.shipping.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.shipping.thread_id)}`}>Open merge thread <ArrowUpRight aria-hidden="true" /></a>}
       </TimelineRow>}
       {data?.shipping?.status === "unknown" && <TimelineRow role="listitem" icon={<GitPullRequest aria-hidden="true" />}><strong className="font-medium">No verified merge thread</strong></TimelineRow>}
-      {data?.thread_id && <TimelineRow role="listitem" icon={<Activity aria-hidden="true" />}>
+      {data?.thread_id && <TimelineRow role="listitem" icon={<MessagesSquare aria-hidden="true" />}>
         <strong className="font-medium">Thread linked</strong>
         <a className={buttonVariants({ size: "sm", variant: "outline", className: "justify-self-start" })} href={`#thread=${encodeURIComponent(data.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>
       </TimelineRow>}

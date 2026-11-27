@@ -5,7 +5,6 @@ import { Fragment,useEffect,useRef,useState } from "react";
 import { Plus,Search,X } from "lucide-react";
 import { ChiefStart } from "./chief/ChiefStart";
 import { dismissQuestion, useChiefConversations, useEndedQuestions } from "./chief/chief-conversations";
-import { Kbd } from "./components/ui/kbd";
 import { starterLabel } from "./chief-search.mjs";
 import { ChatComposer } from "./components/ChatComposer";
 import { MessageBubble } from "./components/MessageBubble";
@@ -28,6 +27,7 @@ import { Button } from "./components/ui/button";
 import type { ThreadActivityStatus } from "./useThreadActivityStatus";
 import type { ThreadSummary } from "./thread-shapes";
 import { THREAD_ACTIVITY_FRESHNESS_MS } from "./thread-activity.mjs";
+import { useScrollbarSize } from "./components/useScrollbarSize";
 
 type ConversationScope="personal";
 type Admission={operationId:string;deliveryId:string;text:string;state:string;result?:{code?:string;error?:string;agentSessionId?:string}};
@@ -63,6 +63,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   const [error,setError]=useState("");const [loadError,setLoadError]=useState("");const [deliveryError,setDeliveryError]=useState("");
   const [accessError,setAccessError]=useState("");const [turnError,setTurnError]=useState("");const [stalled,setStalled]=useState("");
   const container=useRef<HTMLDivElement>(null);const stream=useRef<AbortController|null>(null);
+  useScrollbarSize(container);
   const delivery=useRef<AbortController|null>(null);
   const events=useRef<any[]>([]);
   const streamCursor=useRef<AgentStreamCursor|null>(null);
@@ -403,8 +404,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   function recover(){startNew(true);}
   const recoveryAction=sessionEnded?{label:"Start new conversation",onSelect:recover}:undefined;
   const actions=<div className="flex items-center gap-1">
-    <Button type="button" variant="ghost" size="sm" onClick={onOpenSearch}><Search/>Search<Kbd className="max-sm:hidden">⌘K</Kbd></Button>
-    <Button type="button" variant="ghost" size="sm" disabled={pending} onClick={()=>startNew()}><Plus/><span className="max-sm:sr-only">New chat</span></Button>
+    <Button type="button" variant="ghost" size="icon" aria-label="Search" title="Search (⌘K)" onClick={onOpenSearch}><Search/></Button>
+    <Button type="button" variant="ghost" size="icon" aria-label="New chat" title="New chat" disabled={pending} onClick={()=>startNew()}><Plus/></Button>
   </div>;
   const current=chief.items.find(item=>item.id===conversationId);
   const waitingCount=chief.items.reduce((total,item)=>total+item.waiting,0);
@@ -447,8 +448,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
-            <p className="m-0">Chief asked: {question.prompt}</p>
-            <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">This conversation ended, so this question can no longer be answered. Reply below to carry on.</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
+            <p className="m-0">Chief asked: {question.question||question.prompt}</p>
+            <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
           {intelligence.error&&<p role="alert">{intelligence.error}</p>}
         </PageContent></div>

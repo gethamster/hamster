@@ -232,6 +232,9 @@ fn minion_permits(capability: &str, previews: bool) -> bool {
             | "team.source.submit"
             | "team.delivery_screenshot"
             | "team.media"
+            | "team.pickup"
+            | "team.comment"
+            | "team.knowledge"
             | "terminology.check"
     )
 }
@@ -257,6 +260,10 @@ fn minion_authority_excludes_chief_operations() {
         "team.delivery_screenshot",
         // Larger images and video in parts, and the thread's media for /sandbox/media.
         "team.media",
+        // The coding session's comments, lessons and proposals on its own thread
+        // (`team_work/sandbox_writes.rs`); never other knowledge.
+        "team.comment",
+        "team.knowledge",
     ] {
         assert!(minion_permits(allowed, false), "{allowed}");
     }
@@ -501,6 +508,9 @@ fn capability_catalog(previews: bool) -> Vec<String> {
         "team.source.submit",
         "team.delivery_screenshot",
         "team.media",
+        "team.pickup",
+        "team.comment",
+        "team.knowledge",
         "terminology.check",
         "knowledge.draft",
         "knowledge.decide",
@@ -742,8 +752,13 @@ async fn native_operation_inner(
     // A delegation receipt references only the thread this call created. A vocabulary
     // run's snapshot lists knowledge file IDs, which a private thread may also hold as a
     // linked artifact; the isolated run conversation cites nothing, so it records no
-    // context sources (ADR 0012).
+    // context sources (ADR 0012). `knowledge.read` mirrors the whole readable knowledge
+    // tree into the conversation's working copy; it cites nothing. Studio filters it to
+    // files the caller can read on every call, and Chief reads the copy with file tools
+    // that record no sources either. Counting each mirrored file as a source refused every
+    // knowledge_files call once a project's tree passed the per-result source limit.
     if input.capability != "team.delegate"
+        && input.capability != "knowledge.read"
         && !crate::vocabulary::dreaming::is_run_capability(&input.capability)
     {
         sources::capture(&state, &context, &result).await?;
@@ -785,6 +800,10 @@ pub async fn execute(
     }
     if capability == "team.message" {
         return crate::team_work::message_native(state, context, &args).await;
+    }
+    // Chief's and the delivery sandbox's word that they acted on a comment (`pickups`).
+    if capability == "team.pickup" {
+        return crate::thread_conversation::operations::native_pickup(state, context, &args).await;
     }
     if capability.starts_with("team.") || capability == "terminology.check" {
         return crate::team_work::native(state, context, capability, args).await;

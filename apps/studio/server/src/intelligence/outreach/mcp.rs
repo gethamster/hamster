@@ -125,9 +125,11 @@ fn metadata(id: Uuid, route: &McpRoute, notified: bool) -> Value {
     let mut metadata = json!({"routeId":id,"respondentId":route.respondent_id,"destination":"agent-connection","expiresAt":route.expires_at,"verified":true,"notified":notified});
     if !notified {
         // The route works, but nothing alerts the teammate: the asker must know to tell them.
-        metadata["tellPerson"] = json!(
-            "Your teammate's bot is connected but does not get Supabuild updates, so it will not alert them. Ask them to check their bot for your question, or ask them directly."
-        );
+        metadata["tellPerson"] = json!(concat!(
+            "Your teammate's bot is connected but does not get ",
+            studio_core::product_name!(),
+            " updates, so it will not alert them. Ask them to check their bot for your question, or ask them directly."
+        ));
     }
     metadata
 }

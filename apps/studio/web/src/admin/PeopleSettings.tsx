@@ -9,12 +9,13 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PanelContentHeader } from '@/components/PanelContentHeader';
 import { PageTabs } from '@/components/PageTabs';
-import { SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
+import { SettingsActions, SettingsRow, SettingsSection, SettingsStatus } from '@/components/SettingsSection';
 import { DividedList } from '@/components/DividedList';
 import { DetailRow } from '@/components/DetailRow';
 import { ConfirmInline } from '@/components/ConfirmInline';
 import { LoadingPulse } from '@/components/LoadingPulse';
 import { UserRound } from 'lucide-react';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Field, FormSection } from './AdminControls';
 import { useIdentitySettings } from './useIdentitySettings';
 import { revokeMemberGitConnections } from '@/git-connections';
@@ -33,7 +34,7 @@ function regularMembersLine(canInviteNewIdentity: boolean, emailInvitations: boo
  * is the sentence above it. An invitation's link (`invitationId`) shows only while this view
  * lists that invitation as pending. */
 export type PrivateLink = {
-  label: string; url: string; note?: string; notice?: string; invitationId?: string;
+  label: string; url: string; note?: string; notice?: string; invitationId?: string; memberId?: string;
 };
 
 /** The notice for an emailed invitation to an address that already has an account: the email
@@ -69,6 +70,10 @@ export function PeopleSettings({
   const [confirmGit, setConfirmGit] = useState<string | null>(null);
   const tiers = organization.tiers ?? [];
   const recoveryId = useId();
+  const [accountError, setAccountError] = useState('');
+  const [invitationError, setInvitationError] = useState('');
+  const accountErrorId = useId();
+  const invitationErrorId = useId();
 
   const [passwordError, setPasswordError] = useState('');
   const passwordInput = useRef<HTMLInputElement>(null);
@@ -96,7 +101,7 @@ export function PeopleSettings({
   const linkShown = !linkInvitation || !data || linkPending || linkListed !== linkInvitation;
 
   async function changeTab(value: typeof tab) {
-    setTab(value); setPrivateLink(null);
+    setTab(value); setPrivateLink(null); setAccountError(''); setInvitationError('');
     if (value !== 'accounts' || passwordPolicy) return;
 
     setPolicyError('');
@@ -113,12 +118,12 @@ export function PeopleSettings({
   function createAccount(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
 
-    setPasswordError('');
+    setPasswordError(''); setAccountError('');
     setPrivateLink(null); void act(async () => {
       await request(`${base}/users`, { method: 'POST', body: JSON.stringify({ name: values.get('name'), email: values.get('email'), password: values.get('password'), recovery: values.get('recovery') === 'on' }) });
 
       form.reset(); return 'Account created. The user can sign in with their initial password.';
-    }, { onError: error => {
+    }, { onFormError: setAccountError, onError: error => {
       if (!(error instanceof ApiError) || error.code !== 'password_policy') return false;
 
       if (!alive.current) return true;
@@ -135,7 +140,7 @@ export function PeopleSettings({
   function invite(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const form = event.currentTarget; const values = new FormData(form);
 
-    setEmailError('');
+    setEmailError(''); setInvitationError('');
     setPrivateLink(null); void act(async () => {
       const name = String(values.get('name') ?? '').trim();
       const result = await request<Invited>(`${base}/invitations`, {
@@ -159,7 +164,7 @@ export function PeopleSettings({
       setPrivateLink({
         label: 'Invitation link', url: result.signInUrl, notice, invitationId: result.invitationId,
       });
-    }, { onError: error => {
+    }, { onFormError: setInvitationError, onError: error => {
       if (!(error instanceof ApiError) || error.code !== 'existingAccount') return false;
 
       if (!alive.current) return true;
@@ -172,14 +177,14 @@ export function PeopleSettings({
       return true;
     } });
   }
-  return <section className="grid w-full min-w-0 gap-6">
-    <PanelContentHeader title="People" />
+  return <section className="grid w-full min-w-0 gap-5">
+    <PageTabs renderHeader={tabs => <PanelContentHeader title="People" tabs={tabs} />}
+      toolbar={(error || data?.invitationPolicyError || notice || reauthenticate) ? <>
     {error && (tab !== 'members' || data) && <p role="alert" className="text-sm text-destructive">{error}</p>}
     {data?.invitationPolicyError && <p role="alert" className="text-sm text-destructive">{data.invitationPolicyError}</p>}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {reauthenticate && <Reauthenticate />}
-    {linkShown && linkPanel}
-    <PageTabs variant="tabs" ariaLabel="People sections" value={tab}
+      </> : undefined} variant="tabs" ariaLabel="People sections" value={tab}
       onChange={value => void changeTab(value)} items={[
       { value: 'members', label: 'Members' }, { value: 'invitations', label: 'Invitations' },
       ...(manageIdentity ? [{ value: 'accounts' as const, label: 'Accounts' }] : []),
@@ -190,39 +195,50 @@ export function PeopleSettings({
         const identity = data?.users.find(user => user.id === person.id);
         const hasRole = person.kind !== 'guest' && !!person.access;
         const details = hasRole ? roleDetails(person, tiers) : [];
+        const canChangeRole = hasRole && person.active && tiers.length > 0;
+        const otherMember = person.id !== session.user.id;
         return <DetailRow key={person.id} icon={<UserRound size={16} />} title={person.name}
           meta={<>{person.email && <span>{person.email} · </span>}{person.active ? person.kind === 'guest' ? 'Guest' : roleSummary(person, tiers) : 'Suspended'}{identity?.recovery && ' · Recovery account'}{person.id === session.user.id && ' · You'}</>}
           children={details.length > 0 && <p className="text-sm text-muted-foreground">{details.join(' · ')}</p>}
           actions={<>
-            {hasRole && person.active && tiers.length > 0 && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Change role for ${person.name}`} aria-expanded={changingRole === person.id} onClick={() => { setChangingRole(changingRole === person.id ? null : person.id); setConfirmSuspend(null); setConfirmGit(null); }}>Change role</Button>}
-            {manageIdentity && identity?.subject && person.active && person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} onClick={() => {
-              setPrivateLink(null); void act(async () => {
-                const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
-                setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl });
-              }, { toastId: 'identity:recovery-link' });
-            }}>Issue recovery link</Button>}
-            {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`Revoke Git connections of ${person.name}`} aria-expanded={confirmGit === person.id} onClick={() => { setConfirmGit(confirmGit === person.id ? null : person.id); setConfirmSuspend(null); setChangingRole(null); }}>Revoke Git</Button>}
-            {person.id !== session.user.id && <Button variant="secondary" size="sm" disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} aria-expanded={person.active ? confirmSuspend === person.id : undefined} onClick={() => {
-              if (person.active) { setConfirmSuspend(confirmSuspend === person.id ? null : person.id); setChangingRole(null); setConfirmGit(null); return; }
-              void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
-            }}>{person.active ? 'Suspend' : 'Restore'}</Button>}
+            {(canChangeRole || otherMember) && <DropdownMenu modal={false}>
+              <DropdownMenuTrigger render={<Button variant="secondary" size="sm" disabled={busy} />} aria-label={`Manage ${person.name}`}>
+                Manage
+              </DropdownMenuTrigger>
+              <DropdownMenuContent aria-label={`Actions for ${person.name}`} side="bottom" align="end">
+                {canChangeRole && <DropdownMenuItem disabled={busy} onClick={() => { setChangingRole(person.id); setConfirmSuspend(null); setConfirmGit(null); }}>Change role</DropdownMenuItem>}
+                {otherMember && <>
+                {manageIdentity && identity?.subject && person.active && <DropdownMenuItem disabled={busy} onClick={() => {
+                  setPrivateLink(null); void act(async () => {
+                    const result = await request<{ recoveryUrl: string }>(`${base}/users/${encodeURIComponent(person.id)}/recovery`, { method: 'POST', body: '{}' });
+                    setPrivateLink({ label: `Recovery link for ${person.name}`, url: result.recoveryUrl, memberId: person.id });
+                  }, { toastId: 'identity:recovery-link' });
+                }}>Issue recovery link</DropdownMenuItem>}
+                <DropdownMenuItem disabled={busy} aria-label={`Revoke Git access tokens for ${person.name}`} onClick={() => { setConfirmGit(person.id); setConfirmSuspend(null); setChangingRole(null); }}>Revoke Git access tokens</DropdownMenuItem>
+                <DropdownMenuItem disabled={busy} aria-label={`${person.active ? 'Suspend' : 'Restore'} ${person.name}`} onClick={() => {
+                  if (person.active) { setConfirmSuspend(person.id); setChangingRole(null); setConfirmGit(null); return; }
+                  void mutate(`${organizationBase}/members/${person.id}`, { active: true }, { toastId: 'admin:restore-member' });
+                }}>{person.active ? 'Suspend' : 'Restore'}</DropdownMenuItem>
+                </>}
+              </DropdownMenuContent>
+            </DropdownMenu>}
           </>}
-          panel={confirmGit === person.id ? <ConfirmInline label={`Revoke Git connections of ${person.name}`} message={`Revoke every Git connection of ${person.name}? Git stops accepting their tokens at once. They can create new ones while they have access.`} confirmLabel="Revoke Git connections" busy={busy}
+          panel={confirmGit === person.id ? <ConfirmInline label={`Revoke Git access tokens for ${person.name}`} message={`Revoke all Git access tokens for ${person.name}? Git stops accepting them at once. They can create new tokens while they have access.`} confirmLabel="Revoke Git access tokens" busy={busy}
             onConfirm={() => void act(async () => {
               const { revoked } = await revokeMemberGitConnections(person.id);
               setConfirmGit(null);
-              return revoked === 1 ? `Revoked 1 Git connection of ${person.name}.` : `Revoked ${revoked} Git connections of ${person.name}.`;
+              return revoked === 1 ? `Revoked 1 Git access token for ${person.name}.` : `Revoked ${revoked} Git access tokens for ${person.name}.`;
             }, { toastId: 'admin:revoke-git' })} onCancel={() => setConfirmGit(null)} />
             : changingRole === person.id ? <MemberRole person={person} tiers={tiers} projects={organization.projects} orgId={orgId} base={organizationBase} busy={busy} mutate={mutate} onDone={() => setChangingRole(null)} />
             : confirmSuspend === person.id && <ConfirmInline label={`Suspend ${person.name}`} message={`Suspend ${person.name}’s access to this organization?`} confirmLabel="Suspend access" busy={busy}
-            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, { toastId: 'admin:suspend-member' })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} />} />;
+            onConfirm={async () => { if (await mutate(`${organizationBase}/members/${person.id}`, { active: false }, { toastId: 'admin:suspend-member' })) setConfirmSuspend(null); }} onCancel={() => setConfirmSuspend(null)} /> || (privateLink?.memberId === person.id && linkPanel)} />;
       })}</DividedList>
     </section>}
     {tab !== 'members' && !data && !error && <LoadingPulse label="Loading account settings…" />}
     {tab !== 'members' && !data && error && !refused && <Button variant="secondary" className="justify-self-start" onClick={retry}>Try again</Button>}
       {tab === 'invitations' && data && <>
       {!canInvite && <p className="text-sm text-muted-foreground">Only a workspace administrator can invite people.</p>}
-      {canInvite && <FormSection label="Invite a member" onSubmit={invite}>
+      {canInvite && <FormSection label="Invite a member" onSubmit={invite} aria-describedby={invitationError ? invitationErrorId : undefined}>
         <fieldset className="grid min-w-0 gap-3" disabled={busy}>
           <Field label="Email">
             <Input ref={emailInput} name="email" type="email" autoComplete="off"
@@ -232,14 +248,16 @@ export function PeopleSettings({
           </Field>
           <p id={emailErrorId} role="alert" hidden={!emailError} className="text-sm text-destructive">{emailError}</p>
           <Field label="Name (optional)"><Input name="name" autoComplete="off" maxLength={200} /></Field>
-          <Button type="submit" className="justify-self-start">Create</Button>
+          {invitationError && <p id={invitationErrorId} role="alert" className="text-sm text-destructive">{invitationError}</p>}
+          <SettingsActions busy={busy} submitLabel="Create" />
         </fieldset>
       </FormSection>}
+      {linkShown && linkPanel}
       <SettingsSection label="Pending invitations">
         {!data.invitations?.length && <SettingsStatus label="No pending invitations" />}
         <DividedList card>{data.invitations?.map(invitation => { const person = invitation.name ?? invitation.subject; return <DetailRow key={invitation.id} icon={null} title={person}
           meta={<>{invitation.email && <span>{invitation.email} · </span>}{invitation.existingAccount && 'Existing account · '}{invitation.expiresAt && `Expires ${new Date(invitation.expiresAt).toLocaleString()}`}</>}
-          actions={<Button variant="secondary" disabled={busy} aria-label={`Revoke invitation for ${person}`} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke</Button>}
+          actions={<Button variant="secondary" size="sm" disabled={busy} aria-label={`Revoke invitation for ${person}`} aria-expanded={confirmRevoke === invitation.id} onClick={() => setConfirmRevoke(confirmRevoke === invitation.id ? null : invitation.id)}>Revoke</Button>}
           panel={confirmRevoke === invitation.id && <ConfirmInline label={`Revoke invitation for ${person}`} message={`Revoke the invitation for ${person}? You cannot undo this.`} confirmLabel="Revoke" busy={busy}
             onConfirm={() => void act(async () => {
               await request(`${base}/invitations/${encodeURIComponent(invitation.id)}`, { method: 'DELETE' });
@@ -248,7 +266,7 @@ export function PeopleSettings({
             }, { toastId: 'identity:revoke-invitation' })} onCancel={() => setConfirmRevoke(null)} />} />; })}</DividedList>
       </SettingsSection>
       </>}
-      {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount}>
+      {tab === 'accounts' && data && manageIdentity && <FormSection label={data.mode === 'hosted' ? 'Create a recovery account' : 'Create an account'} onSubmit={createAccount} aria-describedby={accountError ? accountErrorId : undefined}>
         <fieldset disabled={busy} className="grid min-w-0 gap-3">
           <Field label="Name"><Input name="name" maxLength={200} autoComplete="off" required /></Field>
           <Field label="Email"><Input name="email" type="email" autoComplete="off" required /></Field>
@@ -267,7 +285,8 @@ export function PeopleSettings({
               : policyError || 'Loading password requirements…'}
           </p>
           {data.mode === 'hosted' ? <><input type="hidden" name="recovery" value="on" />{membersLine && <p className="text-sm text-muted-foreground">{membersLine}</p>}</> : <SettingsRow label="Designated recovery account" htmlFor={recoveryId} control={<Checkbox id={recoveryId} name="recovery" value="on" />} />}
-          <Button type="submit" className="justify-self-start">Create</Button>
+          {accountError && <p id={accountErrorId} role="alert" className="text-sm text-destructive">{accountError}</p>}
+          <SettingsActions busy={busy} submitLabel="Create" />
         </fieldset>
       </FormSection>}
     </PageTabs>

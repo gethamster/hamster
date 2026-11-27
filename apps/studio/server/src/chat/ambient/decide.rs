@@ -49,6 +49,8 @@ pub struct Candidate {
     pub title: String,
     pub kind: String,
     pub standing: String,
+    /// The stored status behind a knowledge standing (`retired`, `superseded`…); empty otherwise.
+    pub status: String,
     pub snippet: String,
     pub score: f64,
 }
@@ -268,6 +270,7 @@ mod tests {
             title: "One flow".into(),
             kind: "decision".into(),
             standing: "accepted".into(),
+            status: String::new(),
             snippet: "chat_events with a provider value".into(),
             score: 9.0,
         }

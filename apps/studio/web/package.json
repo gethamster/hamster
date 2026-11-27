@@ -17,6 +17,7 @@
     "test:start-image": "node tests/start-image.browser.mjs",
     "test:knowledge": "node tests/knowledge.browser.mjs",
     "test:list-layout": "node tests/list-layout.browser.mjs",
+    "test:page-tabs": "node tests/page-tabs.browser.mjs",
     "test:knowledge-organization": "node tests/knowledge-organization.browser.mjs",
     "test:signals": "node tests/signals.browser.mjs",
     "test:signals-handoff": "node tests/signals-handoff.browser.mjs",
@@ -37,6 +38,7 @@
     "test:releases-workspace": "node tests/releases-workspace.browser.mjs",
     "test:provider-signin": "node tests/provider-signin.browser.mjs",
     "test:thread-list": "node tests/thread-list.browser.mjs",
+    "test:send-for-review-dialog": "node tests/send-for-review-dialog.browser.mjs",
     "test:thread-list-paging": "node tests/thread-list-paging.browser.mjs",
     "test:thread-start-chief": "node tests/thread-start-chief.browser.mjs",
     "test:thread-activity": "node tests/thread-activity.browser.mjs",
@@ -57,7 +59,9 @@
     "test:github-installations-return": "node tests/github-installations-return.browser.mjs",
     "test:slack-settings": "node tests/slack-settings.browser.mjs",
     "test:account-security": "node tests/account-security.browser.mjs",
-    "test:agent-connections": "node tests/agent-connections.browser.mjs"
+    "test:agent-connections": "node tests/agent-connections.browser.mjs",
+    "test:slack-direct-messages": "node tests/slack-direct-messages.browser.mjs",
+    "test:thread-table": "node tests/thread-table.browser.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.8.0",

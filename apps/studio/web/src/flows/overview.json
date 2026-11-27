@@ -158,6 +158,29 @@
             "file": "2-sign-up.json",
             "step": "save-tesseras-first-rule"
           }
+        },
+        {
+          "id": "B14",
+          "label": "Ask Chief to fill in your project’s knowledge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "fill-in-tesseras-knowledge-with-the-first-ask"
+          }
+        },
+        {
+          "id": "B15",
+          "label": "Hear a long ask finish through your updates",
+          "actor": "you",
+          "optional": true,
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "2-sign-up.json",
+            "step": "hear-a-long-ask-finish-through-updates"
+          }
         }
       ]
     },
@@ -202,15 +225,26 @@
           }
         },
         {
+          "id": "D61",
+          "label": "Your own merge reaches your bot",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "your-own-merge-reaches-you"
+          }
+        },
+        {
           "id": "D7",
           "label": "Deployment reported back",
           "actor": "system",
           "outsidePath": true,
-          "built": false,
-          "proof": null,
+          "built": true,
+          "proof": "local",
           "link": {
-            "file": "6-ship.json",
-            "step": "deployed"
+            "file": "24-thread-conversation.json",
+            "step": "the-change-goes-live"
           }
         },
         {
@@ -417,6 +451,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "the-side-panel-is-the-threads-work"
+          }
+        },
+        {
+          "id": "D55",
+          "label": "One list: work and its most relevant guidance",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "artifacts-are-what-the-thread-produced"
           }
         },
         {
@@ -716,6 +761,139 @@
             "file": "19-local-dev.json",
             "step": "a-local-session-starts-from-the-threads-guidance"
           }
+        },
+        {
+          "id": "D56",
+          "label": "Your bot offers to coordinate your coding",
+          "actor": "bot",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "offer-the-coordinator-in-onboarding"
+          },
+          "breakBefore": true
+        },
+        {
+          "id": "D57",
+          "label": "Your bot gets the coordinator skill",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "grok-bot-gets-the-coordinator-skill"
+          }
+        },
+        {
+          "id": "D58",
+          "label": "Your bot writes the brief on the thread first",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "the-brief-goes-on-the-thread-first"
+          }
+        },
+        {
+          "id": "D59",
+          "label": "A coding agent on your computer joins and reports",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "a-worker-joins-and-posts-progress"
+          }
+        },
+        {
+          "id": "D60",
+          "label": "Approve the screenshots before it is raised",
+          "actor": "you",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "27-grok-coordinates.json",
+            "step": "review-the-screenshots-before-raising"
+          }
+        },
+        {
+          "id": "D62",
+          "label": "The delivery sandbox posts its own progress",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-session-posts-its-own-progress"
+          }
+        },
+        {
+          "id": "D63",
+          "label": "A comment with hashes or paths goes back",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-comment-that-breaks-the-rules-goes-back"
+          }
+        },
+        {
+          "id": "D64",
+          "label": "The delivery proposes a design choice and carries on",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-design-choice-goes-up-and-the-work-carries-on"
+          }
+        },
+        {
+          "id": "D65",
+          "label": "The delivery saves what cost it time as a lesson",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-lesson-is-saved-as-it-happens"
+          }
+        },
+        {
+          "id": "D66",
+          "label": "The delivery raises its own change",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-sandbox-raises-its-own-change"
+          }
+        },
+        {
+          "id": "D67",
+          "label": "Unchecked work keeps the thread at More coming",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "unchecked-work-keeps-the-thread-open"
+          }
+        },
+        {
+          "id": "D68",
+          "label": "A blocked delivery asks one short line",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-blocked-question-is-one-short-line"
+          }
         }
       ]
     },
@@ -868,6 +1046,28 @@
           }
         },
         {
+          "id": "E40",
+          "label": "A title fix to accepted guidance applies at once",
+          "actor": "teammate-bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "a-title-fix-applies-at-once"
+          }
+        },
+        {
+          "id": "E41",
+          "label": "Changes proposed says what changes, who and why",
+          "actor": "teammate",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "4-decide.json",
+            "step": "changes-proposed-says-what-changes"
+          }
+        },
+        {
           "id": "E10",
           "label": "Ask a teammate on the idea’s thread",
           "actor": "teammate",
@@ -898,6 +1098,17 @@
           "link": {
             "file": "24-thread-conversation.json",
             "step": "followers-hear-of-it"
+          }
+        },
+        {
+          "id": "E36",
+          "label": "A burst of updates arrives as one call",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-burst-is-one-call"
           }
         },
         {
@@ -1030,6 +1241,171 @@
           "link": {
             "file": "25-chief.json",
             "step": "an-ended-question-closes"
+          }
+        },
+        {
+          "id": "E25",
+          "label": "The thread's side panel stays where you left it",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-panel-stays-where-you-left-it"
+          }
+        },
+        {
+          "id": "E26",
+          "label": "Hear who already decided, never an error",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-late-decision-says-who-decided"
+          }
+        },
+        {
+          "id": "E27",
+          "label": "See the latest version without reloading",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "a-changed-proposal-shows-the-latest"
+          }
+        },
+        {
+          "id": "E28",
+          "label": "Deciding puts you on the thread",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "deciding-puts-you-on-the-thread"
+          }
+        },
+        {
+          "id": "E29",
+          "label": "A thread opens at its latest",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-thread-opens-at-the-latest"
+          }
+        },
+        {
+          "id": "E30",
+          "label": "Jump back to the latest",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "jump-back-to-the-latest"
+          }
+        },
+        {
+          "id": "E31",
+          "label": "New activity never pulls you down",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "new-activity-never-pulls-you-down"
+          }
+        },
+        {
+          "id": "E34",
+          "label": "The scrollbar runs along the pane's edge",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "the-scrollbar-runs-along-the-edge"
+          }
+        },
+        {
+          "id": "E35",
+          "label": "Revisions in a row read as one line",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "revisions-in-a-row-are-one-line"
+          }
+        },
+        {
+          "id": "E32",
+          "label": "Read whole thread titles at any width",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "24-thread-conversation.json",
+            "step": "titles-keep-the-room"
+          }
+        },
+        {
+          "id": "E37",
+          "label": "A question is one short line with options",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-question-is-one-line-with-options"
+          }
+        },
+        {
+          "id": "E38",
+          "label": "A stale question ends itself",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-stale-question-ends-itself"
+          }
+        },
+        {
+          "id": "E39",
+          "label": "Your session asks you itself, not through Chief",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-session-asks-its-own-person"
+          }
+        },
+        {
+          "id": "E33",
+          "label": "A failed ask says what failed",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "a-failed-ask-says-what-failed"
+          }
+        },
+        {
+          "id": "E42",
+          "label": "Chief reads knowledge files where they are",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "25-chief.json",
+            "step": "chief-reads-knowledge-files-when-search-is-slow"
           }
         }
       ]

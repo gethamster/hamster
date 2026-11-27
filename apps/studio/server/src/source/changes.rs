@@ -22,6 +22,9 @@ pub(crate) use github::thread_merge as github_thread_merge;
 mod merge_fixtures;
 pub(super) mod our_git;
 pub(crate) use our_git::backfill::keep_change_counts;
+#[cfg(test)]
+pub(crate) use our_git::heads::keep as keep_branch_head;
+pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 
@@ -435,10 +438,83 @@ async fn detail_as(
 ) -> AppResult<Change> {
     let id = ChangeId::parse(id)?;
     require_change(state, actor, org, project, &id).await?;
-    let value = load(state, org, project, id, true).await?;
+    let mut value = load(state, org, project, id, true).await?;
+    attach_verdict(state, &mut value).await?;
     let permissions = authorize(state, actor, org, project).await?;
     let access = visible_change(state, actor, org, project, &value, permissions).await?;
     Ok(access.apply(value))
+}
+
+/// The dependency's project setting is not available yet. Keep this in one place so
+/// its eventual setting can replace the report default without changing presentation.
+fn effective_verdict_mode() -> &'static str {
+    "report"
+}
+
+/// Project a recorded verdict only when it ran in this checkout at this exact clean head.
+/// Validation records hold an output tail, not a complete transcript.
+fn verdict_check(runs: &[Value], checkout: &str, head: &str) -> Value {
+    let run = runs.iter().find(|run| {
+        let command = run["command"].as_array();
+        let matches_command = command.is_some_and(|args| {
+            args.len() == 3
+                && args[1] == "run"
+                && args[2] == "--all"
+                && args[0].as_str().and_then(|s| s.rsplit('/').next()) == Some("oss-verdict")
+        });
+        let directory = run["environment"]["workingDirectory"]
+            .as_str()
+            .unwrap_or("");
+        let revision = &run["revisions"][directory];
+        matches_command
+            && directory.rsplit('/').next() == Some(checkout)
+            && revision["commit"] == head
+            && revision["dirty"] == false
+    });
+    let mut check = json!({"name":"oss-verdict", "state":"pending", "reportOnly":true});
+    if let Some(run) = run {
+        check["state"] = match run["exitCode"].as_i64() {
+            Some(0) => json!("passed"),
+            Some(_) => json!("failed"),
+            None => json!("pending"),
+        };
+        check["output"] = run["outputTail"].clone();
+    }
+    check
+}
+
+async fn attach_verdict(state: &AppState, change: &mut Change) -> AppResult<()> {
+    if change.provider != "our_git" || effective_verdict_mode() != "report" {
+        return Ok(());
+    }
+    let Some(thread) = change.thread_id else {
+        return Ok(());
+    };
+    let binding: Option<(Value, Value)> = sqlx::query_as(
+        "SELECT repositories,checkout_paths FROM thread_source_bindings WHERE thread_id=$1",
+    )
+    .bind(thread)
+    .fetch_optional(&state.pool)
+    .await?;
+    let checkout = binding.as_ref().and_then(|(repositories, paths)| {
+        paths
+            .get(&change.repository_id)
+            .and_then(Value::as_str)
+            .or_else(|| {
+                // Older single-repository bindings predate recorded checkout paths.
+                (repositories.as_array()?.len() == 1)
+                    .then(|| change.repository.rsplit('/').next())
+                    .flatten()
+            })
+    });
+    let runs: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('command',command,'exitCode',exit_code,'revisions',revisions,'environment',environment,'outputTail',output_tail) FROM team_validation_runs WHERE thread_id=$1 ORDER BY recorded_at DESC,operation_id DESC")
+        .bind(thread).fetch_all(&state.pool).await?;
+    change.checks.push(verdict_check(
+        &runs,
+        checkout.unwrap_or(""),
+        &change.head_sha,
+    ));
+    Ok(())
 }
 
 /// Whether `actor` may see change `id` of `project`, as its detail requires. Media attached
@@ -523,6 +599,11 @@ async fn load(
 pub(super) struct ReviewInput {
     operation_id: Uuid,
     head_sha: String,
+    /// What a thread change is raised with, as the member worded it (`submissions::Input`).
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
 }
 
 pub(super) async fn review(
@@ -565,6 +646,8 @@ async fn review_as(
                     thread_id: thread,
                     repository_id,
                     head_sha: input.head_sha,
+                    title: input.title,
+                    description: input.description,
                 },
             )
             .await?;
@@ -1051,6 +1134,15 @@ struct ThreadSubmission {
     head_sha: String,
     repository_id: Option<Uuid>,
     operation_id: Option<Uuid>,
+    /// The change's own title and short description, from the delivery's report
+    /// (studio-agent-api level 17). Left out, the change keeps what it has.
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    /// The delivery's screenshots and media on the thread, shown on the change as its evidence.
+    #[serde(default)]
+    media_ids: Vec<Uuid>,
     // The intelligence relay inserts this field; team_work verifies it before dispatch.
     #[serde(rename = "_minionBinding")]
     _minion_binding: Option<Uuid>,
@@ -1090,10 +1182,34 @@ pub(crate) async fn submit_thread_head(
         ReviewInput {
             operation_id: operation,
             head_sha: input.head_sha,
+            title: input.title,
+            description: input.description,
         },
     )
     .await?;
-    Ok(receipt(&change))
+    let mut receipt = receipt(&change);
+    receipt["evidence"] =
+        json!(evidence(state, context.actor_id, &change.id, &input.media_ids).await);
+    Ok(receipt)
+}
+
+/// Shows each of `media` on `change`, as the thread's owner. Returns how many it shows; an item
+/// that cannot be shown is logged and never refuses the submission, which already happened.
+async fn evidence(state: &AppState, actor: Uuid, change: &str, media: &[Uuid]) -> usize {
+    let mut shown = 0;
+    for item in media.iter().take(16) {
+        let target = crate::media::Target::new(
+            crate::media::TargetRef::Change(change.to_owned()),
+            crate::media::Source::Walkthrough,
+        );
+        match crate::media::attach(state, actor, *item, target).await {
+            Ok(_) => shown += 1,
+            Err(error) => {
+                tracing::warn!(%change, media = %item, %error, "A delivery's evidence could not be shown on its change");
+            }
+        }
+    }
+    shown
 }
 
 /// A member's review from their agent host, on their own policy: the change's exact commit
@@ -1109,6 +1225,8 @@ pub(crate) async fn submit_as_member(
     let input = ReviewInput {
         operation_id: operation,
         head_sha,
+        title: None,
+        description: None,
     };
     let change = review_as(
         &member,
@@ -1416,3 +1534,34 @@ mod tests {
 #[cfg(test)]
 #[path = "permissions_tests.rs"]
 mod permissions_tests;
+
+#[cfg(test)]
+mod verdict_tests {
+    use super::*;
+
+    #[test]
+    fn verdict_matches_only_the_clean_head_and_checkout() {
+        let run = json!({"command":["/sandbox/.system-agent/bin/oss-verdict","run","--all"],
+            "exitCode":1,"environment":{"workingDirectory":"/sandbox/repos/repo"},
+            "revisions":{"/sandbox/repos/repo":{"commit":"abc","dirty":false}},
+            "outputTail":"first line\n  failure\n"});
+        let check = verdict_check(std::slice::from_ref(&run), "repo", "abc");
+        assert_eq!(check["state"], "failed");
+        assert_eq!(check["output"], "first line\n  failure\n");
+        assert_eq!(check["reportOnly"], true);
+        assert_eq!(
+            verdict_check(std::slice::from_ref(&run), "other", "abc")["state"],
+            "pending"
+        );
+        assert_eq!(
+            verdict_check(std::slice::from_ref(&run), "repo", "new")["state"],
+            "pending"
+        );
+        let mut dirty = run.clone();
+        dirty["revisions"]["/sandbox/repos/repo"]["dirty"] = json!(true);
+        assert_eq!(verdict_check(&[dirty], "repo", "abc")["state"], "pending");
+        let mut passed = run;
+        passed["exitCode"] = json!(0);
+        assert_eq!(verdict_check(&[passed], "repo", "abc")["state"], "passed");
+    }
+}

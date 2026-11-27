@@ -1,12 +1,12 @@
 //! `thread.activity`: something happened on a thread the member follows, or something on a
 //! thread was addressed to them (`crate::thread_conversation`). One event per entry, never for
-//! the member's own action. The status is `read threads/<threadId>/conversation/<entryId>`
+//! the member's own action except a change's outcome (merged, published, live). The status is `read threads/<threadId>/conversation/<entryId>`
 //! under the grant, so a member who can no longer read the thread hears nothing.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 13] = [
+pub const KINDS: [&str; 15] = [
     "joined",
     "participant_added",
     "participant_removed",
@@ -14,12 +14,14 @@ pub const KINDS: [&str; 13] = [
     "comment",
     "revision",
     "review_requested",
+    "review_withdrawn",
     "shared",
     "proposal",
     "decision",
     "change",
     "outcome",
     "media",
+    "picked_up",
 ];
 
 /// How much of a comment or message the summary quotes; the payload carries the whole body.
@@ -106,6 +108,13 @@ pub fn facts(
     let line = data["line"]
         .as_str()
         .unwrap_or("Something happened on a thread you follow");
+    // The member's own merge reaches them too (`thread_conversation::OUTCOMES`): it is told to
+    // them as theirs.
+    let own = data["by"]["memberId"].as_str() == Some(actor.to_string().as_str());
+    let line = match data["by"]["name"].as_str() {
+        Some(name) if own && line.starts_with(name) => format!("You{}", &line[name.len()..]),
+        _ => line.to_owned(),
+    };
     let addressed = data["to"]
         .as_array()
         .into_iter()
@@ -172,6 +181,20 @@ mod tests {
     }
 
     #[test]
+    fn the_members_own_merge_is_told_as_theirs() {
+        let me = uuid::Uuid::new_v4();
+        let data = json!({"threadId": "t", "entryId": "e", "line": "Max Tuzzolino merged the change “Fix it”",
+            "by": {"memberId": me.to_string(), "name": "Max Tuzzolino"}, "data": {"state": "merged"}});
+        let (summary, ..) = facts("change", &data, me);
+        assert_eq!(
+            summary,
+            "You merged the change “Fix it” (on a thread you follow)."
+        );
+        let (summary, ..) = facts("change", &data, uuid::Uuid::new_v4());
+        assert!(summary.starts_with("Max Tuzzolino merged"), "{summary}");
+    }
+
+    #[test]
     fn a_message_to_the_member_says_so_and_offers_the_answer() {
         let me = uuid::Uuid::new_v4();
         let data = json!({"threadId": "t", "entryId": "e", "line": "Edwin messaged Max",
@@ -189,6 +212,22 @@ mod tests {
         assert_eq!(call["arguments"]["path"], "messages/m?key=<key>");
         let (summary, _, _, act) = facts("message", &data, uuid::Uuid::new_v4());
         assert!(summary.contains("on a thread you follow"));
+        assert!(act.is_none());
+    }
+
+    #[test]
+    fn a_pickup_tells_the_author_who_picked_up_their_comment() {
+        let andrew = uuid::Uuid::new_v4();
+        let data = json!({"threadId": "t", "entryId": "p",
+            "line": "Max's local session picked up Andrew's comment “Retry three times”",
+            "to": [{"memberId": andrew.to_string(), "name": "Andrew"}],
+            "about": {"kind": "entry", "id": "c"}, "body": null});
+        let (summary, _, read, act) = facts("picked_up", &data, andrew);
+        assert_eq!(
+            summary,
+            "Max's local session picked up Andrew's comment “Retry three times” (on a thread, for you)."
+        );
+        assert_eq!(read, "threads/t/conversation/p");
         assert!(act.is_none());
     }
 }
@@ -219,6 +258,7 @@ mod postgres {
                 url,
                 authorization: None,
                 events: vec![THREAD_ACTIVITY.to_owned()],
+                batch: None,
             },
             &crate::webhooks::Sender::loopback(),
         )
@@ -290,11 +330,111 @@ mod postgres {
                 url,
                 authorization: None,
                 events: events.iter().map(|e| (*e).to_owned()).collect(),
+                batch: None,
             },
             &crate::webhooks::Sender::loopback(),
         )
         .await?;
         Ok(callback)
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_burst_is_one_batch_and_a_lone_event_keeps_its_shape() -> anyhow::Result<()>
+    {
+        with_secret();
+        studio_db::test_util::isolated("event_batches", batches).await
+    }
+
+    async fn batches(pool: sqlx::PgPool) -> anyhow::Result<()> {
+        let state = tests::state_for(pool.clone()).await?;
+        let ana = tests::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let thread = crate::workspace::create_thread_as(
+            &state,
+            ana.actor_id,
+            crate::workspace::CreateThread {
+                org_id: ana.org_id,
+                project_id: Some(ana.project_id),
+                idea: "Batch the burst".into(),
+                operation_id: "start".into(),
+                attachment_ids: Vec::new(),
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let ana_hears = hook(&state, &ana).await?;
+        let view = settings::execute(&state, &ana, "webhook.get", &json!({})).await?;
+        assert_eq!(view["webhook"]["batch"], true, "on by default: {view}");
+        let comment = |op: &'static str, body: &'static str| json!({"threadId": thread, "operationId": op, "body": body});
+
+        // One comment alone arrives in the single-event shape.
+        run(&state, &bob, "threads.comment", comment("c0", "First.")).await;
+        tests::sweep_and_settle(&state).await?;
+        assert_eq!(heard(&ana_hears).len(), 1, "{:?}", heard(&ana_hears));
+        assert!(ana_hears.batches.lock().unwrap().is_empty());
+
+        // Three in a burst, over two sweeps, arrive as one batch: in order, with one summary.
+        run(&state, &bob, "threads.comment", comment("c1", "One.")).await;
+        run(&state, &bob, "threads.comment", comment("c2", "Two.")).await;
+        super::super::sweep::sweep(&state, &crate::webhooks::Sender::loopback()).await?;
+        run(&state, &bob, "threads.comment", comment("c3", "Three.")).await;
+        tests::sweep_and_settle(&state).await?;
+        let batches = ana_hears.batches.lock().unwrap().clone();
+        assert_eq!(batches.len(), 1, "{batches:?}");
+        let (headers, batch, _) = &batches[0];
+        assert_eq!(batch["name"], super::super::batch::BATCH);
+        assert_eq!(batch["version"], 2);
+        assert_eq!(headers["webhook-id"], batch["eventId"].as_str().unwrap());
+        let quoted: Vec<&str> = batch["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| event["data"]["body"].as_str().unwrap())
+            .collect();
+        assert_eq!(quoted, ["One.", "Two.", "Three."], "{batch}");
+        let summary = batch["data"]["summary"].as_str().unwrap();
+        assert!(
+            summary.starts_with("3 updates from Hamster:\n1. Bob commented"),
+            "{summary}"
+        );
+        assert!(summary.contains("\n3. Bob commented"), "{summary}");
+        assert_eq!(
+            batch["data"]["studioUrl"],
+            batch["events"][0]["data"]["studioUrl"]
+        );
+
+        // A receiver that opts out gets one call per event, as before.
+        let (url, singles) = tests::listen(true).await;
+        settings::configure(
+            &state,
+            &ana,
+            settings::Webhook {
+                url,
+                authorization: None,
+                events: vec![THREAD_ACTIVITY.to_owned()],
+                batch: Some(false),
+            },
+            &crate::webhooks::Sender::loopback(),
+        )
+        .await?;
+        run(&state, &bob, "threads.comment", comment("c4", "Four.")).await;
+        run(&state, &bob, "threads.comment", comment("c5", "Five.")).await;
+        tests::sweep_and_settle(&state).await?;
+        // A replaced webhook starts from the thread's earlier entries too; each comes alone.
+        let lines: Vec<String> = heard(&singles).into_iter().map(|(_, s)| s).collect();
+        assert!(
+            lines.iter().any(|s| s.contains("“Four.”"))
+                && lines.iter().any(|s| s.contains("“Five.”")),
+            "{lines:?}"
+        );
+        assert!(singles.batches.lock().unwrap().is_empty());
+        // read webhook shows it off.
+        let view = settings::execute(&state, &ana, "webhook.get", &json!({})).await?;
+        assert_eq!(view["webhook"]["batch"], false, "{view}");
+        Ok(())
     }
 
     #[tokio::test]
@@ -772,6 +912,15 @@ mod postgres {
             }
         };
         let before = heard(&cara_hears).len();
+        // Ana, who unsubscribed above, follows again and will merge the quick change.
+        run(
+            &state,
+            &ana,
+            "threads.subscribe",
+            json!({"threadId": thread, "operationId": "ana-follows-again"}),
+        )
+        .await;
+        let ana_before = heard(&ana_hears).len();
         {
             let mut conn = pool.acquire().await?;
             for (id, state, actor, op) in [
@@ -808,6 +957,23 @@ mod postgres {
                 ("change", "Ana merged the change “submission:quick”"),
             ],
             "{cara_heard:?}"
+        );
+        // Ana merged it and follows the thread: an outcome reaches her too, told as hers. Bob's
+        // raises are never echoed to Bob.
+        let ana_heard = wait(&ana_hears, ana_before + 1).await;
+        assert!(
+            ana_heard[ana_before..]
+                .iter()
+                .any(|(c, s)| c == "change"
+                    && s.starts_with("You merged the change “submission:quick”")),
+            "{ana_heard:?}"
+        );
+        assert!(
+            !heard(&bob_hears)
+                .iter()
+                .any(|(c, s)| c == "change" && s.starts_with("Bob raised")),
+            "{:?}",
+            heard(&bob_hears)
         );
         // The thread read tells each change once.
         let read = run(

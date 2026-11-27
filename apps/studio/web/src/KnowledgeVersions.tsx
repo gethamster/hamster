@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link2 } from "lucide-react";
 import { request } from "./api";
 import { userMessage } from "./api-errors.mjs";
-import { knowledgeHash } from "./knowledge.mjs";
+import { knowledgeHash, statusLabel } from "./knowledge.mjs";
 import { lineDiff } from "./line-diff.mjs";
 import { splitFrontmatter } from "./markdown.mjs";
 import { MarkdownView } from "./MarkdownView";
@@ -15,7 +15,6 @@ import { Empty, EmptyDescription } from "./components/ui/empty";
 import { toast } from "./components/ui/sonner";
 import type { DocumentView, HistoryEntry } from "./knowledge-types";
 
-const STATUS: Record<string, string> = { proposed: "Proposal", accepted: "Accepted", rejected: "Rejected", superseded: "Superseded", retired: "Retired" };
 
 /** "v3" when the history holds every version, so a number never changes meaning; otherwise none. */
 export function versionLabel(view: DocumentView, index: number) {
@@ -25,7 +24,7 @@ export function versionLabel(view: DocumentView, index: number) {
 /** The status a version had, with the reason of the decision that made it, from the receipts. */
 function statusOf(view: DocumentView, entry: HistoryEntry) {
   const receipt = view.receipts.find(receipt => receipt.revision === entry.revision);
-  return { label: STATUS[entry.status ?? ""] ?? "Reference", reason: receipt?.rationale || "", by: receipt?.actor };
+  return { label: statusLabel(entry.status), reason: receipt?.rationale || "", by: receipt?.actor };
 }
 
 /** Read-only versions inside the document pane, with the selected text or its changes below the list. */
@@ -48,7 +47,9 @@ export function KnowledgeVersions({ view, projectId, initial }: {
   const at = useQuery(read(entry?.revision));
   const before = useQuery(read(previous?.revision));
   const body = (found?: DocumentView) => found ? splitFrontmatter(found.document.content).body : "";
-  const comparable = !!at.data && !!before.data && body(at.data) !== body(before.data);
+  // The title is compared too, so a title fix shows as a change.
+  const titled = (found?: DocumentView) => found ? `# ${found.document.title ?? ""}\n\n${body(found)}` : "";
+  const comparable = !!at.data && !!before.data && titled(at.data) !== titled(before.data);
 
   async function copyLink() {
     if (!entry) return;
@@ -75,6 +76,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
                   <span className="truncate">{item.actor}</span>
                   <time dateTime={item.at}>{new Date(item.at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
                 </span>
+                {item.reason && <span className="text-xs wrap-anywhere">{item.reason}</span>}
                 {status.reason && <span className="text-xs text-muted-foreground wrap-anywhere">{status.reason}</span>}
               </button>
               <span className="w-8 shrink-0 pt-2">{index === selectedIndex && <Button variant="ghost" size="icon-sm" aria-label="Copy link to this version" title="Copy link to this version" onClick={() => void copyLink()}><Link2 size={16} /></Button>}</span>
@@ -85,7 +87,7 @@ export function KnowledgeVersions({ view, projectId, initial }: {
           {comparable && <div><Button variant="ghost" size="sm" aria-pressed={showChanges} onClick={() => setShowChanges(value => !value)}>{showChanges ? "Show document" : "Compare with previous"}</Button></div>}
           {at.error ? <p role="alert">{userMessage(at.error, "This version is unavailable. Try again.")}</p>
             : !at.data ? <LoadingPulse label="Loading version…" />
-            : showChanges && comparable ? <VersionDiff before={body(before.data)} after={body(at.data)} />
+            : showChanges && comparable ? <VersionDiff before={titled(before.data)} after={titled(at.data)} />
             : <MarkdownView content={body(at.data)} frontmatter={false} />}
         </section>}
   </div>;

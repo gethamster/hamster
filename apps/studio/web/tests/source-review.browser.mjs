@@ -66,7 +66,7 @@ try {
   const base=server.resolvedUrls.local[0];
   await page.goto(`${base}tests/source-branches.html#settings/projects/project-1/source`);
   await page.getByRole('combobox',{name:'Source provider settings',exact:true}).click();
-  await page.getByRole('option',{name:'Our Git',exact:true}).click();
+  await page.getByRole('option',{name:'Built-in Git',exact:true}).click();
   await page.getByText('fixture/repo: main',{exact:true}).waitFor();
   assert.equal(await page.getByRole('heading',{name:'Review and merge',exact:true}).count(),0);
   assert.equal(await page.getByRole('button',{name:'Submit for review',exact:true}).count(),0);

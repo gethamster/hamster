@@ -7,20 +7,19 @@ use crate::system_mcp::links;
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::time::Duration;
+use studio_core::turn_failure::TurnFailure;
 use tokio::time::Instant;
 
 mod liveness;
 pub(crate) use liveness::{LOST_AFTER, NOT_DELIVERED, NOT_SENT, UNCONFIRMED};
 
 const POLL_AFTER_MS: u64 = 2000;
-/// How long a `create discovery` ask holds the call open for the turn to settle: below the 60 s
-/// tool-call timeout common MCP clients use, so a long turn returns `working` and the
-/// client continues with `read discovery/<invocationId>`.
+/// How long a `create discovery` ask, or a read of a working ask, holds the call open for the
+/// turn to settle, whether or not the client receives progress: below the 60 s tool-call
+/// timeout common MCP clients use (progress does not extend it in every client), so a long
+/// turn returns `working` and the client follows with `read discovery/<invocationId>`, which
+/// waits again.
 pub(crate) const ASK_WAIT: Duration = Duration::from_secs(50);
-/// How long a held `create discovery` ask waits when the client asked for progress: a
-/// notification on each step and harness heartbeat keeps the stream alive, so long turns
-/// still answer in the same call instead of falling back to `read discovery/<invocationId>` polling.
-pub(crate) const ASK_WAIT_WITH_PROGRESS: Duration = Duration::from_secs(600);
 /// Longest a held `create discovery` ask goes without re-checking its grant and stored status
 /// while the agent is quiet. Turn events re-check at once.
 pub(super) const ASK_REVALIDATE: Duration = Duration::from_secs(10);
@@ -366,19 +365,14 @@ async fn continuation(
 }
 
 /// Reduce one ask's turn (from `turn_range`) to an invocation status. A follow-up
-/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's text is
-/// the sentence of a refusal Studio coded for the person, or a fixed line: the event's
-/// `message` is the agent's, and may be a provider's upstream text.
+/// (`continueInvocationId`) is a new turn in the same conversation. A failed turn's error is
+/// its typed failure (`TurnFailure`): the message says what failed and what to do, and
+/// `failure` carries the code, whether sending again can help and the error id. The event's
+/// own `message` is the agent's, may be a provider's upstream text, and is never shown.
 pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Option<Value>) {
     // A failed turn ends the ask even though the session stays open for the next message.
-    if let Some(failed) = turn
-        .iter()
-        .rev()
-        .find(|e| matches!(e["type"].as_str(), Some("session.failed" | "turn.failed")))
-    {
-        let text = crate::error::ModelRefusal::failed_turn_sentence(&failed["data"])
-            .unwrap_or("Chief couldn't finish this request.");
-        return ("failed", Some(json!({"code":-32000,"message":text})));
+    if let Some(failed) = TurnFailure::latest(turn) {
+        return ("failed", Some(failed_error(&failed)));
     }
     if !requests.is_empty() {
         return ("input_required", None);
@@ -391,6 +385,16 @@ pub(super) fn status(turn: &[Value], requests: &[Value]) -> (&'static str, Optio
         Some(reply) if waiting => ("completed", Some(reply["data"]["message"].clone())),
         _ => ("working", None),
     }
+}
+
+/// The failure of a failed ask whose turn says nothing Studio can read.
+fn unknown() -> TurnFailure {
+    TurnFailure::from_event(&json!({"type":"turn.failed"})).expect("a failed turn")
+}
+
+/// A failed ask's `error`: the failure's sentence with its error id, and its machine fields.
+pub(super) fn failed_error(failed: &TurnFailure) -> Value {
+    json!({"code":-32000,"message":failed.sentence_with_id(),"failure":failed.to_json()})
 }
 
 /// What a working turn has done so far, so a client that gets `working` back still learns
@@ -413,14 +417,101 @@ pub(super) fn progress(turn: &[Value]) -> Value {
         .take(3)
         .collect();
     recent.reverse();
-    let summary = match (!turn.is_empty(), recent.last()) {
-        (false, _) => "Chief has the ask and is starting.".to_owned(),
-        (true, None) => "Chief is thinking about the ask.".to_owned(),
-        (true, Some(last)) => {
-            format!("Chief is working: {steps} step(s) done, most recently {last}.")
-        }
+    let mut summary = match (!turn.is_empty(), recent.last()) {
+        (false, _) => "Chief has your ask and is starting on it.".to_owned(),
+        (true, None) => "Chief is thinking about your ask.".to_owned(),
+        (true, Some(last)) if steps == 0 => format!("Chief is {}.", activity(last)),
+        (true, Some(last)) => format!(
+            "Chief is {}, {steps} {} in.",
+            activity(last),
+            if steps == 1 { "step" } else { "steps" }
+        ),
     };
+    summary.push_str(&so_far(turn));
     json!({"summary": summary, "stepsCompleted": steps, "recentTools": recent})
+}
+
+/// What a tool the agent runs is doing, in plain words.
+fn activity(tool: &str) -> String {
+    match tool.trim_start_matches("system_") {
+        "orient" => "reading your project to get oriented".into(),
+        "load_skill" => "reading its guide for this kind of work".into(),
+        "context" | "knowledge_context" | "decisions_list" | "decision_record" => {
+            "checking your team's existing decisions".into()
+        }
+        "feature_context" | "knowledge_neighbors" => "reading related knowledge".into(),
+        "knowledge_files" => "reading and publishing your project's knowledge".into(),
+        "write_file" | "edit_file" => "drafting documents".into(),
+        "read_file" | "list_files" | "glob" | "grep" => "reading files".into(),
+        "memory_search" => "checking team memory".into(),
+        "research_list" => "looking through earlier research".into(),
+        "research_search" | "research_fetch" | "research_read" => "researching on the web".into(),
+        "people_list" | "teammate_prepare" => "checking who is on your team".into(),
+        "terminology_check" | "vocabulary_correct" => "checking your team's terms".into(),
+        "repositories_list" | "repository_checkout" => "looking at your code".into(),
+        "team_question" | "ask_question" => "preparing a question for you".into(),
+        "create_thread" => "starting a thread for the work".into(),
+        "bash" => "working in its workspace".into(),
+        "signals_inspect" | "signals_investigate" => "checking your project's telemetry".into(),
+        other => format!("using its {} tool", other.replace('_', " ")),
+    }
+}
+
+/// The documents and threads the turn produced so far, as a sentence: empty when none.
+fn so_far(turn: &[Value]) -> String {
+    use crate::integrations::conversations::summary::{Output, outputs};
+    let produced = outputs(turn);
+    let titles: Vec<&str> = produced
+        .iter()
+        .filter_map(|o| match o {
+            Output::Document { title, .. } => Some(title.as_str()),
+            Output::Thread(_) => None,
+        })
+        .collect();
+    let threads = produced.len() - titles.len();
+    let mut parts = Vec::new();
+    if !titles.is_empty() {
+        let shown = titles
+            .iter()
+            .take(4)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        let more = titles.len().saturating_sub(4);
+        parts.push(match (titles.len(), more) {
+            (1, _) => format!("1 document ({shown})"),
+            (n, 0) => format!("{n} documents ({shown})"),
+            (n, more) => format!("{n} documents ({shown} and {more} more)"),
+        });
+    }
+    match threads {
+        0 => {}
+        1 => parts.push("started 1 thread".into()),
+        n => parts.push(format!("started {n} threads")),
+    }
+    match parts.as_slice() {
+        [] => String::new(),
+        [only] if threads > 0 && titles.is_empty() => format!(" So far it has {only}."),
+        [docs] => format!(" So far it has published {docs}."),
+        [docs, started] => format!(" So far it has published {docs} and {started}."),
+        _ => String::new(),
+    }
+}
+
+/// How long the ask has run, and how long asks like it usually take.
+fn elapsed(asked_at: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
+    let minutes = (now - asked_at).num_minutes();
+    let ran = match minutes {
+        m if m < 1 => "under a minute".to_owned(),
+        1 => "about a minute".to_owned(),
+        m => format!("about {m} minutes"),
+    };
+    let usual = if minutes < 5 {
+        "Asks like this usually take 2 to 5 minutes."
+    } else {
+        "This one is taking longer than most; it has not failed."
+    };
+    format!(" It has worked for {ran}. {usual}")
 }
 
 /// What a turn that failed had done before it stopped: its steps, its most recent tools and
@@ -508,17 +599,23 @@ fn failure(turn: &[Value], origin: &str, error: Option<Value>) -> serde_json::Ma
     fields.insert("status".into(), json!("failed"));
     fields.insert(
         "error".into(),
-        error.unwrap_or_else(
-            || json!({"code":-32000,"message":"Chief couldn't finish this request."}),
-        ),
+        error.unwrap_or_else(|| failed_error(&unknown())),
     );
     fields.insert("progress".into(), report);
     fields.insert("published".into(), json!(published(turn)));
     if !started.is_empty() {
         fields.insert("startedThreads".into(), json!(started));
     }
-    let recovery = done_recovery(&Value::Object(fields.clone()), "its turn failed")
-        .unwrap_or_else(|| ASK_AGAIN.to_owned());
+    let fresh_try_fails = fields["error"]["failure"]["retryable"] == false;
+    let recovery =
+        done_recovery(&Value::Object(fields.clone()), "its turn failed").unwrap_or_else(|| {
+            if fresh_try_fails {
+                NOT_RETRYABLE
+            } else {
+                ASK_AGAIN
+            }
+            .to_owned()
+        });
     fields["error"]["recovery"] = json!(recovery);
     fields
 }
@@ -561,6 +658,8 @@ fn done_recovery(ask: &Value, how: &str) -> Option<String> {
 
 /// For a turn that failed after Chief had worked on the ask.
 const CONTINUE: &str = r#"Chief received this ask and worked on it, so do not ask again: a new ask starts the work a second time. Continue it in the same conversation (message discovery/<invocationId>?key=<key>), for example with "Continue"."#;
+/// For a turn that failed before Chief did anything, where the same ask fails the same way.
+const NOT_RETRYABLE: &str = r#"Chief did no work on this ask, and asking again fails the same way until the cause in error.message is fixed. Tell the person error.message as written. Ask again (create discovery?key=<key>) with a new key only after they say it is fixed."#;
 /// For a turn that failed before Chief did anything.
 const ASK_AGAIN: &str = r#"Chief did no work on this ask. Ask again (create discovery?key=<key>) with a new key, or follow up in the same conversation (message discovery/<invocationId>?key=<key>)."#;
 
@@ -647,6 +746,25 @@ pub(crate) async fn invocation(
     // Questions from a session that ended: no longer answerable, listed until dismissed.
     let ended =
         super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
+    // The turn stopped on a question that has since ended: nothing runs and nothing waits, so
+    // the ask is finished; its reason says why and what to do, instead of reading as working.
+    let parked_on_ended = requests.is_empty()
+        && ended.iter().any(|q| {
+            q["ending"] != "session_ended"
+                && events.iter().any(|e| {
+                    e["type"] == "input.requested"
+                        && e["data"]["requests"]
+                            .as_array()
+                            .is_some_and(|r| r.iter().any(|r| r["requestId"] == q["requestId"]))
+                })
+        });
+    let ended_reason = ended.first().map(|q| {
+        format!(
+            "{} {}",
+            q["reason"].as_str().unwrap_or_default(),
+            q["step"].as_str().unwrap_or_default()
+        )
+    });
     if !ended.is_empty() {
         value["endedQuestions"] = json!(
             ended
@@ -660,6 +778,11 @@ pub(crate) async fn invocation(
         );
     }
     match status(events, &requests) {
+        _ if parked_on_ended => {
+            value["status"] = json!("completed");
+            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["published"] = json!(published(events));
+        }
         ("failed", error) => {
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
@@ -698,6 +821,14 @@ pub(crate) async fn invocation(
                     stalled,
                 } => {
                     let mut report = progress(events);
+                    if !facts.queued {
+                        let line = format!(
+                            "{}{}",
+                            report["summary"].as_str().unwrap_or_default(),
+                            elapsed(facts.asked_at, chrono::Utc::now())
+                        );
+                        report["summary"] = json!(line);
+                    }
                     if facts.queued {
                         report["summary"] = json!(match &facts.delivery {
                             Some((_, at)) => liveness::workspace_starting_summary(
@@ -719,6 +850,55 @@ pub(crate) async fn invocation(
         }
     }
     Ok(value)
+}
+
+/// A held call that ends with the ask still working tells the person where it stands and
+/// how to get the answer: its progress in plain words, the read that follows it, and whether
+/// the answer is also pushed to this connection (`receiving`) or how to set that up.
+pub(super) fn with_follow(mut value: Value, receiving: bool) -> Value {
+    if value["status"] != "working" {
+        return value;
+    }
+    let Some(id) = value["invocationId"].as_str().map(str::to_owned) else {
+        return value;
+    };
+    let progress = value["progress"]["summary"]
+        .as_str()
+        .unwrap_or("Chief is working on your ask.")
+        .to_owned();
+    value["follow"] = json!({
+        "progress": progress,
+        "read": format!("discovery/{id}"),
+        "detail": FOLLOW,
+        "updates": if receiving { RECEIVING } else { NOT_RECEIVING },
+    });
+    value
+}
+
+/// What a client does with an ask still working when the call returns.
+const FOLLOW: &str = "Tell the person follow.progress in your own plain words, and that they can \
+    ask you again or you can follow the ask to get the result. Do not ask again. To follow it, read \
+    follow.read: the read waits up to about 50 seconds and returns as soon as the ask completes, \
+    fails or asks a question, with fresh progress while it is still working.";
+/// The answer is pushed to this connection as well.
+const RECEIVING: &str =
+    "This connection receives updates: the answer also arrives there when it is ready.";
+/// This connection receives no pushed updates: one line on how to set them up.
+const NOT_RECEIVING: &str = "This connection receives no pushed updates, so the person hears the \
+    answer only when you follow the ask. Offer once to set up updates: read help and follow its \
+    steps for setting up message delivery (a webhook or an events subscription).";
+
+/// Whether `grant`'s connection receives `discovery.updated` events by webhook or subscription.
+pub(super) async fn receives_updates(state: &AppState, grant: &Grant) -> bool {
+    match crate::system_mcp::events::store::held(&state.pool, grant.id).await {
+        Ok(held) => held
+            .iter()
+            .any(|(event, _, _)| event == crate::system_mcp::events::DISCOVERY_UPDATED),
+        Err(error) => {
+            tracing::warn!(%error, "could not read this connection's update receivers");
+            false
+        }
+    }
 }
 
 /// What the live read of an ask's session saw since the last step.
@@ -948,6 +1128,12 @@ pub(super) async fn execute(
                 waiting: args["waiting"] == "true",
                 limit: args["limit"].as_i64().unwrap_or(25),
             };
+            crate::intelligence::presentation::end_stale_questions(
+                state,
+                grant.actor_id,
+                grant.org_id,
+            )
+            .await;
             let conversations = super::super::conversations::summary::list(
                 &state.pool,
                 grant.org_id,
@@ -1297,63 +1483,175 @@ mod tests {
         let progress = progress(&events);
         assert_eq!(progress["stepsCompleted"], 2);
         assert_eq!(progress["recentTools"], json!(["orient", "create_thread"]));
-        assert!(
-            progress["summary"]
-                .as_str()
-                .unwrap()
-                .contains("create_thread")
+        assert_eq!(
+            progress["summary"],
+            "Chief is starting a thread for the work, 2 steps in."
         );
         assert_eq!(
             super::progress(&[])["summary"],
-            "Chief has the ask and is starting."
+            "Chief has your ask and is starting on it."
         );
+        let first = [
+            json!({"type":"message.received"}),
+            json!({"type":"action.input.appended","data":{"name":"orient"}}),
+        ];
+        assert_eq!(
+            super::progress(&first)["summary"],
+            "Chief is reading your project to get oriented."
+        );
+        // What the turn published so far is named, so the person knows what is coming.
+        let published = |path: &str| json!({"type":"action.result","data":{"result":{"toolName":"knowledge_files","output":{"publication":{"changed":[{"id":uuid::Uuid::new_v4().to_string(),"path":path}]}}}}});
+        let drafting = vec![
+            json!({"type":"message.received"}),
+            published("decisions/water-by-bed.md"),
+            published("notes/harvest-window.md"),
+            json!({"type":"action.input.appended","data":{"name":"knowledge_files"}}),
+            json!({"type":"step.completed"}),
+        ];
+        assert_eq!(
+            super::progress(&drafting)["summary"],
+            "Chief is reading and publishing your project's knowledge, 1 step in. So far it has published 2 documents (Water by bed, Harvest window)."
+        );
+    }
+
+    #[test]
+    fn elapsed_names_how_long_it_ran_and_what_is_usual() {
+        let now = chrono::Utc::now();
+        assert_eq!(
+            elapsed(now - chrono::Duration::seconds(20), now),
+            " It has worked for under a minute. Asks like this usually take 2 to 5 minutes."
+        );
+        assert_eq!(
+            elapsed(now - chrono::Duration::minutes(3), now),
+            " It has worked for about 3 minutes. Asks like this usually take 2 to 5 minutes."
+        );
+        assert!(elapsed(now - chrono::Duration::minutes(9), now).contains("longer than most"));
+    }
+
+    /// A working ask says where it stands and how to follow it, and nudges toward updates only
+    /// when this connection has no receiver for them.
+    #[test]
+    fn a_working_ask_says_where_it_stands_and_how_to_hear_the_answer() {
+        let working = json!({"invocationId":"i","status":"working","progress":{"summary":"Chief is reading files, 3 steps in."}});
+        let silent = with_follow(working.clone(), false);
+        assert_eq!(
+            silent["follow"]["progress"],
+            "Chief is reading files, 3 steps in."
+        );
+        assert_eq!(silent["follow"]["read"], "discovery/i");
+        assert!(
+            silent["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("read help")
+        );
+        let pushed = with_follow(working, true);
+        assert!(
+            !pushed["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("read help")
+        );
+        assert!(
+            pushed["follow"]["updates"]
+                .as_str()
+                .unwrap()
+                .contains("also arrives")
+        );
+        let done = json!({"invocationId":"i","status":"completed"});
+        assert!(with_follow(done, false).get("follow").is_none());
     }
 
     #[test]
     fn a_failed_turn_fails_the_ask_while_the_session_waits() {
         // The sequence a Chief turn records when its model call fails. The ask's error is
-        // never the event's message (here a provider's upstream text), only a coded
-        // refusal's sentence or a fixed line.
+        // never the event's message (here a provider's upstream text): it is the typed
+        // failure's sentence, with its code, whether sending again helps and its error id.
         let failed = |data: Value| {
             status(
                 &[
                     json!({"type":"message.received"}),
                     json!({"type":"step.started"}),
                     json!({"type":"step.failed","data":data.clone()}),
-                    json!({"type":"turn.failed","data":data}),
+                    json!({"type":"turn.failed","meta":{"id":"01JDXV"},"data":data}),
                     json!({"type":"session.waiting","data":{"wait":"next-user-message"}}),
                 ],
                 &[],
             )
         };
+        let (state, error) = failed(json!({"code":"MODEL_CALL_FAILED",
+            "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"}));
+        assert_eq!(state, "failed");
+        let error = error.unwrap();
+        assert_eq!(error["code"], -32000);
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED",
-                "message":"Upstream 429 from api.provider.example: org-7f3a quota exceeded"})),
-            (
-                "failed",
-                Some(json!({"code":-32000,"message":"Chief couldn't finish this request."}))
-            )
+            error["message"],
+            "A model call failed. The work before it stands. Send a message to continue. (Error 01JDXV)"
         );
+        assert_eq!(error["failure"]["code"], "model_call_failed");
+        assert_eq!(error["failure"]["errorId"], "01JDXV");
+        // Foundry, 25 November 2026: Studio could not admit the call. The ask says Studio
+        // failed, that sending it again will not help, and carries the error id.
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED",
+            "message":"Hosted model broker is unavailable.",
+            "failure":{"code":"model_call_not_started","effect":"none","retryable":false,
+                "reason":"The model call did not start.","next":"Send a message."}}));
+        let error = error.unwrap();
+        assert!(
+            error["message"]
+                .as_str()
+                .unwrap()
+                .starts_with("Studio could not start the model call, so the model was not asked.")
+        );
+        assert_eq!(error["failure"]["retryable"], false);
         let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;
-        let ask_error =
-            |sentence: &str| ("failed", Some(json!({"code":-32000,"message":sentence})));
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
+            "details":{"personFacingReason":refused.code(),"retryable":true}}));
+        let error = error.unwrap();
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED","message":"anything",
-                "details":{"personFacingReason":refused.code(),"retryable":true}})),
-            ask_error(refused.sentence())
+            error["message"],
+            format!("{} (Error 01JDXV)", refused.sentence())
         );
+        assert_eq!(error["failure"]["code"], refused.code());
         // A failed session carries the reason the same way.
         let session = [
             json!({"type":"message.received"}),
             json!({"type":"session.failed","data":{"code":"MODEL_CALL_FAILED","message":"anything",
                 "details":{"personFacingReason":refused.code()}}}),
         ];
-        assert_eq!(status(&session, &[]), ask_error(refused.sentence()));
-        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
         assert_eq!(
-            failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()})),
-            ask_error(refused.sentence())
+            status(&session, &[]).1.unwrap()["message"],
+            refused.sentence()
         );
+        // An agent from before agent-harness level 2 sends Studio's sentence as the message.
+        let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED","message":refused.sentence()}));
+        assert!(
+            error.unwrap()["message"]
+                .as_str()
+                .unwrap()
+                .starts_with(refused.sentence())
+        );
+    }
+
+    /// A failure that fails the same way again tells the agent not to ask again blindly.
+    #[test]
+    fn a_failure_that_will_not_pass_on_retry_says_so() {
+        let turn = [
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "failure":{"code":"model_call_not_started","retryable":false}}}),
+        ];
+        let (_, error) = status(&turn, &[]);
+        let fields = failure(&turn, "https://studio.example", error);
+        assert_eq!(fields["error"]["recovery"], NOT_RETRYABLE);
+        let retryable = [
+            json!({"type":"message.received"}),
+            json!({"type":"turn.failed","data":{"code":"MODEL_CALL_FAILED",
+                "failure":{"code":"model_reply_empty","retryable":true}}}),
+        ];
+        let (_, error) = status(&retryable, &[]);
+        let fields = failure(&retryable, "https://studio.example", error);
+        assert_eq!(fields["error"]["recovery"], ASK_AGAIN);
     }
 
     #[test]
@@ -1480,7 +1778,7 @@ mod tests {
         assert_eq!(state, "failed");
         assert_eq!(
             error.unwrap()["message"],
-            "Chief couldn't finish this request."
+            "Chief stopped before it finished. Send a message to continue."
         );
     }
 
@@ -1511,7 +1809,7 @@ mod tests {
         ];
         assert_eq!(
             status(&failed, &[]).1.unwrap()["message"],
-            "Chief couldn't finish this request."
+            "Chief stopped before it finished. Send a message to continue."
         );
     }
 
@@ -1709,7 +2007,6 @@ mod tests {
     #[test]
     fn the_held_ask_stays_below_client_tool_timeouts() {
         assert!(ASK_WAIT < Duration::from_secs(60) && ASK_REVALIDATE < ASK_WAIT);
-        assert!(ASK_WAIT_WITH_PROGRESS > ASK_WAIT);
     }
 
     #[test]

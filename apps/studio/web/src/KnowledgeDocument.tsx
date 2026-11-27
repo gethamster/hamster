@@ -1,10 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { FileCheck2, History, X } from "lucide-react";
 import { KnowledgeVersions, VersionDiff } from "./KnowledgeVersions";
 import { KnowledgeStanding } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import { documentBody, splitFrontmatter } from "./markdown.mjs";
-import { receiptSentence } from "./knowledge.mjs";
+import { pendingChangeLines, reasonItems, receiptSentence } from "./knowledge.mjs";
 import { PageTabs } from "./components/PageTabs";
 import { DocumentByline } from "./components/DocumentByline";
 import { DocumentShareAction } from "./components/DocumentShareAction";
@@ -25,6 +25,7 @@ import { useKnowledgeDraft } from "./useKnowledgeDraft";
 import type { DocumentView } from "./knowledge-types";
 import { TermFacts } from "./TermFacts";
 import { TermAnchors } from "./TermAnchors";
+import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshness.mjs";
 
 type View = "document" | "activity" | "people" | "links" | "versions";
 /** Small muted text under the document: notes, rationales, the empty Links line. */
@@ -46,10 +47,22 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
   // The page always shows the current version; old versions are read only in the history.
   const decidable = view.canDecide && view.document.standing === "proposed";
   const accepted = view.canDecide && view.document.standing === "accepted";
+  // The page reads the document again while it waits for a decision. A change by someone else is said in plain words,
+  // and a decision someone else made replaces the controls with who made it.
+  const opened = useRef(view);
+  const seen = useRef(view);
+  const [notice, setNotice] = useState("");
+  useEffect(() => {
+    const said = changeNotice(seen.current, view, currentUserId);
+    seen.current = view;
+    if (said) setNotice(said);
+  }, [view, currentUserId]);
+  const settled = settledLine(view, currentUserId);
+  const settledHere = decidedElsewhere(opened.current, view, currentUserId);
   const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   const activity = [
-    ...view.history.map(entry => ({ id: `version:${entry.revision}`, at: entry.at, actor: entry.actor, detail: "Updated document", rationale: "", icon: <History aria-hidden="true" /> })),
+    ...view.history.map(entry => ({ id: `version:${entry.revision}`, at: entry.at, actor: entry.actor, detail: "Updated document", rationale: entry.reason ?? "", icon: <History aria-hidden="true" /> })),
     ...view.receipts.map(receipt => ({ id: `receipt:${receipt.id}`, at: receipt.at, actor: receipt.actor, detail: receiptSentence(receipt), rationale: receipt.rationale, icon: <FileCheck2 aria-hidden="true" /> })),
   ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
   const reasonId = useId();
@@ -81,12 +94,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>
-      {pending && <Card size="sm" className="my-4 bg-muted px-4" role="region" aria-label="Changes proposed">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><strong className="font-medium">Changes proposed</strong><span className={meta}>The accepted text stays current until a person accepts them.</span>
-          <Button variant="ghost" size="sm" className="ml-auto" aria-expanded={showPending} onClick={() => setShowPending(value => !value)}>{showPending ? "Hide diff" : "View diff"}</Button></div>
-        {pending.rationale && <p className={meta}>{pending.rationale}</p>}
-        {showPending && <VersionDiff before={splitFrontmatter(view.document.content).body} after={splitFrontmatter(pending.content).body} />}
-      </Card>}
+      {pending && <PendingChanges pending={pending} current={view.document} showDiff={showPending} onToggleDiff={() => setShowPending(value => !value)} />}
     </>}
     {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <Empty className="min-h-full"><EmptyDescription className="text-base">No contributors yet.</EmptyDescription></Empty>)}
@@ -116,11 +124,40 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
         </Item>)}
       </ItemGroup></>}
     </div>
+    {section === "document" && notice && !settled && <p role="status" className="mt-3 text-sm text-muted-foreground">{notice}</p>}
     {section === "document" && <DocumentReviewActions
-      key={pending?.id ?? view.document.standing} accepted={accepted && !pending}
-      canDecide={decidable || accepted || (!!pending && view.canDecide)}
-      status={<KnowledgeStanding item={{ ...view.document, standing: pending ? "proposed" : view.document.standing }} showReference label={pending ? "Proposed changes" : undefined} />}
+      key={pending?.id ?? view.document.standing} accepted={accepted && !pending && !settledHere}
+      canDecide={!settledHere && (decidable || accepted || (!!pending && view.canDecide))}
+      status={settled ? <span className="text-sm text-muted-foreground">{settled}</span>
+        : <KnowledgeStanding item={{ ...view.document, standing: pending ? "proposed" : view.document.standing }} showReference label={pending ? "Proposed changes" : undefined} />}
       disabled={busy || unsaved} pending={busy} reason={reasonField} error={decisionError}
       onDecide={action => void decide(action, pending?.id)} />}
   </section>;
+}
+
+/**
+ * A pending version of accepted guidance: what it changes (title, sections, lines), who proposed
+ * it and why, and the full diff on request. The accepted text stays current until it is accepted.
+ */
+function PendingChanges({ pending, current, showDiff, onToggleDiff }: {
+  pending: NonNullable<DocumentView["pending"]>; current: DocumentView["document"]; showDiff: boolean; onToggleDiff: () => void;
+}) {
+  const changes = pendingChangeLines(pending.changes);
+  const reasons = reasonItems(pending.reason);
+  const by = pending.proposedBy;
+  const titleBefore = pending.changes?.titleAfter != null ? `# ${pending.changes.titleBefore ?? ""}\n\n` : "";
+  const titleAfter = pending.changes?.titleAfter != null ? `# ${pending.changes.titleAfter}\n\n` : "";
+  return <Card size="sm" className="my-4 gap-2 bg-muted px-4" role="region" aria-label="Changes proposed">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><strong className="font-medium">Changes proposed</strong><span className={meta}>The accepted text stays current until a person accepts them.</span>
+      <Button variant="ghost" size="sm" className="ml-auto" aria-expanded={showDiff} onClick={onToggleDiff}>{showDiff ? "Hide diff" : "View diff"}</Button></div>
+    {changes.length > 0 && <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm" aria-label="What changes">
+      {changes.map(line => <li key={line} className="wrap-anywhere">{line}</li>)}
+    </ul>}
+    {by && <p className={meta}>Proposed by {by.actor}{by.at ? <> · <time dateTime={by.at}>{formatHistoryDate(by.at)}</time></> : null}</p>}
+    {reasons.length === 1 && <p className="m-0 text-sm wrap-anywhere">{reasons[0]}</p>}
+    {reasons.length > 1 && <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-sm" aria-label="Reasons">
+      {reasons.map((reason, index) => <li key={index} className="wrap-anywhere">{reason}</li>)}
+    </ul>}
+    {showDiff && <VersionDiff before={titleBefore + splitFrontmatter(current.content).body} after={titleAfter + splitFrontmatter(pending.content).body} />}
+  </Card>;
 }

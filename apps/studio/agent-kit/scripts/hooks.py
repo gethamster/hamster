@@ -707,6 +707,51 @@ def update_line(url, home, now, fetch=fetch_manifest, client=None):
 
 # -------------------------------------------------------------------- start
 
+# The instance offers "Where should updates reach you?" only until the member has somewhere for
+# updates or declined, and records a no itself, so the offer is made once across sessions.
+UPDATES_LINE = (
+    "If the instance root carries a suggestion about where updates should reach the "
+    "developer, ask it once, in plain words, with only the choices this client can do, and "
+    "follow it to its test round trip; a no is recorded on the instance, so it is never asked "
+    "again."
+)
+
+# Local sessions reach their own developer directly, never through Chief (decision "A question
+# from Chief is one short line with real options and ends itself when its work moves on").
+RELAY_LINE = (
+    "Never send a Discovery ask to reach your own developer (to ask them something, get their "
+    "feedback or show them a report): ask them here, share progress as a "
+    "comment on the thread, and report to your coordinator (Orca, or Chief in Orca) when one "
+    "runs you. Chief does not relay such asks."
+)
+# An ask that reads as a relay to the developer: "ask Max", "for his feedback", "bring back
+# its answer". `{name}` is the developer's first name from git.
+RELAY_ASK = (
+    r"\b(?:ask|tell|show|remind|ping)\s+(?:{name}|me|him|her|them|the developer|the user)\b"
+    r"|\bfor (?:his|her|their|{name}'s) (?:feedback|answer|go-ahead|approval|review)\b"
+    r"|\bbring back (?:its|their|his|her) answer\b"
+)
+
+
+def relay_pattern(root):
+    """The relay pattern for this checkout's developer (their git first name, when set)."""
+    name = (git(root, "config", "user.name") or "").split()
+    first = re.escape(name[0]) if name and len(name[0]) > 1 else "the developer"
+    return re.compile(RELAY_ASK.format(name=first), re.IGNORECASE)
+
+
+def relay_nudge(root, path, body, reply_text):
+    """After a Discovery ask that reads as a relay to the developer: one line saying so."""
+    if not path.lstrip("/").startswith("discovery") or refused(reply_text):
+        return None
+    if not relay_pattern(root).search(body or ""):
+        return None
+    return (
+        f"That Discovery ask reads as a message to your own developer ({SKILL} skill). "
+        + RELAY_LINE
+        + " Tell the developer what you wanted to ask in this session now."
+    )
+
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest):
     """The session-start context, or None where the hooks stay silent."""
@@ -735,6 +780,8 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "many teammate messages are waiting (including none).",
         "The instance root says when this sign-in ends; if it says the end is near, "
         "tell the developer once and offer to reconnect.",
+        UPDATES_LINE,
+        RELAY_LINE,
     ]
     lines += signin_lines(url, home, now) + git_lines(url, now)
     lines.append(
@@ -879,6 +926,9 @@ def progress_context(work):
         "only at the end: after each commit, post a short comment on the thread (create "
         f"threads/{found}/comments?key=<key>){screenshots}. {COMMENT_STYLE} Raise the "
         "branch as a change once, when the work is done (close-out).",
+        "When you act on a teammate's comment or message on the thread, mark it picked up: "
+        f"create threads/{found}/conversation/<entryId>/pickups?key=<key> "
+        "(no body); its author hears of it.",
         "If the planned work is itself a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
         f"on the thread first (create knowledge/decisions/<slug>.md?key=<key>&thread={found}"
@@ -1041,6 +1091,10 @@ def post_context(client, root, home, now, payload, project_hook=False):
     to share progress. Returns the context for the agent, or None."""
     event = tool_event(payload) or ("idle", [])
     work, thread = thread_work(client, root, home, project_hook)
+    if event[0] == "posted" and work is not None:
+        relay = relay_nudge(root, event[1], event[3], event[2])
+        if relay:
+            return relay
     if not work or not thread:
         return None
     if event[0] == "posted" and is_revision(event[1]) and not refused(event[2]):

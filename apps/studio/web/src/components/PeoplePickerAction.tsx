@@ -9,7 +9,6 @@ import { StatusPill } from "./StatusPill";
 import { SearchInput } from "./SearchInput";
 import { handleListboxKey } from "./listbox-keys";
 import { overlayPositioning } from "./overlay";
-import "./panel-add-action.css";
 import "./action-menu.css";
 import "./people-panel.css";
 import { userMessage } from "../api-errors.mjs";
@@ -60,7 +59,7 @@ export function PeoplePickerAction({ trigger, triggerLabel, triggerIcon, compact
     try { if (await onPick(userId, name) !== false) setOpen(false); } finally { setPicking(null); }
   }
   return (
-    <div className="panel-add-action panel-add-action-compact">
+    <div className="panel-add-action panel-add-action-compact flex justify-end">
       <Popover.Root open={open} onOpenChange={next => {
           if (picking) return;
           setOpen(next);

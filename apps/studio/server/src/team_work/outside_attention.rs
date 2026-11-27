@@ -21,20 +21,38 @@ pub(super) struct Outside {
     /// A local session joined, someone acted on the thread or a document (a result, lesson or
     /// decision) was put on it, within `ACTIVE_WITHIN`.
     pub(super) active: bool,
-    /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined it since.
+    /// A session marked the thread finished (`workspace::join::finish_in_tx`) and nobody joined, reopened it, or left a proposal or question open since.
     pub(super) finished: bool,
-    /// Work entries within `QUIET_AFTER`: a thread that merged and kept building is not quiet.
-    pub(super) recent: bool,
+    /// An open question on the thread (`workspace_questions`): its text and who it waits for.
+    /// It reopens a finished thread.
+    pub(super) question: Option<(String, Option<Uuid>)>,
+    /// Who this thread's waits ask, filled in after the stored signals are read.
+    pub(super) asked: Asked,
 }
 
 /// How long after its last entry a thread with no delegated work still reads as in progress.
 const ACTIVE_WITHIN: &str = "7 days";
 
-/// A thread whose changes all merged reads Done once it has had no work for this long.
-const QUIET_AFTER: &str = "3 days";
-
 /// Timeline entries that show work on a thread. Adding or removing a participant alone does not.
-const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','shared','proposal','decision','change','outcome','media'";
+pub(crate) const WORK_KINDS: &str = "'joined','message','comment','revision','review_requested','shared','proposal','decision','change','outcome','media'";
+
+/// An open proposal or an open question on `thread` (a `thread_id` SQL expression). Either one
+/// reopens a thread a session marked finished, the same way a later join does.
+pub(crate) fn open_work(thread: &str) -> String {
+    let decided = crate::knowledge_files::acceptance::PROPOSAL_DECIDED;
+    format!(
+        "(EXISTS(SELECT 1 FROM knowledge_file_proposals p WHERE p.thread_id={thread} AND NOT {decided}) \
+         OR EXISTS(SELECT 1 FROM team_questions q WHERE q.thread_id={thread} AND q.answer IS NULL AND q.wait_for_answer) \
+         OR EXISTS(SELECT 1 FROM workspace_questions q WHERE q.thread_id={thread} AND q.status='open'))"
+    )
+}
+
+/// Whether the `joined` entry `j` still counts as work in flight: until a change its member raised
+/// on the thread after joining (from the joined branch, when the session named one) is merged or
+/// rejected. Local sessions rarely close out, so a join must not keep a thread out of Done forever
+/// (Foundry, 26 November 2026: thread 87f0cfe2, both changes merged, read In progress for a join).
+pub(crate) const LIVE_JOIN: &str = "NOT EXISTS(SELECT 1 FROM source_submissions s WHERE s.thread_id=j.thread_id AND s.requested_by=j.actor_id \
+     AND (j.data->>'branch' IS NULL OR s.source_branch=j.data->>'branch') AND s.created_at>j.created_at AND s.state IN ('merged','rejected'))";
 
 /// Each thread's latest change per repository and raised branch, and its knowledge proposals,
 /// for `threads`, which have no team work.
@@ -88,21 +106,24 @@ pub(super) async fn outside(
     for thread in active {
         found.entry(thread).or_default().active = true;
     }
-    let recent: Vec<Uuid> = sqlx::query_scalar(&format!(
-        "SELECT e.thread_id FROM thread_activity e WHERE e.thread_id=ANY($1) AND e.kind IN ({WORK_KINDS}) AND e.created_at > now()-interval '{QUIET_AFTER}' \
-         UNION SELECT a.thread_id FROM workspace_artifacts a WHERE a.thread_id=ANY($1) AND a.created_at > now()-interval '{QUIET_AFTER}'"
-    ))
+    let questions = sqlx::query(
+        "SELECT DISTINCT ON (thread_id) thread_id, text, assignee_id FROM workspace_questions WHERE thread_id=ANY($1) AND status='open' ORDER BY thread_id, created_at DESC",
+    )
     .bind(threads)
     .fetch_all(&mut *conn)
     .await?;
-    for thread in recent {
-        found.entry(thread).or_default().recent = true;
+    for row in questions {
+        found.entry(row.get("thread_id")).or_default().question =
+            Some((row.get("text"), row.get("assignee_id")));
     }
-    // Finished: the newest `finished` outcome is later than the member's newest join.
-    let finished: Vec<Uuid> = sqlx::query_scalar(
+    // Finished: the newest close-out says finished (not "more coming") and nothing since has
+    // reopened it. A join, a Reopen, an open proposal or an open question does.
+    let finished: Vec<Uuid> = sqlx::query_scalar(&format!(
         "SELECT f.thread_id FROM thread_activity f WHERE f.thread_id=ANY($1) AND f.kind='outcome' AND f.data->>'state'='finished' \
-         AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=f.thread_id AND j.kind='joined' AND j.created_at>f.created_at)",
-    )
+         AND NOT EXISTS(SELECT 1 FROM thread_activity j WHERE j.thread_id=f.thread_id AND ((j.kind='joined' AND {LIVE_JOIN}) OR (j.kind='outcome' AND j.data->>'state' IN ('more_coming','reopened'))) AND j.created_at>f.created_at) \
+         AND NOT {open_work}",
+        open_work = open_work("f.thread_id"),
+    ))
     .bind(threads)
     .fetch_all(&mut *conn)
     .await?;
@@ -129,11 +150,15 @@ pub(super) fn changes_from(value: &Value) -> Vec<OutsideChange> {
 
 /// What a change still open on a thread waits for, or none when every change is merged or ended:
 /// a held change (its raiser merges the base), then one merging, then one awaiting approval.
-pub(super) fn open_change(changes: &[OutsideChange], viewer: Uuid) -> Option<Value> {
+pub(super) fn open_change(
+    changes: &[OutsideChange],
+    viewer: Uuid,
+    reviewers: &[Uuid],
+) -> Option<Value> {
     if let Some(held) = changes.iter().find(|c| c.state == "held") {
         return Some(action(
             viewer,
-            Some(held.requested_by),
+            &[held.requested_by],
             "Resolve the conflicts in your change",
             "Change held",
             json!({"kind":"change_held","message":"The change conflicts with its base branch. Who raised it merges the base, resolves the conflicts, pushes and raises it again."}),
@@ -148,7 +173,7 @@ pub(super) fn open_change(changes: &[OutsideChange], viewer: Uuid) -> Option<Val
     changes.iter().any(|c| c.state == "pending").then(|| {
         action(
             viewer,
-            None,
+            reviewers,
             "Review the change",
             "Review the change",
             json!({"kind":"change_review","message":"A change raised on this thread waits for a person with Merge Git to approve and merge it."}),
@@ -159,27 +184,42 @@ pub(super) fn open_change(changes: &[OutsideChange], viewer: Uuid) -> Option<Val
 /// The attention of a thread whose only work is outside, or none when it has none to show.
 /// Knowledge awaiting a decision comes first, then a held change (its raiser merges the base),
 /// then a change merging, then a change awaiting approval and merge. With none open, a thread a session
-/// marked finished reads Done, and so does one whose changes merged and that has had no work for 3 days
-/// (a rejected change aside); a merge alone does not end it. Otherwise a thread someone works on reads as in progress, waiting for
-/// nobody; a quiet one has none, and `workspace::lifecycle` gives it its neutral state.
+/// marked finished reads Done, and nothing else does: a merge alone does not end it, and quiet days do
+/// not either (Edwin, 26 November 2026: a record thread with no close-out stays Idle until someone
+/// closes it out or sets its status). Otherwise a thread someone works on reads as in progress, waiting
+/// for nobody; a quiet one has none, and `workspace::lifecycle` gives it its neutral state.
 pub(super) fn derive_outside(outside: &Outside, viewer: Uuid) -> Option<Value> {
+    let mut asks = Vec::new();
+    if let Some((text, assignee)) = &outside.question {
+        let asked = assignee
+            .map(|id| vec![id])
+            .unwrap_or_else(|| outside.asked.thread.clone());
+        asks.push(action(
+            viewer,
+            &asked,
+            "Question for you",
+            "Waiting for an answer",
+            json!({"kind":"question","message":text}),
+        ));
+    }
     if !outside.proposals.is_empty() {
         let count = outside.proposals.len();
-        return Some(action(
+        asks.push(action(
             viewer,
-            None,
+            &outside.asked.proposals,
             "Review needed",
             "Review needed",
             json!({"kind":"knowledge_acceptance","message":format!("{count} proposed knowledge change{} awaiting acceptance or rejection.", if count == 1 { " is" } else { "s are" }),"count":count,"documentIds":outside.proposals}),
         ));
     }
-    if let Some(open) = open_change(&outside.changes, viewer) {
-        return Some(open);
+    asks.extend(open_change(&outside.changes, viewer, &outside.asked.thread));
+    if let Some(reason) = pick(asks) {
+        return Some(reason);
     }
-    // No change is open. The session's finish ends the thread; so does a merged change followed
-    // by 3 quiet days. A merge alone does not: the session may still be building.
+    // No change is open. Only the session's finish ends the thread; a merge alone does not: the
+    // session may still be building.
     let merged = outside.changes.iter().any(|c| c.state == "merged");
-    if outside.finished || (merged && !outside.recent) {
+    if outside.finished {
         return Some(if merged {
             json!({"stage":"Merged","state":"Done","waitingFor":null})
         } else {
@@ -205,22 +245,53 @@ mod tests {
     /// Foundry, 22 November 2026: thread "Thread page as timeline + messaging" had one change
     /// raised from a local branch, which merged, and still read "Needs you · Shape the idea".
     /// Edwin, 25 November 2026: one rule for record and delivery threads. A merge alone does not end
-    /// a record thread; the session's finish, or 3 quiet days after a merge, does; an open change never.
+    /// a record thread; the session's finish does, and neither does quiet time; an open change never.
     #[test]
     fn a_record_thread_is_done_only_when_finished_and_no_change_is_open() {
         let viewer = Uuid::new_v4();
-        let read = |o: Outside| derive_outside(&o, viewer).map(|a| a["stage"].as_str().unwrap().to_owned());
+        let read = |o: Outside| {
+            derive_outside(&o, viewer).map(|a| a["stage"].as_str().unwrap().to_owned())
+        };
         let merged = || vec![change("merged", viewer)];
         // Merged and still being worked on: in progress.
-        let building = Outside { changes: merged(), active: true, recent: true, ..Default::default() };
+        let building = Outside {
+            changes: merged(),
+            active: true,
+            ..Default::default()
+        };
         assert_eq!(read(building).as_deref(), Some("In progress"));
-        // Merged and quiet for 3 days: Done.
-        assert_eq!(read(Outside { changes: merged(), active: true, ..Default::default() }).as_deref(), Some("Merged"));
+        // Merged and quiet: not Done on its own (Idle, read from the thread's last activity, until closed out).
+        assert_eq!(
+            read(Outside {
+                changes: merged(),
+                ..Default::default()
+            }),
+            None
+        );
         // Finished with a merged change: Done. Finished with none: Done too (key done_no_change).
-        assert_eq!(read(Outside { changes: merged(), finished: true, recent: true, ..Default::default() }).as_deref(), Some("Merged"));
-        assert_eq!(read(Outside { finished: true, recent: true, ..Default::default() }).as_deref(), Some("Execution complete"));
+        assert_eq!(
+            read(Outside {
+                changes: merged(),
+                finished: true,
+                ..Default::default()
+            })
+            .as_deref(),
+            Some("Merged")
+        );
+        assert_eq!(
+            read(Outside {
+                finished: true,
+                ..Default::default()
+            })
+            .as_deref(),
+            Some("Execution complete")
+        );
         // Finished but a change is still open: not Done.
-        let open = Outside { changes: vec![change("merged", viewer), change("pending", viewer)], finished: true, ..Default::default() };
+        let open = Outside {
+            changes: vec![change("merged", viewer), change("pending", viewer)],
+            finished: true,
+            ..Default::default()
+        };
         assert_eq!(derive_outside(&open, viewer).unwrap()["state"], "Needs you");
     }
 
@@ -229,6 +300,7 @@ mod tests {
         let viewer = Uuid::new_v4();
         let merged = Outside {
             changes: vec![change("merged", viewer)],
+            finished: true,
             ..Outside::default()
         };
         assert_eq!(
@@ -238,6 +310,7 @@ mod tests {
         // A rejected change beside a merged one leaves the thread merged.
         let mixed = Outside {
             changes: vec![change("rejected", viewer), change("merged", viewer)],
+            finished: true,
             ..Outside::default()
         };
         assert_eq!(derive_outside(&mixed, viewer).unwrap()["state"], "Done");
@@ -313,13 +386,13 @@ mod tests {
             derive_outside(&rejected, viewer).unwrap()["state"],
             "Working"
         );
-        // Merged and pending changes keep their own reading over recent work.
+        // A merged change with work after it reads in progress; a pending one keeps its own reading.
         let merged = Outside {
             changes: vec![change("merged", viewer)],
             active: true,
             ..Outside::default()
         };
-        assert_eq!(derive_outside(&merged, viewer).unwrap()["state"], "Done");
+        assert_eq!(derive_outside(&merged, viewer).unwrap()["state"], "Working");
         let pending = Outside {
             changes: vec![change("pending", viewer)],
             active: true,
@@ -328,6 +401,84 @@ mod tests {
         assert_eq!(
             derive_outside(&pending, viewer).unwrap()["state"],
             "Needs you"
+        );
+    }
+
+    fn asked(proposals: Vec<Uuid>, thread: Vec<Uuid>) -> Asked {
+        Asked { proposals, thread }
+    }
+
+    /// Max, 26 November 2026: a pending proposal made the thread "Needs you" for every possible
+    /// decider, including people not on the thread.
+    #[test]
+    fn needs_you_shows_only_to_the_people_asked() {
+        let (decider, owner, member, outsider) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        let state = |o: &Outside, who| derive_outside(o, who).unwrap()["state"].clone();
+        // A named decider is asked; a participant who is not named waits on the decider.
+        let named = Outside {
+            proposals: vec![Uuid::new_v4()],
+            asked: asked(vec![decider], vec![owner, member]),
+            ..Default::default()
+        };
+        assert_eq!(state(&named, decider), "Needs you");
+        let waiting = derive_outside(&named, member).unwrap();
+        assert_eq!(waiting["state"], "Working");
+        assert_eq!(waiting["waitingFor"]["actorIds"], json!([decider]));
+        assert_eq!(state(&named, outsider), "Working");
+        // With no named decider the owner and participants are asked, and nobody else.
+        let unnamed = Outside {
+            proposals: vec![Uuid::new_v4()],
+            asked: asked(vec![owner, member], vec![owner, member]),
+            ..Default::default()
+        };
+        assert_eq!(state(&unnamed, owner), "Needs you");
+        assert_eq!(state(&unnamed, member), "Needs you");
+        assert_eq!(state(&unnamed, outsider), "Working");
+        // A thread with no people recorded asks anyone, as before.
+        let nobody = Outside {
+            proposals: vec![Uuid::new_v4()],
+            ..Default::default()
+        };
+        assert_eq!(state(&nobody, outsider), "Needs you");
+    }
+
+    #[test]
+    fn a_change_review_asks_the_owner_and_participants_and_a_wait_does_not_hide_one_for_you() {
+        let (decider, owner, outsider) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let review = Outside {
+            changes: vec![change("pending", owner)],
+            asked: asked(vec![], vec![owner]),
+            ..Default::default()
+        };
+        assert_eq!(
+            derive_outside(&review, owner).unwrap()["state"],
+            "Needs you"
+        );
+        let other = derive_outside(&review, outsider).unwrap();
+        assert_eq!(other["state"], "Working");
+        assert_eq!(other["stage"], "Review the change");
+        // A proposal naming someone else must not hide the change review that asks the owner.
+        let both = Outside {
+            changes: vec![change("pending", owner)],
+            proposals: vec![Uuid::new_v4()],
+            asked: asked(vec![decider], vec![owner]),
+            ..Default::default()
+        };
+        let read = derive_outside(&both, owner).unwrap();
+        assert_eq!(read["state"], "Needs you");
+        assert_eq!(read["waitingFor"]["kind"], "change_review");
+        assert_eq!(
+            derive_outside(&both, decider).unwrap()["waitingFor"]["kind"],
+            "knowledge_acceptance"
+        );
+        assert_eq!(
+            derive_outside(&both, outsider).unwrap()["waitingFor"]["kind"],
+            "knowledge_acceptance"
         );
     }
 }

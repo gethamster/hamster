@@ -38,7 +38,7 @@ const geometry=()=>page.locator('.list-panel:visible').evaluate(root=>{
  const heading=root.querySelector('h1'),toolbar=root.querySelector('.list-panel-toolbar'),table=root.querySelector('table');
  const bounds=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height};};
  const type=el=>{const s=getComputedStyle(el);return [s.fontFamily,s.fontSize,s.fontWeight,s.lineHeight];};
- return {heading:bounds(heading),headingType:type(heading),toolbar:bounds(toolbar),table:bounds(table),headers:[...table.querySelectorAll('th')].map(th=>({type:type(th),buttonType:th.querySelector('button')?type(th.querySelector('button')):null,height:bounds(th).height,padding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>getComputedStyle(th)[k])})),rows:[...table.tBodies[0].rows].map(row=>bounds(row).height)};
+ return {heading:bounds(heading),headingType:type(heading),toolbar:bounds(toolbar),table:table&&bounds(table),headers:[...(table?table.querySelectorAll('th'):[])].map(th=>({type:type(th),buttonType:th.querySelector('button')?type(th.querySelector('button')):null,height:bounds(th).height,padding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>getComputedStyle(th)[k])})),rows:[...(table?table.tBodies[0].rows:[])].map(row=>bounds(row).height)};
 });
 const centered=async message=>{
  const text=page.getByText(message,{exact:true});await text.waitFor();
@@ -46,6 +46,13 @@ const centered=async message=>{
  assert.ok(offset.every(value=>value<2),`${message} centers in the remaining content area: ${offset}`);
 };
 try {
+ for(const width of [1100,900]){
+  await page.setViewportSize({width,height:900});empty=false;
+  await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();
+  const share=await page.locator('.thread-list table').evaluate(table=>table.querySelector('tr.list-row').cells[0].getBoundingClientRect().width/table.getBoundingClientRect().width);
+  assert.ok(share>=0.4,`At ${width}px the title column keeps at least 40% of the table: ${share}`);
+  await shot(`threads-${width}-light`);
+ }
  for(const viewport of [{width:1440,height:1000},{width:390,height:844}])for(const dark of [false,true]){
   await page.setViewportSize(viewport);empty=false;
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}`);await page.getByRole('button',{name:'Alpha thread',exact:true}).waitFor();await theme(dark);
@@ -54,9 +61,12 @@ try {
   const threadHeading=await page.locator('.thread-inbox h1').evaluate(el=>{const r=el.getBoundingClientRect();return [r.x,r.y]});
   let a;if(viewport.width>700)a=await geometry();
   if(viewport.width<700){
-   const mobile=await page.locator('.thread-list tbody tr').evaluateAll(rows=>rows.map(row=>({height:row.getBoundingClientRect().height,cells:[...row.cells].filter(cell=>cell.getBoundingClientRect().width).map(cell=>getComputedStyle(cell).padding)})));
-   assert.ok(mobile.every(row=>row.height===44&&row.cells.length===2&&row.cells.every(padding=>padding==='8px')),'Thread mobile rows use the shared Name/Status table geometry');
-   assert.deepEqual(await page.locator('.thread-list th:visible').allInnerTexts(),['Name','Status']);
+   // A phone row stacks: the title on its own full-width line, then status and time on the next.
+   const mobile=await page.locator('.thread-list tbody tr.list-row').evaluateAll(rows=>rows.map(row=>{const r=row.getBoundingClientRect(),[title,status]=[...row.cells].map(cell=>cell.getBoundingClientRect()),time=row.querySelector('time')?.getBoundingClientRect();return {row:r.width,title:title.width,below:status.top>=title.bottom-1,timeBeside:!time||Math.abs(time.top+time.height/2-status.top-status.height/2)<4};}));
+   assert.ok(mobile.length&&mobile.every(row=>row.title>=row.row-17&&row.below&&row.timeBeside),`Thread phone rows stack title, then status and time: ${JSON.stringify(mobile)}`);
+   assert.deepEqual(await page.locator('.thread-list th:visible').allInnerTexts(),[]);
+   await page.getByRole('button',{name:'Display',exact:true}).click();await page.getByRole('group',{name:'Sort threads'}).getByRole('button',{name:'Title',exact:true}).click();
+   assert.equal(await page.locator('.thread-list .list-row-title').first().innerText(),'Alpha thread','Phone rows sort from Display');await page.keyboard.press('Escape');
 
   }
   await shot(`threads-${viewport.width}-${dark?'dark':'light'}`);
@@ -66,9 +76,7 @@ try {
    await page.getByRole('button',{name:'Owner',exact:true}).click();assert.equal(await page.locator('.thread-list .list-row-title').first().innerText(),'Zulu thread');
   }
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#knowledge&project=${project}`);await page.getByRole('button',{name:'Alpha document',exact:true}).waitFor();await theme(dark);
-  if(a){const b=await geometry();assert.deepEqual(b.headingType,a.headingType,'page titles share typography');for(const key of ['x','y'])assert.ok(Math.abs(a.heading[key]-b.heading[key])<1,'page headings share their inset');assert.ok(Math.abs(a.toolbar.y-b.toolbar.y)<1&&Math.abs(a.table.y-b.table.y)<1&&Math.abs(a.table.x-b.table.x)<1,'toolbars and tables use the same gutters and vertical rhythm');for(const m of [a,b]){assert.ok(m.headers.every(h=>h.height===a.headers[0].height&&h.height>=40&&h.padding.every(p=>p==='8px')),'header height and padding are shared');assert.ok(m.headers.every(h=>JSON.stringify(h.type)===JSON.stringify(m.headers[0].type)&&JSON.stringify(h.buttonType)===JSON.stringify(h.type)),'sort controls and plain headings share exact typography');assert.ok(m.rows.every(height=>height===a.rows[0]&&height>=40),'one-line rows share the same height');}}
-  await page.getByRole('button',{name:'Name',exact:true}).click();await page.getByRole('button',{name:'Name',exact:true}).click();assert.equal(await page.locator('.knowledge-table-title').first().innerText(),'Zulu decision');
-  await page.getByRole('button',{name:'Status',exact:true}).click();assert.equal(await page.locator('.knowledge-table-title').first().innerText(),'Alpha document');
+  if(a){const b=await geometry();assert.deepEqual(b.headingType,a.headingType,'page titles share typography');for(const key of ['x','y'])assert.ok(Math.abs(a.heading[key]-b.heading[key])<1,'page headings share their inset');assert.ok(Math.abs(a.toolbar.y-b.toolbar.y)<1&&true,'toolbars use the same gutters and vertical rhythm');for(const m of [a]){assert.ok(m.headers.every(h=>h.height===a.headers[0].height&&h.height>=40&&h.padding.every(p=>p==='8px')),'header height and padding are shared');assert.ok(m.headers.every(h=>JSON.stringify(h.type)===JSON.stringify(m.headers[0].type)&&JSON.stringify(h.buttonType)===JSON.stringify(h.type)),'sort controls and plain headings share exact typography');assert.ok(m.rows.every(height=>height===a.rows[0]&&height>=40),'one-line rows share the same height');}}
   await shot(`knowledge-${viewport.width}-${dark?'dark':'light'}`);
   empty=true;
   await page.goto(`${base}tests/thread-list.html?layout=${++navigation}#knowledge&project=${project}`);await centered('No knowledge here yet. Add a document to get started.');await theme(dark);await shot(`knowledge-empty-${viewport.width}-${dark?'dark':'light'}`);
@@ -157,7 +165,7 @@ try {
    assert.equal(await page.getByRole('button',{name:'Add knowledge',exact:true}).evaluate(el=>el===document.activeElement),true,'Cancelling a new document returns focus to Add, even after reading a document');
    await page.getByRole('button',{name:'Zulu decision',exact:true}).click();
    const proposalDrawer=page.getByRole('dialog',{name:'Knowledge document',exact:true});await proposalDrawer.waitFor();
-   await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).getByText('Proposal',{exact:true}).waitFor();
+   await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).getByText('Proposed',{exact:true}).waitFor();
    await shot(`pane-knowledge-proposal-${viewport.width}-${dark?'dark':'light'}`);
    const footer=await proposalDrawer.getByRole('region',{name:'Document review',exact:true}).boundingBox();assert.ok(footer.y+footer.height<=viewport.height,'The document review footer stays inside the shared inset drawer');
    await proposalDrawer.getByRole('button',{name:'Share',exact:true}).click();
