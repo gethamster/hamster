@@ -34,7 +34,8 @@ const MAX_POSTS: i32 = 5;
 const HOLD_MINUTES: i32 = 2;
 /// Slack shows at most this much of a section; longer text is cut.
 const TEXT_MAX: usize = 2900;
-/// More options than this go as one select menu instead of buttons.
+/// Slack's button ceiling. Prompt blocks use the card caps under this: three for a
+/// question, two for accept, reject, submit, approve, and ask.
 pub(crate) const MAX_BUTTONS: usize = 5;
 
 /// What [`answer`] says when the answer was recorded.
@@ -413,8 +414,8 @@ fn size(change: &Value) -> Option<String> {
 /// A proposal's two answers, as option ids [`acceptance::action_named`] reads.
 static DECIDE_OPTIONS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     json!([
-        {"id": "accept", "label": "Accept", "style": "primary"},
-        {"id": "reject", "label": "Reject", "style": "danger"},
+        {"id": "accept", "label": super::surface::label("accept"), "style": "primary"},
+        {"id": "reject", "label": super::surface::label("reject"), "style": "danger"},
     ])
 });
 
@@ -933,7 +934,7 @@ pub(crate) fn text(detail: &Value, body: Option<&str>) -> String {
         let open = if link.is_empty() {
             String::new()
         } else {
-            format!("[Open in {PRODUCT_NAME}]({link})")
+            format!("[{}]({link})", super::surface::label("openInStudio"))
         };
         return format!("{text}\n{}", [reply, open.as_str()].join(" ").trim());
     }

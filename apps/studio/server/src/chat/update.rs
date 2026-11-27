@@ -53,14 +53,14 @@ async fn update(
     .fetch_optional(&state.pool)
     .await?
     .ok_or_else(|| AppError::Invalid(format!(
-        "Studio can update only a {} app it made. Connect again to let Studio make it.",
+        "Hamster can update only a {} app it made. Connect again to let Hamster make it.",
         provider.label()
     )))?;
     let address = super::AppAddress::of(&state, provider, org);
     let redirect = address.redirect_url.clone();
     if !redirect.starts_with("https://") {
         return Err(AppError::Invalid(format!(
-            "{} can reach this instance only over HTTPS, so Studio cannot update the app.",
+            "{} can reach this instance only over HTTPS, so Hamster cannot update the app.",
             provider.label()
         )));
     }
@@ -83,7 +83,7 @@ async fn update(
     }
     let Some(client_reference) = row.get::<Option<String>, _>("client_reference") else {
         return Err(AppError::Invalid(format!(
-            "The update added permissions, and Studio does not have this app's client secret to ask {} again. Connect again.",
+            "The update added permissions, and Hamster does not have this app's client secret to ask {} again. Connect again.",
             provider.label()
         )));
     };

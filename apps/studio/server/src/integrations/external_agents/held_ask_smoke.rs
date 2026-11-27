@@ -983,13 +983,13 @@ fn reads_as_starting(read: &Value) {
     assert_eq!(read["status"], "working", "{read}");
     assert_eq!(
         read["progress"]["summary"],
-        "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.",
+        "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Hamster sends the ask when it is up.",
         "{read}"
     );
     assert_eq!(
         read["progress"]["stalled"],
         json!({
-            "reason": "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Supabuild sends the ask when it is up.",
+            "reason": "Chief's workspace is starting. This takes about 10 seconds, or a few minutes if it was stopped. Hamster sends the ask when it is up.",
             "recovery": "Keep reading discovery/<invocationId>; do not ask again.",
         }),
         "{read}"
