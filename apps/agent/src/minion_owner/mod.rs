@@ -2354,16 +2354,6 @@ impl Owner {
         self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
     }
 
-    /// A running team workspace moves to a newly installed agent once Studio has seen
-    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
-    /// has made no call through this owner for as long (`workspace_quiet`), so the
-    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
-    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
-    /// follows keeps its files, starts the installed agent and takes the current
-    /// execution grant. Threads keep their agent until their next start: they are
-    /// short and stop when settled. A generation with no recorded agent digest runs an
-    /// image that carries its own agent, which only a new image replaces.
-    /// True when the generation was ended.
     /// [`workspace_quiet`] for the workspace `key` that Studio describes in `env`.
     fn quiet(&self, key: &str, env: &Value) -> Option<i64> {
         workspace_quiet(
@@ -2374,6 +2364,16 @@ impl Owner {
         )
     }
 
+    /// A running team workspace moves to a newly installed agent once Studio has seen
+    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
+    /// has made no call through this owner for as long (`workspace_quiet`), so the
+    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
+    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
+    /// follows keeps its files, starts the installed agent and takes the current
+    /// execution grant. Threads keep their agent until their next start: they are
+    /// short and stop when settled. A generation with no recorded agent digest runs an
+    /// image that carries its own agent, which only a new image replaces.
+    /// True when the generation was ended.
     async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
         // A workspace behind the installed image gets the installed agent with its
         // replacement, which the owner starts for one workspace at a time.

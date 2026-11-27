@@ -143,6 +143,36 @@
    "when": "she asks Chief from her bot, and Chief falls back to reading the knowledge files itself, with its file tools or a shell command",
    "then": "Chief refreshes its copy and reads the knowledge folder in its own workspace (the file tools' paths, or the same path without the workspace prefix in a shell command), finds the document and answers with it",
    "falsifier": "Chief looks for knowledge in a folder its commands cannot see, finds nothing, and answers without the team's knowledge"
+  },
+  {
+   "id": "chief-keeps-every-knowledge-file-at-any-size",
+   "label": "Every knowledge file",
+   "title": "However many documents the team has, Chief sees and keeps every one",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Chief's answer counts every published document, and a checkpoint lists only the documents it changed."
+    }
+   ],
+   "given": "Lena's team has published many hundreds of knowledge documents, more than any page or request holds",
+   "when": "she asks Chief from her bot to go through the team's knowledge, change one document and publish it",
+   "then": "Chief lists every document page by page, reads any of them, and a shell command in its workspace finds all of them; the publication changes only the document Chief changed and removes nothing; a draft save keeps every file",
+   "falsifier": "Chief's list or its copy of the knowledge stops at a fixed number of documents, a document past that number is missing, or a publication removes documents nobody deleted"
+  },
+  {
+   "id": "a-busy-workspace-takes-the-new-agent-between-turns",
+   "label": "New agent quietly",
+   "title": "A team that keeps Chief open still gets the newly installed agent",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Nothing changes on screen: Chief's next answer comes from the newly installed agent."
+    }
+   ],
+   "given": "A new agent is installed while Lena's team keeps Chief's conversations open in Studio all day, so Studio never sees the team's workspace quiet",
+   "when": "Chief has no turn running for five minutes",
+   "then": "the workspace moves to the newly installed agent between Chief's turns, without interrupting one, and keeps its files",
+   "falsifier": "The workspace stays on the old agent for hours because people are reading conversations, or the move interrupts a running Chief turn"
   }
  ],
  "observed": {
@@ -446,6 +476,40 @@
      "at": "2026-11-26",
      "on": "test instance",
      "build": "oss-system 20c19a23"
+    }
+   },
+   {
+    "step": "chief-keeps-every-knowledge-file-at-any-size",
+    "title": "At 456 and at 1,400 documents Chief listed, read and counted every one, and a checkpoint removed nothing",
+    "who": "Lena",
+    "given": "Two projects: 456 seeded notes (2.1 MB, Foundry's System project size) and 1,400 seeded notes (6.3 MB), each with 5 other documents; before this change the same list on main stopped at 500",
+    "when": "the harness asked Chief in each project to list every file with its knowledge tool, read one, count the files with one shell command, then change one document and publish a checkpoint, and at 1,400 also to save a draft",
+    "then": "Chief listed 461 and 1,405 files to remaining 0; bash counted 456/456/461 and 1400/1400/1405 in knowledge/published, ~/knowledge/published and its drafts; each checkpoint changed 1 document and removed none, and MCP still listed all 456 and all 1,400 seeded documents; the draft save at 1,400 kept all 1,405 files",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "MCP exchange",
+       "by": "live-eval harness",
+       "title": "create discovery",
+       "elements": [
+        "knowledge_files list · total 1405 · remaining 0 · next null",
+        "bash: 1400 | 1400 | 1405",
+        "knowledge_files checkpoint · changed 1",
+        "knowledge_files save · draftCheckpoint files 1405",
+        "read knowledge?path=notes/seed/ · 3 pages · 1400 documents"
+       ],
+       "actions": [
+        "Read the ask"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client named Claude Code (the repository's live-eval harness), on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance",
+     "build": "oss-system bc585410"
     }
    }
   ]
