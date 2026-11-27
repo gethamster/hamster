@@ -56,7 +56,9 @@ pub(super) async fn execute(
     args: &Value,
 ) -> AppResult<Value> {
     match operation {
-        MEMBERS => members(state, grant).await,
+        MEMBERS => members(state, grant)
+            .await
+            .map_err(crate::authz::listing_failure),
         REVOKE_INVITATION => {
             let id = id(args, "invitationId")?;
             identity_admin(state, grant).await?;

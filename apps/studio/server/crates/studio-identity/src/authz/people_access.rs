@@ -1,7 +1,7 @@
 //! What Settings > People and `read members` show about a person's access: their role (tier)
 //! across the organization, where it was set, the account site's role on a hosted instance,
 //! per-project roles, and the custom roles granted on top.
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use uuid::Uuid;
@@ -25,6 +25,22 @@ pub async fn listing_snapshot(pool: &PgPool) -> AppResult<Transaction<'static, P
     .execute(&mut *tx)
     .await?;
     Ok(tx)
+}
+
+/// A listing stopped by `LISTING_STATEMENT_TIMEOUT` (or its lock wait) as an answer the reader
+/// can act on: try again. Any other failure is returned as it is.
+pub fn listing_failure(error: AppError) -> AppError {
+    let stopped = matches!(&error, AppError::Database(sqlx::Error::Database(db))
+        if matches!(db.code().as_deref(), Some("57014" | "55P03")));
+    if stopped {
+        tracing::warn!(%error, "A listing hit its time limit");
+        return AppError::Unavailable(
+            "This list took too long to load, so it was stopped to keep other work running. \
+             Try again in a minute."
+                .into(),
+        );
+    }
+    error
 }
 
 /// The resources of organization `org` that carry a live grant and whose access `reader`
