@@ -512,30 +512,31 @@ async fn execute_observed(
             }
             // A search or a state filter reads every thread, not only the newest page: Done and
             // Closed threads are usually older, and finding them is how new work joins or
-            // follows from them (decision 3b0dca1d).
-            // ponytail: pages through the whole project; a title index in SQL if projects outgrow it.
+            // follows from them (decision 3b0dca1d). A search's words narrow the threads in the
+            // database before any is summarized, as `matches_words` would select them.
             let every = args["q"].is_string() || args["state"].is_string();
-            let (mut threads, mut next) = workspace::list_thread_page(
-                state,
-                grant.actor_id,
-                Some(grant.org_id),
-                Some(grant.project_id),
-                None,
-                workspace::MAX_PAGE,
-            )
-            .await?;
-            while let (true, Some(cursor)) = (every, next.take()) {
-                let (page, after) = workspace::list_thread_page(
+            let words: Option<Vec<String>> = args["q"]
+                .as_str()
+                .map(|q| q.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
+                .filter(|words| !words.is_empty());
+            let mut threads = Vec::new();
+            let mut cursor: Option<String> = None;
+            loop {
+                let (page, next) = workspace::list_matching_page(
                     state,
                     grant.actor_id,
                     Some(grant.org_id),
                     Some(grant.project_id),
-                    Some(&cursor),
+                    cursor.as_deref(),
                     workspace::MAX_PAGE,
+                    words.as_deref(),
                 )
                 .await?;
                 threads.extend(page);
-                next = after;
+                match next {
+                    Some(next) if every => cursor = Some(next),
+                    _ => break,
+                }
             }
             Ok(select_threads(Value::Array(threads), args))
         }

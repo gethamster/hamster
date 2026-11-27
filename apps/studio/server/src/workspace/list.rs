@@ -56,12 +56,28 @@ pub async fn list_thread_page(
     cursor: Option<&str>,
     limit: i64,
 ) -> AppResult<(Vec<Value>, Option<String>)> {
+    list_matching_page(state, actor, org, project, cursor, limit, None).await
+}
+
+/// [`list_thread_page`] of only the threads whose title and brief, lowercased, contain every
+/// one of `words` (lowercase), as a search matches them. The words narrow the threads before
+/// any is summarized, so a search no longer summarizes every thread of the project to find a
+/// few (about 30 s for 738 threads on Foundry, 2026-11-27).
+pub async fn list_matching_page(
+    state: &AppState,
+    actor: Uuid,
+    org: Option<Uuid>,
+    project: Option<Uuid>,
+    cursor: Option<&str>,
+    limit: i64,
+    words: Option<&[String]>,
+) -> AppResult<(Vec<Value>, Option<String>)> {
     let mut tx = state.pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         .execute(&mut *tx)
         .await?;
     let mut result =
-        list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit).await?;
+        list_thread_page_in_tx(state, &mut tx, actor, org, project, cursor, limit, words).await?;
     tx.commit().await?;
     // Git is asked after the read snapshot ends, and only about completed work with no change; every summary gains its `status`.
     crate::team_work::status::add_to_summaries(state, actor, &mut result.0).await;
@@ -77,8 +93,26 @@ pub(super) async fn list_thread_page_in_tx(
     project: Option<Uuid>,
     cursor: Option<&str>,
     limit: i64,
+    words: Option<&[String]>,
 ) -> AppResult<(Vec<Value>, Option<String>)> {
     let limit = limit.clamp(1, MAX_PAGE);
+    // `LIKE` patterns of the words, with their wildcards escaped.
+    let patterns: Option<Vec<String>> = words.map(|words| {
+        words
+            .iter()
+            .map(|word| {
+                let mut pattern = String::from('%');
+                for ch in word.chars() {
+                    if matches!(ch, '%' | '_' | '\\') {
+                        pattern.push('\\');
+                    }
+                    pattern.push(ch);
+                }
+                pattern.push('%');
+                pattern
+            })
+            .collect()
+    });
     let after = cursor.map(decode_cursor).transpose()?;
     let scope = match state.authz.read_query_scope() {
         Ok(scope) => scope,
@@ -95,6 +129,7 @@ pub(super) async fn list_thread_page_in_tx(
             AND ($3::uuid IS NULL OR r.project_id=$3)
             AND ($4::timestamptz IS NULL OR r.updated_at<$4 OR (r.updated_at=$4 AND r.id>$5))
             AND r.kind=ANY($12)
+            AND ($13::text[] IS NULL OR lower(t.title||' '||t.brief) LIKE ALL ($13))
             AND ($7::uuid IS NULL OR r.org_id=$7)
             AND ($8::uuid IS NULL OR r.project_id=$8 OR (r.id=$8 AND r.kind='project'))
             AND ($9::uuid IS NULL OR EXISTS(
@@ -112,6 +147,7 @@ pub(super) async fn list_thread_page_in_tx(
         .bind(after.map(|(_, id)| id)).bind(limit + 1)
         .bind(scope.organization).bind(scope.project).bind(scope.resource)
         .bind(&scope.source_ids).bind(&scope.source_versions).bind(crate::authz::RESOURCE_KINDS)
+        .bind(&patterns)
         .fetch_all(&mut *conn).await?;
     let next = (page.len() as i64 > limit)
         .then(|| {
@@ -122,7 +158,7 @@ pub(super) async fn list_thread_page_in_tx(
     let mut ids: Vec<Uuid> = page.into_iter().map(|(id, _)| id).collect();
     // The first page also carries the viewer's pinned threads beyond it, so every pin shows
     // before the list is scrolled that far. Later pages skip what the client already holds.
-    if after.is_none() {
+    if after.is_none() && words.is_none() {
         let pinned = sqlx::query_scalar::<_, Uuid>(r#"
             SELECT DISTINCT r.id FROM workspace_pins p JOIN resources r ON r.id=p.thread_id
             JOIN workspace_threads t ON t.id=r.id
@@ -149,7 +185,22 @@ pub(super) async fn list_thread_page_in_tx(
     if ids.is_empty() {
         return Ok((Vec::new(), next));
     }
-    // The selected IDs were authorized in this snapshot; hydrate them without rechecking.
+    Ok((summaries_in_tx(state, conn, actor, &ids).await?, next))
+}
+
+/// The summaries of `ids`, in that order, in a fixed number of batched statements. The caller
+/// authorized `ids` in this snapshot; they are hydrated without rechecking, and a thread that
+/// no longer exists is left out.
+pub(crate) async fn summaries_in_tx(
+    state: &AppState,
+    conn: &mut sqlx::PgConnection,
+    actor: Uuid,
+    ids: &[Uuid],
+) -> AppResult<Vec<Value>> {
+    let ids = ids.to_vec();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let threads = sqlx::query("SELECT r.id,r.org_id,r.project_id,r.version,r.data->'backend'->'summary'->>'status' AS execution,r.data->'backendVersions' AS versions,t.title,t.brief,t.phase,t.revision,t.run_id,p.name AS project_name,r.updated_at,r.creator_id,cu.name AS creator_name FROM resources r JOIN workspace_threads t ON t.id=r.id LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN users cu ON cu.id=r.creator_id WHERE r.id=ANY($1)")
             .bind(&ids).fetch_all(&mut *conn).await?;
     let pins = sqlx::query_as::<_, (Uuid, Uuid)>(
@@ -378,10 +429,7 @@ pub(super) async fn list_thread_page_in_tx(
                 );
         }
     }
-    Ok((
-        ids.iter().filter_map(|id| summaries.remove(id)).collect(),
-        next,
-    ))
+    Ok(ids.iter().filter_map(|id| summaries.remove(id)).collect())
 }
 
 fn decode_cursor(cursor: &str) -> AppResult<(DateTime<Utc>, Uuid)> {
