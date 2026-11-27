@@ -5023,7 +5023,7 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         }
         let overview = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}"), Some(&cookie), Value::Null).await?;
         assert_eq!(overview.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
-            "{case}: authz/admin_overview.rs:20 gates People, Groups and Roles");
+            "{case}: authz/admin_overview.rs:22 gates People, Groups and Roles");
         let access = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}/resources/{project}/access"), Some(&cookie), Value::Null).await?;
         assert_eq!(access.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
             "{case}: Access settings on this project");
