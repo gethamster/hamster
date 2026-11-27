@@ -35,7 +35,7 @@ pub(super) struct Raise {
 const TITLE_MAX: usize = 200;
 
 /// The member's title as the change keeps it: one trimmed line of at most [`TITLE_MAX`]
-/// characters. None when they gave none.
+/// characters, with an isolated `+` read as a space. None when they gave none.
 fn title(title: Option<&str>) -> AppResult<Option<String>> {
     let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) else {
         return Ok(None);
@@ -45,7 +45,8 @@ fn title(title: Option<&str>) -> AppResult<Option<String>> {
             "Give title as one line of up to {TITLE_MAX} characters."
         )));
     }
-    Ok(Some(title.to_owned()))
+    let title = super::change_title::raiser_words(title);
+    Ok((!title.is_empty()).then_some(title))
 }
 
 /// The longest description a change keeps.
@@ -445,6 +446,16 @@ mod tests {
         assert!(title(Some(&"a".repeat(200))).unwrap().is_some());
         assert!(title(Some(&"a".repeat(201))).is_err());
         assert!(title(Some("first\nsecond")).is_err());
+    }
+
+    #[test]
+    fn a_raisers_title_keeps_spaces_where_an_isolated_plus_was() {
+        assert_eq!(
+            title(Some("Claim+page+goes")).unwrap().as_deref(),
+            Some("Claim page goes")
+        );
+        assert_eq!(title(Some("C++")).unwrap().as_deref(), Some("C++"));
+        assert_eq!(title(Some("+")).unwrap(), None);
     }
 
     #[test]

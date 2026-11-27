@@ -284,8 +284,9 @@ lists documents in `published`, put each on the thread with
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
    both of these, so each change on the thread reads as its own work, not as the thread:
-   - `title`: one line of what this branch does (up to 200 characters, URL-encoded),
-     never the thread's name.
+   - `title`: one line of what this branch does (up to 200 characters), never the
+     thread's name. Percent-encode a space as `%20`. An isolated `+` is read as a
+     space; write a plus sign as `%2B`. Do not encode a space as `+`.
    - The body: a short description in 2–4 lines of plain Markdown (up to 1,000
      characters): what changed, why, and how it was checked.
 
