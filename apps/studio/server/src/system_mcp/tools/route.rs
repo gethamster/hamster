@@ -1362,7 +1362,10 @@ pub(super) static ROUTES: [Route; 141] = [
         ..base(&[Seg::Lit("vocabulary")], "vocabulary.glossary")
     },
     Route {
-        ..base(&[Seg::Lit("vocabulary"), Seg::Lit("status")], "vocabulary.status")
+        ..base(
+            &[Seg::Lit("vocabulary"), Seg::Lit("status")],
+            "vocabulary.status",
+        )
     },
     Route {
         query: &[REVISION],

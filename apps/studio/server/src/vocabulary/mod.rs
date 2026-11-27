@@ -415,9 +415,9 @@ pub async fn execute(
             let project = ctx.project_id.ok_or(AppError::Forbidden)?;
             project_org(state, ctx.actor_id, project, "read").await?;
             let graph = match crate::knowledge_files::head(state, project).await? {
-                Some(_) => Some(
-                    crate::knowledge_files::current_graph(state, ctx.actor_id, project).await?,
-                ),
+                Some(_) => {
+                    Some(crate::knowledge_files::current_graph(state, ctx.actor_id, project).await?)
+                }
                 None => None,
             };
             status::read(state, project, graph.as_deref()).await

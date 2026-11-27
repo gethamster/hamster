@@ -213,7 +213,10 @@ fn read_tree(root: &str) -> AppResult<MemoryTree> {
 }
 
 /// The files of one Our Git commit, fetched one commit deep with Studio's credential.
-async fn our_git_tree(source: &crate::source::ProjectSource, commit: &str) -> AppResult<MemoryTree> {
+async fn our_git_tree(
+    source: &crate::source::ProjectSource,
+    commit: &str,
+) -> AppResult<MemoryTree> {
     let bundle = source.bundle(Some(commit)).await?;
     let directory = tempfile::tempdir().map_err(|e| AppError::Internal(e.into()))?;
     let root = directory.path().join("source");
