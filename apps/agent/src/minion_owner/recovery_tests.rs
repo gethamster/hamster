@@ -3548,6 +3548,29 @@ async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
 }
 
 #[tokio::test]
+async fn a_step_up_keeps_its_runtime_and_needs_no_docker_daemon() {
+    use super::size::Size;
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner.config.step_up_runtimes = vec![Runtime::Docker];
+    *h.placement.oom_kills.lock().unwrap() = Some(2);
+    // A local Docker-runtime sandbox has no Docker daemon of its own.
+    *h.placement.docker_cli_missing.lock().unwrap() = true;
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert_eq!(h.sent("lost").await.len(), 1);
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = converge_complete(&mut h, &work).await;
+    let moved = h.owner.store.get(THREAD).unwrap().clone();
+    assert!(moved.promotion.is_none(), "{:?}", moved.promotion);
+    let authority = moved.authority.unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Docker, Size::Large)
+    );
+}
+
+#[tokio::test]
 async fn a_thread_that_ends_before_its_step_up_starts_drops_the_move() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(
