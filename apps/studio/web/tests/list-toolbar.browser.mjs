@@ -44,9 +44,17 @@ try {
       return { clipped, overlapping };
     });
     assert.deepEqual(problems, { clipped: [], overlapping: [] }, `${item.title} at ${width}px: every toolbar control shows its whole label and none overlaps another`);
+    if (width !== 390) continue;
+    const layout = await page.locator('.list-panel-toolbar').evaluate(bar => {
+      const search = bar.querySelector('input[type="search"], .search-input').getBoundingClientRect();
+      const filterRows = new Set([...bar.querySelectorAll('.list-panel-filters > *')].filter(el => el.offsetHeight > 1).map(el => Math.round(el.getBoundingClientRect().top)));
+      return { searchSpansRow: search.width >= bar.getBoundingClientRect().width - 2, filterRows: filterRows.size };
+    });
+    assert.ok(layout.searchSpansRow, `${item.title} at 390px: search takes the whole first row`);
+    assert.ok(layout.filterRows <= 3, `${item.title} at 390px: filters share rows instead of stacking one per row (${layout.filterRows} rows)`);
   }
   assert.deepEqual(errors, []);
-  console.log('List toolbar: Releases and Signals controls keep their full width without overlapping at 390px and 600px.');
+  console.log('List toolbar: Releases and Signals controls keep their full width without overlapping at 390px and 600px, with search on its own row and filters sharing rows on a phone.');
 } finally {
   await browser.close();
   await server.close();
