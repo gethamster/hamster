@@ -372,14 +372,18 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// refreshes activity with each callback; this outlasts a long model step between them.
 const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
 
-/// Whether a workspace behind the installed agent is quiet enough to move now: Studio
-/// saw no activity for [`AGENT_UPGRADE_QUIET`], or its agent made no call through this
-/// owner for as long. Studio's clock also counts people reading conversations in
-/// Studio, so a team that keeps Chief open never looks quiet to Studio alone; the
-/// agent's own calls show whether a Chief turn runs.
-fn upgrade_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> bool {
-    studio_quiet.is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64)
-        || agent_quiet.is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs())
+/// How long a team workspace has been quiet, for moving it to a newly installed agent
+/// or workspace image: the longer of Studio's quiet clock and the time since its agent
+/// last called through this owner. Studio's clock also counts people reading
+/// conversations in Studio, so a team that keeps Chief open never looks quiet to Studio
+/// alone; the agent's own calls show whether a Chief turn runs. None of either while a
+/// relayed call is in progress counts as busy for the agent's part.
+fn workspace_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> Option<i64> {
+    let agent_quiet = agent_quiet.map(|quiet| i64::try_from(quiet).unwrap_or(i64::MAX));
+    match (studio_quiet, agent_quiet) {
+        (Some(studio), Some(agent)) => Some(studio.max(agent)),
+        (studio, agent) => studio.or(agent),
+    }
 }
 
 /// The longest a serving team workspace stays on an agent that is no longer the
@@ -1316,13 +1320,9 @@ impl Owner {
                     });
                 // The desired provider state a failing refresh is paced on.
                 let desired = format!("{}:{revision:?}", env["providerRevision"]);
+                let quiet = self.quiet(&key, env);
                 let checked = self
-                    .check(
-                        &key,
-                        generation,
-                        env["quietSeconds"].as_i64(),
-                        env["applicationRevision"].as_str(),
-                    )
+                    .check(&key, generation, quiet, env["applicationRevision"].as_str())
                     .await;
                 // A revision Studio reports unapplied, such as a first checkout's
                 // repository access, which the agent waits on. When this generation
@@ -2356,7 +2356,7 @@ impl Owner {
 
     /// A running team workspace moves to a newly installed agent once Studio has seen
     /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
-    /// has made no call through this owner for as long (`upgrade_quiet`), so the
+    /// has made no call through this owner for as long (`workspace_quiet`), so the
     /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
     /// it is never quiet. Its generation ends uncounted; the in-place reboot that
     /// follows keeps its files, starts the installed agent and takes the current
@@ -2364,6 +2364,16 @@ impl Owner {
     /// short and stop when settled. A generation with no recorded agent digest runs an
     /// image that carries its own agent, which only a new image replaces.
     /// True when the generation was ended.
+    /// [`workspace_quiet`] for the workspace `key` that Studio describes in `env`.
+    fn quiet(&self, key: &str, env: &Value) -> Option<i64> {
+        workspace_quiet(
+            env["quietSeconds"].as_i64(),
+            self.activity
+                .get(key)
+                .and_then(|activity| activity.quiet_seconds()),
+        )
+    }
+
     async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
         // A workspace behind the installed image gets the installed agent with its
         // replacement, which the owner starts for one workspace at a time.
@@ -2413,7 +2423,9 @@ impl Owner {
             .activity
             .get(key)
             .and_then(|activity| activity.quiet_seconds());
-        let quiet = upgrade_quiet(env["quietSeconds"].as_i64(), agent_quiet);
+        let quiet = self
+            .quiet(key, env)
+            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
         if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
             return false;
         }
@@ -2780,7 +2792,7 @@ impl Owner {
     /// Compares one environment System wants serving with the provider; true when
     /// it serves. A sandbox that cannot serve is reported lost.
     /// The generation is System's: an owner that stopped mid-boot never recorded it.
-    /// `quiet_seconds` is how long Studio has seen a team workspace quiet;
+    /// `quiet_seconds` is how long the team workspace has been quiet ([`workspace_quiet`]);
     /// `signed_revision` is the application revision Studio signs for its generation.
     async fn observe(
         &mut self,
@@ -3203,19 +3215,18 @@ impl Owner {
 
 #[cfg(test)]
 mod upgrade_quiet_tests {
-    use super::{AGENT_UPGRADE_QUIET, upgrade_quiet};
+    use super::workspace_quiet;
 
     /// On Foundry a team that kept Chief open in Studio held Studio's quiet clock under
     /// a minute for 18 hours while its agent sat idle for hours at a time.
     #[test]
-    fn an_idle_agent_moves_even_while_people_read_its_conversations() {
-        let quiet = AGENT_UPGRADE_QUIET.as_secs();
-        assert!(upgrade_quiet(Some(5), Some(quiet)));
-        assert!(upgrade_quiet(Some(quiet as i64), None));
-        assert!(!upgrade_quiet(Some(5), Some(quiet - 1)));
-        // A call in progress (no agent quiet) and a busy Studio keep the turn running.
-        assert!(!upgrade_quiet(Some(5), None));
-        assert!(!upgrade_quiet(None, None));
+    fn an_idle_agent_is_quiet_even_while_people_read_its_conversations() {
+        assert_eq!(workspace_quiet(Some(5), Some(400)), Some(400));
+        assert_eq!(workspace_quiet(Some(400), Some(5)), Some(400));
+        // A relayed call in progress leaves Studio's clock to decide, as before.
+        assert_eq!(workspace_quiet(Some(5), None), Some(5));
+        assert_eq!(workspace_quiet(None, Some(30)), Some(30));
+        assert_eq!(workspace_quiet(None, None), None);
     }
 }
 
