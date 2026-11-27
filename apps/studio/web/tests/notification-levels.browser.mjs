@@ -1,0 +1,73 @@
+// UI fixture: Settings → Agents shows what All, Balanced and None send, from the levels the server returns.
+import assert from 'node:assert/strict';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { createServer } from 'vite';
+
+const server = await createServer({ root: fileURLToPath(new URL('..', import.meta.url)), server: { host: '127.0.0.1', port: 0 } });
+await server.listen();
+const browser = await chromium.launch({ executablePath: process.env.CHROME_EXECUTABLE || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: true });
+const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
+page.setDefaultTimeout(15000);
+const errors = [];
+page.on('pageerror', error => errors.push(error.message));
+const reply = (route, body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+// Wording that exists only in this fixture, so the page can only have read it from the API.
+const levels = [
+  { value: 'all', label: 'All', meaning: 'Fixture: everything.' },
+  { value: 'balanced', label: 'Balanced', meaning: 'Fixture: what needs you.' },
+  { value: 'none', label: 'None', meaning: 'Fixture: nothing.' },
+];
+let profile = 'balanced';
+const connection = () => ({
+  id: 'agent-1', clientId: 'other', label: 'Fixture agent', orgId: 'org-1', projectId: 'project-1', projectName: 'Example project', alsoProjects: [],
+  createdAt: '2026-11-01T00:00:00Z', expiresAt: '2026-12-01T00:00:00Z', lastUsedAt: null, status: 'connected', profile,
+});
+
+try {
+  await page.route('**/api/**', route => reply(route, []));
+  await page.route('**/auth/session', route => reply(route, {
+    user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
+    organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }],
+    projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project', canManageAccess: true }],
+  }));
+  await page.route('**/api/v1/git-connections', route => reply(route, { connections: [], gitUrl: 'https://studio.example.test/git' }));
+  await page.route('**/api/v1/agent-connections', route => reply(route, { connections: [connection()], mcpUrl: 'https://studio.example.test/mcp', oauthClients: [], levels }));
+  await page.route('**/api/v1/organizations/org-1/updates', route => reply(route, { setUp: false, declined: false, destinations: [], lastDeliveredAt: null, slack: null }));
+  await page.route('**/api/v1/organizations/org-1/updates/profiles', route => {
+    profile = route.request().postDataJSON().profile;
+    return reply(route, { setUp: false, declined: false, destinations: [], lastDeliveredAt: null, slack: null });
+  });
+  await page.route('**/api/v1/organizations/org-1/chat/slack/direct-messages', route => reply(route, { installed: true, linked: true, enabled: true, adminEnabled: true, profile: 'none' }));
+
+  await page.goto(`${server.resolvedUrls.local[0]}#settings/agents`);
+  const agentRow = page.getByRole('listitem').filter({ hasText: 'Fixture agent' });
+  const slackRow = page.locator('[data-slot="settings-row"]').filter({ hasText: 'Slack direct messages' });
+
+  // Each row shows its selected level's meaning as text, with no hover-only tooltip.
+  await agentRow.getByText('Fixture: what needs you.', { exact: true }).waitFor();
+  await slackRow.getByText('Fixture: nothing.', { exact: true }).waitFor();
+  assert.equal(await agentRow.locator('[title="Fixture: what needs you."]').count(), 0);
+
+  // The open picker shows each option by name, with its meaning as the option's description.
+  const picker = agentRow.getByRole('combobox', { name: 'Notifications', exact: true });
+  await picker.click();
+  for (const level of levels) {
+    const option = page.getByRole('option', { name: level.label, exact: true });
+    await option.waitFor();
+    const describedBy = await option.getAttribute('aria-describedby');
+    assert.equal(await page.locator(`[id="${describedBy}"]`).innerText(), level.meaning);
+  }
+
+  // Choosing a level saves it, and the row shows the new meaning; the trigger shows only the name.
+  await page.getByRole('option', { name: 'All', exact: true }).click();
+  await agentRow.getByText('Fixture: everything.', { exact: true }).waitFor();
+  assert.equal(profile, 'all');
+  assert.equal(await picker.innerText(), 'All');
+
+  assert.deepEqual(errors, []);
+  console.log('PASS Notification levels: agent and Slack rows show the API meaning as text, the picker describes each option, choosing one updates the row');
+} finally {
+  await browser.close();
+  await server.close();
+}

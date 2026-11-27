@@ -1,27 +1,22 @@
 import { PillPicker } from './components/PillPicker';
 
-export const NOTIFICATION_PROFILES = [
-  { value: 'all', label: 'All' },
-  { value: 'balanced', label: 'Balanced' },
-  { value: 'none', label: 'None' },
-] as const;
+export type NotificationProfile = 'all' | 'balanced' | 'none';
+/** One level as the server defines it: the Settings API returns these, in the order Settings shows them. */
+export type NotificationLevelInfo = { value: NotificationProfile; label: string; meaning: string };
 
-export type NotificationProfile = (typeof NOTIFICATION_PROFILES)[number]['value'];
+/** What the chosen level sends, as the server words it. */
+export const levelMeaning = (levels: NotificationLevelInfo[], value: NotificationProfile) =>
+  levels.find(level => level.value === value)?.meaning ?? '';
 
-export const NOTIFICATION_COPY: Record<NotificationProfile, string> = {
-  all: 'Every update, including progress and results.',
-  balanced: 'Questions, direct messages, decisions, proposals, and reviews.',
-  none: 'No updates.',
-};
-
-/** All, Balanced, or None. The same control on the Slack row and each agent connection. */
-export function NotificationLevel({ id, value, disabled, onChange }: {
+/** All, Balanced, or None, each with what it sends. The same control on the Slack row and each agent connection. */
+export function NotificationLevel({ id, levels, value, disabled, onChange }: {
   id: string;
+  levels: NotificationLevelInfo[];
   value: NotificationProfile;
   disabled?: boolean;
   onChange: (profile: NotificationProfile) => void;
 }) {
   return <PillPicker ariaLabel="Notifications" id={id} value={value} disabled={disabled}
-    options={[...NOTIFICATION_PROFILES]}
-    onChange={next => { if (next === 'all' || next === 'balanced' || next === 'none') onChange(next); }} />;
+    options={levels.map(level => ({ value: level.value, label: level.label, description: level.meaning }))}
+    onChange={next => { const level = levels.find(item => item.value === next); if (level) onChange(level.value); }} />;
 }
