@@ -95,6 +95,14 @@ export function knowledgeTypeLabel(type) {
   return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
+/** "you and Ben Okafor": the people a proposal waits on, the viewer as "you" and first; null for nobody. */
+export function waitingOnNames(members, viewerId) {
+  const names = (members ?? []).map(member => viewerId && member?.memberId === viewerId ? "you" : member?.name).filter(Boolean)
+    .sort((a, b) => Number(b === "you") - Number(a === "you"));
+  if (!names.length) return null;
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
 /** A document's kind and standing as one small badge reads them, for example "Decision · Proposed". */
 export function kindAndStanding(type, standing) {
   return `${knowledgeTypeLabel(type)} · ${standingLabel(standing)}`;

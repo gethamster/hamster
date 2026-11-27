@@ -1092,7 +1092,7 @@
       ],
       "given": "Lena's proposal and a note are on the thread; Marcus and Priya can read the project",
       "when": "Lena picks Marcus under Share on the proposal, and Priya under Share on the note, in Studio's document view; or her bot calls create knowledge/<documentId>/shares?key=<key>&member=<memberId>, a note as body",
-      "then": "one pick is the whole action: the proposal now waits on Marcus (read knowledge/<documentId> lists him in waitingOn, the document shows Waiting on Marcus), he follows the thread as a reviewer and hears of it; Priya hears she was told about the note and is not made to follow the thread; the timeline shows both; the document view shows the title once, a Decision · Proposed badge and who proposed it, with no metadata table, and View source in its … menu; nothing grants Marcus approval and the document gets no new revision",
+      "then": "one pick is the whole action: the proposal now waits on Marcus (read knowledge/<documentId> lists him in waitingOn, the document shows Waiting on Marcus), he follows the thread as a reviewer and hears of it; Priya hears she was told about the note and is not made to follow the thread; the timeline shows both; the document view shows the title once, then its kind and who proposed it on one line (Decision · Proposed by Priya), with no metadata table, and View source in its … menu; nothing grants Marcus approval and the document gets no new revision",
       "falsifier": "Sharing takes a second step, the proposal does not list Marcus as waited on, he or Priya hears nothing, sharing a note asks for a decision, a share makes a new revision or grants approval, or the document shows a frontmatter table or its title twice"
     },
     {
