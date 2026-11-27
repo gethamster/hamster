@@ -298,9 +298,11 @@ lists documents in `published`, put each on the thread with
 2. **Raise it as a change on the thread:**
    `create threads/<threadId>/changes?key=<key>&repository=<repositoryId>&branch=<branch>&head=<headSha>&title=<title>`,
    with the repository's id from `read source`, the pushed commit as `head`, and always
-   both the change's title (`title`, URL-encoded) and its description (the body), written
+   both the change's title (`title`) and its description (the body), written
    as [thread writing](references/thread-writing.md#the-change-its-title-and-description)
    says, so each change on the thread reads as its own work, not as the thread.
+   Percent-encode a space in `title` as `%20`. An isolated `+` is read as a
+   space; write a plus sign as `%2B`. Do not encode a space as `+`.
 
    Raising again with a new body replaces the description. An instance that refuses
    `title` as unknown, or the body as unexpected, is older: raise without it, under a
