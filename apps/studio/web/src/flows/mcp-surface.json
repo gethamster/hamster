@@ -12220,6 +12220,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E43": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "View changes on a revision line opens the changes in the side panel or the phone drawer under its tabs, Current version and close; only the content below them scrolls, with its scrollbar at the panel's edge, and the page and the chat stay where they are.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-docked-changes-scroll"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E33": {
         "moves": [
           {
