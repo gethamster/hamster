@@ -217,11 +217,11 @@ pub(crate) async fn connection_profile(
 }
 
 /// Whether a non-chat delivery may send this event under the connection's profile.
-pub(crate) fn allows_event(profile: &str, event: &serde_json::Value) -> bool {
+pub(crate) fn allows_event(profile: &str, event: &serde_json::Value, viewer: Option<&str>) -> bool {
     match profile {
         "all" => true,
         "none" => false,
-        _ => crate::chat::prompts::aimed_at(event),
+        _ => crate::chat::prompts::aimed_at(event, viewer),
     }
 }
 
@@ -232,7 +232,12 @@ pub(crate) async fn allows(pool: &sqlx::PgPool, connection: Uuid, body: &str) ->
         .await?
         .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into());
     let event = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
-    Ok(allows_event(&profile, &event))
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(connection)
+            .fetch_optional(pool)
+            .await?;
+    Ok(allows_event(&profile, &event, viewer.as_deref()))
 }
 
 /// One live receiver of the member's teammate messages.

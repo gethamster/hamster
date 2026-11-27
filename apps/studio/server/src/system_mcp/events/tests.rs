@@ -3338,11 +3338,11 @@ fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
     let decision = json!({"name": "decision.requested", "data": {"change": "requested"}});
     let message = json!({"name": "message.updated", "data": {"change": "received"}});
     let progress = json!({"name": "thread.updated", "data": {"change": "progress"}});
-    assert!(super::updates::allows_event("balanced", &decision));
-    assert!(super::updates::allows_event("balanced", &message));
-    assert!(!super::updates::allows_event("balanced", &progress));
-    assert!(super::updates::allows_event("all", &progress));
-    assert!(!super::updates::allows_event("none", &message));
+    assert!(super::updates::allows_event("balanced", &decision, None));
+    assert!(super::updates::allows_event("balanced", &message, None));
+    assert!(!super::updates::allows_event("balanced", &progress, None));
+    assert!(super::updates::allows_event("all", &progress, None));
+    assert!(!super::updates::allows_event("none", &message, None));
 }
 
 /// A connection whose member never chose a profile keeps every event; only a chosen profile

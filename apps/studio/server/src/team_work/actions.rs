@@ -4,8 +4,9 @@
 //! Nudge: a member's short prompt to the person a thread waits on, from the Threads list.
 //!
 //! One per sender, recipient and thread in 24 hours; a second answers `alreadySent`. The nudge is
-//! stored with the thread (`thread_nudges`). It reaches no inbox or Slack DM yet: the recipient
-//! sees it where Studio reads `thread_nudges`, and the gap is open (see the thread's results).
+//! stored with the thread (`thread_nudges`) and is a `nudge` entry on its conversation addressed
+//! to the recipient, so it reaches them as every other entry does (`thread.activity`, or Slack when
+//! they chose it).
 use super::*;
 use crate::auth::CurrentUser;
 use axum::{
@@ -33,39 +34,10 @@ async fn nudge(
     Path(thread): Path<Uuid>,
     Json(input): Json<Input>,
 ) -> AppResult<Json<Value>> {
-    let note = input.note.clone();
     let sent = send(&state, user.user_id, thread, input.recipient_id, input.note).await?;
-    // The nudge is stored with the thread either way; a Slack DM goes too when their Slack is linked.
-    let mut direct = false;
-    if sent {
-        let sender: Option<String> = sqlx::query_scalar("SELECT name FROM users WHERE id=$1")
-            .bind(user.user_id)
-            .fetch_optional(&state.pool)
-            .await?;
-        let text = nudge_text(
-            sender.as_deref().unwrap_or("A teammate"),
-            &thread_title(&state, thread).await,
-            note.as_deref(),
-            &thread_link(&state, thread),
-        );
-        direct = crate::chat::direct_message(&state, input.recipient_id, &text)
-            .await
-            .inspect_err(|error| tracing::warn!(%error, "A nudge could not be sent by Slack"))
-            .unwrap_or(false);
-    }
     Ok(Json(
-        json!({"alreadySent": !sent, "recipientId": input.recipient_id, "slack": direct}),
+        json!({"alreadySent": !sent, "recipientId": input.recipient_id}),
     ))
-}
-
-pub(crate) async fn thread_title(state: &AppState, thread: Uuid) -> String {
-    sqlx::query_scalar::<_, String>("SELECT title FROM workspace_threads WHERE id=$1")
-        .bind(thread)
-        .fetch_optional(&state.pool)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "a thread".into())
 }
 
 pub(crate) fn thread_link(state: &AppState, thread: Uuid) -> String {
@@ -73,16 +45,6 @@ pub(crate) fn thread_link(state: &AppState, thread: Uuid) -> String {
         "{}/#thread={thread}",
         state.config.origin().trim_end_matches('/')
     )
-}
-
-/// The DM a nudge sends: who nudged, about which thread, their note, and the link.
-pub(crate) fn nudge_text(sender: &str, title: &str, note: Option<&str>, link: &str) -> String {
-    let mut text = format!("{sender} nudged you about the thread \"{title}\".");
-    if let Some(note) = note.map(str::trim).filter(|n| !n.is_empty()) {
-        text.push_str(&format!(" They wrote: {note}"));
-    }
-    text.push_str(&format!(" {link}"));
-    text
 }
 
 /// Records `sender`'s nudge of `recipient` about `thread`: true when sent, false when the sender
@@ -120,6 +82,7 @@ pub(crate) async fn send(
             "Write the note in {NOTE_MAX} characters or fewer."
         )));
     }
+    let mut tx = state.pool.begin().await?;
     let sent: Option<Uuid> = sqlx::query_scalar(
         "INSERT INTO thread_nudges(thread_id,sender_id,recipient_id,note) SELECT $1,$2,$3,$4 \
          WHERE NOT EXISTS(SELECT 1 FROM thread_nudges WHERE thread_id=$1 AND sender_id=$2 AND recipient_id=$3 AND created_at>now()-interval '24 hours') RETURNING id",
@@ -127,10 +90,34 @@ pub(crate) async fn send(
     .bind(thread)
     .bind(sender)
     .bind(recipient)
-    .bind(note)
-    .fetch_optional(&state.pool)
+    .bind(&note)
+    .fetch_optional(&mut *tx)
     .await?;
-    Ok(sent.is_some())
+    let Some(nudge) = sent else {
+        return Ok(false);
+    };
+    let project: Option<Uuid> = sqlx::query_scalar("SELECT project_id FROM resources WHERE id=$1")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
+    crate::thread_conversation::record(
+        &mut tx,
+        crate::thread_conversation::Entry {
+            org,
+            project,
+            thread: Some(thread),
+            actor: Some(sender),
+            kind: "nudge",
+            subject: None,
+            addressed: vec![recipient],
+            body: note.as_deref(),
+            data: json!({}),
+            operation: format!("nudge:{nudge}"),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -234,6 +221,50 @@ mod smoke {
             .execute(&pool)
             .await?;
         assert!(send(&state, sender, thread, other, None).await?);
+        // Each nudge sent is one entry on the thread's conversation, addressed to the person
+        // nudged, with the note as its body; the nudge refused by the day's limit made none.
+        let entries: Vec<(Option<Uuid>, Vec<Uuid>, Option<String>)> = sqlx::query_as(
+            "SELECT actor_id,addressed,body FROM thread_activity WHERE thread_id=$1 AND kind='nudge' ORDER BY created_at,id",
+        )
+        .bind(thread)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(
+            entries[0],
+            (Some(sender), vec![other], Some("Any update?".to_owned()))
+        );
+        // An idle notice is one entry addressed to the creator, and a retry makes no second.
+        let idle = super::super::idle::Candidate {
+            id: thread,
+            creator: sender,
+            org_id: org,
+            project_id: Some(project),
+            last: chrono::Utc::now(),
+        };
+        super::super::idle::tell(&state, &idle).await?;
+        super::super::idle::tell(&state, &idle).await?;
+        let told: Vec<Vec<Uuid>> = sqlx::query_scalar(
+            "SELECT addressed FROM thread_activity WHERE thread_id=$1 AND kind='idle'",
+        )
+        .bind(thread)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(told, vec![vec![sender]]);
+        // A proposal that names nobody waits on the thread's owner and participants.
+        let mut conn = pool.acquire().await?;
+        let waiting =
+            crate::knowledge_files::waiting_on(&mut conn, Some(thread), &[], &json!([])).await?;
+        let mut members: Vec<Uuid> = waiting["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["memberId"].as_str().unwrap().parse().unwrap())
+            .collect();
+        members.sort_unstable();
+        let mut expected = vec![sender, other];
+        expected.sort_unstable();
+        assert_eq!(members, expected);
         // Not yourself, and not a person who cannot read the thread.
         assert!(send(&state, sender, thread, sender, None).await.is_err());
         assert!(send(&state, sender, thread, outsider, None).await.is_err());
@@ -243,27 +274,5 @@ mod smoke {
                 .is_err()
         );
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod text {
-    use super::nudge_text;
-
-    #[test]
-    fn a_nudge_dm_names_the_sender_the_thread_their_note_and_the_link() {
-        assert_eq!(
-            nudge_text(
-                "Ada",
-                "Checkout",
-                Some(" Any update? "),
-                "https://x/#thread=1"
-            ),
-            "Ada nudged you about the thread \"Checkout\". They wrote: Any update? https://x/#thread=1"
-        );
-        assert_eq!(
-            nudge_text("Ada", "Checkout", Some("  "), "L"),
-            "Ada nudged you about the thread \"Checkout\". L"
-        );
     }
 }
