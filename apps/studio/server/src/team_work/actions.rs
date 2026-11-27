@@ -198,6 +198,13 @@ mod smoke {
             .bind(thread)
             .execute(&mut *tx)
             .await?;
+        sqlx::query(
+            "INSERT INTO workspace_thread_members(thread_id,user_id,role) VALUES($1,$2,'member')",
+        )
+        .bind(thread)
+        .bind(other)
+        .execute(&mut *tx)
+        .await?;
         tx.commit().await?;
         let note = || Some("  Any update?  ".to_owned());
         assert!(send(&state, sender, thread, other, note()).await?);
