@@ -1,4 +1,6 @@
-use crate::authz::{ACTIONS, MEMBER_ACCESS, delegated_actions, listing_snapshot, tier_role_list};
+use crate::authz::{
+    ACTIONS, MEMBER_ACCESS, delegated_actions, listing_failure, listing_snapshot, tier_role_list,
+};
 use crate::{AppState, auth::CurrentUser, error::AppResult};
 use axum::{
     Json,
@@ -15,6 +17,10 @@ pub(super) async fn handler(
     u: CurrentUser,
     Path(org): Path<Uuid>,
 ) -> AppResult<Json<Value>> {
+    overview(&s, &u, org).await.map_err(listing_failure)
+}
+
+async fn overview(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Json<Value>> {
     // A read-only snapshot with a time limit, and no lock on the organization row: a slow
     // overview must not hold back sign-in, MCP calls or model admission.
     let mut tx = listing_snapshot(&s.pool).await?;
