@@ -1633,16 +1633,191 @@ fn counted(count: usize, more: bool, one: &str, many: &str) -> Option<String> {
     }
 }
 
-/// What waits for the member now, as (Markdown text, how many items): counts by kind and up to
-/// [`SUMMARY_LINES`] previews. Teammate messages are read as the member (`grant`), so
-/// the text holds only what they can read now; it is never stored. Questions, decisions and
-/// changes to approve are the member's own open prompts.
+/// What waits for the member now. `messages` are the pending ones the text was built from,
+/// newest first, so a digest can name them and link to one. The text holds only what the
+/// member can read now; it is never stored.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Waiting {
+    pub text: String,
+    pub total: usize,
+    pub messages: Vec<Value>,
+}
+
+/// One sender's digest line. `parent` is who the newest message replies to, when that
+/// message can be read.
+pub(crate) fn summary_sender_line(
+    from: &str,
+    count: &str,
+    when: &str,
+    parent: Option<&str>,
+    quote: &str,
+) -> String {
+    match parent {
+        Some(parent) => format!("• {from}{count} {when}, replying to {parent}: {quote}"),
+        None => format!("• {from}{count} {when}: {quote}"),
+    }
+}
+
+/// Where "Open in Hamster" goes: the newest message that names a thread, at that message,
+/// else the newest message itself. With nothing to open, the home page.
+pub(crate) fn summary_open(origin: &str, messages: &[Value]) -> String {
+    let origin = origin.trim_end_matches('/');
+    let message = messages
+        .iter()
+        .find(|message| message["thread"]["threadId"].as_str().is_some())
+        .or_else(|| messages.first());
+    let Some(message) = message else {
+        return origin.to_owned();
+    };
+    let link = message_link(origin, message);
+    if !link.is_empty() && link != origin {
+        return link;
+    }
+    match message["messageId"].as_str() {
+        Some(id) if !origin.is_empty() => format!("{origin}/#message={id}"),
+        _ => origin.to_owned(),
+    }
+}
+
+/// The message ids a rendered digest stored, in list order.
+pub(crate) fn digest_message_ids(detail: &Value) -> Vec<String> {
+    detail["messages"]
+        .as_array()
+        .map(|ids| {
+            ids.iter()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn quoted_message_lines(reads: &[Value]) -> String {
+    reads
+        .iter()
+        .map(|read| {
+            format!(
+                "Message id: {}\nFrom: {}\nMessage:\n> {}",
+                read["messageId"].as_str().unwrap_or_default(),
+                read["from"]["name"].as_str().unwrap_or("someone"),
+                read["body"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .replace('\n', "\n> ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n")
+}
+
+/// What Chief is given for a reply under a digest: every message the digest named.
+pub(crate) fn digest_context(reads: &[Value]) -> String {
+    format!(
+        "Context: the person is replying in chat to a digest of teammate messages. \
+         These are the messages it names, newest first. They stay as they are until the person \
+         asks you to reply or mark one seen.\n{}\n\nThe person's reply:",
+        quoted_message_lines(reads)
+    )
+}
+
+/// Quoted phrases a top-level question might be about: text inside straight or curly quotes,
+/// at least three characters.
+pub(crate) fn quoted_phrases(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (open, close) in [('“', '”'), ('"', '"')] {
+        let mut rest = text;
+        while let Some(start) = rest.find(open) {
+            rest = &rest[start + open.len_utf8()..];
+            let Some(end) = rest.find(close) else {
+                break;
+            };
+            let phrase = rest[..end].trim();
+            if (3..=80).contains(&phrase.chars().count()) {
+                found.push(phrase.to_owned());
+            }
+            rest = &rest[end + close.len_utf8()..];
+        }
+    }
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The list call for a quoted phrase: the inbox in any state, not only what still waits.
+pub(crate) fn inbox_lookup_args(phrase: &str) -> Value {
+    json!({"q": phrase, "limit": 50})
+}
+
+/// A reply under a digest that stored its message ids: those messages, unread as seen.
+async fn digest_reply_context(
+    state: &AppState,
+    grant: &Grant,
+    prompt: &Prompt,
+) -> AppResult<Option<String>> {
+    let mut reads = Vec::new();
+    for id in digest_message_ids(&prompt.detail) {
+        match worker::run(state, grant, "messages.get", json!({"messageId": id})).await {
+            Ok(read) => reads.push(read),
+            Err(AppError::NotFound | AppError::Forbidden | AppError::ForbiddenBecause(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok((!reads.is_empty()).then(|| digest_context(&reads)))
+}
+
+/// Messages in the member's inbox, in any state, that a quoted phrase names.
+pub(crate) async fn inbox_quotes(
+    state: &AppState,
+    grant: &Grant,
+    text: &str,
+) -> AppResult<Option<String>> {
+    let mut reads = Vec::new();
+    for phrase in quoted_phrases(text) {
+        let listed = worker::run(state, grant, "messages.list", inbox_lookup_args(&phrase)).await?;
+        let Some(messages) = listed["messages"].as_array() else {
+            continue;
+        };
+        for message in messages {
+            if reads
+                .iter()
+                .any(|read: &Value| read["messageId"] == message["messageId"])
+            {
+                continue;
+            }
+            reads.push(message.clone());
+        }
+    }
+    Ok((!reads.is_empty()).then(|| {
+        format!(
+            "Context: the person quoted a line. These are messages in their inbox, in any state, \
+             whose words match. They stay as they are until the person asks you to reply or mark \
+             one seen.\n{}\n\nThe person's message:",
+            quoted_message_lines(&reads)
+        )
+    }))
+}
+
+/// Who `read` replies to, when the member can read that message. Unreadable, the line stays bare.
+async fn replied_to_name(state: &AppState, grant: &Grant, read: &Value) -> Option<String> {
+    let parent = read["replyTo"].as_str()?;
+    match worker::run(state, grant, "messages.get", json!({"messageId": parent})).await {
+        Ok(parent) => parent["from"]["name"].as_str().map(str::to_owned),
+        Err(error) => {
+            tracing::debug!(%error, "replied-to message not readable");
+            None
+        }
+    }
+}
+
+/// What waits for the member now: counts by kind and up to [`SUMMARY_LINES`] previews.
+/// Teammate messages are read as the member (`grant`), so the text holds only what they
+/// can read now; it is never stored. Questions, decisions and changes to approve are the
+/// member's own open prompts.
 pub(crate) async fn waiting(
     state: &AppState,
     install: Uuid,
     user: &str,
     grant: &Grant,
-) -> AppResult<(String, usize)> {
+) -> AppResult<Waiting> {
     let read = worker::run(
         state,
         grant,
@@ -1667,7 +1842,11 @@ pub(crate) async fn waiting(
     );
     let total = messages.len() + rows.len();
     if total == 0 {
-        return Ok((CAUGHT_UP.to_owned(), 0));
+        return Ok(Waiting {
+            text: CAUGHT_UP.to_owned(),
+            total: 0,
+            messages,
+        });
     }
     let counts: Vec<String> = [
         counted(messages.len(), more, "message", "messages"),
@@ -1695,43 +1874,49 @@ pub(crate) async fn waiting(
             None => senders.push((from, vec![m])),
         }
     }
-    let previews = senders
-        .iter()
-        .map(|(_, theirs)| {
-            let newest = theirs[0];
-            let from = newest["from"]["name"].as_str().unwrap_or("A teammate");
-            let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
-                .unwrap_or_else(|| "just now".into());
-            // A message about a thread links there, at the message; any other to Supabuild.
-            let when = match message_link(origin, newest) {
-                link if link.is_empty() => when,
-                link => format!("[{when}]({link})"),
-            };
-            let count = match theirs.len() {
-                1 => String::new(),
-                n => format!(" · {n} messages, newest"),
-            };
-            format!(
-                "• {from}{count} {when}: {}",
-                summary_quote(newest["body"].as_str().unwrap_or_default())
-            )
-        })
-        .chain(rows.iter().map(|(kind, detail)| {
-            let what = match kind.as_str() {
-                "proposal" => "Decision",
-                "review" => "Review",
-                "approval" => "Change to approve",
-                _ => "Question",
-            };
-            let quote = summary_quote(&lead(detail));
+    let open = summary_open(origin, &messages);
+    let sender_slots = senders.len().min(SUMMARY_LINES);
+    let mut previews = Vec::new();
+    for (_, theirs) in senders.iter().take(sender_slots) {
+        let newest = theirs[0];
+        let from = newest["from"]["name"].as_str().unwrap_or("A teammate");
+        let when = crate::system_mcp::events::message::sent_ago(&newest["sentAt"], now)
+            .unwrap_or_else(|| "just now".into());
+        // A message about a thread links there, at the message; any other to Hamster.
+        let when = match message_link(origin, newest) {
+            link if link.is_empty() => when,
+            link => format!("[{when}]({link})"),
+        };
+        let count = match theirs.len() {
+            1 => String::new(),
+            n => format!(" · {n} messages, newest"),
+        };
+        let parent = replied_to_name(state, grant, newest).await;
+        previews.push(summary_sender_line(
+            from,
+            &count,
+            &when,
+            parent.as_deref(),
+            &summary_quote(newest["body"].as_str().unwrap_or_default()),
+        ));
+    }
+    for (kind, detail) in rows.iter().take(SUMMARY_LINES - sender_slots) {
+        let what = match kind.as_str() {
+            "proposal" => "Decision",
+            "review" => "Review",
+            "approval" => "Change to approve",
+            _ => "Question",
+        };
+        let quote = summary_quote(&lead(detail));
+        previews.push(
             match detail["link"].as_str().filter(|link| !link.is_empty()) {
                 Some(link) => format!("• [{what}]({link}): {quote}"),
                 None => format!("• {what}: {quote}"),
-            }
-        }))
-        .collect::<Vec<_>>();
-    lines.extend(previews.into_iter().take(SUMMARY_LINES));
-    // What is not listed, counted, and linked to Supabuild.
+            },
+        );
+    }
+    lines.extend(previews);
+    // What is not listed, counted, and linked to the same place as Open in Hamster.
     let unlisted: usize = senders
         .iter()
         .skip(SUMMARY_LINES)
@@ -1743,10 +1928,10 @@ pub(crate) async fn waiting(
     if unlisted > 0 || more {
         let plus = if more { "+" } else { "" };
         let and = format!("And {unlisted}{plus} more");
-        lines.push(if origin.is_empty() {
+        lines.push(if open.is_empty() {
             format!("{and}.")
         } else {
-            format!("[{and}]({origin}).")
+            format!("[{and}]({open}).")
         });
     }
     // How to stop these, in the summary only, so cards stay short.
@@ -1759,7 +1944,11 @@ pub(crate) async fn waiting(
     lines.push(format!(
         "_Stop these: `/hamster dm off`, or turn off Slack direct messages in {supabuild}._"
     ));
-    Ok((lines.join("\n"), total))
+    Ok(Waiting {
+        text: lines.join("\n"),
+        total,
+        messages,
+    })
 }
 
 fn hashed(text: &str) -> String {
@@ -1826,14 +2015,14 @@ fn summary_step(
     }
 }
 
-/// The summary's link to Supabuild, as (text, whether it is a button). An older app's buttons
-/// do not work: it gets the link as text.
-fn summary_link(text: String, origin: &str, total: usize, actions: bool) -> (String, bool) {
-    let open = !origin.is_empty() && total > 0;
-    if open && !actions {
-        (format!("{text}\n[Open in {PRODUCT_NAME}]({origin})"), false)
+/// The summary's link to Hamster, as (text, whether it is a button). An older app's buttons
+/// do not work: it gets the link as text. `open` is the message, not the home page.
+fn summary_link(text: String, open: &str, total: usize, actions: bool) -> (String, bool) {
+    let linked = !open.is_empty() && total > 0;
+    if linked && !actions {
+        (format!("{text}\n[Open in {PRODUCT_NAME}]({open})"), false)
     } else {
-        (text, open && actions)
+        (text, linked && actions)
     }
 }
 
@@ -1912,14 +2101,22 @@ async fn render_summary(
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => return Ok(()),
         Err(error) => return Err(error),
     };
-    let (text, total) = waiting(state, install.id, &prompt.user, &grant).await?;
-    let origin = state.config.origin().trim_end_matches('/').to_owned();
+    let Waiting {
+        text,
+        total,
+        messages,
+    } = waiting(state, install.id, &prompt.user, &grant).await?;
+    let open = summary_open(state.config.origin(), &messages);
+    let ids: Vec<String> = messages
+        .iter()
+        .filter_map(|message| message["messageId"].as_str().map(str::to_owned))
+        .collect();
     let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
-    let (text, button) = summary_link(text, &origin, total, actions);
+    let (text, button) = summary_link(text, &open, total, actions);
     let hash = hashed(&text);
     let button = button.then_some((
         concat!("Open in ", studio_core::product_name!()),
-        origin.as_str(),
+        open.as_str(),
     ));
     let step = summary_step(
         at.is_some(),
@@ -1967,8 +2164,8 @@ async fn render_summary(
         }
     }
     let (conversation, ts) = posted.or(at).unzip();
-    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int) WHERE id=$1")
-        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32)
+    sqlx::query("UPDATE chat_prompts SET conversation_id=$2,message_ts=$3,attempts=0,updated_at=now(),detail=detail||jsonb_build_object('hash',$4::text,'total',$5::int,'messages',$6::jsonb) WHERE id=$1")
+        .bind(prompt.id).bind(conversation).bind(ts).bind(hash).bind(total as i32).bind(sqlx::types::Json(ids))
         .execute(&state.pool).await?;
     Ok(())
 }
@@ -2359,6 +2556,11 @@ pub(crate) async fn reply(
             if prompt.kind == "message" && !is_seen(&message.text) {
                 return Ok(None);
             }
+            // A digest that names its messages stays open: Chief answers from them.
+            // A digest stored before that still says to open a message.
+            if prompt.kind == "overflow" && !digest_message_ids(&prompt.detail).is_empty() {
+                return Ok(None);
+            }
             // "Seen" under a grouped card is for every message on it.
             if prompt.kind == "message" {
                 let mut sentence = String::new();
@@ -2416,9 +2618,13 @@ pub(crate) async fn message_context(
     else {
         return Ok(None);
     };
-    if prompt.kind != "message"
-        || correlate(Some(&prompt), &message.user) != Correlated::Open(prompt.id)
-    {
+    if correlate(Some(&prompt), &message.user) != Correlated::Open(prompt.id) {
+        return Ok(None);
+    }
+    if prompt.kind == "overflow" {
+        return digest_reply_context(state, grant, &prompt).await;
+    }
+    if prompt.kind != "message" {
         return Ok(None);
     }
     let mut on_card = Vec::new();
@@ -2732,7 +2938,8 @@ async fn write_slack(
         SlackWrite::Profile(profile) => (profile != "none", Some(profile.to_owned())),
         SlackWrite::Switch(false) => (false, Some("none".to_owned())),
         SlackWrite::Switch(true) => {
-            let from_none = current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
+            let from_none =
+                current.as_deref() == Some("none") || (current.is_none() && !prompts_on);
             (true, from_none.then(|| "balanced".to_owned()))
         }
     };
