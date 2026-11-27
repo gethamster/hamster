@@ -437,9 +437,9 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{receipts}"
     );
 
-    // One ask, retried under new operation keys while the task bound to it is longer than a
-    // thread start takes, starts no thread until a retry fits; then it starts one, and its
-    // replay returns that same thread.
+    // A task Studio built past a client's 16,000-byte bound starts its thread, the ask's replay
+    // returns that same thread, and the dispatcher sends the task to the thread's agent. One
+    // longer than a conversation message is refused before any thread exists.
     let read = knowledge_files::execute_with_storage(
         &state,
         &approver.grant,
@@ -450,6 +450,10 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .await?;
     let long_scope = Uuid::new_v4();
     let references: Vec<Uuid> = (0..knowledge_bundle::MAX_REFERENCES)
+        .map(|_| Uuid::new_v4())
+        .collect();
+    let longer_scope = Uuid::new_v4();
+    let long_references: Vec<Uuid> = (0..knowledge_bundle::MAX_REFERENCES)
         .map(|_| Uuid::new_v4())
         .collect();
     let mut files: Vec<Value> = read["files"]
@@ -470,6 +474,18 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             "content": format!("---\ntype: Note\ntitle: Studio test evidence {n}\n---\nEvidence {n}.\n"),
         }));
     }
+    files.push(json!({
+        "id": longer_scope,
+        "path": "scopes/run-the-studio-tests-in-a-sandbox-again.md",
+        "content": format!("---\ntype: Scope\ntitle: {}\nsupabuild:\n  status: proposed\n---\nThe Studio tests run in a delivery sandbox.\n", "Run the Studio tests in a sandbox ".repeat(500)),
+    }));
+    for (n, id) in long_references.iter().enumerate() {
+        files.push(json!({
+            "id": id,
+            "path": format!("notes/{}-{n}.md", "long-studio-evidence".repeat(24)),
+            "content": format!("---\ntype: Note\ntitle: {} {n}\n---\nEvidence {n}.\n", "Long studio evidence".repeat(50)),
+        }));
+    }
     knowledge_files::execute_with_storage(
         &state,
         &approver.grant,
@@ -478,38 +494,88 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         &storage,
     )
     .await?;
-    let ask = |operation: &str, message: String| {
+    let ask_with = |operation: &str, message: String, scope: Uuid, references: &[Uuid]| {
         json!({
             "operationId": operation,
             "title": "Run the Studio tests in a sandbox",
             "message": message,
-            "scopeId": long_scope,
+            "scopeId": scope,
             "references": references,
         })
     };
+    let ask =
+        |operation: &str, message: String| ask_with(operation, message, long_scope, &references);
     let all_threads = |pool: PgPool| async move {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resources WHERE kind='thread'")
             .fetch_one(&pool)
             .await
     };
     let before = all_threads(pool.clone()).await?;
-    for operation in ["studio-tests-a", "studio-tests-b", "studio-tests-c"] {
-        let refused = delegate_as(&state, &approver, ask(operation, "m".repeat(12000))).await;
-        let Err(AppError::Invalid(message)) = refused else {
-            anyhow::bail!("expected a task too long to start, got {refused:?}");
-        };
-        assert!(message.contains("No thread was started"), "{message}");
-        assert_eq!(all_threads(pool.clone()).await?, before, "{operation}");
-    }
-    let fits = ask(
-        "studio-tests-d",
-        "Run cargo test -p studio to green.".into(),
-    );
-    let started = delegate_as(&state, &approver, fits.clone()).await?;
-    let replay = delegate_as(&state, &approver, fits).await?;
+    let long = ask("studio-tests", "m".repeat(12000));
+    let started = delegate_as(&state, &approver, long.clone()).await?;
+    let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
+    let task: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert!(task.len() > START_MESSAGE_MAX, "{}", task.len());
+    let replay = delegate_as(&state, &approver, long).await?;
     assert_eq!(replay["threadId"], started["threadId"], "{replay}");
     assert_eq!(replay["replayed"], json!(true));
     assert_eq!(all_threads(pool.clone()).await?, before + 1);
+    let over = delegate_as(
+        &state,
+        &approver,
+        ask_with(
+            "studio-tests-over",
+            "m".repeat(12000),
+            longer_scope,
+            &long_references,
+        ),
+    )
+    .await;
+    let Err(AppError::Invalid(message)) = over else {
+        anyhow::bail!("expected a task too long to start, got {over:?}");
+    };
+    assert!(message.contains("No thread was started"), "{message}");
+    assert_eq!(all_threads(pool.clone()).await?, before + 1);
+
+    let harness = crate::integrations::conversations::fake_harness::Harness::default();
+    let (runtime, server) = harness.serve().await?;
+    let environment = crate::integrations::conversations::fake_harness::Environment::capture();
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "s".repeat(48));
+        std::env::set_var("STUDIO_HARNESS_URL", &runtime);
+        std::env::set_var("STUDIO_BACKEND_CREDENTIALS_JSON", "{}");
+    }
+    let sandbox = Uuid::new_v4().to_string();
+    sqlx::query("UPDATE team_delivery_environments SET phase='active',generation=1,sandbox_id=$2,sandbox_name='test' WHERE thread_id=$1")
+        .bind(thread).bind(&sandbox).execute(&pool).await?;
+    sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url) VALUES($1,$2,1,$3,'test',$4)")
+        .bind(Uuid::new_v4()).bind(thread).bind(&sandbox).bind(format!("{runtime}/sandboxes/test/")).execute(&pool).await?;
+    let held: Vec<Uuid> = sqlx::query_scalar("UPDATE team_deliveries SET next_attempt_at=next_attempt_at+interval '1 day' WHERE state='queued' AND thread_id<>$1 RETURNING id")
+        .bind(thread).fetch_all(&pool).await?;
+    let dispatched = dispatch_one(&state).await;
+    sqlx::query("UPDATE team_deliveries SET next_attempt_at=next_attempt_at-interval '1 day' WHERE id=ANY($1)")
+        .bind(&held).execute(&pool).await?;
+    server.abort();
+    drop(environment);
+    assert!(dispatched?);
+    let sent: String = sqlx::query_scalar("SELECT state FROM team_deliveries WHERE thread_id=$1")
+        .bind(thread)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(sent, "delivered");
+    assert!(
+        harness
+            .messages
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body["message"] == json!(task)),
+        "the agent never received the task"
+    );
 
     // Who wrote a scope's current text comes from the project's latest 100 publications.
     // When the author's publication is older than that window, the author is unknown, so
