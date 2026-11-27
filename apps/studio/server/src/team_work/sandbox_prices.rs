@@ -137,6 +137,16 @@ async fn fetch(state: &AppState) -> Result<Rates, String> {
     Rates::parse(&value).ok_or_else(|| "account site sent no sandbox prices".into())
 }
 
+/// Settings > Delivery's price table for the offered `sizes`, or nothing where this
+/// installation is not billed.
+pub(crate) async fn for_sizes(state: &AppState, sizes: &[String]) -> Option<Value> {
+    if !spend::billed(state) {
+        return None;
+    }
+    let sizes: Vec<&str> = sizes.iter().map(String::as_str).collect();
+    Some(table(&current(state).await, &sizes))
+}
+
 /// The hourly price of each of `sizes` without and with Docker, for Settings > Delivery, and
 /// whether sandbox time is charged yet.
 pub(crate) fn table(rates: &Rates, sizes: &[&str]) -> Value {
