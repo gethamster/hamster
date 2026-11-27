@@ -1,6 +1,12 @@
 // What a member sees about their own Slack direct-message switch (Settings > Agents).
 import { PRODUCT_NAME } from './product-name.mjs';
 
+/** Where Slack asks run, and the page that changes that project. Empty when the app has no project. */
+export function askProjectText(projectName) {
+  if (!projectName) return '';
+  return `Asks run in ${projectName}. An admin changes that project in Organization → Agents.`;
+}
+
 /** The row's one line of help: Slack not linked, the admin's setting off, or what the switch does. */
 export function directMessagesHelp(state) {
   if (!state?.linked) return `Slack isn't linked. In Slack, send /hamster updates to the ${PRODUCT_NAME} app and open the link it sends.`;
