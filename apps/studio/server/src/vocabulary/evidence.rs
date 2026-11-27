@@ -1,5 +1,6 @@
-//! What vocabulary learning reads (ADR 0012): people's own messages to Chief in project
-//! threads (shared) and in their own Chief sessions (private to them), the code's
+//! What vocabulary learning reads (ADR 0012): people's own messages to Chief, typed or
+//! relayed by their own agent over MCP, in project threads (shared) and in their own Chief
+//! sessions (private to them), the code's
 //! inventory as it changes, and names delivery had to invent. Bounded and expiring;
 //! excerpts are cleared once settled. Capture never fails the send.
 use super::settings;
@@ -44,7 +45,8 @@ impl Source {
     }
 }
 
-/// Called after a human message was accepted for delivery, beside memory capture.
+/// Called after a person's message was accepted for delivery: typed by them, or an ask their
+/// own agent relayed over MCP. Delivery's own team messages are never captured.
 pub async fn capture_message(
     state: &AppState,
     org: Uuid,
@@ -87,6 +89,7 @@ async fn try_capture_message(
         "SELECT c.project_id,c.thread_id IS NULL AS personal FROM agent_conversations c JOIN resources r ON r.id=c.id \
          WHERE c.id=$1 AND c.org_id=$2 AND c.project_id IS NOT NULL \
          AND NOT c.isolated AND c.application_id='system-agent' \
+         AND NOT EXISTS(SELECT 1 FROM team_work w WHERE w.conversation_id=c.id) \
          AND ((c.thread_id IS NULL AND r.private AND c.creator_id=$3) \
               OR (c.thread_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM resources t WHERE t.id=c.thread_id AND t.private)))",
     )

@@ -48,6 +48,82 @@
       ]
     },
     {
+      "id": "vocabulary-grows-from-the-teams-code",
+      "title": "The vocabulary grows from the team's code in Our Git",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "The project's code is kept in Our Git and a delivery on the project is unfinished",
+      "when": "Ana's repository is connected and Hamster checks it for new commits",
+      "then": "Learning scans the base branch, runs one code area at a time and adds learned terms, each showing the code it came from",
+      "falsifier": "The vocabulary stays at the starter terms, or learning waits for the delivery to finish",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has our vocabulary learned anything from the code yet?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. It scanned oss-system in Our Git and now holds 21 terms: 18 learned from the code, such as Dependency preparation and Signals, and 3 starter terms. Each learned term names the code area it came from.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "read-how-learning-is-going",
+      "title": "Read how vocabulary learning is going",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Learning has read code and Ana's own asks, and one new name appears only in her private asks",
+      "when": "Ana asks her client how the vocabulary is learning",
+      "then": "The client reports terms by origin with their sources, the name held until shared material uses it, evidence waiting by source, and whether the vocabulary is settling",
+      "falsifier": "The status shows a held private name as a published term, or names the private conversation it came from",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "How is our vocabulary learning going?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "21 terms (18 learned, 3 starter), all 17 code areas read. “Sandbox recycle” is held: only your private asks use it, so it waits until shared work does. 8 definitions were refused in the last 30 days because the evidence did not back them; nothing was undone.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
       "id": "read-learned-term",
       "title": "Read the learned term from a client",
       "who": "Ben",
