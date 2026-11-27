@@ -618,7 +618,7 @@ function WorkspaceApp() {
               />
               </ThreadScopeContext.Provider>
             ) : (
-              <LoadingPulse label="Loading thread…" />
+              <PageContent fill><LoadingPulse label="Loading thread…" /></PageContent>
             )}
           </section>
         )}
