@@ -424,7 +424,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"after":uuid(),"revision":uuid()}),
                 &[],
             ),
         ),

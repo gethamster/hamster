@@ -64,10 +64,10 @@ struct Publish {
     removed: Option<Vec<Uuid>>,
 }
 
-/// Most files one published revision may hold.
-pub(crate) const MAX_FILES: usize = 2048;
-/// Most content bytes one published revision may hold.
-pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Most content bytes one document may hold. A revision holds any number of documents:
+/// whole-corpus transfers go in pages or as changes against a base, so no request has to
+/// carry them all.
+pub(crate) const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 /// The complete file set a publication proposes: its snapshot, or its delta applied to the base.
 fn proposed_files(
@@ -142,14 +142,11 @@ fn invalid(message: &str) -> AppError {
 }
 
 fn validate(files: &[File]) -> AppResult<()> {
-    if files.is_empty() || files.len() > MAX_FILES {
-        return Err(invalid(&format!(
-            "A published revision holds between 1 and {MAX_FILES} files."
-        )));
+    if files.is_empty() {
+        return Err(invalid("A published revision holds at least one file."));
     }
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    let mut total = 0;
     for file in files {
         if file.path.len() > 512
             || !file.path.ends_with(".md")
@@ -171,9 +168,11 @@ fn validate(files: &[File]) -> AppResult<()> {
                 "Reserved OKF index.md and log.md paths are not concept documents; this endpoint publishes concepts only.",
             ));
         }
-        total += file.content.len();
-        if total > MAX_BYTES {
-            return Err(invalid("Knowledge snapshot exceeds 16 MiB."));
+        if file.content.len() > MAX_FILE_BYTES {
+            return Err(invalid(&format!(
+                "The document {} is larger than 1 MiB. Split it into smaller documents.",
+                file.path
+            )));
         }
         // Preserve the original UTF-8 bytes, including unknown provenance/extension fields.
         let normalized = file.content.replace("\r\n", "\n");

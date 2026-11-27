@@ -3,6 +3,11 @@
 //! sandbox or harness session: a replacement or woken workspace rebuilds each tree
 //! from exact versions, and one member's separate conversations never mix.
 //! Publication stays separate.
+//!
+//! A tree is saved and restored either whole (`files`) or as its changes against the base
+//! revision (`changed` and `removed`). The changes keep each request small whatever the
+//! size of the corpus: a whole tree of a few hundred documents is already over the 2 MiB
+//! request limit. The stored manifest always lists the whole tree.
 use super::*;
 
 #[derive(Deserialize, Serialize)]
@@ -11,7 +16,15 @@ struct Save {
     action: String,
     operation_id: String,
     base_revision: Option<Uuid>,
-    files: Vec<File>,
+    /// The whole tree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    files: Option<Vec<File>>,
+    /// Changes against `base_revision`: files added or replaced by stable ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed: Option<Vec<File>>,
+    /// Changes against `base_revision`: stable IDs removed from the base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    removed: Option<Vec<Uuid>>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -44,14 +57,15 @@ pub(super) async fn execute(
             authorize(state, &authority, "edit").await?;
             let input: Save = serde_json::from_value(args.clone())
                 .map_err(|_| invalid("Invalid draft checkpoint."))?;
+            let normal = |files: Option<Vec<File>>| {
+                files.map(|files| files.into_iter().map(normalize::file).collect())
+            };
             let input = Save {
-                files: input.files.into_iter().map(normalize::file).collect(),
+                files: normal(input.files),
+                changed: normal(input.changed),
                 ..input
             };
             crate::integrations::operations::validate_operation(&input.operation_id)?;
-            if !input.files.is_empty() {
-                validate(&input.files)?;
-            }
             let fingerprint = digest(&serde_json::to_vec(&input).map_err(anyhow::Error::from)?);
             if let Some(row) = sqlx::query("SELECT id,request_sha256,file_count FROM knowledge_draft_checkpoints WHERE conversation_id=$1 AND operation_id=$2")
                 .bind(conversation).bind(&input.operation_id).fetch_optional(&state.pool).await?
@@ -61,19 +75,47 @@ pub(super) async fn execute(
                 }
                 return Ok(json!({"checkpointId":row.get::<Uuid,_>("id"),"files":row.get::<i32,_>("file_count"),"replayed":true}));
             }
+            let base = match input.base_revision {
+                Some(revision) if input.files.is_none() => {
+                    load_unchecked(state, project, Some(revision), storage)
+                        .await?
+                        .files
+                }
+                _ => Vec::new(),
+            };
+            let tree = proposed_files(
+                &base,
+                input.files.clone(),
+                input.changed.clone(),
+                input.removed.clone(),
+                input.base_revision.is_some(),
+            )?;
+            if !tree.is_empty() {
+                validate(&tree)?;
+            }
             let id = Uuid::new_v4();
             let prefix = format!("projects/{project}/drafts/{conversation}/{id}");
             let mut entries = Vec::new();
-            for file in &input.files {
-                let object = storage
-                    .put(
-                        &format!("{prefix}/{}.md", file.id),
-                        file.content.clone().into_bytes(),
-                    )
-                    .await?;
+            for file in tree {
+                // A file unchanged from the base keeps the base's stored object.
+                let unchanged = base
+                    .iter()
+                    .find(|b| b.0 == file.id && b.1 == file.path && b.2 == file.content)
+                    .map(|b| b.3.clone());
+                let object = match unchanged {
+                    Some(object) => object,
+                    None => {
+                        storage
+                            .put(
+                                &format!("{prefix}/{}.md", file.id),
+                                file.content.into_bytes(),
+                            )
+                            .await?
+                    }
+                };
                 entries.push(Entry {
                     id: file.id,
-                    path: file.path.clone(),
+                    path: file.path,
                     object,
                 });
             }
@@ -105,6 +147,22 @@ pub(super) async fn execute(
                 .map_err(anyhow::Error::from)?;
             let entries: Vec<Entry> =
                 serde_json::from_value(body["files"].clone()).map_err(anyhow::Error::from)?;
+            let base_revision: Option<Uuid> = row.get("base_revision");
+            // `changes`: answer with the tree's changes against its base, so the reply stays
+            // small; the agent reads the base revision in pages.
+            let base = match base_revision {
+                Some(revision) if args["changes"] == true => Some(
+                    manifest_at(state, project, Some(revision), storage)
+                        .await?
+                        .1
+                        .files,
+                ),
+                _ => None,
+            };
+            let (entries, removed) = match &base {
+                Some(base) => changes(base, entries),
+                None => (entries, Vec::new()),
+            };
             let mut files = Vec::new();
             for entry in entries {
                 match authorize_file(state, &authority, entry.id, "read").await {
@@ -116,13 +174,37 @@ pub(super) async fn execute(
                     .map_err(|_| invalid("Draft checkpoint is not UTF-8."))?;
                 files.push(json!({"id":entry.id,"path":entry.path,"content":content}));
             }
-            Ok(
-                json!({"checkpoint":row.get::<Uuid,_>("id"),"treeId":conversation,"baseRevision":row.get::<Option<Uuid>,_>("base_revision"),
-                "savedAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at"),"files":files}),
-            )
+            let mut restored = json!({"checkpoint":row.get::<Uuid,_>("id"),"treeId":conversation,"baseRevision":base_revision,
+                "savedAt":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at")});
+            if base.is_some() {
+                restored["changed"] = json!(files);
+                restored["removed"] = json!(removed);
+            } else {
+                restored["files"] = json!(files);
+            }
+            Ok(restored)
         }
         _ => Err(invalid("Draft action must be save or restore.")),
     }
+}
+
+/// The entries that differ from the base manifest (by path or bytes), and the base IDs the
+/// tree no longer holds.
+fn changes(base: &[ManifestFile], entries: Vec<Entry>) -> (Vec<Entry>, Vec<Uuid>) {
+    let removed = base
+        .iter()
+        .filter(|b| !entries.iter().any(|e| e.id == b.id))
+        .map(|b| b.id)
+        .collect();
+    let changed = entries
+        .into_iter()
+        .filter(|e| {
+            !base
+                .iter()
+                .any(|b| b.id == e.id && b.path == e.path && b.object.sha256() == e.object.sha256())
+        })
+        .collect();
+    (changed, removed)
 }
 
 fn digest_ref(object: &ObjectRef) -> String {
