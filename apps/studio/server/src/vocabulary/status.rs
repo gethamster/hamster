@@ -21,8 +21,8 @@ const TITLES: i64 = 50;
 pub(crate) fn describe(reference: &str, private: bool) -> Value {
     let (kind, detail) = match reference.split_once(':') {
         Some(("inventory", rest)) => match rest.split_once('#') {
-            Some((at, area)) => ("code area", format!("{area} in {at}")),
-            None => ("code change", rest.to_owned()),
+            Some((at, area)) => ("code area", format!("{area} in {}", short_commit(at))),
+            None => ("code change", short_commit(rest)),
         },
         Some(("message", _)) if private => ("private message", String::new()),
         Some(("message", rest)) => (
@@ -38,6 +38,17 @@ pub(crate) fn describe(reference: &str, private: bool) -> Value {
         json!({"kind": kind})
     } else {
         json!({"kind": kind, "detail": detail})
+    }
+}
+
+/// `owner/repo@<commit>` as `repo at <first 8 of commit>`.
+fn short_commit(at: &str) -> String {
+    let (repo, commit) = at.rsplit_once('@').unwrap_or((at, ""));
+    let repo = repo.rsplit('/').next().unwrap_or(repo);
+    if commit.is_empty() {
+        repo.to_owned()
+    } else {
+        format!("{repo} at {}", commit.chars().take(8).collect::<String>())
     }
 }
 
@@ -200,12 +211,12 @@ mod tests {
     #[test]
     fn sources_read_in_plain_words_and_private_ones_say_nothing_more() {
         assert_eq!(
-            describe("inventory:oss/system@abc#apps/studio", false),
-            json!({"kind":"code area","detail":"apps/studio in oss/system@abc"})
+            describe("inventory:oss/system@b97169f0fa3d23ed#apps/studio", false),
+            json!({"kind":"code area","detail":"apps/studio in system at b97169f0"})
         );
         assert_eq!(
             describe("inventory:oss/system@abc", false),
-            json!({"kind":"code change","detail":"oss/system@abc"})
+            json!({"kind":"code change","detail":"system at abc"})
         );
         let conversation = Uuid::nil();
         assert_eq!(
