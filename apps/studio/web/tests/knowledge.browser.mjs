@@ -207,8 +207,8 @@ try{
   await page.setViewportSize({width:1280,height:920});
   await page.getByRole('button',{name:'Links',exact:true}).click();
   await page.getByText('No linked documents.').waitFor();
-  const emptyLinks=await page.getByText('No linked documents.').evaluate(el=>{const text=el.getBoundingClientRect();const body=el.closest('.knowledge-document-body').getBoundingClientRect();return {font:parseFloat(getComputedStyle(el).fontSize),x:Math.abs(text.x+text.width/2-body.x-body.width/2),y:Math.abs(text.y+text.height/2-body.y-body.height/2)};});
-  assert.ok(emptyLinks.font>=16&&emptyLinks.x<2&&emptyLinks.y<2,'empty Links is readable and centered in the available document panel');
+  const emptyLinks=await page.getByText('No linked documents.').evaluate(el=>{const text=el.getBoundingClientRect();const scroller=el.closest('.knowledge-document-body');const body=scroller.getBoundingClientRect();const end=parseFloat(getComputedStyle(scroller).paddingRight);return {font:parseFloat(getComputedStyle(el).fontSize),x:Math.abs(text.x+text.width/2-body.x-(body.width-end)/2),y:Math.abs(text.y+text.height/2-body.y-body.height/2)};});
+  assert.ok(emptyLinks.font>=16&&emptyLinks.x<2&&emptyLinks.y<2,'empty Links is readable and centered in the document column (the scroller reaches the panel edge past it)');
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-links-empty.png`,animations:'disabled'});
   await page.getByRole('button',{name:'Versions',exact:true}).click();
   await page.getByRole('list',{name:'Versions',exact:true}).waitFor();

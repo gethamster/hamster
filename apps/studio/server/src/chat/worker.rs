@@ -363,7 +363,7 @@ async fn route(
     }
     let Some(project) = install.project_id else {
         tell(install, &message, &format!(
-            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Hamster under Settings → Integrations.",
             install.provider.label()
         )).await?;
         return Ok(true);
@@ -731,7 +731,7 @@ async fn continue_ask(
 
 fn answer_in_studio(state: &AppState) -> String {
     format!(
-        "The agent is waiting for your answers in Studio. Answer there to continue: {}",
+        "The agent is waiting for your answers in Hamster. Answer there to continue: {}",
         state.config.origin().trim_end_matches('/')
     )
 }
@@ -895,10 +895,10 @@ async fn tell_button(
         .await
 }
 
-/// The click value of "Ask Supabuild": run the message it names as if it mentioned the app.
+/// The click value of "Ask Hamster": run the message it names as if it mentioned the app.
 const ASK_NAMED: &str = "named:";
 
-/// A click on "Ask Supabuild": who clicked, and the message (by its event) it is for.
+/// A click on "Ask Hamster": who clicked, and the message (by its event) it is for.
 struct AskClick {
     user: String,
     event: String,
@@ -917,7 +917,7 @@ impl AskClick {
     }
 }
 
-/// Acts on "Ask Supabuild": only for the person who sent the message it names, and only while
+/// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
 async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<bool> {
     let envelope: Option<Value> =
@@ -1052,7 +1052,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         Ok(read) => read,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             ask.post_once(state, &install, ask.state, "failed",
-                "I can no longer read this ask as you, because your link to Studio ended. Send me a message to link again.").await?;
+                "I can no longer read this ask as you, because your link to Hamster ended. Send me a message to link again.").await?;
             return Ok(true);
         }
         Err(error) => return Err(error),
@@ -1469,7 +1469,7 @@ fn phase_notice(title: &str, phase: &str, url: &str) -> String {
 
 fn questions(result: &Value, origin: &str) -> String {
     let mut text = String::from(
-        "The agent has a question for you. Answer it in Studio, and I will post the answer here.",
+        "The agent has a question for you. Answer it in Hamster, and I will post the answer here.",
     );
     for request in result["inputRequests"]
         .as_object()

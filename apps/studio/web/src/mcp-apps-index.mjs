@@ -12,8 +12,8 @@ export const VOCABULARY = [
   { pills: ["Rejected", "Archived", "Superseded"], meaning: "No longer in force" },
   { buttons: ["Accept", "Reject"], meaning: "Decide a proposal here" },
   { buttons: ["Accepting…", "Rejecting…"], busy: true, meaning: "The decision is on its way" },
-  { buttons: ["Open in Studio"], meaning: "The card's Studio page" },
-  { buttons: ["Review in Studio"], outline: true, meaning: "Decided in Studio, not here" },
+  { buttons: ["Open in Hamster"], meaning: "The card's Hamster page" },
+  { buttons: ["Review in Hamster"], outline: true, meaning: "Decided in Hamster, not here" },
   { buttons: ["Show more", "Show all"], outline: true, meaning: "More rows, or every row fullscreen" },
 ];
 
@@ -33,7 +33,7 @@ export const SURFACES = [
       { id: "receipt", label: "Receipt", result: "decision-accepted-here.shaped", mode: "fullscreen" },
       { id: "rejecting", label: "Rejecting", result: "decision-proposal.shaped", act: { click: "Reject" }, calls: { decide_proposal: "hold" } },
       { id: "refused", label: "Refused", result: "decision-proposal.shaped", act: { click: "Accept" }, calls: { decide_proposal: "decide:forbidden", show_decision: "decision-proposal.shaped" } },
-      { id: "review", label: "Review in Studio", result: "decision-proposal-review.shaped" },
+      { id: "review", label: "Review in Hamster", result: "decision-proposal-review.shaped" },
       { id: "accepted", label: "Accepted", result: "decision-accepted.shaped" },
       { id: "rejected", label: "Rejected", result: "decision-rejected.shaped" },
       { id: "retired", label: "Archived", result: "decision-retired.shaped" },

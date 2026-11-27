@@ -140,31 +140,11 @@ pub(crate) async fn effective_slack(
 /// existing webhook's progress events on 26 Nov 2026.
 pub(crate) const DEFAULT_CONNECTION_PROFILE: &str = "all";
 
-/// What each connection profile sends, in the order Settings shows them.
+/// What each connection profile sends, in the order Settings shows them. Defined in
+/// `studio-core` so the Settings API in `studio-identity` returns the same lines.
 /// `allows_event` is the filter: `all` sends every event, `none` sends none, and
-/// `balanced` sends only what [`crate::chat::prompts::aimed_at`] keeps. The ontology,
-/// `read notifications` and a refused value all use these lines.
-pub(crate) const CONNECTION_LEVELS: &[(&str, &str, &str)] = &[
-    (
-        "all",
-        "All",
-        "Every update, including progress and results.",
-    ),
-    (
-        "balanced",
-        "Balanced",
-        "Questions, direct messages, decisions, proposals, and reviews.",
-    ),
-    ("none", "None", "No updates."),
-];
-
-/// `read notifications`'s `levels`: each value with the name Settings shows and its meaning.
-pub(crate) fn connection_levels() -> Vec<serde_json::Value> {
-    CONNECTION_LEVELS
-        .iter()
-        .map(|(value, label, meaning)| json!({"value": value, "label": label, "meaning": meaning}))
-        .collect()
-}
+/// `balanced` sends only what [`crate::chat::prompts::aimed_at`] keeps.
+pub(crate) use studio_core::notification_levels::{CONNECTION_LEVELS, connection_levels};
 
 /// The ontology's level table. The same lines as [`connection_levels`] and [`refuse_profile`].
 pub(crate) fn connection_level_table() -> String {

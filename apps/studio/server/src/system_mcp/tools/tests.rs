@@ -219,7 +219,7 @@ fn five_tools_named_by_verb_with_honest_hints() {
         assert_eq!(hints["destructiveHint"], !reads, "{name}");
         assert_eq!(
             hints["openWorldHint"], !reads,
-            "{name}: only agent work reaches past Supabuild"
+            "{name}: only agent work reaches past Hamster"
         );
         // Keyed routes enforce their key (`writes_need_a_key_and_refusals_teach_it`); the rest
         // change nothing (`chief.cancel`) or key by the request and answer (`chief.update`).
@@ -627,7 +627,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None, true);
     with_suggestion(&mut result, &Value::Null);
     assert!(result["structuredContent"].get("suggestion").is_none());
-    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    let offer = json!({"ask": "Do you want Hamster updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(
@@ -636,7 +636,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     );
     assert!(text.contains("## Messages from teammates"), "{text}");
     assert!(
-        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
+        text.ends_with("> Do you want Hamster updates in this chat?\n"),
         "{text}"
     );
     assert_eq!(result["structuredContent"]["suggestion"], offer);
@@ -646,7 +646,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 fn read_root_offers_message_delivery_without_waiting_for_setup() {
     // In `read /`'s call order: the offer, then setup.
     let mut result = ontology(None, true);
-    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    let offer = json!({"ask": "Do you want Hamster updates in this chat?"});
     with_suggestion(&mut result, &offer);
     super::with_source(
         &mut result,
@@ -658,7 +658,7 @@ fn read_root_offers_message_delivery_without_waiting_for_setup() {
     assert!(text.starts_with(INDEX.as_str()));
     let offer_at = text
         .find(
-            "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Supabuild updates in this chat?\n",
+            "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Hamster updates in this chat?\n",
         )
         .unwrap_or_else(|| panic!("{text}"));
     assert!(
@@ -3569,10 +3569,10 @@ fn a_completed_thread_whose_change_merged_says_merged_as_its_commit() {
 fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     let shown = |source: Value| {
         let mut result =
-            json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
+            json!({"content": [{"type": "text", "text": "# Hamster"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with("# Supabuild"));
+        assert!(text.starts_with("# Hamster"));
         text.contains("## Connections for coding work")
     };
     let next = "Connect GitHub.";
@@ -3595,7 +3595,7 @@ fn read_root_shows_setup_when_access_gives_no_own_link_step() {
         "mustConnectGitHub": true, "nextStep": "Wait for the approval."});
     let shown = |access: Option<Value>| {
         let mut result =
-            json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
+            json!({"content": [{"type": "text", "text": "# Hamster"}], "structuredContent": {}});
         if let Some(access) = access {
             result["structuredContent"]["access"] = access;
         }
@@ -3752,7 +3752,7 @@ fn running_work_offers_updates_and_forbids_a_later_promise() {
     failed["isError"] = json!(true);
     assert!(!work_runs_on(&thread, &failed));
 
-    let help = json!({"messageDelivery": {"connection": "none"}, "suggestion": {"ask": "Do you want Supabuild updates?"}});
+    let help = json!({"messageDelivery": {"connection": "none"}, "suggestion": {"ask": "Do you want Hamster updates?"}});
     let mut result = shown("running", "state");
     with_waiting_work_offer(&mut result, &help);
     let text = result["content"][1]["text"].as_str().unwrap();
@@ -3760,7 +3760,7 @@ fn running_work_offers_updates_and_forbids_a_later_promise() {
         text.contains("Do not say you will tell them later"),
         "{text}"
     );
-    assert!(text.contains("> Do you want Supabuild updates?"), "{text}");
+    assert!(text.contains("> Do you want Hamster updates?"), "{text}");
     assert_eq!(
         result["structuredContent"]["suggestion"],
         help["suggestion"]

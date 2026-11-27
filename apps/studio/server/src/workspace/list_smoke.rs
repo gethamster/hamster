@@ -471,6 +471,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         None,
         500,
+        None,
     )
     .await?;
     let original_message =
@@ -491,6 +492,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         None,
         None,
         500,
+        None,
     )
     .await?;
     assert_eq!(
