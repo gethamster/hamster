@@ -158,6 +158,7 @@ try{
   await open.focus();await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   await documentStatus('readonly','Accepted',[]);
+  assert.deepEqual(await page.getByRole('group',{name:'Knowledge document views'}).getByRole('button').allTextContents(),['Document','Links','Activity','People','Versions'],'the document tabs keep Document, Links, Activity, People, Versions');
   const documentAlignment=await page.locator('.knowledge-document').evaluate(root=>{
     const tab=root.querySelector('.page-tabs button');const title=root.querySelector('.inline-document-title');const byline=root.querySelector('[data-testid=document-byline]');
     const inset=element=>element.getBoundingClientRect().left+parseFloat(getComputedStyle(element).paddingLeft);
@@ -239,6 +240,7 @@ try{
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).click();
   await documentStatus('reference','Reference',[]);
+  assert.equal(await page.locator('.knowledge-document [data-testid=document-byline]').count(),0,'a Reference document with no proposer or waiting line shows no byline');
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('combobox',{name:'Filter knowledge type'}).click();
   await page.getByRole('option',{name:'Vocabulary',exact:true}).click();
