@@ -541,6 +541,7 @@ correct changes in {productName}. It can't be changed here.
 |---|---|---|---|
 | read | `vocabulary[?standing=…][&limit=1-500][&revision=<revision>]` | none | Lists the terms, each with its preferred name, aliases, avoided names, definition and code anchors. |
 | search | `vocabulary?q=<text>[&limit=1-64][&revision=<revision>]` | none | The accepted terms the text names, by any of their names: paste a message or request as `q` to learn the words to use. |
+| read | `vocabulary/status` | none | How learning is going: each term with where it came from, evidence waiting by source, held names, recent runs, code scans and whether the vocabulary is settling. |
 | read | `vocabulary/<termId>[?revision=<revision>]` | none | One term with its links and whether each code anchor still exists. |
 
 ## teammates

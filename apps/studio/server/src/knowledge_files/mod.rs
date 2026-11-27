@@ -877,7 +877,11 @@ async fn execute_authorized(
             with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
-        "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
+        "vocabulary.glossary"
+        | "vocabulary.terms"
+        | "vocabulary.term"
+        | "vocabulary.coverage"
+        | "vocabulary.status" => {
             vocabulary::read::execute(state, grant, operation, args, storage).await
         }
         "knowledge.read" => {

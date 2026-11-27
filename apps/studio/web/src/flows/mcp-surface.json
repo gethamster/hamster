@@ -2808,6 +2808,28 @@
     },
     {
       "server": "instance",
+      "name": "read vocabulary/status",
+      "description": "How vocabulary learning is going in the project: each term with its origin, standing and sources in plain words, names held until shared material uses them, evidence by source and state, recent runs, code scans and convergence gauges over 30 days. A private source names no conversation. Current project read permission is required.",
+      "kind": "read",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
+      "journeySteps": [
+        {
+          "flow": "project-learning",
+          "step": "vocabulary-grows-from-the-teams-code"
+        },
+        {
+          "flow": "project-learning",
+          "step": "read-how-learning-is-going"
+        }
+      ],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "read",
+      "path": "vocabulary/status",
+      "availability": []
+    },
+    {
+      "server": "instance",
       "name": "search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
       "description": "Finds accepted vocabulary terms mentioned in text, including matches through aliases. Terms come only from documents you can currently read, and a term outside the visible graph returns NotFound. Searching only accepted terms reflects their standing, not an additional permission grant. The instance bearer token must be valid, unexpired and unrevoked. Current project read permission is required even for an empty corpus.",
       "kind": "read",
@@ -3393,6 +3415,7 @@
         "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>",
         "instance:create knowledge/<document path>?key=<key>",
         "instance:read vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]",
+        "instance:read vocabulary/status",
         "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
         "instance:read vocabulary/<termId>[?revision=<revision>]",
         "instance:read memory[?limit=1-50]",
@@ -12293,6 +12316,26 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E44": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Hamster checks the project's Our Git repositories for a new commit on the base branch, scans it, and learns the vocabulary one code area at a time while deliveries keep running; each learned term names the code it came from.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "16-project-learning.json",
+                "step": "vocabulary-grows-from-the-teams-code"
               }
             ]
           }
