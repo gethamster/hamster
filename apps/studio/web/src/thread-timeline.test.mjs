@@ -190,10 +190,28 @@ test('Close and Reopen show on the thread with who and why; other outcomes stay 
   ]);
 });
 
+test('a nudge shows on the thread as a quiet line; an idle notice does not, its status line says it', () => {
+  const quiet = { ...talked, conversation: [
+    { entryId: 'n1', kind: 'nudge', at: '2026-11-24T10:00:00Z', summary: 'Max nudged Edwin', body: 'Any update?', by: { memberId: 'max', name: 'Max' }, to: [{ memberId: 'ed', name: 'Edwin' }], data: {} },
+    { entryId: 'i1', kind: 'idle', at: '2026-11-25T10:00:00Z', summary: 'The thread went idle: it has had no activity for 24 hours', by: null, to: [{ memberId: 'max', name: 'Max' }], data: {} },
+  ] };
+  const lines = timelineEvents(quiet).filter(event => event.key.startsWith('entry:'));
+  assert.deepEqual(lines.map(event => [event.entry, event.text, event.system]), [
+    ['nudge', 'Max nudged Edwin', true],
+  ]);
+});
+
 test('a proposal brought to the thread names who brought it and who it waits on', () => {
   const proposed = timelineEvents(talked).find(event => event.key.startsWith('proposal:d1'));
   assert.equal(proposed.text, 'Max proposed a decision');
   assert.equal(proposed.detail, 'Waiting on Edwin');
+});
+
+test('a proposal waiting on the viewer says you, first', () => {
+  const conversation = talked.conversation.map(entry => entry.kind === 'proposal'
+    ? { ...entry, to: [{ memberId: 'ed', name: 'Edwin' }, { memberId: 'max', name: 'Max' }] } : entry);
+  const proposed = timelineEvents({ ...talked, conversation }).find(event => event.key.startsWith('proposal:d1'));
+  assert.equal(proposed.detail, 'Waiting on you and Edwin');
 });
 
 test('conversation lines are attributed and say what changed', () => {

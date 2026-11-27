@@ -874,6 +874,105 @@
           }
         },
         {
+          "id": "D71",
+          "label": "An admin sets the project's Docker and sandbox sizes",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "an-admin-sets-docker-and-sizes"
+          }
+        },
+        {
+          "id": "D72",
+          "label": "With Docker off, docker says so and the work carries on",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "docker-off-says-so-and-the-work-carries-on"
+          }
+        },
+        {
+          "id": "D73",
+          "label": "The thread shows its sandbox's size and Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-thread-shows-the-sandboxs-size-and-docker"
+          }
+        },
+        {
+          "id": "D74",
+          "label": "A sandbox never moves above the project's largest size",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-step-up-stops-at-the-largest-size"
+          }
+        },
+        {
+          "id": "D75",
+          "label": "Each sandbox size's price shows, without and with Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "see-what-each-sandbox-size-costs"
+          }
+        },
+        {
+          "id": "D76",
+          "label": "The thread shows its sandbox's cost so far",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "the-thread-shows-its-sandbox-cost"
+          }
+        },
+        {
+          "id": "D77",
+          "label": "Sandboxes are recorded but not charged while charging is off",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "nothing-is-charged-until-charging-is-on"
+          }
+        },
+        {
+          "id": "D78",
+          "label": "Once charging is on, sandbox minutes come from credits",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "charging-takes-each-minute-from-credits"
+          }
+        },
+        {
+          "id": "D79",
+          "label": "A Standalone install never bills sandbox time",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "standalone-is-never-billed"
+          }
+        },
+        {
           "id": "D66",
           "label": "The delivery raises its own change",
           "actor": "system",

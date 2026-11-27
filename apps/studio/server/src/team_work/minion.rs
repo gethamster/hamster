@@ -825,9 +825,23 @@ async fn lifecycle(
     Ok(Json(lifecycle_action(&state, &input).await?))
 }
 
+/// The size and Docker state an activation reports for its sandbox
+/// (`"sandbox":{"size":"large","docker":true}`); a size Studio does not know is dropped.
+fn placed_shape(input: &Value) -> (Option<&str>, Option<bool>) {
+    let sandbox = &input["sandbox"];
+    let size = sandbox["size"]
+        .as_str()
+        .filter(|size| crate::delivery_settings::size_label(size).is_some());
+    (size, sandbox["docker"].as_bool())
+}
+
 pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResult<Value> {
     let action = text(input, "action", 32)?;
     if action == "desired" {
+        // The owner says which thread sizes its host may place (Settings > Delivery).
+        if let Some(sizes) = input.get("sizes") {
+            crate::delivery_settings::record_offer(&state.pool, sizes).await?;
+        }
         let mut environments = desired(state).await?;
         environments.extend(super::workspace::desired(state).await?);
         return Ok(json!({ "environments": environments }));
@@ -934,8 +948,11 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     &variable_environment,
                 )
                 .await?;
-                sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,variables_snapshot) VALUES($1,$2,$3,$4,$5,$6,$7)")
-                    .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).bind(variables).execute(&mut *tx).await?;
+                // The size and Docker state the owner placed this sandbox with; an older
+                // owner reports neither (Settings > Delivery).
+                let (size, docker) = placed_shape(input);
+                sqlx::query("INSERT INTO team_delivery_bindings(id,thread_id,generation,sandbox_id,sandbox_name,route_url,variables_snapshot,sandbox_size,sandbox_docker) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
+                    .bind(binding).bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).bind(variables).bind(size).bind(docker).execute(&mut *tx).await?;
                 // A new generation boots with the organization's current execution grant,
                 // and its agent accepts only conversations stamped with that grant's
                 // revision. Stamp the thread's conversation to match, or an Agent update
@@ -1406,12 +1423,15 @@ async fn desired(state: &AppState) -> AppResult<Vec<Value>> {
         .bind(hosted_coding)
         .execute(&state.pool)
         .await?;
-    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
+    let rows = sqlx::query(&format!("SELECT e.thread_id,e.phase,e.generation,e.provider_revision,e.applied_provider_revision,e.sandbox_id,e.sandbox_name,w.workspace_id,w.conversation_id,w.org_id,w.actor_id,w.project_id,p.delivery_docker,p.delivery_size,p.delivery_largest_size,EXISTS(SELECT 1 FROM provider_connections pc WHERE pc.owner_user_id=w.actor_id AND pc.legacy_kind='claude' AND pc.state<>'revoked') AS claude,CASE WHEN e.phase='lost' THEN e.wake_requested_at END AS resume,{} AS want,{} AS since FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.phase<>'retired' ORDER BY e.updated_at", want(), super::capacity::SINCE))
         .fetch_all(&state.pool).await?;
+    // Each thread follows its project's Settings > Delivery, as far as the host offers.
+    let offered = crate::delivery_settings::offered(&state.pool).await?;
     let mut environments: Vec<Value> = rows
         .iter()
         .map(|r| {
             json!({"kind":"thread","threadId":r.get::<Uuid,_>("thread_id"),
+                "delivery":crate::delivery_settings::stored(r).effective(&offered).to_owner(),
                 "want":r.get::<String,_>("want"),"phase":r.get::<String,_>("phase"),
                 "providerRevision":r.get::<i64,_>("provider_revision"),"appliedProviderRevision":r.get::<i64,_>("applied_provider_revision"),
                 "claudeSubscription":r.get::<bool,_>("claude"),"hostedCoding":hosted_coding,

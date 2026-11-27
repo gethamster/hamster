@@ -23,7 +23,7 @@ export type KnowledgeArtifact = {
 export type ChangeArtifact = { kind: 'change'; key: string; title: string; description: string | null; meta: string; state: string; label: string; tone: ArtifactTone | null;
   /** Still waiting for a person or a merge; a settled change (merged, rejected, closed) is not. */
   open: boolean; origin: ChangeOrigin; href: string };
-export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; status: string | null; summary: string | null; report: string | null; href: string | null; linkLabel: string | null };
+export type SandboxArtifact = { kind: 'sandbox'; key: string; title: string; status: string | null; /** "Large, with Docker": the sandbox's size and Docker state. */ shape: string | null; summary: string | null; report: string | null; href: string | null; linkLabel: string | null };
 export type ThreadArtifact = KnowledgeArtifact | SandboxArtifact;
 
 export function changeOrigin(change: { sourceBranch?: string | null; branch?: string | null; raisedBy?: string | null; requestedBy?: string | null }): ChangeOrigin;

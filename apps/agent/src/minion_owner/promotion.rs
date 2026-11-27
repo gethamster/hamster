@@ -218,14 +218,18 @@ impl Owner {
     }
 
     /// The size a thread sandbox steps up to after running out of memory, when its
-    /// runtime steps up and it is below the ceiling. Team workspaces do not step up.
+    /// runtime steps up and it is below its project's largest size, among the sizes this
+    /// host offers. Team workspaces do not step up.
     fn step_up_size(&self, key: &str, authority: &Authority) -> Option<Size> {
         if key.starts_with("workspace:")
             || !self.config.step_up_runtimes.contains(&authority.runtime)
         {
             return None;
         }
-        authority.size.step_up()
+        authority
+            .size
+            .step_up_to(self.delivery_for(key).largest_size)
+            .filter(|size| self.config.thread_sizes.contains(size))
     }
 
     /// The size a move to Docker keeps: the source's, where Docker sandboxes step up
@@ -267,7 +271,9 @@ impl Owner {
                 .context("placement identity missing")?;
             // A failed poll must not stop the presence check that follows: a gone,
             // failed or unreachable sandbox is found there and recovered.
-            let requests = if authority.runtime == Runtime::Standard {
+            // A project with Docker off never moves to Docker: its docker command says so.
+            let docker_off = self.delivery_for(key).docker == super::size::DockerMode::Off;
+            let requests = if authority.runtime == Runtime::Standard && !docker_off {
                 match self
                     .placement
                     .docker_requests(authority, &record.name, id)
@@ -381,6 +387,40 @@ impl Owner {
             );
         }
         Ok(true)
+    }
+
+    /// The gateway refused the move's create (`FailedPrecondition`) and placed nothing
+    /// under its name: a policy it rejects, or an earlier admission of the same request
+    /// that never succeeded. It never accepts that request identity again, and the
+    /// identity follows from the target name (`creation_operation`), so replaying it
+    /// can never move the sandbox. The next attempt takes the next name and a create
+    /// built afresh, with the policy and providers the owner has now.
+    fn renew_refused_promotion(
+        &mut self,
+        key: &str,
+        source: &Record,
+        work: &Value,
+        mut intent: Promotion,
+        target_authority: Authority,
+    ) -> Result<()> {
+        let refused = intent.target_name.clone();
+        intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+        intent.create = Some(self.promotion_create_for(
+            source,
+            work,
+            key.starts_with("workspace:"),
+            &intent.target_name,
+            target_authority,
+        )?);
+        let renewed = intent.target_name.clone();
+        self.store.update(key, |r| Record {
+            promotion: Some(intent),
+            ..r
+        })?;
+        self.store
+            .record(json!({"event":"promotion_create_renewed","subject":key,
+            "refused":refused,"sandboxName":renewed}));
+        Ok(())
     }
 
     /// Whether the memory limit killed a process in this sandbox. A failed read is
@@ -561,7 +601,15 @@ impl Owner {
                         command: &command,
                     },
                 )
-                .await?;
+                .await;
+            let admitted = match admitted {
+                Ok(admitted) => admitted,
+                Err(error) if super::refused_replay(&error) && observed.is_none() => {
+                    self.renew_refused_promotion(&key, &source, work, intent, target_authority)?;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             // A name lookup is not ownership. An unrecorded allocation must be
             // resolved by the original admitted create, including after an image change.
             ensure!(

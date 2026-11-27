@@ -802,6 +802,7 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         sandbox_agent: None,
         retain_replaced_workspaces: false,
         step_up_runtimes: Vec::new(),
+        thread_sizes: vec![super::size::Size::Standard, super::size::Size::Large],
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -3751,6 +3752,76 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
             h.placement.created_templates.lock().unwrap()
         );
     }
+}
+
+/// Foundry, 27 November: the gateway refused the Docker successor's policy, then
+/// refused every replay of that request ("admitted but has no confirmed replayable
+/// success"). The thread stayed lost for hours. A refused create takes the next name.
+#[tokio::test]
+async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_request() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
+            });
+            record
+        })
+        .unwrap();
+    let work = desired("run", "lost");
+    *h.placement.create_refused.lock().unwrap() = true;
+    assert!(h.owner.converge(&work).await.is_err());
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    assert!(promotion.target_id.is_none(), "nothing was placed");
+    let renewed = promotion.create.as_ref().unwrap();
+    assert_eq!(renewed.target_name, "tm-thread1-5");
+    *h.placement.create_refused.lock().unwrap() = false;
+    let _ = h.owner.converge(&work).await;
+    let requests = h.placement.create_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_ne!(
+        requests[0], requests[1],
+        "the refused request is not replayed"
+    );
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor under the next name"
+    );
 }
 
 fn stale_base_report() -> Value {
@@ -6749,3 +6820,83 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
 
 #[path = "workspace_image_tests.rs"]
 mod workspace_image_tests;
+
+/// The docker gate in the sandbox only words the refusal; something in the sandbox can call
+/// the request wrapper past it. That request must not move the sandbox either.
+#[tokio::test]
+async fn a_project_with_docker_off_never_moves_to_docker_even_past_the_gate() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(uuid::Uuid::new_v4().to_string());
+    let mut work = desired("run", "ready");
+    work["delivery"] = json!({"docker":"off","size":"standard","largestSize":"large"});
+    h.owner.converge(&work).await.unwrap();
+    assert!(h.sent("lost").await.is_empty());
+    assert!(h.owner.store.get(THREAD).unwrap().promotion.is_none());
+}
+
+#[tokio::test]
+async fn a_step_up_stops_at_the_projects_largest_size() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner.config.step_up_runtimes = vec![Runtime::Docker];
+    h.owner.config.thread_sizes = vec![super::size::Size::Standard, super::size::Size::Large];
+    *h.placement.oom_kills.lock().unwrap() = Some(1);
+    let mut work = desired("run", "ready");
+    work["delivery"] = json!({"docker":"automatic","size":"standard","largestSize":"standard"});
+    h.owner.converge(&work).await.unwrap();
+    assert!(
+        h.sent("lost").await.is_empty(),
+        "Standard is this project's largest size"
+    );
+    // A largest size the host does not offer does not move it either.
+    h.owner.config.thread_sizes = vec![super::size::Size::Standard];
+    work["delivery"]["largestSize"] = "large".into();
+    h.owner.next_check.clear();
+    h.owner.converge(&work).await.unwrap();
+    assert!(
+        h.sent("lost").await.is_empty(),
+        "this host offers only Standard"
+    );
+}
+
+#[tokio::test]
+async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_on() {
+    use super::size::Size;
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(None, vec![]).await;
+    let mut work = desired("run", "requested");
+    work["delivery"] = json!({"docker":"always","size":"large","largestSize":"large"});
+    // Without declared sizes and a standard runtime, the base placement stays.
+    let authority = h.owner.new_thread_authority(&work).unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Docker, Size::Standard)
+    );
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard, Runtime::Docker];
+    h.owner.config.thread_sizes = vec![Size::Standard, Size::Large];
+    let authority = h.owner.new_thread_authority(&work).unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Docker, Size::Large)
+    );
+    work["delivery"]["docker"] = "automatic".into();
+    let authority = h.owner.new_thread_authority(&work).unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Standard, Size::Large)
+    );
+}

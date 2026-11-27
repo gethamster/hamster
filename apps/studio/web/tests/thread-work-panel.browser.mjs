@@ -72,7 +72,7 @@ try {
   await toolbar.getByRole('button', { name: 'Document', exact: true }).click();
   assert.equal(await work.getByRole('button', { name: 'Back', exact: true }).count(), 0);
   assert.equal(await work.getByRole('button', { name: 'More document actions', exact: true }).count(), 0);
-  const insets = await work.locator('.knowledge-document').evaluate(element => { const badge = element.querySelector('[data-testid=document-byline] [data-slot=badge]'); return { title: element.querySelector('.inline-document-title').getBoundingClientRect().x, badge: badge.getBoundingClientRect().x + parseFloat(getComputedStyle(badge).paddingLeft), body: element.querySelector('.inline-document-body').getBoundingClientRect().x }; });
+  const insets = await work.locator('.knowledge-document').evaluate(element => { const badge = element.querySelector('[data-testid=document-byline]'); return { title: element.querySelector('.inline-document-title').getBoundingClientRect().x, badge: badge.getBoundingClientRect().x, body: element.querySelector('.inline-document-body').getBoundingClientRect().x }; });
   assert.ok(Math.abs(insets.title - insets.badge) < 1 && Math.abs(insets.body - insets.badge) < 1, `Shared document title/badge/body align: ${JSON.stringify(insets)}`);
   await capture('desktop-document');
   await work.getByRole('button', { name: 'Close knowledge', exact: true }).click();

@@ -111,6 +111,8 @@ struct Owner {
     /// Provider sets already released from stopped sandboxes. Kept separate so
     /// a later run still attaches providers this pass only detached.
     released_stopped_providers: HashMap<String, (i64, i64, Vec<String>)>,
+    /// Each thread's Settings > Delivery from Studio's latest desired state.
+    delivery: HashMap<String, size::Delivery>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
     /// Checks in a row that found each environment's generation not serving; they
@@ -569,6 +571,7 @@ impl Owner {
             activity: HashMap::new(),
             drain: drain::Drain::default(),
             routes,
+            delivery: HashMap::new(),
             next_check: HashMap::new(),
             idle_checks: HashMap::new(),
             served: HashMap::new(),
@@ -677,7 +680,14 @@ impl Owner {
                 next_provider_migration = Instant::now() + Duration::from_secs(60);
             }
             self.settle_boots().await;
-            match self.api(json!({"action": "desired"})).await {
+            // The thread sizes this host may place, which Studio offers in Settings > Delivery.
+            let sizes: Vec<&str> = self
+                .config
+                .thread_sizes
+                .iter()
+                .map(|size| size.name())
+                .collect();
+            match self.api(json!({"action": "desired", "sizes": sizes})).await {
                 Ok(desired) => {
                     let environments = desired["environments"]
                         .as_array()
@@ -1274,6 +1284,9 @@ impl Owner {
             return Ok(());
         }
         self.adopt_environment_authority(env, &key)?;
+        if env["kind"] == "thread" {
+            self.delivery.insert(key.clone(), size::Delivery::of(env));
+        }
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
         }
@@ -1527,7 +1540,7 @@ impl Owner {
                 Presence::Missing(_) => {}
             }
         }
-        let authority = thread_authority(env, self.config.runtime())?;
+        let authority = self.new_thread_authority(env)?;
         let prior = self.store.records.get(thread).cloned();
         self.unforward(thread).await;
         let record = match &prior {
@@ -1763,6 +1776,67 @@ impl Owner {
         Ok(sandbox.id)
     }
 
+    /// Where a thread's new sandbox goes (Settings > Delivery): on the Docker runtime from
+    /// the start when its project has Docker always on and this host has both runtimes,
+    /// and at the project's default size on a runtime whose sizes the operator declared.
+    pub(super) fn new_thread_authority(&self, env: &Value) -> Result<Authority> {
+        use crate::openshell::runtime::Runtime;
+        let delivery = size::Delivery::of(env);
+        let runtime = if delivery.docker == size::DockerMode::Always
+            && self.config.standard_policy.is_some()
+        {
+            Runtime::Docker
+        } else {
+            self.config.runtime()
+        };
+        let mut authority = thread_authority(env, runtime)?;
+        if self.config.step_up_runtimes.contains(&runtime)
+            && self.config.thread_sizes.contains(&delivery.size)
+        {
+            authority.size = delivery.size;
+        }
+        Ok(authority)
+    }
+
+    /// The thread's Settings > Delivery, as Studio last handed it over.
+    pub(super) fn delivery_for(&self, key: &str) -> size::Delivery {
+        self.delivery.get(key).copied().unwrap_or_default()
+    }
+
+    /// Whether a sandbox at `authority` can run Docker, as the thread shows it. On a host
+    /// with both runtimes that is the Docker runtime; a host with only one lets the docker
+    /// command run unless the project turned Docker off.
+    fn with_docker(&self, key: &str, authority: &Authority) -> bool {
+        if self.config.standard_policy.is_some() {
+            authority.runtime == crate::openshell::runtime::Runtime::Docker
+        } else {
+            self.delivery_for(key).docker != size::DockerMode::Off
+        }
+    }
+
+    /// Tells the thread image's docker gate what `docker` does in this sandbox
+    /// (`size::docker_gate`). An image without the gate ignores the file.
+    async fn place_docker_gate(
+        &self,
+        key: &str,
+        authority: &Authority,
+        name: &str,
+        id: &str,
+    ) -> Result<()> {
+        let on_docker = authority.runtime == crate::openshell::runtime::Runtime::Docker;
+        let gate = size::docker_gate(self.delivery_for(key).docker, on_docker);
+        let script = r#"set -eu; umask 022; mkdir -p /sandbox/.system-minion; cat > /sandbox/.system-minion/docker.part; mv /sandbox/.system-minion/docker.part /sandbox/.system-minion/docker"#;
+        self.placement
+            .exec(
+                authority,
+                name,
+                id,
+                ["/bin/sh", "-c", script].map(str::to_owned).to_vec(),
+                gate.as_bytes().to_vec(),
+            )
+            .await
+    }
+
     async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
         let hold = self.drain.hold_boot();
         let started = std::time::Instant::now();
@@ -1779,6 +1853,11 @@ impl Owner {
             .filter(|start| start.sandbox_id == sandbox);
         if let Some(start) = start_image {
             activate["startImage"] = json!({"report": start.report, "promoted": start.promoted});
+        }
+        // Studio records the size and Docker state each sandbox allocation starts with.
+        if let Some(authority) = &record.authority {
+            activate["sandbox"] =
+                json!({"size": authority.size, "docker": self.with_docker(thread, authority)});
         }
         let activation = self.api(activate).await?;
         if record.start_image.is_some() {
@@ -2038,6 +2117,10 @@ impl Owner {
                 .await?;
         }
         steps.mark("code_checkpoint");
+        if binding.thread_id().is_some() {
+            self.place_docker_gate(key, &authority, name, id).await?;
+        }
+        steps.mark("docker_gate");
         if let Some(thread) = binding.thread_id() {
             self.place_previews(thread, &authority, name, id, &files, activation)
                 .await?;

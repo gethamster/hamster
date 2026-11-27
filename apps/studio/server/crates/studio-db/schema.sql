@@ -1409,6 +1409,17 @@ CREATE TABLE public.conversation_sessions (
 );
 
 --
+-- Name: delivery_sandbox_offer; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.delivery_sandbox_offer (
+    id boolean DEFAULT true NOT NULL,
+    sizes text[] NOT NULL,
+    reported_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT delivery_sandbox_offer_id_check CHECK (id)
+);
+
+--
 -- Name: dependency_preparation_runtimes; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -2616,7 +2627,6 @@ CREATE TABLE public.member_notification_profiles (
     CONSTRAINT member_notification_profiles_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 64)))
 );
 
-
 --
 -- Name: member_update_choices; Type: TABLE; Schema: public; Owner: -
 --
@@ -3142,6 +3152,9 @@ CREATE TABLE public.projects (
     delivery_variable_revision bigint DEFAULT 1 NOT NULL,
     archived_at timestamp with time zone,
     preview_links boolean DEFAULT false NOT NULL,
+    delivery_docker text DEFAULT 'automatic'::text NOT NULL,
+    delivery_size text DEFAULT 'standard'::text NOT NULL,
+    delivery_largest_size text DEFAULT 'large'::text NOT NULL,
     CONSTRAINT projects_connection_pair CHECK ((((backend_tenant_id IS NULL) AND (backend_project_id IS NULL)) OR ((backend_tenant_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_tenant_id)) > 0) AND (backend_project_id IS NOT NULL) AND (length(TRIM(BOTH FROM backend_project_id)) > 0))))
 );
 
@@ -3672,6 +3685,8 @@ CREATE TABLE public.team_delivery_bindings (
     revoke_reason text,
     variables_snapshot jsonb,
     preview_ports bigint[] DEFAULT '{}'::bigint[] NOT NULL,
+    sandbox_size text,
+    sandbox_docker boolean,
     CONSTRAINT team_delivery_bindings_generation_check CHECK ((generation > 0)),
     CONSTRAINT team_delivery_bindings_state_check CHECK ((state = ANY (ARRAY['active'::text, 'revoked'::text])))
 );
@@ -3765,6 +3780,7 @@ CREATE TABLE public.team_message_recipients (
     recipient_id uuid NOT NULL,
     state text DEFAULT 'pending'::text NOT NULL,
     responded_at timestamp with time zone,
+    acknowledged_connection uuid,
     CONSTRAINT team_message_recipients_check CHECK (((state = 'pending'::text) = (responded_at IS NULL))),
     CONSTRAINT team_message_recipients_state_check CHECK ((state = ANY (ARRAY['pending'::text, 'replied'::text, 'acknowledged'::text])))
 );
@@ -4932,6 +4948,13 @@ ALTER TABLE ONLY public.conversation_sessions
     ADD CONSTRAINT conversation_sessions_pkey PRIMARY KEY (conversation_id, generation);
 
 --
+-- Name: delivery_sandbox_offer delivery_sandbox_offer_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_sandbox_offer
+    ADD CONSTRAINT delivery_sandbox_offer_pkey PRIMARY KEY (id);
+
+--
 -- Name: dependency_preparation_runtimes dependency_preparation_runtimes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5659,7 +5682,6 @@ ALTER TABLE ONLY public.member_github_accounts
 ALTER TABLE ONLY public.member_notification_profiles
     ADD CONSTRAINT member_notification_profiles_pkey PRIMARY KEY (org_id, member_id, target);
 
-
 --
 -- Name: member_update_choices member_update_choices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
@@ -5999,6 +6021,13 @@ ALTER TABLE ONLY public.project_variables
 
 ALTER TABLE ONLY public.project_variables
     ADD CONSTRAINT project_variables_project_id_environment_name_key UNIQUE (project_id, environment, name);
+
+--
+-- Name: projects projects_delivery_sandbox_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.projects
+    ADD CONSTRAINT projects_delivery_sandbox_check CHECK (((delivery_docker = ANY (ARRAY['automatic'::text, 'always'::text, 'off'::text])) AND (delivery_size = ANY (ARRAY['small'::text, 'standard'::text, 'large'::text, 'extra-large'::text])) AND (delivery_largest_size = ANY (ARRAY['small'::text, 'standard'::text, 'large'::text, 'extra-large'::text])) AND (array_position(ARRAY['small'::text, 'standard'::text, 'large'::text, 'extra-large'::text], delivery_size) <= array_position(ARRAY['small'::text, 'standard'::text, 'large'::text, 'extra-large'::text], delivery_largest_size)))) NOT VALID;
 
 --
 -- Name: projects projects_delivery_variable_environment_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
@@ -6391,6 +6420,13 @@ ALTER TABLE ONLY public.team_delivery_retries
 
 ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_pkey PRIMARY KEY (thread_id, generation);
+
+--
+-- Name: team_message_recipients team_message_recipients_acknowledged_connection_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_acknowledged_connection_check CHECK (((acknowledged_connection IS NULL) OR (state = 'acknowledged'::text))) NOT VALID;
 
 --
 -- Name: team_message_recipients team_message_recipients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9147,14 +9183,12 @@ ALTER TABLE ONLY public.member_github_accounts
 ALTER TABLE ONLY public.member_notification_profiles
     ADD CONSTRAINT member_notification_profiles_member_id_fkey FOREIGN KEY (member_id) REFERENCES public.users(id) ON DELETE CASCADE;
 
-
 --
 -- Name: member_notification_profiles member_notification_profiles_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.member_notification_profiles
     ADD CONSTRAINT member_notification_profiles_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.organizations(id) ON DELETE CASCADE;
-
 
 --
 -- Name: member_update_choices member_update_choices_member_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -9988,6 +10022,13 @@ ALTER TABLE ONLY public.team_delivery_suspensions
 
 ALTER TABLE ONLY public.team_delivery_suspensions
     ADD CONSTRAINT team_delivery_suspensions_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_delivery_environments(thread_id);
+
+--
+-- Name: team_message_recipients team_message_recipients_acknowledged_connection_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.team_message_recipients
+    ADD CONSTRAINT team_message_recipients_acknowledged_connection_fkey FOREIGN KEY (acknowledged_connection) REFERENCES public.agent_connections(id) ON DELETE SET NULL NOT VALID;
 
 --
 -- Name: team_message_recipients team_message_recipients_message_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

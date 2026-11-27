@@ -273,6 +273,11 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_SLACK_API_URL",
         "STUDIO_CHAT_PUBLIC_ORIGIN",
         "STUDIO_SIGNALS_URL",
+        // A local account site, for journeys that need a billed (hosted) instance: its
+        // sandbox prices, the thread spend and Usage page priced from them.
+        "STUDIO_FEDERATION_MODE",
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+        "STUDIO_FEDERATION_TENANT_ID",
         // A local Releases host, for journeys that need release evidence.
         "STUDIO_MANAGED_RELEASES_URL",
         "STUDIO_MANAGED_RELEASES_TOKEN",
@@ -432,8 +437,9 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--sandbox-agent")
         .arg(&artifacts.sandbox_agent)
         .args(["--retain-replaced-workspaces", "true"])
-        // Access declares the Large thread size (`access.rs`).
+        // Access declares the Small and Large thread sizes (`access.rs`).
         .args(["--step-up-runtimes", "docker"])
+        .args(["--thread-sizes", "small,standard,large"])
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([

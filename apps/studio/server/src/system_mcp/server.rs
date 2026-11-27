@@ -3,8 +3,8 @@
 //! operation, and the ontology is also a resource. Card hosts also get the card tools and
 //! their view (`mcp_apps.rs`).
 use super::{
-    Access, feedback, links, mcp_apps, media, media_reads, models, people, prompts, setup, signals,
-    source, source_export, tools, variables,
+    Access, delivery, feedback, links, mcp_apps, media, media_reads, models, people, prompts,
+    setup, signals, source, source_export, tools, variables,
 };
 use crate::{
     AppState,
@@ -804,6 +804,9 @@ impl SystemMcp {
             {
                 self.variables(&call, access).await?
             }
+            Ok(tools::Resolved::Call(call)) if delivery::OPERATIONS.contains(&call.operation()) => {
+                tools::outcome(&call, self.delivery(&call, access).await?)
+            }
             Ok(tools::Resolved::Call(call)) if media::OPERATIONS.contains(&call.operation()) => {
                 tools::outcome(&call, self.media(&call, access).await?)
             }
@@ -1602,6 +1605,35 @@ impl SystemMcp {
                 let (message, recovery) = taken.taken().unwrap_or_default();
                 tools::result(tools::error("conflict", 409, &message, &recovery), true)
             }
+        })
+    }
+
+    /// `delivery` (`delivery.rs`): Settings > Delivery under the member's own `manage_org`, for
+    /// the grant's project only, audited as an agent operation.
+    async fn delivery(
+        &self,
+        call: &tools::Call,
+        access: &Access,
+    ) -> Result<Result<Value, AppError>, ErrorData> {
+        let guard = access.guard.lock().await.take().ok_or_else(unavailable)?;
+        let outcome = delivery::execute(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+        )
+        .await;
+        let recorded = agent_access::audit_operation(
+            &self.state,
+            &access.grant,
+            call.operation(),
+            &call.arguments,
+            outcome.is_ok(),
+        )
+        .await;
+        Ok(match recorded {
+            Ok(()) => guard.commit().await.and(outcome),
+            Err(error) => Err(error),
         })
     }
 

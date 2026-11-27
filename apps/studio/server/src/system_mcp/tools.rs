@@ -790,6 +790,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
                 &["memberId", "groupId"],
             ),
         ),
+        (crate::system_mcp::delivery::GET, object(json!({}), &[])),
+        (
+            crate::system_mcp::delivery::SAVE,
+            object(
+                json!({"docker":{"type":"string","minLength":1,"maxLength":16},"size":{"type":"string","minLength":1,"maxLength":16},"largestSize":{"type":"string","minLength":1,"maxLength":16},"previewLinks":{"type":"string","enum":["on","off"]}}),
+                &[],
+            ),
+        ),
         (crate::system_mcp::variables::LIST, object(json!({}), &[])),
         (
             crate::system_mcp::variables::CREATE,
@@ -1061,7 +1069,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "messages.list",
             object(
-                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"q":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
                 &[],
             ),
         ),
