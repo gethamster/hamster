@@ -2467,4 +2467,43 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
     .await
 }
 
+/// `/hamster dm off` and `dm on` submitted as a private DM with the app. The form is the one
+/// Slack posts for that conversation (`channel_name=directmessage`), including when `channel_id`
+/// is empty. That form used to be refused before the profile write. Mute there does not change it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chat_app_dm_slash", |pool| async move {
+        use super::super::command::run;
+        use super::super::slack::command;
+        use super::super::Provider;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let off = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off")
+            .expect("app DM dm off");
+        run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
+            .expect("app DM dm on");
+        run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
+        sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        let again = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
+            .expect("app DM dm on again");
+        run(&state, Provider::Slack, install, bob.org_id, &again.conversation, &again.user, &again.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "dm on leaves all");
+        let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
+            .expect("app DM mute");
+        let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
+        assert!(reply.contains("Commands work in channels"), "{reply}");
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
+        Ok(())
+    })
+    .await
+}
+
 mod burst;
