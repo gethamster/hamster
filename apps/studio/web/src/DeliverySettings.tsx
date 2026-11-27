@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Button } from './components/ui/button';
 import { Switch } from './components/ui/switch';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from './components/ui/table';
 import { PanelContentHeader } from './components/PanelContentHeader';
 import { PillPicker } from './components/PillPicker';
 import { ProjectSettings, type ProjectSettingsProps } from './components/ProjectSettings';
@@ -11,6 +12,33 @@ import { LoadingPulse } from './components/LoadingPulse';
 import { loadDeliverySettings, saveDeliverySettings, type DeliveryChange, type DeliverySettings as Settings } from './delivery-settings';
 import { userMessage } from './api-errors.mjs';
 import { runAction } from './run-action';
+
+const hourly = (usd: number) => `$${usd.toFixed(2)} an hour`;
+
+/** What each offered size costs an hour, without and with Docker, on a billed installation. */
+function Prices({ prices, label }: { prices: NonNullable<Settings['prices']>; label: (size: string) => string }) {
+  const notes = [
+    !prices.charging && 'Sandbox time is not charged yet. These are the prices it will be charged at.',
+    !prices.pricesCurrent && 'Current prices are unavailable, so these are the last known prices.',
+  ].filter(Boolean).join(' ');
+  return <SettingsSection label="Prices" description="Each minute a delivery sandbox runs is charged from your credits at its size’s price.">
+    <div className="overflow-x-auto rounded-lg border">
+      <Table>
+        <TableHeader><TableRow>
+          <TableHead>Size</TableHead>
+          <TableHead className="text-right">Without Docker</TableHead>
+          <TableHead className="text-right">With Docker</TableHead>
+        </TableRow></TableHeader>
+        <TableBody>{prices.sizes.map(row => <TableRow key={row.size}>
+          <TableCell>{label(row.size)}</TableCell>
+          <TableCell className="text-right whitespace-nowrap tabular-nums">{hourly(row.withoutDockerUsdHour)}</TableCell>
+          <TableCell className="text-right whitespace-nowrap tabular-nums">{hourly(row.withDockerUsdHour)}</TableCell>
+        </TableRow>)}</TableBody>
+      </Table>
+    </div>
+    {notes && <SettingsNote>{notes}</SettingsNote>}
+  </SettingsSection>;
+}
 
 /** Settings > Delivery: the project's Docker setting, sandbox sizes and preview links. */
 export function DeliverySettings(props: ProjectSettingsProps) {
@@ -88,6 +116,7 @@ function Delivery({ orgId, projectId }: { orgId: string; projectId: string }) {
       </DividedList>
       {!settings.billed && <SettingsNote>Sandbox time is not billed on this installation.</SettingsNote>}
     </SettingsSection>
+    {settings.prices && <Prices prices={settings.prices} label={value => sizeName(value)?.label ?? value} />}
     <SettingsSection label="Previews">
       <DividedList as="div" card>
         <SettingsRow label="Send a preview link" controlLayout="inline" htmlFor={`preview-links-control-${projectId}`}

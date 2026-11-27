@@ -21,6 +21,10 @@ type Decisions = DecisionAmounts & { projects: (DecisionAmounts & { id: string; 
 /** `team_work/usage.rs` `report`, or `{billed: false}` on an instance Hamster does not bill. */
 type Usage = { billed: false; decisions?: Decisions } | {
   billed: true; month: string; threadCount?: number; total: Amounts;
+  /** Whether the account site charges delivery sandbox time yet; until then it is estimated but not on the bill. */
+  sandboxCharging?: boolean;
+  /** False when Studio could not read the account site's current prices and used its built-in ones. */
+  sandboxPricesCurrent?: boolean;
   projects: Named[]; members: Named[]; threads: Thread[]; accountSite?: string; decisions?: Decisions;
 };
 type Group = 'threads' | 'projects' | 'members';
@@ -145,19 +149,20 @@ function Billed({ usage, before, group, setGroup }: {
   const forecast = projected(total, usage.month);
   const running = usage.threads.filter(thread => thread.running).length;
   const capped = (usage.threadCount ?? 0) > usage.threads.length;
+  const notCharged = usage.sandboxCharging === false;
   return <>
     <SettingsSection>
       <dl className="grid grid-cols-[repeat(auto-fit,minmax(10rem,1fr))] gap-3">
         <Stat label={monthName(usage.month)} value={usd(total)}
-          detail={`models ${usd(usage.total.modelUsd)} · environments ${usd(usage.total.sandboxUsd)}`} />
+          detail={`models ${usd(usage.total.modelUsd)} · environments ${usd(usage.total.sandboxUsd)}${notCharged ? ' (not charged yet)' : ''}`} />
         {forecast !== null && <Stat label="At this rate, by month end" value={usd(forecast)} />}
         {before !== null && <Stat label={monthName(previousMonth(usage.month))} value={usd(before)} />}
         {running > 0 && <Stat label="Environments running now" value={running} detail="Their cost grows until they pause." />}
       </dl>
-      <p className="m-0 text-xs text-muted-foreground">Estimated model and environment costs. Billing has the exact amounts and balance.</p>
+      <p className="m-0 text-xs text-muted-foreground">Estimated model and environment costs. Billing has the exact amounts and balance.{notCharged && ' Environment time is not charged yet, so it is not in the total.'}{usage.sandboxPricesCurrent === false && ' Current environment prices are unavailable, so environment costs use the last known prices.'}</p>
       {usage.accountSite && <Button variant="outline" size="sm" className="mt-3 w-fit" render={<a href={usage.accountSite} target="_blank" rel="noreferrer" />} nativeButton={false}>Open billing</Button>}
     </SettingsSection>
-    {total > 0
+    {total > 0 || usage.total.sandboxUsd > 0
       ? <SettingsSection label={group === 'threads' && capped ? `Top ${usage.threads.length} of ${usage.threadCount} threads` : undefined}
           actions={<PillPicker ariaLabel="Group by" value={group} onChange={value => setGroup(value as Group)} options={GROUPS} />}>
           <Breakdown usage={usage} group={group} />

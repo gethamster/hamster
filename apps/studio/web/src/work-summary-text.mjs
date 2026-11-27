@@ -129,7 +129,11 @@ export function spendLine(work) {
   if (!spend) return null;
   const parts = [
     spend.tokens > 0 && `models ${money(spend.modelUsd)} (${tokens(spend.tokens)} tokens)`,
-    spend.sandboxSeconds > 0 && `delivery sandbox ${money(spend.sandboxUsd)} (${hours(spend.sandboxSeconds)})`,
+    spend.sandboxSeconds > 0 && `delivery sandbox ${money(spend.sandboxUsd)} (${[
+      hours(spend.sandboxSeconds),
+      spend.sandboxCharging === false && 'not charged yet',
+      spend.sandboxPricesCurrent === false && 'current prices unavailable',
+    ].filter(Boolean).join(', ')})`,
   ].filter(Boolean);
   return `Cost on your bill: ${money(spend.billedUsd)} · ${parts.join(' · ')} · estimate`;
 }

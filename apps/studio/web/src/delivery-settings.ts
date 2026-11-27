@@ -14,6 +14,15 @@ export type DeliverySettings = {
   chooseSize: boolean;
   dockerModes: { value: DockerMode; label: string; description: string }[];
   billed: boolean;
+  /** On a billed installation: each offered size's dollars an hour without and with Docker
+   * (`team_work/sandbox_prices.rs`), whether sandbox time is charged yet, and whether these
+   * are the account site's current prices. */
+  prices?: {
+    charging: boolean;
+    pricesCurrent: boolean;
+    version: number;
+    sizes: { size: SandboxSize; withoutDockerUsdHour: number; withDockerUsdHour: number }[];
+  };
   applies: string;
   previewLinks: PreviewLinks;
 };
