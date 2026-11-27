@@ -3824,6 +3824,77 @@ async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_req
     );
 }
 
+/// Foundry, 27 November: a release changed the Docker policy while a move waited, and
+/// access denied the saved create on every attempt ("placement differs from the
+/// operator-pinned template and policy"). The move takes the next name with today's policy.
+#[tokio::test]
+async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_todays_policy() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let mut create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    let current = create.policy.clone();
+    create.policy = system_sandbox_placement_policy::SandboxPolicy::parse(
+        "version: 1\nnetwork_policies:\n  model:\n    name: model\n    binaries:\n      - {path: /**}\n    endpoints:\n      - {host: openrouter.ai, port: 443, tls: skip}\n",
+    )
+    .unwrap()
+    .encode_to_vec();
+    assert_ne!(create.policy, current);
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    let work = desired("run", "lost");
+    let _ = h.owner.converge(&work).await;
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    assert_eq!(promotion.create.as_ref().unwrap().policy, current);
+    assert!(
+        h.placement.create_requests.lock().unwrap().is_empty(),
+        "the stale create is never sent"
+    );
+    let _ = h.owner.converge(&work).await;
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor with today's policy"
+    );
+}
+
 fn stale_base_report() -> Value {
     json!({"source": "thread-image", "reason": "stale-base",
         "image": format!("registry.example/thread-minion@sha256:{}", "c".repeat(64))})
