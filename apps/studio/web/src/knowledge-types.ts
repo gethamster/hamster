@@ -39,7 +39,7 @@ export type DocumentView = {
   /** Who published a proposal's current content, when that can be told. */
   proposedBy?: { actor: string; actorId?: string | null; at?: string | null } | null;
   /** Who a proposal waits on: its named deciders and the people asked to review it. */
-  waitingOn?: { everyApprover: boolean; members: { memberId: string; name: string }[] };
+  waitingOn?: { members: { memberId: string; name: string }[] };
   /** Who the document was shared with, newest share per person; `review` when they were asked to review a proposal. */
   sharedWith?: SharedWith[];
 };

@@ -843,7 +843,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         assert_eq!(
             text(&held.detail, None),
             format!(
-                "Chief needs your input:\nWhich repo?\nAnswer it in [Supabuild]({origin}/#system)."
+                "Chief needs your input:\nWhich repo?\nAnswer it in [Hamster]({origin}/#system)."
             )
         );
         // A reply or click on it gets a short note, and the prompt stays as it is.
@@ -858,7 +858,7 @@ async fn postgres_a_studio_ask_is_held_then_posted_unless_answered() -> anyhow::
         .await?;
         assert_eq!(
             note,
-            format!("This one is answered in [Supabuild]({origin}/#system).")
+            format!("This one is answered in [Hamster]({origin}/#system).")
         );
         assert_eq!(
             prompt(
@@ -1357,7 +1357,7 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         // The summary row is never posted as a prompt of its own.
         assert!(!post_next(&state).await?);
 
-        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 3);
         assert!(text.starts_with("**3 messages wait for you**\n"), "{text}");
         assert!(text.contains("• Ana · 3 messages, newest [just now](http://localhost): “"), "one line per sender: {text}");
@@ -1367,17 +1367,17 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         insert(&pool, install, "UBOB", &item(1)).await?;
         insert(&pool, install, "UBOB", &Item { kind: "proposal", target: Uuid::from_u128(2), request: "r".into(),
             detail: json!({"card": {"title": "Use Postgres for carts"}}) }).await?;
-        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 5);
         assert!(text.starts_with("**3 messages · 1 question · 1 decision wait for you**\n"), "{text}");
         assert!(text.contains("• Decision: “Use Postgres for carts”"), "{text}");
         // Bob answers one message: it leaves the summary.
         worker::run(&state, &bob, "messages.respond", json!({"operationId": "r1", "messageId": sent[2]})).await?;
-        let (text, _) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert!(text.starts_with("**2 messages · "), "{text}");
         assert!(!text.contains("missing"), "{text}");
         // Carol, with nothing asked of her in this DM, sees her own message only.
-        let (text, total) = waiting(&state, install, "UCAROL", &carol).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UCAROL", &carol).await?;
         assert_eq!(total, 1);
         assert!(text.contains("only for Carol") && !text.contains("secret plans"), "{text}");
         // A reply under the summary answers nothing.
@@ -1385,7 +1385,8 @@ async fn postgres_what_waited_is_one_summary_read_as_the_member() -> anyhow::Res
         let note = answer(&state, &bob, &prompt(&row), Given::Text("ok".into()), "chat:e9").await?;
         assert!(note.starts_with("Open a message to answer it in "), "{note}");
         // Nobody waits on Ana.
-        assert_eq!(waiting(&state, install, "UANA", &ana).await?, (CAUGHT_UP.to_owned(), 0));
+        let caught_up = waiting(&state, install, "UANA", &ana).await?;
+        assert_eq!((caught_up.text, caught_up.total), (CAUGHT_UP.to_owned(), 0));
         Ok(())
     })
     .await
@@ -1726,6 +1727,86 @@ fn an_older_app_gets_the_summary_link_as_text() {
     );
 }
 
+#[test]
+fn a_digest_line_names_who_the_message_replies_to() {
+    assert_eq!(
+        summary_sender_line(
+            "Andrew Somervell",
+            "",
+            "2 days ago",
+            Some("Max Tuzzolino"),
+            "“missing”",
+        ),
+        "• Andrew Somervell 2 days ago, replying to Max Tuzzolino: “missing”",
+    );
+    assert_eq!(
+        summary_sender_line("Ana", " · 3 messages, newest", "just now", None, "“hi”"),
+        "• Ana · 3 messages, newest just now: “hi”",
+    );
+}
+
+#[test]
+fn a_digest_keeps_the_message_ids_a_reply_needs() {
+    let stored = json!({"hash": "1", "total": 2, "messages": ["m-new", "m-old"]});
+    assert_eq!(
+        digest_message_ids(&stored),
+        vec!["m-new".to_owned(), "m-old".to_owned()]
+    );
+    assert!(digest_message_ids(&json!({"hash": "1", "total": 2})).is_empty());
+    let context = digest_context(&[json!({
+        "messageId": "m-new",
+        "from": {"name": "Andrew Somervell"},
+        "body": "missing",
+    })]);
+    assert!(context.contains("m-new"), "{context}");
+    assert!(context.contains("missing"), "{context}");
+    assert!(
+        context.contains("until the person asks you to reply or mark one seen"),
+        "{context}"
+    );
+}
+
+#[test]
+fn a_quoted_line_is_looked_up_in_the_inbox_in_any_state() {
+    assert_eq!(
+        quoted_phrases("what about “missing”"),
+        vec!["missing".to_owned()]
+    );
+    assert!(quoted_phrases("what is waiting").is_empty());
+    assert!(crate::team_messages::body_matches_query(
+        "The file is missing",
+        "missing"
+    ));
+    assert!(!crate::team_messages::body_matches_query(
+        "present", "missing"
+    ));
+    let args = inbox_lookup_args("missing");
+    assert_eq!(args["q"], "missing");
+    assert!(args.get("state").is_none(), "{args}");
+}
+
+#[test]
+fn the_digest_opens_the_message_rather_than_the_home_page() {
+    let messages = vec![json!({
+        "messageId": "m1",
+        "thread": {"threadId": "t1"},
+    })];
+    let open = summary_open("https://hamster.example", &messages);
+    assert_eq!(open, "https://hamster.example/#thread=t1&message=m1");
+    let (text, button) = summary_link("2 wait".into(), &open, 2, false);
+    assert!(!button);
+    assert!(
+        text.contains("https://hamster.example/#thread=t1&message=m1"),
+        "{text}"
+    );
+    assert!(!text.ends_with("](https://hamster.example)"), "{text}");
+    let loose = vec![json!({"messageId": "m2"})];
+    assert_eq!(
+        summary_open("https://hamster.example/", &loose),
+        "https://hamster.example/#message=m2"
+    );
+}
+
 /// A member who answers in Supabuild gets no event. A posted summary that lists something is
 /// read again after five minutes, and a posted message card closes once its message no longer
 /// waits, so the card is edited in place.
@@ -1821,9 +1902,9 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// A member who chose Slack for their updates gets direct messages with the app's switch off,
-/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
-/// offer is gone. A teammate who did not choose gets nothing.
+/// A member who chose Slack for their updates gets direct messages with the app's switch off.
+/// An explicit All profile records a short line for an event that asks nothing of them.
+/// `read updates` shows Slack, and the offer is gone. A teammate who did not choose gets nothing.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -1866,6 +1947,9 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         };
         let done = json!({"eventId": "evt_done", "name": "thread.updated",
             "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         record(&state, &subscription, &done.to_string()).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
@@ -2129,7 +2213,7 @@ async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
         ))
         .remove(0);
         insert(&pool, install, "UBOB", &item).await?;
-        let (text, total) = waiting(&state, install, "UBOB", &bob).await?;
+        let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
         assert!(text.contains("1 review"), "{text}");
         assert!(text.contains("Review:"), "{text}");
@@ -2206,7 +2290,17 @@ fn aimed_at_keeps_a_question_a_message_a_decision_a_proposal_and_a_review() {
         json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": true}}}),
     ];
     for event in &keep {
-        assert!(aimed_at(event), "{event}");
+        assert!(aimed_at(event, None), "{event}");
+    }
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}}), None));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "progress"}}), None));
+    assert!(!aimed_at(&json!({"name": "thread.updated", "data": {"change": "completed"}}), None));
+    // A nudge or idle notice is kept for the member it is addressed to, and for no one else.
+    for change in ["nudge", "idle"] {
+        let event = json!({"name": "thread.activity", "data": {"change": change, "to": [{"memberId": "member-1"}]}});
+        assert!(aimed_at(&event, Some("member-1")), "{event}");
+        assert!(!aimed_at(&event, Some("member-2")), "{event}");
+        assert!(!aimed_at(&event, None), "{event}");
     }
     assert!(!aimed_at(
         &json!({"name": "thread.updated", "data": {"change": "submitted", "sourceChange": {"forReviewer": false}}})
@@ -2249,8 +2343,8 @@ fn progress_notice(thread: Uuid) -> Value {
     }})
 }
 
-/// No profile and a Slack where-choice still records a notice. No profile and no Slack choice
-/// does not. An explicit balanced profile records a proposal and a direct message and does not
+/// An explicit All profile records a notice. No profile and no Slack choice does not.
+/// An explicit balanced profile records a proposal and a direct message and does not
 /// record a notice, even when the where-choice is Slack. An explicit none records nothing.
 /// A test still goes out when the profile is none.
 #[tokio::test]
@@ -2269,12 +2363,15 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
         assert!(prompts(&pool).await?.is_empty(), "no slack choice, no notice");
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, vec![("notice".to_owned(), "open".to_owned())]);
 
-        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced')")
-            .bind(bob.org_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE member_id=$1 AND target='slack'")
+            .bind(bob.actor_id).execute(&pool).await?;
         sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
         record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
         record(&state, &subscription, &direct_message(Uuid::new_v4()).to_string()).await?;
@@ -2294,6 +2391,40 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
         let sent = send_test(&state, bob.org_id, bob.actor_id).await?;
         assert!(sent.is_some(), "a test still goes out when the profile is none");
         assert!(prompts(&pool).await?.iter().any(|(kind, _)| kind == "test"));
+        Ok(())
+    })
+    .await
+}
+
+/// No saved Slack profile is Balanced, even when Slack is where updates go: a proposal is
+/// recorded and a progress notice is not.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_slack_with_no_saved_profile_records_balanced_prompts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_slack_default_balanced", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        record(
+            &state,
+            &subscription,
+            &progress_notice(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "choosing Slack is not All; a completion stays off Balanced"
+        );
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("proposal".to_owned(), "open".to_owned())],
+            "Balanced still records a proposal"
+        );
         Ok(())
     })
     .await
@@ -2341,6 +2472,45 @@ async fn postgres_dm_off_stores_none_and_dm_on_from_none_stores_balanced() -> an
             profile_of(&pool, bob.actor_id).await?.as_deref(),
             Some("all")
         );
+        Ok(())
+    })
+    .await
+}
+
+/// `/hamster dm off` and `dm on` submitted as a private DM with the app. The form is the one
+/// Slack posts for that conversation (`channel_name=directmessage`), including when `channel_id`
+/// is empty. That form used to be refused before the profile write. Mute there does not change it.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() -> anyhow::Result<()>
+{
+    studio_db::test_util::isolated("chat_app_dm_slash", |pool| async move {
+        use super::super::command::run;
+        use super::super::slack::command;
+        use super::super::Provider;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let off = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off")
+            .expect("app DM dm off");
+        run(&state, Provider::Slack, install, bob.org_id, &off.conversation, &off.user, &off.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("none"));
+        let on = command(b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
+            .expect("app DM dm on");
+        run(&state, Provider::Slack, install, bob.org_id, &on.conversation, &on.user, &on.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("balanced"));
+        sqlx::query("UPDATE member_notification_profiles SET profile='all' WHERE member_id=$1")
+            .bind(bob.actor_id).execute(&pool).await?;
+        let again = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on")
+            .expect("app DM dm on again");
+        run(&state, Provider::Slack, install, bob.org_id, &again.conversation, &again.user, &again.text).await?;
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "dm on leaves all");
+        let mute = command(b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=mute")
+            .expect("app DM mute");
+        let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
+        assert!(reply.contains("Commands work in channels"), "{reply}");
+        assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
         Ok(())
     })
     .await

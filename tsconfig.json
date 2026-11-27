@@ -1,0 +1,5 @@
+{
+  // TypeScript 7 reads tsconfig from the working directory and does not walk up.
+  // `npm --prefix apps/studio/web exec -- tsc` runs with the repo root as its directory.
+  "extends": "./apps/studio/web/tsconfig.json"
+}

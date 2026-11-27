@@ -64,10 +64,10 @@ struct Publish {
     removed: Option<Vec<Uuid>>,
 }
 
-/// Most files one published revision may hold.
-pub(crate) const MAX_FILES: usize = 2048;
-/// Most content bytes one published revision may hold.
-pub(crate) const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Most content bytes one document may hold. A revision holds any number of documents:
+/// whole-corpus transfers go in pages or as changes against a base, so no request has to
+/// carry them all.
+pub(crate) const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 /// The complete file set a publication proposes: its snapshot, or its delta applied to the base.
 fn proposed_files(
@@ -142,14 +142,11 @@ fn invalid(message: &str) -> AppError {
 }
 
 fn validate(files: &[File]) -> AppResult<()> {
-    if files.is_empty() || files.len() > MAX_FILES {
-        return Err(invalid(&format!(
-            "A published revision holds between 1 and {MAX_FILES} files."
-        )));
+    if files.is_empty() {
+        return Err(invalid("A published revision holds at least one file."));
     }
     let mut paths = BTreeSet::new();
     let mut ids = BTreeSet::new();
-    let mut total = 0;
     for file in files {
         if file.path.len() > 512
             || !file.path.ends_with(".md")
@@ -171,9 +168,11 @@ fn validate(files: &[File]) -> AppResult<()> {
                 "Reserved OKF index.md and log.md paths are not concept documents; this endpoint publishes concepts only.",
             ));
         }
-        total += file.content.len();
-        if total > MAX_BYTES {
-            return Err(invalid("Knowledge snapshot exceeds 16 MiB."));
+        if file.content.len() > MAX_FILE_BYTES {
+            return Err(invalid(&format!(
+                "The document {} is larger than 1 MiB. Split it into smaller documents.",
+                file.path
+            )));
         }
         // Preserve the original UTF-8 bytes, including unknown provenance/extension fields.
         let normalized = file.content.replace("\r\n", "\n");
@@ -877,7 +876,11 @@ async fn execute_authorized(
             with_discussion(state, grant.org_id, found).await
         }
         "knowledge.context" => context::prepare(state, grant, args, storage).await,
-        "vocabulary.glossary" | "vocabulary.terms" | "vocabulary.term" | "vocabulary.coverage" => {
+        "vocabulary.glossary"
+        | "vocabulary.terms"
+        | "vocabulary.term"
+        | "vocabulary.coverage"
+        | "vocabulary.status" => {
             vocabulary::read::execute(state, grant, operation, args, storage).await
         }
         "knowledge.read" => {
@@ -1064,16 +1067,19 @@ async fn with_discussion(state: &AppState, org: Uuid, mut found: Value) -> AppRe
             .flatten()
             .filter_map(|d| d.as_str().and_then(|d| Uuid::parse_str(d).ok()))
             .collect();
-        found["waitingOn"] = waiting_on(&mut conn, &deciders, &found["discussion"]).await?;
+        let thread = crate::thread_conversation::document_thread(&mut conn, id).await?;
+        found["waitingOn"] = waiting_on(&mut conn, thread, &deciders, &found["discussion"]).await?;
     }
     Ok(found)
 }
 
 /// Who a proposal waits on: its named deciders, and the people asked to review it (shared with
-/// them, `crate::thread_conversation::operations::share_document`). `everyApprover` stays true
-/// while it names no deciders who are members. Naming or asking routes the request; who may accept is unchanged.
+/// them, `crate::thread_conversation::operations::share_document`); with none of them, its
+/// thread's owner and participants, the same people `team_work` asks (`Needs you`, Nudge).
+/// Naming or asking routes the request; who may accept is unchanged.
 pub(crate) async fn waiting_on(
     conn: &mut sqlx::PgConnection,
+    thread: Option<Uuid>,
     deciders: &[Uuid],
     discussion: &Value,
 ) -> AppResult<Value> {
@@ -1091,6 +1097,11 @@ pub(crate) async fn waiting_on(
                     .and_then(|id| Uuid::parse_str(id).ok())
             }),
     );
+    if wanted.is_empty()
+        && let Some(thread) = thread
+    {
+        wanted = crate::team_work::attention::owner_and_participants(conn, thread).await?;
+    }
     wanted.sort_unstable();
     wanted.dedup();
     let named: Vec<(Uuid, String)> =
@@ -1099,7 +1110,6 @@ pub(crate) async fn waiting_on(
             .fetch_all(&mut *conn)
             .await?;
     Ok(json!({
-        "everyApprover": !named.iter().any(|(id, _)| deciders.contains(id)),
         "members": named.iter().map(|(id, name)| json!({"memberId": id, "name": name})).collect::<Vec<_>>(),
     }))
 }

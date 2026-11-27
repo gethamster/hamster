@@ -17,6 +17,7 @@
     "test:start-image": "node tests/start-image.browser.mjs",
     "test:knowledge": "node tests/knowledge.browser.mjs",
     "test:list-layout": "node tests/list-layout.browser.mjs",
+    "test:list-toolbar": "node tests/list-toolbar.browser.mjs",
     "test:page-tabs": "node tests/page-tabs.browser.mjs",
     "test:knowledge-organization": "node tests/knowledge-organization.browser.mjs",
     "test:signals": "node tests/signals.browser.mjs",

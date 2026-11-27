@@ -33,7 +33,8 @@ WORKDIR /src
 
 # The System files the images take: the contract, its launcher and the dependency restore.
 FROM base AS source-checkout
-COPY sandboxes/environments/contract sandboxes/environments/agent-launcher.c ./
+COPY sandboxes/environments/contract sandboxes/environments/agent-launcher.c \
+     sandboxes/environments/docker-gate ./
 COPY packages/dependency-preparation/preparation.py preparation.py
 
 FROM base AS source-bundles
@@ -44,6 +45,7 @@ RUN test -n "$SYSTEM_SOURCE_COMMIT" \
  && test "$(git -C system rev-parse HEAD)" = "$SYSTEM_SOURCE_COMMIT" \
  && test -z "$(git -C system status --porcelain)" \
  && cp system/sandboxes/environments/contract system/sandboxes/environments/agent-launcher.c \
+      system/sandboxes/environments/docker-gate \
       system/packages/dependency-preparation/preparation.py . \
  && rm -rf system
 
@@ -273,6 +275,10 @@ COPY --from=tools /tools/tools.sha256 /usr/local/share/system-minion/tools.sha25
 FROM scratch AS team-workspace-system
 COPY --from=launcher /out/system-agent /usr/local/bin/system-agent
 COPY --from=launcher /out/contract /usr/local/share/system-sandbox/contract
+# Settings > Delivery's docker gate. The normal-runtime image puts it in front of the
+# Kata layer's request wrapper (.dagger/src/system_build/environments.py); the local
+# thread image below in front of the real CLI. Kata guests keep the real CLI.
+COPY --from=source --chmod=755 /src/docker-gate /usr/local/lib/system/docker-gate
 
 FROM team-workspace-system AS thread-minion-system
 COPY --from=source /src/preparation.py /usr/local/lib/system/dependency-preparation/preparation.py
@@ -365,3 +371,8 @@ RUN ln -s /usr/local/lib/cursor-agent/cursor-agent /usr/local/bin/cursor-agent \
 
 FROM thread-minion-base AS thread-minion
 COPY --from=thread-minion-system / /
+# A local (`cargo dev`) thread image runs one runtime: docker goes through the gate,
+# which says when the project turned Docker off, then to the real CLI.
+RUN install -d /usr/libexec/openshell \
+ && mv /usr/local/bin/docker /usr/libexec/openshell/docker \
+ && ln -s /usr/local/lib/system/docker-gate /usr/local/bin/docker

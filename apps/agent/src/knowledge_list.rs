@@ -83,7 +83,8 @@ fn folder(path: &str) -> String {
 
 fn guidance(next: Option<&str>, remaining: usize, prefix: Option<&str>) -> String {
     let disk = "Every file is also on disk: published/ holds the published revision and \
-                drafts/ your working tree, under /workspace/knowledge (see MAP.md).";
+                drafts/ your working tree, under /workspace/knowledge for the file tools and \
+                knowledge/ (also ~/knowledge) in bash; see MAP.md.";
     match next {
         Some(next) => {
             let filter = prefix.map_or_else(String::new, |p| format!(", prefix \"{p}\""));

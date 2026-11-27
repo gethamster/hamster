@@ -63,6 +63,7 @@ pub mod notice;
 pub mod prompts;
 pub mod setup;
 pub mod slack;
+pub mod surface;
 pub mod thread_list;
 pub mod update;
 pub mod worker;
@@ -944,28 +945,6 @@ pub fn router() -> axum::Router<AppState> {
         .merge(update::router())
         .merge(link::router())
         .merge(mine::router())
-}
-
-/// A Slack DM to member `actor` from the app, when their Slack is linked and DMs are on (the
-/// installation's setting and the member's own, as for question prompts). `Ok(false)`: no such
-/// link, or DMs are off, so nothing was sent. The text names no person but the sender.
-pub(crate) async fn direct_message(state: &AppState, actor: Uuid, text: &str) -> AppResult<bool> {
-    let linked: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT l.install_id,l.external_user_id FROM chat_links l JOIN chat_installs i ON i.id=l.install_id \
-         WHERE l.actor_id=$1 AND l.revoked_at IS NULL AND l.dm_prompts AND i.revoked_at IS NULL AND i.dm_prompts_enabled \
-         ORDER BY l.created_at DESC LIMIT 1",
-    )
-    .bind(actor)
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some((id, user)) = linked else {
-        return Ok(false);
-    };
-    let Some(install) = install(state, id).await? else {
-        return Ok(false);
-    };
-    install.provider.post_direct(&install, &user, text).await?;
-    Ok(true)
 }
 
 #[cfg(test)]

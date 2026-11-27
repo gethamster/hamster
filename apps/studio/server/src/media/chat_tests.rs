@@ -61,7 +61,7 @@ async fn postgres_chat_posts_carry_captions_and_sign_in_links_and_member_links_o
         let shared = crate::chat::media::section(&state, &as_reader, &[thread_id], Shared).await?.expect("the reader sees the thread's media");
         assert!(shared.images.is_empty(), "no image where others read: {shared:?}");
         let shared = shared.text;
-        assert!(shared.contains("(sign in to Studio to open):"), "{shared}");
+        assert!(shared.contains("(sign in to Hamster to open):"), "{shared}");
         assert!(shared.contains(&format!("• [Fifth after the fix](http://localhost/api/v1/media/{})", items[4])), "{shared}");
         assert!(!shared.contains(&items[0].to_string()), "only the newest four: {shared}");
         assert!(shared.contains(&format!("• 1 more on the thread: http://localhost/#thread={thread_id}")), "{shared}");

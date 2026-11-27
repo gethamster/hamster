@@ -20,3 +20,7 @@
 .pill-picker-field-positioner { min-width: var(--anchor-width); }
 .pill-picker-popup > .search-input { width: 100%; margin-block-end: var(--space-1); }
 .pill-picker-empty { padding: var(--space-2); color: var(--text-muted); font-size: var(--text-body); }
+/* An option with a description: its name, then one muted line that ends in an ellipsis when the list is narrow. */
+.pill-picker-option-text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.pill-picker-option-description { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: var(--text-meta); line-height: var(--text-meta--line-height); }
+.pill-picker-popup:has(.pill-picker-option-description) { width: min(28rem, var(--overlay-max-width)); }

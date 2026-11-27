@@ -31,14 +31,25 @@ pub(super) async fn projection(state: &AppState, id: Uuid, actor: Uuid) -> AppRe
         .await?
         .ok_or(AppError::NotFound)
 }
+/// Connections Studio holds for the member (the Slack link, the incident hand-off). They act
+/// as the member, but they are not MCP clients, so the agent list does not offer Revoke for
+/// them. Revoke, rename and project changes by id still work: linking again and an install
+/// moving project use those routes.
+const STUDIO_HELD_CLIENTS: &[&str] = &["slack", "incident-handoff"];
+
 pub(super) async fn list(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> AppResult<Json<Value>> {
+    let held: Vec<String> = STUDIO_HELD_CLIENTS
+        .iter()
+        .map(|id| (*id).to_owned())
+        .collect();
     let rows: Vec<Connection> = sqlx::query_as(&format!(
-        "{PROJECTION} WHERE c.actor_id=$1 ORDER BY c.created_at DESC LIMIT 200"
+        "{PROJECTION} WHERE c.actor_id=$1 AND NOT c.client_id = ANY($2) ORDER BY c.created_at DESC LIMIT 200"
     ))
     .bind(user.user_id)
+    .bind(&held)
     .fetch_all(&state.pool)
     .await?;
     let clients: Vec<_> = state
@@ -48,7 +59,7 @@ pub(super) async fn list(
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
     Ok(Json(
-        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients}),
+        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients,"levels":studio_core::notification_levels::connection_levels()}),
     ))
 }
 #[derive(Deserialize)]
@@ -481,6 +492,70 @@ mod tests {
             .fetch_one(&pool)
             .await?;
             assert_eq!(left, 0);
+            Ok(())
+        })
+        .await
+    }
+
+    /// The agent list is MCP clients. A Slack link and an incident hand-off stay out of it,
+    /// and revoke by id still ends them.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; uses an isolated migrated schema"]
+    async fn postgres_the_agent_list_hides_studio_held_connections_and_revoke_still_ends_them()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("connection_list_hides_held", |pool| async move {
+            let state = crate::auth::identity_tests::state(pool.clone()).await?;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+                .bind(project)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let mut tx = pool.begin().await?;
+            let mut ids = Vec::new();
+            for client in ["claude", "slack", "incident-handoff"] {
+                let grant = Grant {
+                    id: Uuid::new_v4(),
+                    actor_id: owner,
+                    org_id: org,
+                    project_id: project,
+                    client_id: client.into(),
+                };
+                insert(&mut tx, &grant, client, Some(client)).await?;
+                ids.push((client.to_owned(), grant.id));
+            }
+            tx.commit().await?;
+            let user = crate::auth::CurrentUser { user_id: owner, session_id: Uuid::new_v4() };
+            let listed = list(State(state.clone()), user.clone()).await?;
+            let clients: Vec<String> = listed.0["connections"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["clientId"].as_str().unwrap().to_owned())
+                .collect();
+            assert_eq!(clients, ["claude"]);
+            let slack = ids.iter().find(|(client, _)| client == "slack").unwrap().1;
+            revoke(State(state), user, Path(slack)).await?;
+            let ended: bool = sqlx::query_scalar(
+                "SELECT revoked_at IS NOT NULL AND token_hash IS NULL FROM agent_connections WHERE id=$1",
+            )
+            .bind(slack)
+            .fetch_one(&pool)
+            .await?;
+            assert!(ended);
             Ok(())
         })
         .await

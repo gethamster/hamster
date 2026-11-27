@@ -23,6 +23,13 @@ pub struct Config {
     /// The installed release's agent, delivered into each sandbox at start.
     pub sandbox_agent: Option<super::delivery::SandboxAgent>,
     pub retain_replaced_workspaces: bool,
+    /// Runtimes whose thread sandboxes step up one size after running out of
+    /// memory. Their operator declared the larger sizes in sandbox access.
+    pub step_up_runtimes: Vec<crate::openshell::runtime::Runtime>,
+    /// The thread sandbox sizes this host may place on its sized runtimes
+    /// (`step_up_runtimes`), smallest first. Studio offers only these in Settings >
+    /// Delivery. Without `--thread-sizes`: Standard, plus Large where step-up is on.
+    pub thread_sizes: Vec<super::size::Size>,
     pub system_url: String,
     /// Private ingress Studio uses to reach each environment.
     pub ingress_listen: std::net::SocketAddr,
@@ -39,13 +46,50 @@ pub struct Config {
 const USAGE: &str = "system-agent minion-owner --runtime DIR --sandbox-access URL --workspace NAME \
 --policy PATH --workspace-policy PATH \
 --system-url URL --ingress-listen ADDR --ingress-url URL [--sandbox-access-ca PATH] [--model-provider NAME] \
-[--sandbox-agent DIR] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
+[--sandbox-agent DIR] [--step-up-runtimes standard,docker] [--thread-sizes small,standard,large,extra-large] [--first-port N] [--relay-first-port N] [--interval-ms N]  \
 (SYSTEM_SERVICE_IDENTITY_FILE names the sandbox-owner principal's private OIDC configuration)";
 
 fn absolute(value: String, what: &str) -> Result<PathBuf> {
     let path = PathBuf::from(value);
     ensure!(path.is_absolute(), "{what} must be an absolute path");
     Ok(path)
+}
+
+/// `standard`, `docker` or both, comma-separated.
+fn step_up_runtimes(value: &str) -> Result<Vec<crate::openshell::runtime::Runtime>> {
+    use crate::openshell::runtime::Runtime;
+    let mut runtimes = Vec::new();
+    for name in value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        let runtime = match name {
+            "standard" => Runtime::Standard,
+            "docker" => Runtime::Docker,
+            other => bail!("--step-up-runtimes names standard or docker, not {other}"),
+        };
+        if !runtimes.contains(&runtime) {
+            runtimes.push(runtime);
+        }
+    }
+    Ok(runtimes)
+}
+
+/// The sizes a host offers: the operator's list with the Standard base always in it, or
+/// without one, Standard and (where step-up is on, as phase 1 hosts declare) Large.
+fn thread_sizes(listed: Vec<super::size::Size>, step_up: bool) -> Vec<super::size::Size> {
+    use super::size::Size;
+    let mut sizes = if listed.is_empty() && step_up {
+        vec![Size::Standard, Size::Large]
+    } else {
+        listed
+    };
+    if !sizes.contains(&Size::Standard) {
+        sizes.push(Size::Standard);
+    }
+    sizes.sort();
+    sizes
 }
 
 impl Config {
@@ -114,6 +158,16 @@ impl Config {
                 .map(|value| value.parse())
                 .transpose()?
                 .unwrap_or(false),
+            step_up_runtimes: values
+                .remove("step-up-runtimes")
+                .map(|value| step_up_runtimes(&value))
+                .transpose()?
+                .unwrap_or_default(),
+            thread_sizes: values
+                .remove("thread-sizes")
+                .map(|value| super::size::Size::parse_list(&value))
+                .transpose()?
+                .unwrap_or_default(),
             first_port: values
                 .remove("first-port")
                 .map_or(Ok(18810), |v| v.parse())?,
@@ -126,6 +180,10 @@ impl Config {
             identity: crate::integration_config::load_service_identity(&identity_file)?,
             identity_file,
         };
+        config.thread_sizes = thread_sizes(
+            std::mem::take(&mut config.thread_sizes),
+            !config.step_up_runtimes.is_empty(),
+        );
         // Installers that still name the team-workspace image digest are accepted. The
         // digest changes on every image build, so it no longer decides a replacement.
         values.remove("workspace-image-revision");

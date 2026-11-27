@@ -35,6 +35,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+pub(crate) mod sandbox_prices;
 mod sandbox_writes;
 pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
@@ -106,6 +107,14 @@ pub(crate) async fn change_merged(
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
+/// The longest task a connected client's `team.start` takes.
+const START_MESSAGE_MAX: usize = 16000;
+/// The longest task Studio builds itself for a thread start (Chief's delegation, an incident's
+/// fix): the request and the accepted guidance bound to it, which grows with the project's
+/// knowledge. Its delivery is a conversation message, so it takes that bound. Chief's delegation
+/// checks its task against it before the thread exists.
+const BUILT_START_MESSAGE_MAX: usize = conversations::MESSAGE_MAX;
+
 fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     args[key]
         .as_str()
@@ -267,6 +276,19 @@ fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
     }
     view
 }
+/// The newest sandbox allocation's size and Docker state, with the words people read
+/// ("Large, with Docker"); null when no owner reported them.
+async fn sandbox_shape(state: &AppState, thread: Uuid) -> AppResult<Option<Value>> {
+    let row: Option<(Option<String>, Option<bool>)> = sqlx::query_as("SELECT sandbox_size,sandbox_docker FROM team_delivery_bindings WHERE thread_id=$1 AND (sandbox_size IS NOT NULL OR sandbox_docker IS NOT NULL) ORDER BY generation DESC,created_at DESC LIMIT 1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|(size, docker)| {
+        json!({"size": size, "docker": docker,
+            "words": crate::delivery_settings::sandbox_words(size.as_deref(), docker)})
+    }))
+}
+
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
@@ -295,6 +317,7 @@ pub(crate) async fn status_with(
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
+    let sandbox = sandbox_shape(state, thread).await?;
     let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
@@ -407,9 +430,11 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
-    )
+    let mut status =
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    // On a billed instance, what the thread's models and sandbox time cost so far.
+    add_spend(state, thread, &mut status).await;
+    Ok(status)
 }
 /// The knowledge documents on the thread that `actor` can read, oldest first: what it
 /// published and what members put on it (`knowledge_files/thread.rs`).
@@ -684,7 +709,15 @@ pub(crate) async fn external(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    admit_external(state, grant, operation, args)
+    admit_external(state, grant, operation, args, START_MESSAGE_MAX)
+        .await
+        .map_err(busy)
+}
+
+/// Starts a thread's work with a task Studio built from accepted guidance, as `external` does
+/// for a client's `team.start`, under [`BUILT_START_MESSAGE_MAX`].
+async fn start_built(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    admit_external(state, grant, "team.start", args, BUILT_START_MESSAGE_MAX)
         .await
         .map_err(busy)
 }
@@ -694,6 +727,7 @@ async fn admit_external(
     grant: &Grant,
     operation: &str,
     args: &Value,
+    start_message_max: usize,
 ) -> AppResult<Value> {
     let thread = id(args, "threadId")?;
     let permission = match operation {
@@ -789,7 +823,7 @@ async fn admit_external(
     // Conversation creation owns a separate transaction. Never invoke it while
     // holding the organization's authorization lock in this admission transaction.
     let conversation = if operation == "team.start" {
-        text(args, "message", 16000)?;
+        text(args, "message", start_message_max)?;
         state
             .authz
             .check(grant.actor_id, grant.org_id, thread, "execute")
@@ -837,7 +871,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        let message = text(args, "message", 16000)?;
+        let message = text(args, "message", start_message_max)?;
         let hash = format!("{:x}", Sha256::digest(message.as_bytes()));
         if let Some(row) = sqlx::query("SELECT actor_id,grant_id,start_operation,request_sha256 FROM team_work WHERE thread_id=$1").bind(thread).fetch_optional(&mut *tx).await? {
             if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
@@ -2316,6 +2350,14 @@ async fn delegate_thread(
         Channel::Studio,
     )
     .await?;
+    // A start refused after the thread exists leaves a thread with no work and no link to this
+    // conversation, and a retry under a new operationId makes another one.
+    if work.len() > BUILT_START_MESSAGE_MAX {
+        return Err(AppError::Invalid(format!(
+            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
+            work.len()
+        )));
+    }
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -2332,10 +2374,9 @@ async fn delegate_thread(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
-    external(
+    start_built(
         state,
         &grant,
-        "team.start",
         &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
     )
     .await?;
@@ -2505,10 +2546,9 @@ pub(crate) async fn start_in_thread(
     )
     .await?;
     if !unbound {
-        external(
+        start_built(
             state,
             grant,
-            "team.start",
             &json!({"threadId":thread,"operationId":operation,"message":work}),
         )
         .await?;
@@ -3844,7 +3884,7 @@ fn vocabulary_block(terms: &Value) -> String {
         return String::new();
     }
     format!(
-        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you must name a concept that is not here, follow the neighbouring code's naming and list the new name in your result's newTerms):\n{}",
+        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you name a concept that is not here, follow the neighbouring code's naming and list the name in your result's newTerms with what it means, whether you made it up or took it from the neighbouring code):\n{}",
         lines.join("\n")
     )
 }

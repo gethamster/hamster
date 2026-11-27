@@ -23,7 +23,7 @@ const id=n=>`33333333-3333-4333-8333-${String(n).padStart(12,'0')}`;
 const rows=[
   ['Keep internal services private','Decision','accepted','Only the authenticated, user-facing host is exposed publicly.'],
   ['Knowledge review and acceptance','Reference','reference','How proposals become guidance that agents can follow.'],
-  ['Make project handoffs easier to follow across long-running work','Proposal','proposed','A consistent handoff with the outcome, evidence, and remaining work.'],
+  ['Make project handoffs easier to follow across long-running work, so whoever picks up a thread next sees the outcome, the evidence and what is left','Proposal','proposed','A consistent handoff with the outcome, evidence, and remaining work.'],
   ['Studio owns durable workspace state','Decision','accepted','Ownership of project state, authorization, and conversation history.'],
   ['Local development notes','Reference','reference','Start a local environment and verify the affected user journey.'],
   ['Project','term','reference','The shared meaning of a project and its identity.'],
@@ -75,7 +75,7 @@ async function documentStatus(state, label, buttons) {
   const footer=page.locator('.knowledge-document footer');
   await footer.getByText(label,{exact:true}).waitFor();
   assert.equal(await page.locator('.knowledge-document-body [data-standing]').count(),0,'standing appears only in the fixed footer');
-  assert.equal(await page.locator('[data-testid=document-byline] [data-slot=badge]').filter({hasText:new RegExp(`^${label}$`)}).count(),0,'the byline does not repeat the footer label');
+  assert.equal(await page.locator('[data-testid=document-byline] [data-kind]').filter({hasText:new RegExp(`^${label}$`)}).count(),0,'the byline does not repeat the footer label');
   assert.deepEqual(await footer.getByRole('button').allTextContents(),buttons,'the status footer preserves authorized decisions only');
   for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
     await page.setViewportSize(viewport);await painted();
@@ -141,6 +141,11 @@ try{
     await page.locator('.knowledge-table').evaluate(table => { table.closest('[data-scroll-region]').scrollTop = 0; });
     if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-scroll-${viewport.width}.png`});
   }
+  await page.setViewportSize({width:390,height:844});await painted();
+  // A long title stops after two lines with an ellipsis, as on the Threads list, and shows in full on hover.
+  const longTitle=await page.locator('.knowledge-title').filter({hasText:'Make project handoffs'}).evaluate(el=>({
+    lines:Math.round(el.clientHeight/parseFloat(getComputedStyle(el).lineHeight)),cut:el.scrollHeight>el.clientHeight,hover:el.title}));
+  assert.deepEqual(longTitle,{lines:2,cut:true,hover:rows[2].title},'a long title stops after two lines');
   await page.setViewportSize({width:1280,height:920});
   const alignment = await page.locator('.knowledge-table-title').evaluateAll(buttons=>buttons.map(button=>{
     const icon=button.querySelector('.knowledge-icon svg').getBoundingClientRect();
@@ -153,10 +158,11 @@ try{
   await open.focus();await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   await documentStatus('readonly','Accepted',[]);
+  assert.deepEqual(await page.getByRole('group',{name:'Knowledge document views'}).getByRole('button').allTextContents(),['Document','Links','Activity','People','Versions'],'the document tabs keep Document, Links, Activity, People, Versions');
   const documentAlignment=await page.locator('.knowledge-document').evaluate(root=>{
-    const tab=root.querySelector('.page-tabs button');const title=root.querySelector('.inline-document-title');const badge=root.querySelector('[data-testid=document-byline] [data-slot=badge]');
+    const tab=root.querySelector('.page-tabs button');const title=root.querySelector('.inline-document-title');const byline=root.querySelector('[data-testid=document-byline]');
     const inset=element=>element.getBoundingClientRect().left+parseFloat(getComputedStyle(element).paddingLeft);
-    return [Math.abs(title.getBoundingClientRect().left-inset(tab)),Math.abs(title.getBoundingClientRect().left-inset(badge))];
+    return [Math.abs(title.getBoundingClientRect().left-inset(tab)),Math.abs(title.getBoundingClientRect().left-inset(byline))];
   });
   assert.ok(documentAlignment.every(offset=>offset<1),'document title aligns with tab and byline text');
   assert.equal(await page.locator('.knowledge-table tr[data-state=selected]').count(),0,'opening knowledge does not leave a selected row background');
@@ -171,13 +177,14 @@ try{
         const share = root.querySelector('button[aria-label="Share"]');
         const close = root.querySelector('button[aria-label="Close knowledge"]');
         const size = el => { const r=el.getBoundingClientRect();return {width:r.width,height:r.height}; };
-        return {share:size(share),close:size(close),shareText:share.innerText,shareIcon:!!share.querySelector('svg.lucide-share2, svg.lucide-share-2'),shareBorder:getComputedStyle(share).borderColor,closeBorder:getComputedStyle(close).borderColor};
+        return {share:size(share),close:close&&size(close),shareText:share.innerText,shareIcon:!!share.querySelector('svg.lucide-share2, svg.lucide-share-2'),shareBorder:getComputedStyle(share).borderColor,closeBorder:close&&getComputedStyle(close).borderColor};
       });
-      assert.deepEqual(toolbarActions.share,toolbarActions.close,'Share and Close use the same square icon-button size');
+      if(viewport.width<=700) assert.equal(toolbarActions.close,null,'a phone closes the document with Back to knowledge, not a second X');
+      else assert.deepEqual(toolbarActions.share,toolbarActions.close,'Share and Close use the same square icon-button size');
       assert.equal(toolbarActions.share.width,toolbarActions.share.height,'Share keeps a circular icon-button shape');
       assert.equal(toolbarActions.shareText,'','Share has no hidden text-button padding or visible label');
       assert.ok(toolbarActions.shareIcon,'The compact Share trigger retains the Share icon');
-      assert.equal(toolbarActions.shareBorder,toolbarActions.closeBorder,'Toolbar icon buttons use the same quiet border treatment');
+      if(viewport.width>700) assert.equal(toolbarActions.shareBorder,toolbarActions.closeBorder,'Toolbar icon buttons use the same quiet border treatment');
       for(const tab of ['People','Activity']) {
         await page.getByRole('button',{name:tab,exact:true}).click();
         assert.equal(await page.locator('.knowledge-document footer').count(),0,'document status and decisions stay out of other views');
@@ -207,8 +214,8 @@ try{
   await page.setViewportSize({width:1280,height:920});
   await page.getByRole('button',{name:'Links',exact:true}).click();
   await page.getByText('No linked documents.').waitFor();
-  const emptyLinks=await page.getByText('No linked documents.').evaluate(el=>{const text=el.getBoundingClientRect();const body=el.closest('.knowledge-document-body').getBoundingClientRect();return {font:parseFloat(getComputedStyle(el).fontSize),x:Math.abs(text.x+text.width/2-body.x-body.width/2),y:Math.abs(text.y+text.height/2-body.y-body.height/2)};});
-  assert.ok(emptyLinks.font>=16&&emptyLinks.x<2&&emptyLinks.y<2,'empty Links is readable and centered in the available document panel');
+  const emptyLinks=await page.getByText('No linked documents.').evaluate(el=>{const text=el.getBoundingClientRect();const scroller=el.closest('.knowledge-document-body');const body=scroller.getBoundingClientRect();const end=parseFloat(getComputedStyle(scroller).paddingRight);return {font:parseFloat(getComputedStyle(el).fontSize),x:Math.abs(text.x+text.width/2-body.x-(body.width-end)/2),y:Math.abs(text.y+text.height/2-body.y-body.height/2)};});
+  assert.ok(emptyLinks.font>=16&&emptyLinks.x<2&&emptyLinks.y<2,'empty Links is readable and centered in the document column (the scroller reaches the panel edge past it)');
   if(process.env.KNOWLEDGE_SCREENSHOTS)await page.screenshot({path:`${process.env.KNOWLEDGE_SCREENSHOTS}/knowledge-links-empty.png`,animations:'disabled'});
   await page.getByRole('button',{name:'Versions',exact:true}).click();
   await page.getByRole('list',{name:'Versions',exact:true}).waitFor();
@@ -233,6 +240,7 @@ try{
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).click();
   await documentStatus('reference','Reference',[]);
+  assert.equal(await page.locator('.knowledge-document [data-testid=document-byline]').count(),0,'a Reference document with no proposer or waiting line shows no byline');
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('combobox',{name:'Filter knowledge type'}).click();
   await page.getByRole('option',{name:'Vocabulary',exact:true}).click();
@@ -376,7 +384,7 @@ try{
     assert.equal(await row.locator('.knowledge-excerpt').count(),1,'each row shows an excerpt');
   }
   const firstTitle=page.locator('.knowledge-title').first();
-  assert.equal(await firstTitle.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'titles wrap, never truncate');
+  assert.equal(await firstTitle.evaluate(el=>el.scrollWidth<=el.clientWidth),true,'titles wrap, never run off sideways');
   // j and k step through the rows and Esc closes the pane.
   await page.keyboard.press('j');
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();

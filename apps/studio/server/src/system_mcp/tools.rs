@@ -424,7 +424,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "knowledge.list",
             object(
-                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"revision":uuid()}),
+                json!({"types":strings(),"standing":standing(),"proposed":{"type":"string","enum":["any"]},"path":{"type":"string","minLength":1,"maxLength":512},"limit":{"type":"integer","minimum":1,"maximum":500},"after":uuid(),"revision":uuid()}),
                 &[],
             ),
         ),
@@ -524,6 +524,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
             "vocabulary.term",
             object(json!({"id":uuid(),"revision":uuid()}), &["id"]),
         ),
+        ("vocabulary.status", object(json!({}), &[])),
         (
             "knowledge.context",
             object(
@@ -787,6 +788,14 @@ fn schemas() -> Vec<(&'static str, Value)> {
             object(
                 json!({"memberId": uuid(), "groupId": uuid()}),
                 &["memberId", "groupId"],
+            ),
+        ),
+        (crate::system_mcp::delivery::GET, object(json!({}), &[])),
+        (
+            crate::system_mcp::delivery::SAVE,
+            object(
+                json!({"docker":{"type":"string","minLength":1,"maxLength":16},"size":{"type":"string","minLength":1,"maxLength":16},"largestSize":{"type":"string","minLength":1,"maxLength":16},"previewLinks":{"type":"string","enum":["on","off"]}}),
+                &[],
             ),
         ),
         (crate::system_mcp::variables::LIST, object(json!({}), &[])),
@@ -1060,7 +1069,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "messages.list",
             object(
-                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"q":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
                 &[],
             ),
         ),
@@ -2092,6 +2101,8 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "knowledge.neighbors" => &["start", "neighbors"],
         "vocabulary.terms" | "vocabulary.glossary" => &["terms"],
         "vocabulary.term" => &["title", "term", "content", "links"],
+        // Term names and their definitions' sources are learned from what people and code wrote.
+        "vocabulary.status" => &["terms", "held", "runs", "inventories"],
         "knowledge.context" => &[
             "request",
             "applicableDecisions",

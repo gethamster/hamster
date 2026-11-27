@@ -2,7 +2,7 @@
 //! Studio operation with its arguments.
 
 use super::*;
-use crate::system_mcp::{media, people, signals, variables};
+use crate::system_mcp::{delivery, media, people, signals, variables};
 
 /// Calls an agent is likely to guess on a path another verb serves, with the call that serves
 /// it. Checked before routing.
@@ -351,7 +351,7 @@ const fn base(path: &'static [Seg], operation: &'static str) -> Route {
     }
 }
 
-pub(super) static ROUTES: [Route; 140] = [
+pub(super) static ROUTES: [Route; 143] = [
     base(&[Seg::Lit("invitations")], "invitations.help"),
     // Settings > People and Settings > Access for an organization admin's agent
     // (`people.rs`), under the member's own permissions.
@@ -422,6 +422,19 @@ pub(super) static ROUTES: [Route; 140] = [
             ],
             people::REMOVE_FROM_GROUP,
         )
+    },
+    // Settings > Delivery for an organization admin's agent (`delivery.rs`): the project's
+    // Docker mode, default size and largest size. Saving the same values again changes nothing.
+    base(&[Seg::Lit("delivery")], delivery::GET),
+    Route {
+        verb: Verb::Update,
+        query: &[
+            Query::Text("docker", "docker"),
+            Query::Text("size", "size"),
+            Query::Text("largestSize", "largestSize"),
+            Query::Text("previewLinks", "previewLinks"),
+        ],
+        ..base(&[Seg::Lit("delivery")], delivery::SAVE)
     },
     // Settings > Variables and secrets for an organization admin's agent (`variables.rs`). A
     // secret's value is never a body: the person adds or replaces it in Supabuild.
@@ -893,6 +906,7 @@ pub(super) static ROUTES: [Route; 140] = [
             Query::Text("proposed", "proposed"),
             PATH_PREFIX,
             LIMIT,
+            Query::Text("after", "after"),
             REVISION,
         ],
         ..base(&[Seg::Lit("knowledge")], "knowledge.list")
@@ -1362,6 +1376,12 @@ pub(super) static ROUTES: [Route; 140] = [
         ..base(&[Seg::Lit("vocabulary")], "vocabulary.glossary")
     },
     Route {
+        ..base(
+            &[Seg::Lit("vocabulary"), Seg::Lit("status")],
+            "vocabulary.status",
+        )
+    },
+    Route {
         query: &[REVISION],
         ..base(&[Seg::Lit("vocabulary"), TERM], "vocabulary.term")
     },
@@ -1436,6 +1456,7 @@ pub(super) static ROUTES: [Route; 140] = [
         query: &[
             Query::Text("box", "box"),
             Query::Text("state", "state"),
+            Q,
             LIMIT,
             Query::Int("offset", "offset"),
         ],

@@ -48,6 +48,196 @@
       ]
     },
     {
+      "id": "vocabulary-grows-from-the-teams-code",
+      "title": "The vocabulary grows from the team's code in Our Git",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "The project's code is kept in Our Git and a delivery on the project is unfinished",
+      "when": "Ana's repository is connected and Hamster checks it for new commits",
+      "then": "Learning scans the base branch, runs one code area at a time and adds learned terms, each showing the code it came from",
+      "falsifier": "The vocabulary stays at the starter terms, or learning waits for the delivery to finish",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has our vocabulary learned anything from the code yet?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. It scanned oss-system in Our Git and now holds 21 terms: 18 learned from the code, such as Dependency preparation and Signals, and 3 starter terms. Each learned term names the code area it came from.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "read-how-learning-is-going",
+      "title": "Read how vocabulary learning is going",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Learning has read code and Ana's own asks, and one new name appears only in her private asks",
+      "when": "Ana asks her client how the vocabulary is learning",
+      "then": "The client reports terms by origin with their sources, the name held until shared material uses it, evidence waiting by source, and whether the vocabulary is settling",
+      "falsifier": "The status shows a held private name as a published term or by name, or names the private conversation it came from",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "How is our vocabulary learning going?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "21 terms (18 learned, 3 starter), all 17 code areas read. “Sandbox recycle” is held: only your private asks use it, so it waits until shared work does. 8 definitions were refused in the last 30 days because the evidence did not back them; nothing was undone.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "vocabulary-learns-from-the-shared-record",
+      "title": "The vocabulary learns from the team's shared record",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "The project has its code in Our Git, a few hundred published documents and the team's thread comments",
+      "when": "Hamster's sweep reads new comments, thread titles and briefs, change descriptions and published documents, and learning runs over them",
+      "then": "New terms come from people's comments and documents, each listing the comments, documents or code it came from and the runs and agent build that changed it",
+      "falsifier": "Learning reads only messages to Chief, a term shows no trail to its sources, or the same text is counted twice",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where did our vocabulary learn Release lane and Foundry from?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Release lane comes from two thread comments and was added by one learning run. Foundry rests on two thread comments, a document and a private message, and was created by one run and revised by another, both on the same agent build.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "names-only-agents-use-wait",
+      "title": "Names only agents use wait for a person or the code",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Delivery sandbox comments and unaccepted documents use names no person or code uses, and one of them, Release lane, a person also writes in a comment",
+      "when": "Learning runs over that evidence",
+      "then": "Release lane is learned; Standby slot and the other agent-only names are held and listed with why; names only a private conversation uses are counted, never named",
+      "falsifier": "An agent-only name is published, a held private name is shown by name, or an acceptance an agent recorded on request counts as a person's words",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which names is the vocabulary still waiting on?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Eleven names only agents use are waiting for a person or the code, for example Standby slot and Area digest. Two more appear only in private conversations; they are counted but not named.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "a-bad-definition-keeps-its-batch",
+      "title": "One bad definition no longer sinks its batch",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "A learning run proposes several terms and one of them has a definition its evidence does not back, or names only a code folder",
+      "when": "Hamster checks the run's proposal",
+      "then": "That operation is dropped with its reason and the rest of the batch applies; the status counts dropped operations and folder names by reason",
+      "falsifier": "One refused operation rejects the whole batch, or a term that only names a code folder is learned",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did any learning run lose good terms because of one bad one?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Nine operations were dropped on their own (three unbacked definitions, three citing evidence the run did not hold, two names not in their evidence, one folder name) and their batches still applied. Only one run was refused whole: its one operation was a folder name.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
       "id": "read-learned-term",
       "title": "Read the learned term from a client",
       "who": "Ben",

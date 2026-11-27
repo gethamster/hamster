@@ -1,4 +1,5 @@
 import { post, request } from './api';
+import type { NotificationLevelInfo } from './NotificationLevel';
 
 export type AgentProvider = 'claude' | 'openai' | 'grok' | 'other';
 export type AgentConnection = {
@@ -21,6 +22,8 @@ export type AgentConnectionsData = {
   connections: AgentConnection[];
   mcpUrl: string | null;
   oauthClients: { clientId: string; name: string; provider: AgentProvider }[];
+  /** All, Balanced and None with what each sends: the server's one definition. Absent from an older server. */
+  levels?: NotificationLevelInfo[];
 };
 export type AgentAccess = { connection: AgentConnection; token: string };
 const base = '/api/v1/agent-connections';

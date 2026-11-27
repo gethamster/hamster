@@ -31,7 +31,7 @@ pub(crate) async fn request(token: &str, method: &str, body: Value) -> AppResult
         .await
         .map_err(|error| {
             tracing::warn!(%error, method, "slack call failed");
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
         })?;
     Ok(Value::Object(response.0))
 }
@@ -52,12 +52,12 @@ pub(crate) async fn oauth_access(
         .send()
         .await
         .map_err(|_| {
-            AppError::Unavailable("Studio could not reach Slack. Try again in a moment.".into())
+            AppError::Unavailable("Hamster could not reach Slack. Try again in a moment.".into())
         })?
         .json()
         .await
         .map_err(|_| {
-            AppError::Unavailable("Slack sent an answer Studio could not read. Try again.".into())
+            AppError::Unavailable("Slack sent an answer Hamster could not read. Try again.".into())
         })
 }
 

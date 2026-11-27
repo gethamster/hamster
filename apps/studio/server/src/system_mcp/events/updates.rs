@@ -114,8 +114,12 @@ pub(crate) async fn save_profile(
     Ok(())
 }
 
-/// Slack's effective profile. An explicit row wins. With no row, prompts off is none, a Slack
-/// where-choice is all, and anything else is balanced.
+/// Slack with no saved profile. Direct messages off is still `none`. A Slack where-choice
+/// does not raise this to All.
+pub(crate) const DEFAULT_SLACK_PROFILE: &str = "balanced";
+
+/// Slack's effective profile. An explicit row wins. With no row, prompts off is none and
+/// anything else is [`DEFAULT_SLACK_PROFILE`], including a Slack where-choice.
 pub(crate) async fn effective_slack(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -128,10 +132,7 @@ pub(crate) async fn effective_slack(
     if !dm_prompts {
         return Ok("none".into());
     }
-    if choice(pool, org, member).await?.as_deref() == Some("slack") {
-        return Ok("all".into());
-    }
-    Ok("balanced".into())
+    Ok(DEFAULT_SLACK_PROFILE.into())
 }
 
 /// A connection whose member never chose a profile keeps the reach it had before profiles:
@@ -139,31 +140,11 @@ pub(crate) async fn effective_slack(
 /// existing webhook's progress events on 26 Nov 2026.
 pub(crate) const DEFAULT_CONNECTION_PROFILE: &str = "all";
 
-/// What each connection profile sends, in the order Settings shows them.
+/// What each connection profile sends, in the order Settings shows them. Defined in
+/// `studio-core` so the Settings API in `studio-identity` returns the same lines.
 /// `allows_event` is the filter: `all` sends every event, `none` sends none, and
-/// `balanced` sends only what [`crate::chat::prompts::aimed_at`] keeps. The ontology,
-/// `read notifications` and a refused value all use these lines.
-pub(crate) const CONNECTION_LEVELS: &[(&str, &str, &str)] = &[
-    (
-        "all",
-        "All",
-        "Every update, including progress and results.",
-    ),
-    (
-        "balanced",
-        "Balanced",
-        "Questions, direct messages, decisions, proposals, and reviews.",
-    ),
-    ("none", "None", "No updates."),
-];
-
-/// `read notifications`'s `levels`: each value with the name Settings shows and its meaning.
-pub(crate) fn connection_levels() -> Vec<serde_json::Value> {
-    CONNECTION_LEVELS
-        .iter()
-        .map(|(value, label, meaning)| json!({"value": value, "label": label, "meaning": meaning}))
-        .collect()
-}
+/// `balanced` sends only what [`crate::chat::prompts::aimed_at`] keeps.
+pub(crate) use studio_core::notification_levels::{CONNECTION_LEVELS, connection_levels};
 
 /// The ontology's level table. The same lines as [`connection_levels`] and [`refuse_profile`].
 pub(crate) fn connection_level_table() -> String {
@@ -236,11 +217,11 @@ pub(crate) async fn connection_profile(
 }
 
 /// Whether a non-chat delivery may send this event under the connection's profile.
-pub(crate) fn allows_event(profile: &str, event: &serde_json::Value) -> bool {
+pub(crate) fn allows_event(profile: &str, event: &serde_json::Value, viewer: Option<&str>) -> bool {
     match profile {
         "all" => true,
         "none" => false,
-        _ => crate::chat::prompts::aimed_at(event),
+        _ => crate::chat::prompts::aimed_at(event, viewer),
     }
 }
 
@@ -251,7 +232,12 @@ pub(crate) async fn allows(pool: &sqlx::PgPool, connection: Uuid, body: &str) ->
         .await?
         .unwrap_or_else(|| DEFAULT_CONNECTION_PROFILE.into());
     let event = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
-    Ok(allows_event(&profile, &event))
+    let viewer: Option<String> =
+        sqlx::query_scalar("SELECT actor_id::text FROM agent_connections WHERE id=$1")
+            .bind(connection)
+            .fetch_optional(pool)
+            .await?;
+    Ok(allows_event(&profile, &event, viewer.as_deref()))
 }
 
 /// One live receiver of the member's teammate messages.

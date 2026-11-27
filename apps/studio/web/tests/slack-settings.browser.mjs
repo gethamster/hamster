@@ -23,7 +23,7 @@ async function run(theme) {
   let install = null, pending = null, failNextRead = false, readDelay = 0;
   let cooldownMinutes = 30, cooldownFailure, cooldownGate, directMessageFailure, directMessageGate, readFailure;
   const cooldownPath = '/api/v1/admin/organizations/org-1/chat/decisions/cooldown';
-  const snapshot = () => ({ provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Supabuild Fixture' } } }, install, pending, cooldownMinutes });
+  const snapshot = () => ({ provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Hamster Fixture' } } }, install, pending, cooldownMinutes });
   const failure = (route, value) => reply(route, { error: value.message }, value.code);
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await page.addInitScript(value => localStorage.setItem('studio.appearance', value), theme);
@@ -113,7 +113,7 @@ async function run(theme) {
     pending = null; install = { ...installed, verifiedAt: null, linkedPeople: 0 };
     await open();
     await slack.getByText('No one linked yet').waitFor();
-    assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'the next step is to message the app');
+    assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 1, 'the next step is to message the app');
     assert.equal(await slack.getByText(/verify/i).count(), 0, 'no Verify step for an app Studio made');
     await shot('connected');
     // Manage shows neither the Request URL nor the manifest for an app Studio made: Studio set them and keeps them current.
@@ -167,8 +167,8 @@ async function run(theme) {
     install = { ...installed, linkedPeople: 0 };
     await open();
     await slack.getByText('No one linked yet').waitFor();
-    assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 1, 'a new install says how to try it');
-    assert.equal(await slack.getByRole('status').getByText('/invite @Supabuild Fixture').count(), 1);
+    assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 1, 'a new install says how to try it');
+    assert.equal(await slack.getByText('/invite @Hamster Fixture').count(), 1);
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true };
@@ -189,7 +189,7 @@ async function run(theme) {
     assert.equal(await connectedTitle.locator('.bg-success').count(), 1, 'a green dot marks the connected workspace');
     assert.equal(await slack.getByText('Connected', { exact: true }).count(), 0, 'the connected row does not say Connected');
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
-    assert.equal(await slack.getByText(/message Supabuild Fixture/).count(), 0, 'the hint goes once someone is linked');
+    assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 0, 'the hint goes once someone is linked');
 
     // Inline controls keep the persisted setting separate from an unfinished edit or pending write.
     const quiet = slack.getByRole('spinbutton', { name: 'Minutes of quiet time', exact: true });

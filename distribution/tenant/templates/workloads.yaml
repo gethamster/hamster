@@ -255,6 +255,10 @@ spec:
             - --model-provider
             - {{ . | quote }}
             {{- end }}
+            {{- with .Values.owner.stepUpRuntimes }}
+            - --step-up-runtimes
+            - {{ . | quote }}
+            {{- end }}
             - --system-url
             - "http://studio-app.{{ .Release.Namespace }}.svc.cluster.local:8080"
             - --ingress-listen

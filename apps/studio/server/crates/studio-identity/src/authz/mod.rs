@@ -15,7 +15,10 @@ pub use admin::{
     remove_grant_as, rename_in_tx,
 };
 pub(crate) use admin::{InvitedRestore, SET_MEMBERSHIP_ACTIVE, restore_invited_in_tx};
-pub use people_access::{MEMBER_ACCESS, tiers as tier_role_list};
+pub use people_access::{
+    LISTING_STATEMENT_TIMEOUT, MEMBER_ACCESS, MemberListing, listing_failure, listing_snapshot,
+    managed_resources, member_listing, tiers as tier_role_list,
+};
 pub use tiers::{
     ADMIN_TIER, CONTRIBUTOR_TIER, READ_ONLY_TIER, TIER_SOURCE, converge_tier_roles,
     delegated_actions, tier_roles,
@@ -297,6 +300,21 @@ impl Authorization {
             .await?;
         tx.commit().await?;
         Ok(allowed)
+    }
+    /// `check` inside a listing's snapshot (`listing_snapshot`): the check and the rows read
+    /// after it see one policy state, and no lock is taken. A read-only listing must use this,
+    /// not `check_in_tx`, whose lock on the organization row holds every guarded change and
+    /// model admission back until the listing commits.
+    pub async fn check_read_in_tx(
+        &self,
+        conn: &mut PgConnection,
+        actor: Uuid,
+        org: Uuid,
+        resource: Uuid,
+        action: &str,
+    ) -> AppResult<()> {
+        self.evaluate(conn, actor, org, resource, action, false)
+            .await
     }
     pub async fn check_in_tx(
         &self,
@@ -1177,6 +1195,8 @@ pub(crate) async fn tier_role(
 
 #[cfg(test)]
 mod listing_smoke;
+#[cfg(test)]
+mod members_smoke;
 #[cfg(test)]
 mod smoke;
 #[cfg(test)]

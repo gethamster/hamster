@@ -15,7 +15,7 @@ import { DetailRow } from './components/DetailRow';
 import { ConfirmInline } from './components/ConfirmInline';
 import { StatusRegion } from './components/StatusRegion';
 import { LoadingPulse } from './components/LoadingPulse';
-import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, savePreviewLinks, type PreviewLinks, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
+import { deleteSecret, saveSecret, deleteVariable, loadVariables, saveVariable, type ProjectVariable, type VariableConsumer, type VariableInput } from './variables';
 import { userMessage } from "./api-errors.mjs";
 import { runAction } from './run-action';
 
@@ -32,7 +32,6 @@ export function ProjectVariables(props: ProjectSettingsProps) {
 
 function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const [records, setRecords] = useState<ProjectVariable[] | null>(null);
-  const [previewLinks, setPreviewLinks] = useState<PreviewLinks | null>(null);
   const [form, setForm] = useState<VariableInput | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [secret, setSecret] = useState(false);
@@ -46,7 +45,7 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
   const secretStoreId = useId();
   async function load(signal?: AbortSignal) {
     const data = await loadVariables(orgId, projectId, signal);
-    if (mounted.current && !signal?.aborted) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); setPreviewLinks(data.previewLinks ?? null); }
+    if (mounted.current && !signal?.aborted) { setRecords(data.variables); setSecretsAvailable(!!data.buildSecretsAvailable); }
   }
   useEffect(() => {
     mounted.current = true;
@@ -118,15 +117,5 @@ function Variables({ orgId, projectId }: { orgId: string; projectId: string }) {
         {record.kind === 'variable' && <code className="break-all whitespace-pre-wrap text-sm">{record.value}</code>}
       </DetailRow>)}</DividedList>}
     </SettingsSection>
-    {previewLinks && <SettingsSection><DividedList as="div" card><SettingsRow label="Send a preview link" controlLayout="inline" htmlFor={`preview-links-control-${projectId}`}
-      description={!previewLinks.offered && <span id={`preview-links-${projectId}`}>{previewLinks.sizePage
-        ? <>Not available on this instance size. <a className="underline underline-offset-2" href={previewLinks.sizePage} target="_blank" rel="noreferrer">Change it to Small or larger</a>.</>
-        : 'This installation runs no preview service.'}</span>}
-      control={<Switch id={`preview-links-control-${projectId}`} checked={previewLinks.enabled} disabled={busy || !previewLinks.offered}
-        aria-describedby={[!previewLinks.offered && `preview-links-${projectId}`, error && errorTarget === 'preview' && errorId].filter(Boolean).join(' ') || undefined}
-        onCheckedChange={enabled => { void act(async () => { const saved = await savePreviewLinks(orgId, projectId, enabled); if (mounted.current) setPreviewLinks(saved); }, 'Preview link setting saved.', 'variables:preview', 'preview'); }} />}
-    >
-      {error && errorTarget === 'preview' && <p id={errorId} role="alert" className="text-sm text-destructive">{error}</p>}
-    </SettingsRow></DividedList></SettingsSection>}
   </div>;
 }

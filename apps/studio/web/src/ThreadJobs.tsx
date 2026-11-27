@@ -143,10 +143,8 @@ export function ThreadArtifacts({
   // A run of revisions opens under its latest revision's id, as its timeline line does.
   const selectedRevision = revisionId ? revisionRuns(thread.conversation).find(entry => entry.entryId === revisionId) : undefined;
   const revised = selectedRevision && documents.find(document => [document.id, document.documentId].includes(selectedRevision.about?.id ?? ""));
-  if (selectedRevision && thread.projectId) return <section className="work-panel-ui artifact-workspace overflow-hidden">
-    <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision} onClose={onCloseDocument}
-      onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />
-  </section>;
+  if (selectedRevision && thread.projectId) return <RevisionArtifact key={selectedRevision.entryId} projectId={thread.projectId} entry={selectedRevision}
+    onClose={onCloseDocument} onOpenCurrent={revised ? () => onOpenRecord(revised.id) : null} />;
   const documentId = selected ? selected.documentId || selected.id : !browsing && selectedRecordId?.startsWith("guidance:") ? selectedRecordId.slice("guidance:".length) : undefined;
   return documentId && thread.projectId ? <ThreadKnowledgeDocument key={documentId}
     projectId={thread.projectId} orgId={thread.orgId} documentId={documentId} currentUserId={currentUserId}

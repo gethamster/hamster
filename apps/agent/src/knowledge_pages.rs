@@ -10,10 +10,6 @@ use anyhow::ensure;
 use serde_json::{Value, json};
 use std::future::Future;
 
-/// More pages than any revision Studio accepts can need (16 MiB in pages of 512 KiB,
-/// plus one page for each document larger than a page).
-const MAX_PAGES: usize = 4096;
-
 /// The files published at `revision` (the head when `None`), with the revision read.
 pub(crate) async fn read_published(
     client: &StudioClient,
@@ -39,11 +35,15 @@ where
     let pinned = first["revision"].clone();
     let mut files = page_files(&first);
     let mut next = first["next"].as_str().map(str::to_owned);
-    let mut pages = 1;
+    // A revision holds any number of documents, so pages are read until Studio names no
+    // next one; each page must move forward, so a repeated cursor cannot loop.
+    let mut previous: Option<String> = None;
     while let Some(after) = next {
         ensure!(
-            pages < MAX_PAGES,
-            "Published knowledge has too many pages to read"
+            previous
+                .as_deref()
+                .is_none_or(|previous| after.as_str() > previous),
+            "Published knowledge pages did not move forward; read it again"
         );
         let page = read(json!({"revision": pinned, "page": {"after": after}})).await?;
         ensure!(
@@ -52,7 +52,7 @@ where
         );
         files.extend(page_files(&page));
         next = page["next"].as_str().map(str::to_owned);
-        pages += 1;
+        previous = Some(after);
     }
     Ok(json!({
         "revision": pinned,

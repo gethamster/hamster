@@ -308,10 +308,14 @@ async fn pending(
     let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
         return Ok(LINK_FIRST.into());
     };
-    let (text, total) = super::prompts::waiting(state, install, user, &grant).await?;
-    let origin = state.config.origin().trim_end_matches('/');
-    let open = if total > 0 && !origin.is_empty() {
-        format!("\n{}", super::prompts::in_supabuild("Open them", origin))
+    let super::prompts::Waiting {
+        text,
+        total,
+        messages,
+    } = super::prompts::waiting(state, install, user, &grant).await?;
+    let open_at = super::prompts::summary_open(state.config.origin(), &messages);
+    let open = if total > 0 && !open_at.is_empty() {
+        format!("\n{}", super::prompts::in_supabuild("Open them", &open_at))
     } else {
         String::new()
     };

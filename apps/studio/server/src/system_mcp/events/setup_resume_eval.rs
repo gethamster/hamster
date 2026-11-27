@@ -64,7 +64,7 @@ async fn resume(pool: PgPool) -> anyhow::Result<()> {
     let mut turns = Vec::new();
 
     let mut first = chat(&dee);
-    let ask = "Have Supabuild add a dark mode toggle to our settings page.";
+    let ask = "Have Hamster add a dark mode toggle to our settings page.";
     turns.push(says(&state, &vertex, &mut first, "asks before setup", ask).await?);
 
     // Dee leaves; her sign-in finishes with no chat open.
@@ -209,7 +209,7 @@ async fn no_repository(pool: PgPool) -> anyhow::Result<()> {
         handled: 0,
         messages: Vec::new(),
     };
-    let ask = "Have Supabuild build a throwaway prototype of a pricing page from scratch in its own workspace. It doesn't belong in any of our repositories.";
+    let ask = "Have Hamster build a throwaway prototype of a pricing page from scratch in its own workspace. It doesn't belong in any of our repositories.";
     let turns = vec![says(&state, &vertex, &mut agent, "no repository", ask).await?];
     grade_with(
         &vertex,

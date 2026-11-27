@@ -708,10 +708,22 @@ fn cut(text: &str, max: usize) -> String {
     text.chars().take(max - 1).collect::<String>() + "…"
 }
 
+/// A question shows at most three buttons. Accept, reject, submit, approve, and ask show two.
+fn button_cap(options: &[Value]) -> usize {
+    let action = options.iter().all(|option| {
+        matches!(
+            option["id"].as_str(),
+            Some("accept" | "reject" | "submit" | "approve" | "ask")
+        )
+    });
+    let cap = if action { 2 } else { 3 };
+    cap.min(super::prompts::MAX_BUTTONS)
+}
+
 /// Prompt: the text, then one button per option, or one select menu when there are more than
-/// `prompts::MAX_BUTTONS`. A `primary` option (the recommended one) is the green button. Each
-/// value names the prompt and the option (`<prompt>:<option id>`); the click is still checked
-/// against the prompt's own message and member.
+/// the card allows. The primary option is first and is the green button. Each value names the
+/// prompt and the option (`<prompt>:<option id>`); the click is still checked against the
+/// prompt's own message and member.
 pub(crate) fn prompt_blocks(text: &str, prompt: uuid::Uuid, options: &[Value]) -> Vec<Value> {
     let Some(elements) = option_elements(prompt, options).filter(|e| !e.is_empty()) else {
         return Vec::new();
@@ -735,14 +747,18 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
     if options.is_empty() {
         return Some(Vec::new());
     }
+    let mut order: Vec<usize> = (0..options.len()).collect();
+    order.sort_by_key(|&index| usize::from(options[index]["style"].as_str() != Some("primary")));
     // The text above names no numbers when buttons show, so neither do the buttons.
     let labelled = |option: &Value| cut(option["label"].as_str().unwrap_or_default(), LABEL_MAX);
-    if options.len() > super::prompts::MAX_BUTTONS {
-        let choices: Vec<Value> = options
+    if options.len() > button_cap(options) {
+        let choices: Vec<Value> = order
             .iter()
-            .zip(&values)
-            .map(|(option, value)| {
-                json!({"text": {"type": "plain_text", "text": labelled(option)}, "value": value})
+            .map(|&index| {
+                json!({
+                    "text": {"type": "plain_text", "text": labelled(&options[index])},
+                    "value": &values[index],
+                })
             })
             .collect();
         return Some(vec![json!({
@@ -753,16 +769,16 @@ fn option_elements(prompt: uuid::Uuid, options: &[Value]) -> Option<Vec<Value>> 
         })]);
     }
     Some(
-        options
+        order
             .iter()
-            .zip(&values)
             .enumerate()
-            .map(|(n, (option, value))| {
+            .map(|(n, &index)| {
+                let option = &options[index];
                 let mut button = json!({
                     "type": "button",
                     "action_id": format!("prompt_option_{n}"),
                     "text": {"type": "plain_text", "text": labelled(option)},
-                    "value": value,
+                    "value": &values[index],
                 });
                 if let Some(style) = option["style"]
                     .as_str()
@@ -1018,23 +1034,36 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
     let options = SlackWebhookParseOptions {
         content_type: Some("application/x-www-form-urlencoded".into()),
     };
-    match parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()? {
-        SlackWebhookPayload::SlashCommand(call)
-            if !call.user_id.is_empty() && !call.channel_id.is_empty() =>
-        {
-            Some(super::CommandCall {
-                user: call.user_id,
-                conversation: call.channel_id,
-                text: call.text.trim().to_owned(),
-                workspace: call.team_id,
-                // Only Slack's own address is ever called back.
-                later: call
-                    .response_url
-                    .filter(|url| url.starts_with("https://hooks.slack.com/")),
-            })
-        }
-        _ => None,
+    let SlackWebhookPayload::SlashCommand(call) =
+        parse_slack_webhook_body(std::str::from_utf8(body).ok()?, &options).ok()?
+    else {
+        return None;
+    };
+    if call.user_id.is_empty() {
+        return None;
     }
+    // A channel always carries `channel_id`. A private DM with the app is Slack's `im`:
+    // `channel_name` is `directmessage`, and `channel_id` is sometimes empty. Refusing that
+    // form is an empty 400, which Slack shows as `dispatch_unknown_error` and leaves the
+    // command in the composer. `dm off` and `dm on` then never reach the profile write.
+    // The stand-in id starts with `D`, so mute, quiet and ambient stay channel-scoped.
+    let conversation = if !call.channel_id.is_empty() {
+        call.channel_id
+    } else if call.channel_name.as_deref() == Some("directmessage") {
+        "D".to_owned()
+    } else {
+        return None;
+    };
+    Some(super::CommandCall {
+        user: call.user_id,
+        conversation,
+        text: call.text.trim().to_owned(),
+        workspace: call.team_id,
+        // Only Slack's own address is ever called back.
+        later: call
+            .response_url
+            .filter(|url| url.starts_with("https://hooks.slack.com/")),
+    })
 }
 
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
@@ -1375,6 +1404,22 @@ mod tests {
         }
         assert_eq!(command(br#"{"type":"event_callback"}"#), None);
         assert_eq!(command(b"command=%2Fhamster&text=x"), None);
+    }
+
+    #[test]
+    fn an_app_dm_slash_command_is_read_when_slack_omits_the_channel_id() {
+        // The form Slack posts for `/hamster` in the app DM (`channel_name=directmessage`).
+        // An empty `channel_id` used to be dropped, and Slack showed dispatch_unknown_error.
+        let off = b"team_id=T1&channel_id=&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+off&response_url=https%3A%2F%2Fhooks.slack.com%2Fcommands%2FT1%2F1%2Fx";
+        let call = command(off).expect("app DM dm off");
+        assert_eq!(call.user, "U1");
+        assert_eq!(call.text, "dm off");
+        assert_eq!(call.workspace.as_deref(), Some("T1"));
+        assert!(private_conversation(&call.conversation));
+        let on = b"team_id=T1&channel_id=D0123ABC&channel_name=directmessage&user_id=U1&command=%2Fhamster&text=dm+on";
+        let call = command(on).expect("app DM dm on");
+        assert_eq!(call.conversation, "D0123ABC");
+        assert_eq!(call.text, "dm on");
     }
 
     #[test]
