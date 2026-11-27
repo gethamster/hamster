@@ -114,8 +114,12 @@ pub(crate) async fn save_profile(
     Ok(())
 }
 
-/// Slack's effective profile. An explicit row wins. With no row, prompts off is none, a Slack
-/// where-choice is all, and anything else is balanced.
+/// Slack with no saved profile. Direct messages off is still `none`. A Slack where-choice
+/// does not raise this to All.
+pub(crate) const DEFAULT_SLACK_PROFILE: &str = "balanced";
+
+/// Slack's effective profile. An explicit row wins. With no row, prompts off is none and
+/// anything else is [`DEFAULT_SLACK_PROFILE`], including a Slack where-choice.
 pub(crate) async fn effective_slack(
     pool: &sqlx::PgPool,
     org: Uuid,
@@ -128,10 +132,7 @@ pub(crate) async fn effective_slack(
     if !dm_prompts {
         return Ok("none".into());
     }
-    if choice(pool, org, member).await?.as_deref() == Some("slack") {
-        return Ok("all".into());
-    }
-    Ok("balanced".into())
+    Ok(DEFAULT_SLACK_PROFILE.into())
 }
 
 /// A connection whose member never chose a profile keeps the reach it had before profiles:

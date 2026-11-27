@@ -1817,9 +1817,9 @@ fn an_update_that_asks_nothing_is_one_short_line() {
     assert_eq!(text(&no_link, None), TEST_TEXT);
 }
 
-/// A member who chose Slack for their updates gets direct messages with the app's switch off,
-/// and a short line for an event that asks nothing of them; `read updates` shows Slack, and the
-/// offer is gone. A teammate who did not choose gets nothing.
+/// A member who chose Slack for their updates gets direct messages with the app's switch off.
+/// An explicit All profile records a short line for an event that asks nothing of them.
+/// `read updates` shows Slack, and the offer is gone. A teammate who did not choose gets nothing.
 #[tokio::test]
 #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
 async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message()
@@ -1862,6 +1862,9 @@ async fn postgres_a_member_who_chose_slack_gets_every_update_as_a_direct_message
         };
         let done = json!({"eventId": "evt_done", "name": "thread.updated",
             "data": {"change": "completed", "threadId": Uuid::new_v4(), "summary": "Checkout finished."}});
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         record(&state, &subscription, &done.to_string()).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, [("notice".to_owned(), "open".to_owned())], "once");
@@ -2239,8 +2242,8 @@ fn progress_notice(thread: Uuid) -> Value {
     }})
 }
 
-/// No profile and a Slack where-choice still records a notice. No profile and no Slack choice
-/// does not. An explicit balanced profile records a proposal and a direct message and does not
+/// An explicit All profile records a notice. No profile and no Slack choice does not.
+/// An explicit balanced profile records a proposal and a direct message and does not
 /// record a notice, even when the where-choice is Slack. An explicit none records nothing.
 /// A test still goes out when the profile is none.
 #[tokio::test]
@@ -2258,12 +2261,15 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
         assert!(prompts(&pool).await?.is_empty(), "no slack choice, no notice");
 
         updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        let mut conn = pool.acquire().await?;
+        updates::save_profile(&mut conn, bob.org_id, bob.actor_id, "slack", "all").await?;
+        drop(conn);
         sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
         record(&state, &subscription, &done.to_string()).await?;
         assert_eq!(prompts(&pool).await?, vec![("notice".to_owned(), "open".to_owned())]);
 
-        sqlx::query("INSERT INTO member_notification_profiles(org_id,member_id,target,profile) VALUES($1,$2,'slack','balanced')")
-            .bind(bob.org_id).bind(bob.actor_id).execute(&pool).await?;
+        sqlx::query("UPDATE member_notification_profiles SET profile='balanced' WHERE member_id=$1 AND target='slack'")
+            .bind(bob.actor_id).execute(&pool).await?;
         sqlx::query("DELETE FROM chat_prompts").execute(&pool).await?;
         record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
         record(&state, &subscription, &direct_message(Uuid::new_v4()).to_string()).await?;
@@ -2283,6 +2289,40 @@ async fn postgres_a_notification_profile_chooses_which_prompts_are_recorded() ->
         let sent = send_test(&state, bob.org_id, bob.actor_id).await?;
         assert!(sent.is_some(), "a test still goes out when the profile is none");
         assert!(prompts(&pool).await?.iter().any(|(kind, _)| kind == "test"));
+        Ok(())
+    })
+    .await
+}
+
+/// No saved Slack profile is Balanced, even when Slack is where updates go: a proposal is
+/// recorded and a progress notice is not.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_slack_with_no_saved_profile_records_balanced_prompts() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("chat_slack_default_balanced", |pool| async move {
+        use crate::system_mcp::events::updates;
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install = app(&pool, &bob).await?;
+        link(&pool, install, "U1", &bob).await?;
+        let subscription = chat_subscription(&bob);
+        updates::choose(&pool, bob.org_id, bob.actor_id, "slack").await?;
+        record(
+            &state,
+            &subscription,
+            &progress_notice(Uuid::new_v4()).to_string(),
+        )
+        .await?;
+        assert!(
+            prompts(&pool).await?.is_empty(),
+            "choosing Slack is not All; a completion stays off Balanced"
+        );
+        record(&state, &subscription, &proposal(Uuid::new_v4()).to_string()).await?;
+        assert_eq!(
+            prompts(&pool).await?,
+            vec![("proposal".to_owned(), "open".to_owned())],
+            "Balanced still records a proposal"
+        );
         Ok(())
     })
     .await
