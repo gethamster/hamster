@@ -33,6 +33,21 @@ pub const BATCH: i64 = 20;
 pub const MAX_ATTEMPTS: i64 = 3;
 /// Runs a project may start in a day to drain a backlog early; beyond it, the schedule.
 pub const DRAIN_RUNS_PER_DAY: i64 = 24;
+/// Characters of evidence text one snapshot shows, shared equally by its items.
+const SNAPSHOT_EVIDENCE_CHARS: usize = 24_000;
+/// Characters of each existing term's definition a snapshot shows.
+const TERM_DEFINITION_SHOWN: usize = 200;
+
+/// `text` cut to `limit` characters, marked when cut.
+fn shown(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(limit).collect();
+    cut.push_str(" …");
+    cut
+}
+
 /// Candidate anchors a snapshot offers.
 const CANDIDATES: usize = 120;
 /// Capabilities only a vocabulary run's own conversation holds.
@@ -630,15 +645,18 @@ pub async fn snapshot(
             .take(200)
             .collect()
     };
+    // The whole snapshot must fit one tool result: documents make evidence long, so each item
+    // is shown in an equal share of a fixed budget (the verifier still checks the full text).
+    let per_item = SNAPSHOT_EVIDENCE_CHARS / context.evidence.len().max(1);
     Ok(json!({
         "runId": input.run_id,
         "revision": run.revision,
         "terms": context.terms.values().map(|t| json!({"id":t.id,"expectedSha":t.sha,"path":t.path,"origin":t.spec.origin.as_str(),
             "preferred":t.spec.preferred,"aliases":t.spec.aliases,"avoid":t.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
-            "definition":t.spec.definition,"represents":t.spec.represents,
+            "definition":shown(&t.spec.definition, TERM_DEFINITION_SHOWN),"represents":t.spec.represents,
             "danglingTwice":context.dangling_twice.get(&t.id),"quiet":context.quiet.contains(&t.id),"withdrawnOnly":context.withdrawn.contains(&t.id)})).collect::<Vec<_>>(),
         "review": context.review,
-        "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":e.text})).collect::<Vec<_>>(),
+        "evidence": context.evidence.iter().map(|e| json!({"evidenceId":e.id,"private":e.private,"written":e.written.as_str(),"text":shown(&e.text, per_item)})).collect::<Vec<_>>(),
         "codeIdentifiers": identifiers,
         "candidateAnchors": context.candidates,
         "suppressions": context.suppressions.len(),
