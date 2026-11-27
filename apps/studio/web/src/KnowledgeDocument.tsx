@@ -104,7 +104,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       <TimelineRun dates role="list" aria-label="Document activity" className="document-activity px-2">
         {activity.map(event => <TimelineRow key={event.id} role="listitem" icon={event.icon}
           date={<time dateTime={event.at}>{formatHistoryDate(event.at)}</time>}>
-          <strong className="font-medium">{event.actor}</strong>
+          <strong className="font-medium wrap-anywhere">{event.actor}</strong>
           <p className="m-0 text-xs text-muted-foreground">{event.detail}</p>
           {event.rationale && <p className="m-0 wrap-anywhere">{event.rationale}</p>}
         </TimelineRow>)}
