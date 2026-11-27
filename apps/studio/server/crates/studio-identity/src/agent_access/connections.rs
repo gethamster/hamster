@@ -48,7 +48,7 @@ pub(super) async fn list(
         .map(|c| json!({"clientId":c.client_id,"name":c.name,"provider":c.provider}))
         .collect();
     Ok(Json(
-        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients}),
+        json!({"connections":rows,"mcpUrl":state.config.agent_mcp_url(),"oauthClients":clients,"levels":studio_core::notification_levels::connection_levels()}),
     ))
 }
 #[derive(Deserialize)]
