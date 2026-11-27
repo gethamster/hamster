@@ -11,7 +11,7 @@ import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
 import { splitFrontmatter } from './markdown.mjs';
-import { knowledgeHash } from './knowledge.mjs';
+import { knowledgeHash, waitingOnNames } from './knowledge.mjs';
 import { kindLabel, kindWithArticle, knowledgeKind } from './knowledge-kind.mjs';
 import { revisionRuns } from './revision-runs.mjs';
 
@@ -125,7 +125,7 @@ function changes(thread) {
     const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? null;
     const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, shipped(change.id)]
       : change.state === 'rejected' ? [change.rejectedBy, 'dropped', change.rejectedAt ?? change.updatedAt, null]
-        : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · it conflicts with its base branch']
+        : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · conflicts with its base']
           : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
     if (!valid(at)) return [];
     const text = verb ? (actor ? `${actor} ${verb}` : kindLabel(verb)) : (actor ?? 'A change');
@@ -205,7 +205,7 @@ function knowledge(thread) {
     const line = (suffix, at, text) => valid(at) ? [{ key: `knowledge:${artifact.id}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: artifact.id, href: null }] : [];
     const verb = type === 'decision' || proposal ? 'proposed' : 'published';
     const by = artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy;
-    const waiting = verb === 'proposed' && !artifact.acceptedAt && !proposal?.acceptedAt ? waitingOn(proposalEntry(thread, artifact.fileId)) : null;
+    const waiting = verb === 'proposed' && !artifact.acceptedAt && !proposal?.acceptedAt ? waitingOn(proposalEntry(thread, artifact.fileId), thread.viewerId) : null;
     return [
       // Dated by the document's own first publication; a document put on the thread later also
       // says so, quietly, at that time.
@@ -229,7 +229,7 @@ function knowledge(thread) {
     const entry = proposalEntry(thread, proposal.fileId);
     const line = (suffix, at, text, detail = null) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href, detail }] : [];
     return [
-      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry))
+      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry, thread.viewerId))
         .map(event => ({ ...event, actor: entry?.by?.name ?? null })),
       ...line('accepted', proposal.acceptedAt, accepted(proposal.acceptedBy, type)).map(event => ({ ...event, actor: proposal.acceptedBy ?? null })),
     ];
@@ -242,21 +242,16 @@ function proposalEntry(thread, fileId) {
   return (thread.conversation ?? []).find(entry => entry?.kind === 'proposal' && entry.about?.id === fileId) ?? null;
 }
 
-/** "Waiting on Ana and Ben": the deciders a proposal names. Naming them routes it; any approver may decide. */
-function waitingOn(entry) {
-  const names = (entry?.to ?? []).map(member => member?.name).filter(Boolean);
-  if (!names.length) return null;
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `Waiting on ${list}`;
+/** "Waiting on you and Ben": the deciders a proposal names. Naming them routes it; any approver may decide. */
+function waitingOn(entry, viewerId) {
+  const list = waitingOnNames(entry?.to, viewerId);
+  return list ? `Waiting on ${list}` : null;
 }
 
 /**
- * What people did around the thread that no other line shows, attributed: someone added or
- * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
- * and the exchange it answers), a review request, a document shared, a nudge, the thread going idle, and a
- * proposal rejected or retired. Joins,
- * changes, acceptances and outcomes have their own lines above; messages are bubbles. Back-to-back
- * revisions of one document by one person are one line (`revisionRuns`).
+ * What people did around the thread that no other line shows, attributed. Joins, changes,
+ * acceptances and outcomes have their own lines; messages are bubbles; back-to-back revisions are
+ * one line (`revisionRuns`).
  */
 function conversation(thread) {
   return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap(entry => {
@@ -266,7 +261,6 @@ function conversation(thread) {
       case 'participant_removed':
         return [{ ...base, kind: 'person', system: true }];
       case 'nudge':
-      case 'idle':
         return [{ ...base, system: true }];
       // A comment, on the thread or on one of its changes or proposals, is a person's words: a
       // bubble (`exchangeMessages`), with what it is about above it.

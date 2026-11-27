@@ -91,9 +91,11 @@ function ArtifactRow({ artifact, thread, onOpenArtifact }: {
 /** A preview has its own destination; otherwise stored details stay behind the shared disclosure. */
 function SandboxRow({ artifact, work }: { artifact: Extract<ThreadArtifact, { kind: "sandbox" }>; work?: TeamWorkStatus }) {
   const status = artifact.status ? <StatusPill>{artifact.status}</StatusPill> : undefined;
+  // Its size and whether it can run Docker, as Settings > Delivery names them: "Large, with Docker".
+  const shape = artifact.shape ?? undefined;
   if (artifact.href) return <li><ListRow icon={<Box size={18} aria-hidden="true" />} title={artifact.title}
-    singleLine trailing={status} href={artifact.href} /></li>;
-  return <DetailRow icon={<Box size={18} aria-hidden="true" />} title={artifact.title} truncateTitle actions={status}>
+    subtitle={shape} singleLine={!shape} trailing={status} href={artifact.href} /></li>;
+  return <DetailRow icon={<Box size={18} aria-hidden="true" />} title={artifact.title} truncateTitle meta={shape} actions={status}>
     <EvidenceDisclosure label="Details"><SandboxDetail work={work} summary={artifact.summary} report={artifact.report} /></EvidenceDisclosure>
   </DetailRow>;
 }

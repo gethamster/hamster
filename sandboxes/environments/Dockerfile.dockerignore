@@ -4,4 +4,5 @@
 # cargo dev builds: the System files the images take.
 !sandboxes/environments/contract
 !sandboxes/environments/agent-launcher.c
+!sandboxes/environments/docker-gate
 !packages/dependency-preparation/preparation.py

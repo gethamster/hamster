@@ -39,7 +39,7 @@ test('each change is one line at its latest event, saying how it ended', () => {
     ['Edwin Chow merged', null, '2026-11-23T18:13:19Z', true],
     ['Edwin Chow dropped', null, '2026-11-23T18:37:04Z', true],
     ['Edwin Chow merged', null, '2026-11-23T20:31:52Z', true],
-    ['Edwin Chow', 'Awaiting review · it conflicts with its base branch', '2026-11-24T00:05:10Z', true],
+    ['Edwin Chow', 'Awaiting review · conflicts with its base', '2026-11-24T00:05:10Z', true],
     ['Edwin Chow merged', null, '2026-11-24T01:12:56Z', true],
   ]);
   assert.ok(lines.every(line => line.system));
@@ -80,6 +80,12 @@ test('four or more system lines between full-size items fold into one summary', 
   assert.match(foldSummary(folds[0].fold.entries.map(entry => entry.event), now), /^Edwin Chow: 4 changes merged, 1 dropped, 1 awaiting review, 2 results, 1 note · /);
   // Three in a row stay as they are.
   assert.equal(foldRuns(events.slice(0, 3).map(event => ({ event }))).filter(item => item.fold).length, 0);
+});
+
+test('a fold counts the nudges it holds', () => {
+  const at = '2026-11-24T10:00:00Z';
+  const events = [{ entry: 'participant_added', actor: 'Ana Ruiz', at }, { entry: 'nudge', actor: 'Ana Ruiz', at }, { entry: 'nudge', actor: 'Ana Ruiz', at }];
+  assert.match(foldSummary(events, new Date('2026-11-24T12:00:00Z')), /^Ana Ruiz: 1 person added, 2 nudges · /);
 });
 
 test('a span says a shared day and AM or PM once', () => {

@@ -1,6 +1,6 @@
 // Folding a thread timeline's long runs of system activity. Between two full-size items (people's
 // words, proposals and decisions, media, outcomes) a run of FOLD_AT or more small system lines
-// (changes, joins, published notes, people added or removed, sandbox starts) folds into one
+// (changes, joins, published notes, people added or removed, nudges, sandbox starts) folds into one
 // expandable summary; a shorter run stays as it is. Nothing is dropped: the fold holds every line.
 import { eventTime } from './thread-timeline.mjs';
 
@@ -42,14 +42,20 @@ function parts(events) {
     .map(([what, n], index) => index === 0 ? `${plural(n, 'change', 'changes')} ${what}` : `${n} ${what}`);
   const results = events.reduce((sum, event) => sum + (event.results?.length ?? 0) + (event.result ? 1 : 0), 0);
   const notes = count(event => event.kind === 'knowledge' && !event.result);
+  const joins = count(event => event.join);
+  const added = count(event => event.entry === 'participant_added');
+  const removed = count(event => event.entry === 'participant_removed');
+  const nudges = count(event => event.entry === 'nudge');
+  const sandbox = count(event => event.kind === 'sandbox');
   return [
     ...changeParts,
     results ? plural(results, 'result', 'results') : null,
     notes ? plural(notes, 'note', 'notes') : null,
-    count(event => event.join) ? plural(count(event => event.join), 'join', 'joins') : null,
-    count(event => event.entry === 'participant_added') ? `${plural(count(event => event.entry === 'participant_added'), 'person', 'people')} added` : null,
-    count(event => event.entry === 'participant_removed') ? `${plural(count(event => event.entry === 'participant_removed'), 'person', 'people')} removed` : null,
-    count(event => event.kind === 'sandbox') ? plural(count(event => event.kind === 'sandbox'), 'sandbox update', 'sandbox updates') : null,
+    joins ? plural(joins, 'join', 'joins') : null,
+    added ? `${plural(added, 'person', 'people')} added` : null,
+    removed ? `${plural(removed, 'person', 'people')} removed` : null,
+    nudges ? plural(nudges, 'nudge', 'nudges') : null,
+    sandbox ? plural(sandbox, 'sandbox update', 'sandbox updates') : null,
   ].filter(Boolean);
 }
 
