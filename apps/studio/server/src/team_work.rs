@@ -35,6 +35,7 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+mod sandbox_prices;
 mod sandbox_writes;
 pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;

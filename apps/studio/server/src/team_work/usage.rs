@@ -1,6 +1,7 @@
 //! An organization's estimated bill for one month, by project, member and thread, for its
 //! administrators. The same records and prices as a thread's `spend` (`spend.rs`), limited
-//! to the month: model calls made in it, and the part of each sandbox allocation inside it.
+//! to the month: model calls made in it, and the part of each sandbox allocation inside it,
+//! priced at its size and Docker state.
 use super::*;
 use crate::auth::CurrentUser;
 use axum::{
@@ -53,14 +54,17 @@ struct Use {
     member: (Uuid, String),
     tokens: i64,
     seconds: f64,
+    /// Its sandbox time at each allocation's size and Docker rate.
+    sandbox_usd: f64,
     /// Whether one of its environments is still allocated, so its cost still grows.
     running: bool,
 }
 
-fn amounts(tokens: i64, seconds: f64) -> Value {
-    let (models, sandbox) = spend::price(tokens, seconds);
+/// One row's amounts; sandbox time is on the bill only once the account site charges it.
+fn amounts(tokens: i64, seconds: f64, sandbox: f64, charging: bool) -> Value {
+    let models = spend::model_price(tokens);
     json!({
-        "billedUsd": models + sandbox,
+        "billedUsd": models + if charging { sandbox } else { 0.0 },
         "modelUsd": models,
         "sandboxUsd": sandbox,
         "tokens": tokens,
@@ -69,25 +73,25 @@ fn amounts(tokens: i64, seconds: f64) -> Value {
 }
 
 /// Sums `uses` into totals, per project and per member (most expensive first), and the
-/// most expensive threads.
-fn report(month: &str, uses: &[Use]) -> Value {
-    let cost = |tokens: i64, seconds: f64| {
-        let (models, sandbox) = spend::price(tokens, seconds);
-        models + sandbox
-    };
+/// most expensive threads. `charging` says whether the account site charges sandbox time
+/// yet.
+fn report(month: &str, uses: &[Use], rates: &super::sandbox_prices::Rates) -> Value {
+    let charging = rates.charging;
+    let cost = |tokens: i64, sandbox: f64| spend::model_price(tokens) + if charging { sandbox } else { 0.0 };
     let group = |key: fn(&Use) -> &(Uuid, String)| {
-        let mut sums: BTreeMap<Uuid, (&str, i64, f64)> = BTreeMap::new();
+        let mut sums: BTreeMap<Uuid, (&str, i64, f64, f64)> = BTreeMap::new();
         for u in uses {
             let (id, name) = key(u);
-            let entry = sums.entry(*id).or_insert((name, 0, 0.0));
+            let entry = sums.entry(*id).or_insert((name, 0, 0.0, 0.0));
             entry.1 += u.tokens;
             entry.2 += u.seconds;
+            entry.3 += u.sandbox_usd;
         }
         let mut rows: Vec<_> = sums.into_iter().collect();
-        rows.sort_by(|a, b| cost(b.1.1, b.1.2).total_cmp(&cost(a.1.1, a.1.2)));
+        rows.sort_by(|a, b| cost(b.1.1, b.1.3).total_cmp(&cost(a.1.1, a.1.3)));
         rows.into_iter()
-            .map(|(id, (name, tokens, seconds))| {
-                let mut row = amounts(tokens, seconds);
+            .map(|(id, (name, tokens, seconds, sandbox))| {
+                let mut row = amounts(tokens, seconds, sandbox, charging);
                 row["id"] = json!(id);
                 row["name"] = json!(name);
                 row
@@ -95,16 +99,23 @@ fn report(month: &str, uses: &[Use]) -> Value {
             .collect::<Vec<_>>()
     };
     let mut threads: Vec<&Use> = uses.iter().collect();
-    threads.sort_by(|a, b| cost(b.tokens, b.seconds).total_cmp(&cost(a.tokens, a.seconds)));
+    threads.sort_by(|a, b| cost(b.tokens, b.sandbox_usd).total_cmp(&cost(a.tokens, a.sandbox_usd)));
     json!({
         "billed": true,
         "month": month,
+        "sandboxCharging": charging,
+        "sandboxPricesCurrent": rates.current,
         "threadCount": uses.len(),
-        "total": amounts(uses.iter().map(|u| u.tokens).sum(), uses.iter().map(|u| u.seconds).sum()),
+        "total": amounts(
+            uses.iter().map(|u| u.tokens).sum(),
+            uses.iter().map(|u| u.seconds).sum(),
+            uses.iter().map(|u| u.sandbox_usd).sum(),
+            charging,
+        ),
         "projects": group(|u| &u.project),
         "members": group(|u| &u.member),
         "threads": threads.into_iter().take(TOP_THREADS).map(|u| {
-            let mut row = amounts(u.tokens, u.seconds);
+            let mut row = amounts(u.tokens, u.seconds, u.sandbox_usd, charging);
             row["id"] = json!(u.thread);
             row["title"] = json!(u.title);
             row["projectName"] = json!(u.project.1);
@@ -167,19 +178,49 @@ async fn handler(
     .bind(end)
     .fetch_all(&state.pool)
     .await?;
+    // Each thread's sandbox time in the month by the size and Docker state it ran at.
+    let allocated = sqlx::query_as::<_, (Uuid, Option<String>, Option<bool>, f64)>(
+        "SELECT d.thread_id, d.sandbox_size, d.sandbox_docker, \
+           sum(extract(epoch FROM LEAST(COALESCE(d.revoked_at, now()), $3) \
+             - GREATEST(d.created_at, $2)))::float8 \
+         FROM team_work t JOIN team_delivery_bindings d ON d.thread_id=t.thread_id \
+         WHERE t.org_id=$1 AND d.created_at<$3 AND COALESCE(d.revoked_at, now())>$2 \
+         GROUP BY 1, 2, 3",
+    )
+    .bind(org)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&state.pool)
+    .await?;
+    let rates = super::sandbox_prices::current(&state).await;
+    let mut sandbox: BTreeMap<Uuid, Vec<spend::Allocated>> = BTreeMap::new();
+    for (thread, size, docker, seconds) in allocated {
+        sandbox.entry(thread).or_default().push(spend::Allocated {
+            size,
+            docker,
+            seconds,
+        });
+    }
     let uses: Vec<Use> = rows
         .into_iter()
-        .map(|row| Use {
-            thread: row.get("thread_id"),
-            title: row.get("title"),
-            project: (row.get("project_id"), row.get("project")),
-            member: (row.get("actor_id"), row.get("member")),
-            tokens: row.get("tokens"),
-            seconds: row.get("seconds"),
-            running: row.get("running"),
+        .map(|row| {
+            let thread: Uuid = row.get("thread_id");
+            let (_, sandbox_usd) = sandbox
+                .get(&thread)
+                .map_or((0.0, 0.0), |a| spend::sandbox_price(&rates, a));
+            Use {
+                thread,
+                title: row.get("title"),
+                project: (row.get("project_id"), row.get("project")),
+                member: (row.get("actor_id"), row.get("member")),
+                tokens: row.get("tokens"),
+                seconds: row.get("seconds"),
+                sandbox_usd,
+                running: row.get("running"),
+            }
         })
         .collect();
-    let mut report = report(&month, &uses);
+    let mut report = report(&month, &uses, &rates);
     report["decisions"] = decisions;
     if let Some(page) = spend::billing_page(&state) {
         report["accountSite"] = json!(page);
@@ -325,6 +366,7 @@ mod tests {
             Uuid::new_v4(),
             Uuid::new_v4(),
         );
+        // Sandbox hours at 0.16 an hour, as a Small sandbox without Docker costs.
         let row = |title: &str, project: Uuid, member: Uuid, tokens, hours: f64| Use {
             thread: Uuid::new_v4(),
             title: title.into(),
@@ -332,6 +374,7 @@ mod tests {
             member: (member, if member == ada { "Ada" } else { "Bo" }.into()),
             tokens,
             seconds: hours * 3600.0,
+            sandbox_usd: hours * 0.16,
             running: title == "dear",
         };
         let report = report(
@@ -341,12 +384,20 @@ mod tests {
                 row("dear", b, bo, 0, 10.0),
                 row("mid", a, bo, 0, 1.0),
             ],
+            &super::super::sandbox_prices::Rates {
+                charging: true,
+                current: true,
+                ..super::super::sandbox_prices::BUILT_IN
+            },
         );
+        assert_eq!(report["sandboxCharging"], true);
+        assert_eq!(report["sandboxPricesCurrent"], true);
         // 0.15 + 1.6 + 0.16
         assert!(
             (report["total"]["billedUsd"].as_f64().unwrap() - 1.91).abs() < 1e-9,
             "{report}"
         );
+        assert_eq!(report["total"]["sandboxSeconds"], 11 * 3600);
         assert_eq!(report["projects"][0]["name"], "Beta");
         assert!((report["projects"][1]["billedUsd"].as_f64().unwrap() - 0.31).abs() < 1e-9);
         assert_eq!(report["members"][0]["name"], "Bo");
@@ -362,5 +413,14 @@ mod tests {
         assert_eq!(report["threads"][0]["running"], true);
         assert_eq!(report["threads"][1]["running"], false);
         assert_eq!(report["threadCount"], 3);
+        // Not charged yet: sandbox time is estimated but off the bill, so models lead.
+        let report = report_off(&[row("cheap", a, ada, 1_000_000, 0.0), row("dear", b, bo, 0, 10.0)]);
+        assert!((report["total"]["billedUsd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
+        assert!((report["total"]["sandboxUsd"].as_f64().unwrap() - 1.6).abs() < 1e-9);
+        assert_eq!(report["threads"][0]["title"], "cheap");
+    }
+
+    fn report_off(uses: &[Use]) -> Value {
+        report("2026-11", uses, &super::super::sandbox_prices::BUILT_IN)
     }
 }
