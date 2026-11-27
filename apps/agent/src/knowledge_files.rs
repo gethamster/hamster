@@ -389,9 +389,7 @@ async fn rescan(
 ) -> anyhow::Result<()> {
     // Commands run at the workspace root, whether or not /workspace is literal.
     let listing = sandbox
-        .run(adam::sandbox::SandboxRunOptions::shell(
-            "cd /workspace 2>/dev/null; test -d knowledge/drafts || { echo __no_drafts__; exit 0; }; find knowledge/drafts -type f -name '*.md' | head -n 500",
-        ))
+        .run(adam::sandbox::SandboxRunOptions::shell(draft_scan_command()))
         .await
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
     ensure!(
@@ -403,12 +401,7 @@ async fn rescan(
         // Nothing on disk yet: keep the recorded tree rather than emptying it.
         return Ok(());
     }
-    let paths: Vec<String> = listing
-        .stdout
-        .lines()
-        .filter_map(|l| l.trim().strip_prefix("knowledge/drafts/"))
-        .map(|rest| format!("{DRAFTS}/{rest}"))
-        .collect();
+    let paths = scanned_drafts(&listing.stdout)?;
     let mut files = Vec::new();
     let mut reissued = Vec::new();
     for found in paths {
@@ -469,6 +462,35 @@ async fn rescan(
         save(sandbox, copy).await?;
     }
     Ok(())
+}
+
+/// The shell command that lists the draft tree: one more path than a revision may hold,
+/// so a tree that is too large is seen, not cut short.
+fn draft_scan_command() -> String {
+    format!(
+        "cd /workspace 2>/dev/null; test -d knowledge/drafts || {{ echo __no_drafts__; exit 0; }}; \
+         find knowledge/drafts -type f -name '*.md' | head -n {}",
+        MAX_FILES + 1
+    )
+}
+
+/// The draft files a scan listed. The scan replaces the working copy, and a checkpoint
+/// publishes it as a delta against the base, so a file left out of the scan would be
+/// published as removed: a tree larger than a revision may hold is refused, never cut.
+/// The scan used to stop at 500 files; with 1,300 published documents the working copy
+/// kept 500, and the next checkpoint would have removed the other 800.
+fn scanned_drafts(stdout: &str) -> anyhow::Result<Vec<String>> {
+    let paths: Vec<String> = stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("knowledge/drafts/"))
+        .map(|rest| format!("{DRAFTS}/{rest}"))
+        .collect();
+    ensure!(
+        paths.len() <= MAX_FILES,
+        "The draft tree holds more than {MAX_FILES} files, more than one revision may hold; \
+         remove drafts you do not need under {DRAFTS} and try again"
+    );
+    Ok(paths)
 }
 
 /// `content` with each invented ID replaced by the one issued for it, in frontmatter and links.
@@ -1408,6 +1430,25 @@ mod tests {
         assert!(!changed.contains(&invented.to_string()));
         assert_eq!(changed.matches(&issued.to_string()).count(), 2);
         assert_eq!(super::reissue("no ids", &[(invented, issued)]), "no ids");
+    }
+
+    /// With 1,300 published documents the scan kept 500 files, and a checkpoint would
+    /// have published the other 800 as removed.
+    #[test]
+    fn a_draft_scan_keeps_every_file_and_refuses_a_tree_too_large_to_publish() {
+        assert!(draft_scan_command().contains(&format!("head -n {}", MAX_FILES + 1)));
+        let listing = |count: usize| {
+            (0..count)
+                .map(|i| format!("knowledge/drafts/notes/seed/doc-{i:04}.md\n"))
+                .collect::<String>()
+        };
+        assert_eq!(scanned_drafts(&listing(1300)).unwrap().len(), 1300);
+        assert_eq!(
+            scanned_drafts(&listing(MAX_FILES)).unwrap().len(),
+            MAX_FILES
+        );
+        let refused = scanned_drafts(&listing(MAX_FILES + 1)).unwrap_err();
+        assert!(refused.to_string().contains("more than 2048 files"));
     }
 
     use super::*;
