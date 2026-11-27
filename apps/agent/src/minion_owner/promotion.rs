@@ -389,6 +389,40 @@ impl Owner {
         Ok(true)
     }
 
+    /// The gateway refused the move's create (`FailedPrecondition`) and placed nothing
+    /// under its name: a policy it rejects, or an earlier admission of the same request
+    /// that never succeeded. It never accepts that request identity again, and the
+    /// identity follows from the target name (`creation_operation`), so replaying it
+    /// can never move the sandbox. The next attempt takes the next name and a create
+    /// built afresh, with the policy and providers the owner has now.
+    fn renew_refused_promotion(
+        &mut self,
+        key: &str,
+        source: &Record,
+        work: &Value,
+        mut intent: Promotion,
+        target_authority: Authority,
+    ) -> Result<()> {
+        let refused = intent.target_name.clone();
+        intent.target_name = super::cleanup::next_name(&intent.target_name, intent.generation)?;
+        intent.create = Some(self.promotion_create_for(
+            source,
+            work,
+            key.starts_with("workspace:"),
+            &intent.target_name,
+            target_authority,
+        )?);
+        let renewed = intent.target_name.clone();
+        self.store.update(key, |r| Record {
+            promotion: Some(intent),
+            ..r
+        })?;
+        self.store
+            .record(json!({"event":"promotion_create_renewed","subject":key,
+            "refused":refused,"sandboxName":renewed}));
+        Ok(())
+    }
+
     /// Whether the memory limit killed a process in this sandbox. A failed read is
     /// logged and counts as no: the next pass reads again.
     async fn ran_out_of_memory(
@@ -567,7 +601,15 @@ impl Owner {
                         command: &command,
                     },
                 )
-                .await?;
+                .await;
+            let admitted = match admitted {
+                Ok(admitted) => admitted,
+                Err(error) if super::refused_replay(&error) && observed.is_none() => {
+                    self.renew_refused_promotion(&key, &source, work, intent, target_authority)?;
+                    return Err(error);
+                }
+                Err(error) => return Err(error),
+            };
             // A name lookup is not ownership. An unrecorded allocation must be
             // resolved by the original admitted create, including after an image change.
             ensure!(

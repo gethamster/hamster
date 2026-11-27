@@ -437,6 +437,80 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "{receipts}"
     );
 
+    // One ask, retried under new operation keys while the task bound to it is longer than a
+    // thread start takes, starts no thread until a retry fits; then it starts one, and its
+    // replay returns that same thread.
+    let read = knowledge_files::execute_with_storage(
+        &state,
+        &approver.grant,
+        "knowledge.read",
+        &json!({}),
+        &storage,
+    )
+    .await?;
+    let long_scope = Uuid::new_v4();
+    let references: Vec<Uuid> = (0..knowledge_bundle::MAX_REFERENCES)
+        .map(|_| Uuid::new_v4())
+        .collect();
+    let mut files: Vec<Value> = read["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|f| json!({"id":f["id"],"path":f["path"],"content":f["content"]}))
+        .collect();
+    files.push(json!({
+        "id": long_scope,
+        "path": "scopes/run-the-studio-tests-in-a-sandbox.md",
+        "content": "---\ntype: Scope\ntitle: Run the Studio tests in a sandbox\nsupabuild:\n  status: proposed\n---\nThe Studio tests run in a delivery sandbox.\n",
+    }));
+    for (n, id) in references.iter().enumerate() {
+        files.push(json!({
+            "id": id,
+            "path": format!("notes/{}-{n}.md", "studio-test-evidence".repeat(10)),
+            "content": format!("---\ntype: Note\ntitle: Studio test evidence {n}\n---\nEvidence {n}.\n"),
+        }));
+    }
+    knowledge_files::execute_with_storage(
+        &state,
+        &approver.grant,
+        "knowledge.publish",
+        &json!({"operationId":"long-scope","expectedRevision":read["revision"],"files":files}),
+        &storage,
+    )
+    .await?;
+    let ask = |operation: &str, message: String| {
+        json!({
+            "operationId": operation,
+            "title": "Run the Studio tests in a sandbox",
+            "message": message,
+            "scopeId": long_scope,
+            "references": references,
+        })
+    };
+    let all_threads = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resources WHERE kind='thread'")
+            .fetch_one(&pool)
+            .await
+    };
+    let before = all_threads(pool.clone()).await?;
+    for operation in ["studio-tests-a", "studio-tests-b", "studio-tests-c"] {
+        let refused = delegate_as(&state, &approver, ask(operation, "m".repeat(12000))).await;
+        let Err(AppError::Invalid(message)) = refused else {
+            anyhow::bail!("expected a task too long to start, got {refused:?}");
+        };
+        assert!(message.contains("No thread was started"), "{message}");
+        assert_eq!(all_threads(pool.clone()).await?, before, "{operation}");
+    }
+    let fits = ask(
+        "studio-tests-d",
+        "Run cargo test -p studio to green.".into(),
+    );
+    let started = delegate_as(&state, &approver, fits.clone()).await?;
+    let replay = delegate_as(&state, &approver, fits).await?;
+    assert_eq!(replay["threadId"], started["threadId"], "{replay}");
+    assert_eq!(replay["replayed"], json!(true));
+    assert_eq!(all_threads(pool.clone()).await?, before + 1);
+
     // Who wrote a scope's current text comes from the project's latest 100 publications.
     // When the author's publication is older than that window, the author is unknown, so
     // delegating declines to accept it: it stays proposed for review in Studio or on its card.
