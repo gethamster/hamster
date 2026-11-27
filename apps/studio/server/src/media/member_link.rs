@@ -30,6 +30,7 @@ use axum::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, TimeZone, Utc};
+use futures::{StreamExt, TryStreamExt, stream};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -90,59 +91,79 @@ pub(crate) async fn issue_for(
         .timestamp_opt(end, 0)
         .single()
         .ok_or_else(|| anyhow::anyhow!("a link expiry is out of range"))?;
-    let mut checked: Option<(Uuid, crate::agent_access::Grant)> = None;
-    let mut issued = Vec::with_capacity(media.len());
-    for &id in media {
-        let Some(item) = viewable(state, id).await? else {
-            continue;
-        };
-        let live = match &checked {
-            Some((project, grant)) if *project == item.project => grant.clone(),
-            _ => match live_grant(state, grant, item.project).await? {
-                Some(live) => {
-                    checked = Some((item.project, live.clone()));
-                    live
-                }
-                None => continue,
-            },
-        };
-        if !may_read(state, live.actor_id, &item).await? {
-            continue;
-        }
-        let url = record(
-            state,
-            &item,
-            Rendition::Original,
-            &live,
-            version,
-            now,
-            expires,
-        )
+    // Items are checked and recorded a few at a time, in order: a thread with many images is
+    // not one database round trip per check after another. The futures are built first so the
+    // stream holds no closure over their borrows.
+    let lookups: Vec<_> = media.iter().map(|&id| viewable(state, id)).collect();
+    let items: Vec<Option<Item>> = stream::iter(lookups)
+        .buffered(ISSUING_AT_ONCE)
+        .try_collect()
         .await?;
-        let preview_url = match has_preview(state, &item).await? {
-            true => Some(
-                record(
-                    state,
-                    &item,
-                    Rendition::Preview,
-                    &live,
-                    version,
-                    now,
-                    expires,
-                )
-                .await?,
-            ),
-            false => None,
+    let mut grants: Vec<(Uuid, Option<crate::agent_access::Grant>)> = Vec::new();
+    let mut covered = Vec::with_capacity(items.len());
+    for item in items.into_iter().flatten() {
+        let live = match grants.iter().find(|(project, _)| *project == item.project) {
+            Some((_, live)) => live.clone(),
+            None => {
+                let live = live_grant(state, grant, item.project).await?;
+                grants.push((item.project, live.clone()));
+                live
+            }
         };
-        issued.push(MemberLinks {
-            media_id: item.id,
-            url,
-            preview_url,
-            expires_at: expires,
-        });
+        if let Some(live) = live {
+            covered.push((item, live));
+        }
     }
-    Ok(issued)
+    let issuing: Vec<_> = covered
+        .iter()
+        .map(|(item, live)| links(state, item, live, version, now, expires))
+        .collect();
+    let issued: Vec<Option<MemberLinks>> = stream::iter(issuing)
+        .buffered(ISSUING_AT_ONCE)
+        .try_collect()
+        .await?;
+    Ok(issued.into_iter().flatten().collect())
 }
+
+/// The links to `item` for the member behind `live`, when they may read it now.
+async fn links(
+    state: &AppState,
+    item: &Item,
+    live: &crate::agent_access::Grant,
+    version: i64,
+    now: DateTime<Utc>,
+    expires: DateTime<Utc>,
+) -> AppResult<Option<MemberLinks>> {
+    if !may_read(state, live.actor_id, item).await? {
+        return Ok(None);
+    }
+    let url = record(
+        state,
+        item,
+        Rendition::Original,
+        live,
+        version,
+        now,
+        expires,
+    )
+    .await?;
+    let preview_url = match has_preview(state, item).await? {
+        true => Some(record(state, item, Rendition::Preview, live, version, now, expires).await?),
+        false => None,
+    };
+    Ok(Some(MemberLinks {
+        media_id: item.id,
+        url,
+        preview_url,
+        expires_at: expires,
+    }))
+}
+
+/// How many items [`issue_for`] checks and records at once, and how many previews a read
+/// fetches at once. Each holds a database connection while it runs, so one read takes at most
+/// a third of Studio's pool ([`crate::db_watch::MAX_CONNECTIONS`], 12) and other requests
+/// still get a connection while a thread with many images is read.
+pub(crate) const ISSUING_AT_ONCE: usize = 4;
 
 /// Stores the record for one link and returns its absolute URL. The same link issued twice
 /// is one record.
