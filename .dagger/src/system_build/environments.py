@@ -131,7 +131,10 @@ def request_docker(image, docker_cli, plan, files):
     The real CLI and Compose plugin answer help and version locally; the wrappers
     replace the CLI on PATH. Only the normal-runtime image gets this."""
     compose = layer_file(plan, COMPOSE_PLUGIN)
-    image = image.with_file(DOCKER_CLI, docker_cli, permissions=0o755)
+    # The base keeps the real CLI at /usr/local/bin/docker; it moves beside the
+    # wrappers, and the gate's link takes its place (`with_symlink` refuses a path
+    # that exists, which failed every environments build on 27 Nov 2026).
+    image = image.with_file(DOCKER_CLI, docker_cli, permissions=0o755).without_file(DOCKER)
     for target in (COMPOSE_CLI, COMPOSE_PLUGIN):
         image = image.with_file(target, files[compose], permissions=int(plan['modes'][compose], 8))
     for target, name in plan['request_wrappers'].items():
