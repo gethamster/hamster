@@ -511,6 +511,39 @@
      "on": "test instance",
      "build": "oss-system bc585410"
     }
+   },
+   {
+    "step": "a-busy-workspace-takes-the-new-agent-between-turns",
+    "title": "With a reader opening Chief every 20 seconds, the workspace moved to the new agent after 5 quiet minutes",
+    "who": "Lena",
+    "given": "A team workspace on one agent; a script read one Chief conversation every 20 s, so Studio's quiet clock stayed under 21 s; on Foundry the same pattern held a workspace on an old agent for 18 hours",
+    "when": "the owner was restarted with a newly installed agent and the workspace's agent made no call",
+    "then": "after 300 s of agent silence the owner moved the workspace (Studio's clock read 18 s), the new agent was placed and the workspace was ready 6 s later; a follow-up to Chief then answered on the new agent with its saved draft restored",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Owner journal",
+       "by": "live-eval harness",
+       "title": "agent_upgrade",
+       "elements": [
+        "agent_upgrade · quietSeconds 18 · agentQuietSeconds 300",
+        "agent_delivered · new agent",
+        "workspace_ready · 6 s after the move",
+        "Chief: 1405 files · Seed document 0043 draft"
+       ],
+       "actions": [
+        "Read the journal"
+       ]
+      }
+     }
+    ],
+    "ranBy": "A script reading Chief over MCP every 20 s, on a local cargo dev stack with a Vertex model; the owner restarted alone with a second agent package",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-27",
+     "on": "test instance",
+     "build": "oss-system 049f5d46"
+    }
    }
   ]
  }
