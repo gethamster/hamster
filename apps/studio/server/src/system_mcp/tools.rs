@@ -1061,7 +1061,7 @@ fn schemas() -> Vec<(&'static str, Value)> {
         (
             "messages.list",
             object(
-                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
+                json!({"box":{"type":"string","enum":["inbox","sent"]},"state":{"type":"string","enum":["pending","replied","acknowledged"]},"q":{"type":"string","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0,"maximum":10000}}),
                 &[],
             ),
         ),
