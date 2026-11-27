@@ -12,6 +12,10 @@ use serde_json::{Value, json};
 /// Most bytes of matches one page carries, well under the sandbox relay's 2 MiB reply limit
 /// (`apps/agent/src/system_relay.rs` `LIMIT`) once escaped into its envelope.
 pub(crate) const PAGE_BYTES: usize = 512 * 1024;
+/// Most documents one page carries. Studio records each document of a result as a cited source
+/// and refuses a result that cites more than 250 (`intelligence::sources`); live at 1,400
+/// documents, a search matching 778 was refused whole.
+pub(crate) const PAGE_DOCUMENTS: usize = 200;
 /// Most matching lines shown for one document; `lineCount` still counts every one.
 const LINES_PER_DOCUMENT: usize = 20;
 /// Longest line shown; a longer line is cut.
@@ -107,7 +111,7 @@ pub(crate) fn page<'a>(
             entry.extend(extra);
         }
         let size = entry.to_string().len();
-        if !matches.is_empty() && bytes + size > PAGE_BYTES {
+        if matches.len() == PAGE_DOCUMENTS || (!matches.is_empty() && bytes + size > PAGE_BYTES) {
             next = last;
             break;
         }
@@ -191,6 +195,33 @@ mod tests {
         let mut input = search("(unclosed");
         input.regex = true;
         assert!(page(&input, Vec::new()).is_err());
+    }
+
+    #[test]
+    fn a_page_cites_at_most_the_documents_one_result_may_cite() {
+        let docs: Vec<(String, String)> = (0..450)
+            .map(|i| (format!("notes/{i:03}.md"), "applies_to: [x]".to_owned()))
+            .collect();
+        let (mut seen, mut after, mut pages) = (0, None, 0);
+        loop {
+            let mut input = search("applies_to");
+            input.after = after.clone();
+            let result = page(
+                &input,
+                docs.iter()
+                    .map(|(p, c)| (p.as_str(), c.as_str(), json!({}))),
+            )
+            .unwrap();
+            let count = result["documents"].as_u64().unwrap() as usize;
+            assert!(count <= PAGE_DOCUMENTS);
+            seen += count;
+            pages += 1;
+            if result["complete"] == true {
+                break;
+            }
+            after = result["next"].as_str().map(str::to_owned);
+        }
+        assert_eq!((seen, pages), (450, 3));
     }
 
     #[test]
