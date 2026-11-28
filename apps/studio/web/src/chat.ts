@@ -65,7 +65,7 @@ export type ChatLinkOffer = { provider: string; externalUserId: string; userName
 export const loadChatLink = (token: string, signal?: AbortSignal) =>
   request<ChatLinkOffer>('/api/v1/chat/links/lookup', { method: 'POST', body: JSON.stringify({ token }), signal });
 export const confirmChatLink = (token: string) =>
-  request<{ linked: boolean }>('/api/v1/chat/links/confirm', { method: 'POST', body: JSON.stringify({ token }) });
+  request<{ linked: boolean; resumed?: boolean }>('/api/v1/chat/links/confirm', { method: 'POST', body: JSON.stringify({ token }) });
 
 /** One ambient decision the bot made, for an admin to review. `cite` is the knowledge item a note would link. */
 export type ChatDecision = {
