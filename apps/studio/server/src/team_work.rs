@@ -564,7 +564,10 @@ fn mark_named_reviewer(
             change["forReviewer"] = json!(true);
         }
     };
-    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+    if let Some(change) = status
+        .get_mut("sourceChange")
+        .filter(|change| change.is_object())
+    {
         mark(change);
     }
     if let Some(changes) = status

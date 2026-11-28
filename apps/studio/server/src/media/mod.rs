@@ -103,7 +103,7 @@ pub(crate) use composer::{
     MAX_MESSAGE_MEDIA, agent_parts, attach_to_message, change_evidence, payload_ids, target_media,
     thread_media,
 };
-pub(crate) use kind::{Kind, MediaType};
+pub(crate) use kind::{Kind, MediaType, sniff};
 pub(crate) use listing::{Shown, can_add, on_target};
 pub(crate) use member_link::{
     ISSUING_AT_ONCE, LIFE as MEMBER_LINK_LIFE, MemberLinks, issue as issue_member_links,

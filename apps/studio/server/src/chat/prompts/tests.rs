@@ -657,6 +657,7 @@ async fn postgres_an_answer_runs_as_the_member_who_replied() -> anyhow::Result<(
             direct: true,
             mention: false,
             mentions_other: false,
+            files: Vec::new(),
         };
         sqlx::query("UPDATE chat_prompts SET conversation_id='D1',message_ts='1700000000.000100' WHERE target_id=$1")
             .bind(message)

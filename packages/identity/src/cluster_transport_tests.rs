@@ -256,8 +256,7 @@ fn service_reads_a_shared_ca_file_for_a_given_cluster_origin() {
     let data = directory.path().join("..data");
     std::fs::create_dir(&data).unwrap();
     std::fs::write(data.join("ca.crt"), pki(&[SERVICE]).ca_pem).unwrap();
-    std::fs::set_permissions(data.join("ca.crt"), std::fs::Permissions::from_mode(0o644))
-        .unwrap();
+    std::fs::set_permissions(data.join("ca.crt"), std::fs::Permissions::from_mode(0o644)).unwrap();
     let ca = directory.path().join("ca.crt");
     std::os::unix::fs::symlink(data.join("ca.crt"), &ca).unwrap();
     let origin = format!("https://{SERVICE}");
@@ -271,7 +270,13 @@ fn service_reads_a_shared_ca_file_for_a_given_cluster_origin() {
     assert!(load(Some(&origin), Some(&directory.path().join("missing"))).is_err());
     assert!(load(Some(&origin), Some(&secret)).is_err());
     assert!(load(Some("http://127.0.0.1:17314"), Some(&ca)).is_err());
-    assert!(load(Some("http://studio-internal.team-test.svc.cluster.local"), None).is_err());
+    assert!(
+        load(
+            Some("http://studio-internal.team-test.svc.cluster.local"),
+            None
+        )
+        .is_err()
+    );
 
     value["issuer_transport_origin"] = json!("http://127.0.0.1:17314");
     private(&config, &value.to_string());
