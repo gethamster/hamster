@@ -19,7 +19,7 @@ pub(super) async fn session(
     headers: HeaderMap,
     user: CurrentUser,
 ) -> AppResult<Response> {
-    let mut response = super::session(State(state.clone()), user).await?;
+    let mut response = super::session(State(state.clone()), user, &headers).await?;
     let kind: String = sqlx::query_scalar(
         "SELECT login_kind FROM browser_sessions WHERE id=$1 AND user_id=$2 AND expires_at>now()",
     )
