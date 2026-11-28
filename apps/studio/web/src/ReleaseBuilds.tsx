@@ -210,7 +210,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
       {!data && !loadError && <LoadingPulse label="Loading builds…" />}
       {data && !data.available && (repository || (data.repositories?.length ?? 0) <= 1) && <EmptyList message="Releases aren’t configured for this project." />}
       {data?.available && !data.configuration && !data.source && <EmptyList message="Select a source repository to set up releases." action={{ label: 'Open Source', onClick: () => { window.location.hash = `settings/projects/${encodeURIComponent(projectId)}/source`; } }} />}
-      {data?.available && data.source && <p className="text-sm text-muted-foreground">{data.source.name} · {data.source.branch}</p>}
+      {data?.available && data.source && <p className="text-sm text-muted-foreground wrap-anywhere">{data.source.name} · {data.source.branch}</p>}
       {data?.configurationEditable !== false && data?.variablesChanged && <p role="status" className="text-sm">Build settings have changed. Open Build settings to apply them.</p>}
       {data?.available && data.configuration && !form && <p className="text-sm text-muted-foreground">Build settings are managed by this installation.</p>}
       {!!builds.length && <BuildTable builds={builds} onOpen={build => navigateReleases(projectId, { build })} />}
@@ -221,7 +221,7 @@ export function ReleaseBuilds({ orgId, projectId, selected = null, repository = 
 
 /** A section of a build's page: a small heading over its lines. */
 function BuildSection({ label, title, children }: { label: string; title: string; children: ReactNode }) {
-  return <section aria-label={label} className="grid gap-2"><SectionTitle>{title}</SectionTitle><div className="grid gap-1 text-sm [&_p]:m-0">{children}</div></section>;
+  return <section aria-label={label} className="grid min-w-0 gap-2 [&>*]:min-w-0"><SectionTitle>{title}</SectionTitle><div className="grid min-w-0 gap-1 text-sm [&>*]:min-w-0 [&_p]:m-0">{children}</div></section>;
 }
 const fileLink = 'underline decoration-border underline-offset-4 hover:decoration-current';
 
@@ -232,11 +232,11 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
     ...Object.values(detail.build.configuration?.artifact_inputs ?? {}).flatMap(input => (input.artifacts ?? []).map(artifact => artifact.name)),
   ];
   const download = (sha256: string) => artifactDownload(orgId, projectId, detail.build.id, sha256, repository);
-  return <div className="grid gap-6">
+  return <div className="grid min-w-0 gap-6 [&>*]:min-w-0">
     {buildTarget(detail.build.id) && <EvidenceSection key={detail.build.id} orgId={orgId} projectId={projectId} target={buildTarget(detail.build.id)!} of="build" />}
     {result?.code && <p role="status" className="m-0 text-sm text-destructive">Failure: {result.code}</p>}
-    {!!result?.checks?.length && <BuildSection label="Build checks" title="Checks">{result.checks.map(check => <p key={check.name} className="inline-flex items-center gap-1.5">
-      {check.passed ? <Check size={14} className="text-success" aria-hidden="true" /> : <X size={14} className="text-destructive" aria-hidden="true" />}{check.name}: {check.passed ? 'Passed' : 'Failed'}</p>)}</BuildSection>}
+    {!!result?.checks?.length && <BuildSection label="Build checks" title="Checks">{result.checks.map(check => <p key={check.name} className="flex min-w-0 items-start gap-1.5">
+      {check.passed ? <Check size={14} className="mt-0.5 shrink-0 text-success" aria-hidden="true" /> : <X size={14} className="mt-0.5 shrink-0 text-destructive" aria-hidden="true" />}<span className="min-w-0 wrap-anywhere">{check.name}: {check.passed ? 'Passed' : 'Failed'}</span></p>)}</BuildSection>}
     {!!detail.build.change?.files?.length && <BuildSection label="Changed files" title="Changed files">{detail.build.change.files.map(file => <p className="font-mono text-xs wrap-anywhere" key={file}>{file}</p>)}</BuildSection>}
     {!!inputs.length && <BuildSection label="Build inputs" title="Inputs">{inputs.map(input => <p className="wrap-anywhere" key={input}>{input}</p>)}</BuildSection>}
     <BuildSection label="Build source" title="Source"><code className="font-mono text-xs wrap-anywhere">{detail.build.source.commit_sha}</code></BuildSection>
@@ -255,25 +255,25 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
  * the build's title and files first, then its state, time and branch, so the page never scrolls sideways. The
  * `release-table` and `release-when` classes are test hooks. */
 function BuildTable({ builds, onOpen }: { builds: ReleaseBuild[]; onOpen: (id: string) => void }) {
-  return <div className="-mx-2"><Table aria-label="Build history" surface="plain" className="release-table table-fixed max-md:block">
-    <TableHeader className="max-md:hidden"><TableRow>
+  return <div className="-mx-2"><Table aria-label="Build history" surface="plain" className="release-table table-fixed @max-4xl/table:block">
+    <TableHeader className="@max-4xl/table:hidden"><TableRow>
       <TableHead>Build</TableHead><TableHead className="w-32">Status</TableHead><TableHead className="w-36">Time</TableHead><TableHead className="w-40">Branch</TableHead><TableHead className="w-28">Commit</TableHead><TableHead className="w-32">User</TableHead>
     </TableRow></TableHeader>
-    <TableBody className="max-md:block">{builds.map(build => {
+    <TableBody className="@max-4xl/table:block">{builds.map(build => {
       const files = build.change?.files ?? [];
-      return <TableRow key={build.id} className="list-row cursor-pointer max-md:flex max-md:flex-wrap max-md:items-center max-md:gap-x-3 max-md:gap-y-1.5 max-md:px-2 max-md:py-2.5" onClick={() => onOpen(build.id)}>
-        <TableCell className="min-w-0 py-2.5 align-top max-md:w-full max-md:p-0">
+      return <TableRow key={build.id} className="list-row cursor-pointer @max-4xl/table:flex @max-4xl/table:flex-wrap @max-4xl/table:items-center @max-4xl/table:gap-x-3 @max-4xl/table:gap-y-1.5 @max-4xl/table:border-b @max-4xl/table:px-2 @max-4xl/table:py-2.5 @max-4xl/table:[&>td]:border-b-0" onClick={() => onOpen(build.id)}>
+        <TableCell className="min-w-0 py-2.5 align-top @max-4xl/table:w-full @max-4xl/table:p-0">
           <button type="button" className="list-row-title flex w-full min-w-0 items-center gap-2 rounded-md text-left font-medium focus-visible:outline-2" title={buildTitle(build)} dir="auto"
             onClick={event => { event.stopPropagation(); onOpen(build.id); }}>
             <span className="min-w-0 truncate">{buildTitle(build)}</span>
           </button>
           {!!files.length && <div className="list-row-subtitle mt-0.5 truncate text-xs text-muted-foreground" title={files.join(', ')}>{files.slice(0, 2).join(', ')}{files.length > 2 ? ` · ${files.length - 2} more` : ''}</div>}
         </TableCell>
-        <TableCell className="py-2.5 align-top max-md:p-0"><BuildStatus state={build.state} /></TableCell>
-        <TableCell className="py-2.5 align-top text-xs text-muted-foreground max-md:p-0"><BuildTimes build={build} /></TableCell>
-        <TableCell className="truncate py-2.5 align-top text-xs max-md:min-w-0 max-md:p-0 max-md:text-muted-foreground" title={build.source.branch_ref}>{build.source.branch_ref.replace('refs/heads/', '')}</TableCell>
-        <TableCell className="py-2.5 align-top max-md:hidden"><CommitId sha={build.source.commit_sha} length={12} /></TableCell>
-        <TableCell className="truncate py-2.5 align-top text-sm max-md:p-0 max-md:text-xs max-md:text-muted-foreground" title={build.change?.author}>{build.change?.author}</TableCell>
+        <TableCell className="py-2.5 align-top @max-4xl/table:p-0"><BuildStatus state={build.state} /></TableCell>
+        <TableCell className="py-2.5 align-top text-xs text-muted-foreground @max-4xl/table:p-0"><BuildTimes build={build} /></TableCell>
+        <TableCell className="truncate py-2.5 align-top text-xs @max-4xl/table:min-w-0 @max-4xl/table:p-0 @max-4xl/table:text-muted-foreground" title={build.source.branch_ref}>{build.source.branch_ref.replace('refs/heads/', '')}</TableCell>
+        <TableCell className="py-2.5 align-top @max-4xl/table:hidden"><CommitId sha={build.source.commit_sha} length={12} /></TableCell>
+        <TableCell className="truncate py-2.5 align-top text-sm @max-4xl/table:min-w-0 @max-4xl/table:p-0 @max-4xl/table:text-xs @max-4xl/table:text-muted-foreground" title={build.change?.author}>{build.change?.author}</TableCell>
       </TableRow>;
     })}</TableBody>
   </Table></div>;
