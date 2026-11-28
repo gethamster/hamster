@@ -21,6 +21,12 @@
       "serves": {"min": 1, "max": 1},
       "consumers": {}
     },
+    "studio-desktop-sign-in": {
+      "summary": "Studio authorizes a desktop client through a browser confirmation at GET and POST /auth/desktop/authorize and S256 PKCE. POST /auth/desktop/exchange redeems the one-use code into an independent Studio session cookie. The client uses the ordinary human API, /auth/session and /auth/logout.",
+      "provider": "studio",
+      "serves": {"min": 1, "max": 1},
+      "consumers": {}
+    },
     "studio-our-git-clone-url": {
       "summary": "Studio gives each Our Git repository a cloneUrl (<origin>/git/<owner>/<name>.git) in System MCP read source and read source/repositories, readable by a member with Read Git, and serves Git there with a member's Git connection. The agent kit and the account MCP read it instead of building the address from fullName.",
       "provider": "studio",

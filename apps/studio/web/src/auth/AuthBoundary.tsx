@@ -14,6 +14,19 @@ export type { Session } from '../api'
 const REFRESH_INTERVAL = 5 * 60_000
 const MAX_RETRY_DELAY = 30_000
 const LINK_STEP = /(?:^#|&)(?:invite|reset|join)=/
+const DESKTOP_SIGN_IN = 'studio:desktop-sign-in'
+
+function desktopSignInBinding(): string | null {
+  const binding = new URLSearchParams(window.location.search).get('desktopSignIn')
+  try {
+    if (binding && /^[0-9a-f]{64}$/.test(binding)) sessionStorage.setItem(DESKTOP_SIGN_IN, binding)
+    return sessionStorage.getItem(DESKTOP_SIGN_IN)
+  } catch { return binding }
+}
+
+function clearDesktopSignInBinding() {
+  try { sessionStorage.removeItem(DESKTOP_SIGN_IN) } catch {}
+}
 
 type AuthContextValue = { session: Session; refresh: () => Promise<void>; logout: () => Promise<void> }
 const AuthContext = createContext<AuthContextValue | null>(null)
@@ -32,11 +45,13 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
   // ended under the tab; a sign-out this tab asked for does not. A composer that kept its unsent
   // message says so instead.
   const [expiredNotice, setExpiredNotice] = useState('')
+  const [desktopBinding] = useState(desktopSignInBinding)
   const signedIn = useRef(false)
   // Login removes an opened link and a provider sign-in failure from the address; the step they
   // open holds until it is finished.
   const [heldStep, setHeldStep] = useState(() => LINK_STEP.test(window.location.hash)
     || new URLSearchParams(window.location.search).has('identityError'))
+  const heldSignIn = useRef(heldStep)
   const generation = useRef(0)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const retryDelay = useRef(1000)
@@ -71,6 +86,14 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
         if (!response.ok) throw new ApiError(await failureMessage(response, 'Could not load your account. Refresh the page.'), response.status)
         const next = await response.json() as Session
         if (requestGeneration !== generation.current) return
+        const search = new URLSearchParams(window.location.search)
+        if (desktopBinding && !heldSignIn.current && !['authRequest', 'identityError', 'mfa'].some(key => search.has(key))) {
+          clearDesktopSignInBinding()
+          if (next.desktopAuthorization === desktopBinding) {
+            window.location.replace('/auth/desktop/authorize')
+            return
+          }
+        }
         setApiSession(next)
         signedIn.current = true
         setSession(next)
@@ -97,7 +120,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     })()
     pending.current = { controller, promise }
     return promise
-  }, [])
+  }, [desktopBinding])
   useEffect(() => {
     void refresh()
     return () => {
@@ -144,6 +167,7 @@ export function AuthBoundary({ children }: { children: ReactNode }) {
     } finally { signingOut.current = false }
   }, [session, refresh])
   const authenticated = () => {
+    heldSignIn.current = false
     setHeldStep(false)
     ++generation.current
     pending.current?.controller.abort()

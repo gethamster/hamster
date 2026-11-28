@@ -3,6 +3,7 @@ import type { MessageAttachment } from "./components/MessageAttachments";
 export { isTransientError } from "./api-errors.mjs";
 export type Session = {
   federationMode?: 'off' | 'dashboard' | 'tenant';
+  desktopAuthorization?: string;
   user: { id: string; name: string; email: string | null };
   csrfToken: string;
   organizations: { id: string; name: string; canManageOrganization: boolean }[];
