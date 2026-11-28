@@ -172,10 +172,13 @@ fn shown_caption(item: &Value) -> String {
     }
 }
 
+/// How many previews a read fetches and fits at once. Most of each one's time is the object
+/// store read and the JPEG fit; it holds a database connection only for two short queries.
+const PREVIEWS_AT_ONCE: usize = 4;
+
 /// Each chosen item's preview as a JPEG that fits its share of the result. An item whose
 /// preview can't be read or fitted (a video without a poster) has none. The previews are read
-/// and fitted a few at a time, in order, as many at once as links are issued
-/// ([`media::ISSUING_AT_ONCE`]), since each read holds a database connection.
+/// and fitted [`PREVIEWS_AT_ONCE`] at a time, in order.
 async fn previews(state: &AppState, actor: Uuid, chosen: &[&Value]) -> Vec<Option<Vec<u8>>> {
     let share = jpeg::BUDGET / chosen.len().max(1);
     let reads: Vec<_> = chosen
@@ -183,7 +186,7 @@ async fn previews(state: &AppState, actor: Uuid, chosen: &[&Value]) -> Vec<Optio
         .map(|item| preview(state, actor, item, share))
         .collect();
     stream::iter(reads)
-        .buffered(media::ISSUING_AT_ONCE)
+        .buffered(PREVIEWS_AT_ONCE)
         .collect()
         .await
 }
