@@ -20,7 +20,7 @@ async function run(theme) {
   page.setDefaultTimeout(10000);
   const errors = [], writes = [];
   page.on('pageerror', error => errors.push(error.message));
-  let install = null, pending = null, failNextRead = false, readDelay = 0;
+  let install = null, pending = null, failNextRead = false, readDelay = 0, updateConsent = false;
   let projectFailure, projectGate, readFailure;
   const threadListPath = `${settingsPath}/thread-list`;
   let threadList = { channel: null, options: [{ id: 'C1', name: 'private-list' }], unlinked: 0 };
@@ -51,7 +51,16 @@ async function run(theme) {
     }
     if (path === `${settingsPath}/decisions`) return reply(route, { decisions: [], next: null, summary: { posted: 0, postedLabelled: 0, helpful: 0, precision: null, silent: 0, silentLabelled: 0, shouldHavePosted: 0 } });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
-    if (path === `${settingsPath}/app/update`) return reply(route, { authorizeUrl: null });
+    if (path === `${settingsPath}/app/update`) {
+      if (updateConsent) {
+        updateConsent = false;
+        pending = { appId: 'A1', failure: null, createdAt: '2026-11-20T00:00:00Z' };
+        return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
+      }
+      pending = null;
+      if (install) install = { ...install, updateAvailable: false };
+      return reply(route, { authorizeUrl: null });
+    }
     // The GitHub section on the same page, with nothing connected.
     if (path === '/api/v1/github/account') return reply(route, { configured: false, account: null, githubWaitingAuthorizations: [] });
     if (path.endsWith('/github') || path.startsWith('/api/v1/admin/github')) return reply(route, { configured: false, appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [], projects: [], available: false, app: null, connected: { installations: 0, members: 0 } });
@@ -173,13 +182,33 @@ async function run(theme) {
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
     install = { ...installed, updateAvailable: true, appVersion: 7, manifestVersion: 8, updateNotes: ['Image and file replies under a thread list parent become Hamster comments.'] };
     await open();
-    await slack.getByText('Update available').waitFor();
     await slack.getByRole('button', { name: 'Update', exact: true }).click();
     await slack.locator('#slack-config-token').fill('xoxe.xoxp-2-fixture');
     install = installed;
     await slack.getByRole('button', { name: 'Update', exact: true }).last().click();
     await page.getByText('Slack app updated.').waitFor();
     assert.deepEqual(writes.at(-1), { path: `${settingsPath}/app/update`, method: 'PUT', body: { providerToken: 'xoxe.xoxp-2-fixture' } });
+    assert.equal(await slack.getByText('Update available').count(), 0, 'the Update button is the only notice');
+
+    // New permissions: Allow in the popup finishes the update. The token form is not a second click.
+    install = { ...installed, updateAvailable: true };
+    updateConsent = true;
+    await open();
+    await slack.getByRole('button', { name: 'Update', exact: true }).click();
+    await slack.locator('#slack-config-token').fill('xoxe.xoxp-3-fixture');
+    const updatesBefore = writes.filter(write => write.path === `${settingsPath}/app/update`).length;
+    const [consentPopup] = await Promise.all([
+      page.waitForEvent('popup'),
+      slack.getByRole('button', { name: 'Update', exact: true }).last().click(),
+    ]);
+    await consentPopup.waitForURL(/slack\.com\/oauth\/v2\/authorize/);
+    await slack.getByText('Waiting for you in Slack').waitFor();
+    assert.equal(await slack.getByRole('form', { name: 'Update the Slack app', exact: true }).count(), 0, 'Allow finishes the update; the token form does not stay up');
+    install = { ...installed, updateAvailable: false };
+    pending = null;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await page.getByText('Slack app updated.').waitFor();
+    assert.equal(writes.filter(write => write.path === `${settingsPath}/app/update`).length, updatesBefore + 1, 'Allow does not ask for the token again');
 
     // Connected and verified.
     await open();
@@ -199,12 +228,12 @@ async function run(theme) {
     await slack.getByText('Project', { exact: true }).waitFor();
     await slack.getByText('Example project', { exact: true }).waitFor();
     await slack.getByText('Where Slack asks run.', { exact: true }).waitFor();
-    const threadListControl = slack.getByRole('combobox', { name: 'Thread list', exact: true });
+    const threadListControl = slack.getByRole('combobox', { name: 'Two-way sync', exact: true });
     await threadListControl.waitFor();
     assert.deepEqual(await threadListControl.locator('option').allTextContents(), ['Off', 'private-list']);
     assert.equal(await slack.getByRole('spinbutton', { name: 'Minutes of quiet time', exact: true }).count(), 0);
     assert.equal(await slack.getByRole('switch', { name: 'Questions by direct message', exact: true }).count(), 0);
-    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), await slack.getByRole('form', { name: 'Thread list channel' }).getByRole('button', { name: 'Save', exact: true }).count(), 'only the thread list has a Save button');
+    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), await slack.getByRole('form', { name: 'Two-way sync channel' }).getByRole('button', { name: 'Save', exact: true }).count(), 'only two-way sync has a Save button');
     const manage = slack.getByRole('button', { name: 'Manage', exact: true });
     assert.equal(await manage.evaluate(button => getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)'), false, 'Manage uses a visible standard button surface');
     for (const width of [1280, 390]) {
@@ -287,7 +316,7 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Try again', exact: true }).click();
     await project.waitFor();
     await manage.waitFor();
-    await slack.getByRole('combobox', { name: 'Thread list', exact: true }).waitFor();
+    await slack.getByRole('combobox', { name: 'Two-way sync', exact: true }).waitFor();
     readFailure = { code: 403, message: 'You no longer have access to Slack settings.' };
     const refused = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath && response.status() === 403);
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -295,7 +324,7 @@ async function run(theme) {
     await slack.getByRole('alert').filter({ hasText: readFailure.message }).waitFor();
     assert.equal(await project.count(), 0, 'Read refusal replaces the project control');
     assert.equal(await manage.count(), 0, 'Read refusal replaces Manage');
-    assert.equal(await slack.getByRole('combobox', { name: 'Thread list', exact: true }).count(), 0, 'Read refusal replaces cached controls');
+    assert.equal(await slack.getByRole('combobox', { name: 'Two-way sync', exact: true }).count(), 0, 'Read refusal replaces cached controls');
     assert.equal(await slack.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally {

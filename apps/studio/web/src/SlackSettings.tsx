@@ -111,7 +111,7 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
       const value = result.channel ?? '';
       setChannel(value);
       setSaved(value);
-      said = value ? 'Thread list channel saved.' : 'Thread list turned off.';
+      said = value ? 'Two-way sync saved.' : 'Two-way sync turned off.';
     }, 'slack:thread-list', { id: 'slack:thread-list:saved', message: () => said || null });
   };
   const listed = options ?? [];
@@ -123,8 +123,8 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
   const invite = appName && appName !== 'the app'
     ? <code className="text-xs">/invite @{appName}</code>
     : '/invite';
-  return <SettingsRow label="Thread list" htmlFor="slack-thread-list" description={<>
-    The app has to be in a private channel. Only people in that channel see the messages.
+  return <SettingsRow label="Two-way sync" htmlFor="slack-thread-list" description={<>
+    Threads and this private channel stay in sync both ways. A reply under a message is a comment. Only private channels the app is already in are listed.
     {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
     {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
     {!problem && unlinked > 0 && <span className="mt-1 block">
@@ -133,7 +133,7 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
     {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
       Invite the app to a private channel with {invite}, then Refresh.
     </span>}
-  </>} control={<form className="flex flex-wrap items-center gap-2" aria-label="Thread list channel" onSubmit={save}>
+  </>} control={<form className="flex flex-wrap items-center gap-2" aria-label="Two-way sync channel" onSubmit={save}>
     <select id="slack-thread-list" value={channel} disabled={busy} onChange={event => setChannel(event.target.value)}
       className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
       <option value="">Off</option>
@@ -153,6 +153,8 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const [retryable, setRetryable] = useState(false);
   const formErrorId = useId();
   const [mode, setMode] = useState<Mode>(null);
+  // Set once the update has opened Slack's allow page, so the token form is not a second submit.
+  const [updateConsent, setUpdateConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [projectId, setProjectId] = useState(projects[0]?.id ?? '');
@@ -216,17 +218,37 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
   const update = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
+    let told = false;
+    const finish = async () => {
+      const data = await loadChat<{ manifest: unknown }>(orgId, 'slack');
+      if (!mounted.current) return;
+      setSettings(data);
+      // Still waiting on Allow, or the manifest did not land: the form stays the way back.
+      if (data.pending || data.install?.updateAvailable) {
+        if (data.pending) setUpdateConsent(false);
+        return;
+      }
+      if (told) return;
+      told = true;
+      setUpdateConsent(false);
+      setMode(null);
+      toast.success('Slack app updated.', { id: 'slack:update' });
+    };
     const flow = authorizeInPopup(
       updateChatApp(orgId, 'slack', token).then(({ authorizeUrl }) => {
         if (!authorizeUrl) {
-          toast.success('Slack app updated.', { id: 'slack:update' });
-          if (mounted.current) setMode(null);
-          void load();
+          void finish();
           return null;
         }
+        // The token is spent. Allowing in the popup finishes it; the form is not a second step.
+        if (mounted.current) {
+          setUpdateConsent(true);
+          setMode(null);
+        }
+        void load();
         return authorizeUrl;
       }),
-      () => { void load(); },
+      () => { void finish(); },
     );
     void act(async () => { await flow; });
   };
@@ -347,12 +369,12 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
         panel={manageForm}>
         {(mode === 'manage' || advanced || (!mode && (install.updateAvailable || !reachable || (reachable && install.projectId && install.linkedPeople === 0)))) && <div className="grid gap-3">
           {mode === 'manage' && <div className="flex flex-wrap gap-2">
-            {install.updateAvailable && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
+            {install.updateAvailable && !pending && !updateConsent && <Button size="sm" variant="outline" disabled={busy} onClick={() => open('update')}>Update the Slack app</Button>}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('replace')}>Replace credentials</Button>
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
           </div>}
           {advanced}
-          {install.updateAvailable && !mode && <div role="status" className="grid gap-2 text-sm">
+          {install.updateAvailable && !mode && !pending && !updateConsent && <div role="status" className="grid gap-2 text-sm">
             <div className="flex flex-wrap items-center gap-2">
               <span>Update available</span>
               <span className="text-muted-foreground">(v{install.appVersion} → v{install.manifestVersion})</span>

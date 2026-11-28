@@ -423,7 +423,7 @@ mod tests {
             .bind(format!("p-{project}"))
             .execute(pool)
             .await?;
-        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack-thread-list','Slack thread list',now()+interval '1 day')")
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack-thread-list','Slack two-way sync',now()+interval '1 day')")
             .bind(connection)
             .bind(actor)
             .bind(org)

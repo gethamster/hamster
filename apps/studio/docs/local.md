@@ -73,6 +73,23 @@ list includes only enabled external methods. Authentication refusal returns
 HTTP 403 with `code: "access_denied"`; expired browser bindings use
 `login_expired`.
 
+## Studio Desktop sign-in
+
+The desktop app opens the instance’s `/auth/desktop/authorize` in the
+system browser with a random `state`, S256 `code_challenge`, and
+`redirect_uri` of `http://127.0.0.1:<port>/callback`. The listener is
+temporary and uses an OS-assigned port. The browser follows the instance's
+normal sign-in, then confirms the account to use. Studio redirects with
+`code` and `state`, or `error=access_denied` and `state` after cancellation.
+
+The app sends `POST /auth/desktop/exchange` with the exact instance `Origin`
+and a JSON body containing `code`, `code_verifier`, and the same
+`redirect_uri`. A code lasts at most 60 seconds and can be redeemed once.
+The exchange issues a separate Studio session cookie. The app uses
+`GET /auth/session` to read the account and CSRF token, the ordinary human
+API for workspace operations, and `POST /auth/logout` to revoke its own
+session.
+
 ## Configuration
 
 Required: `DATABASE_URL`, canonical `STUDIO_PUBLIC_ORIGIN`. Optional listener and assets: `STUDIO_BIND`, `STUDIO_WEB_DIR`, `STUDIO_INSTALLATION`, `STUDIO_DISPLAY_NAME`.
