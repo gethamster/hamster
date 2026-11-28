@@ -47,6 +47,27 @@ pub(crate) fn reads_files(app_version: i64) -> bool {
     app_version >= MANIFEST_VERSION_FILES
 }
 
+/// What an admin sees before updating a Studio-made Slack app (`chat::setup` → Settings).
+pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
+    if installed >= latest {
+        return vec![];
+    }
+    let mut notes = Vec::new();
+    if installed < MANIFEST_VERSION_ACTIONS && latest >= MANIFEST_VERSION_ACTIONS {
+        notes.push("Question cards in Slack can include action buttons.");
+    }
+    if installed < 6 && latest >= 6 {
+        notes.push("Channel and group membership for inline media in Slack.");
+    }
+    if installed < MANIFEST_VERSION_FILES && latest >= MANIFEST_VERSION_FILES {
+        notes.push("Image and file replies under a thread list parent become Hamster comments.");
+    }
+    if notes.is_empty() {
+        notes.push("Slack scopes and event settings stay in sync with Hamster.");
+    }
+    notes
+}
+
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
 pub(crate) fn setup(app: &AppAddress) -> Value {
     json!({ "manifest": manifest(app) })
@@ -1488,6 +1509,9 @@ mod tests {
         assert!(reads_files(MANIFEST_VERSION));
         assert!(!reads_files(MANIFEST_VERSION_FILES - 1));
         assert!(!reads_files(0));
+        let v7_to_v8 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v8.iter().any(|n| n.contains("thread list")));
+        assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
