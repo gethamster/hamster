@@ -857,7 +857,7 @@ function cells({ threadId, haveWorking, live }) {
       ...(haveWorking ? [{ state: 'working', result: 'capture-working', expectText: /Chief is working on it/, modelContext: / is working\. / }] : []),
       ...(live ? [{ state: 'completed', expectText: /waiting for a person to review/, modelContext: /completed/ }] : []),
       { state: 'input-required', result: 'capture-input-required.shaped', expectText: /Keep both/, modelContext: /<untrusted>.*<\/untrusted>/s },
-      { state: 'failed', result: 'capture-failed.shaped', expectText: /Studio could not start the model call/ },
+      { state: 'failed', result: 'capture-failed.shaped', expectText: /Hamster could not start the model call/ },
       { state: 'error', args: { kind: 'opinion', title: 'x', statement: 'x' } },
     ] },
     { variant: 'thread', kind: 'thread', tool: 'show_thread', args: { thread_id: threadId }, states: [

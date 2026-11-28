@@ -172,7 +172,7 @@ pub(crate) fn error(value: impl std::fmt::Display) -> ModelError {
 }
 /// The agent's own sentence for a model call Studio did not admit, when Studio's answer is
 /// not a refusal for the person.
-pub(crate) const RESERVATION_FAILED: &str = "Studio could not start the model call. Start the work again. If it fails again, ask the people who run this Studio installation.";
+pub(crate) const RESERVATION_FAILED: &str = "Hamster could not start the model call. Start the work again. If it fails again, ask the people who run this Hamster installation.";
 
 /// Studio's answer to an admission call, as the person reads it, on the brokered and the
 /// native path alike: a refusal for the person ([`admission_refusal`]), else

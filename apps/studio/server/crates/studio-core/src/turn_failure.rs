@@ -23,8 +23,8 @@ use crate::error::ModelRefusal;
 pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
     (
         "model_call_not_started",
-        "Studio could not start the model call, so the model was not asked.",
-        "Ask the people who run this Studio installation to check Studio, then send your message again.",
+        "Hamster could not start the model call, so the model was not asked.",
+        "Ask the people who run this Hamster installation to check Hamster, then send your message again.",
     ),
     (
         "model_call_unavailable",
@@ -64,17 +64,17 @@ pub const READER_SENTENCES: &[(&str, &str, &str)] = &[
     (
         "model_configuration_invalid",
         "The model settings on this installation are not valid.",
-        "Ask the people who run this Studio installation to check the model settings.",
+        "Ask the people who run this Hamster installation to check the model settings.",
     ),
     (
         "model_access_refused",
-        "Studio did not permit the model call.",
+        "Hamster did not permit the model call.",
         "Check the model access and its allowance, then send a message to continue.",
     ),
     (
         "credential_unavailable",
         "This installation’s model access was unavailable, so the work stopped.",
-        "Send a message to try again. If it fails again, ask the people who run this Studio installation.",
+        "Send a message to try again. If it fails again, ask the people who run this Hamster installation.",
     ),
     (
         "tool_execution_failed",
@@ -285,10 +285,10 @@ mod tests {
         json!({"type":"turn.failed","meta":{"id":"01JDXV7Q2R9K"},"data":data})
     }
 
-    /// Foundry, 25 November 2026: Studio's database pool refused model admission, and the
-    /// agent reported a call that did not start. The reader learns Studio failed, not the model.
+    /// Foundry, 25 November 2026: the database pool refused model admission, and the
+    /// agent reported a call that did not start. The reader learns Hamster failed, not the model.
     #[test]
-    fn a_call_that_did_not_start_says_studio_failed_not_the_model() {
+    fn a_call_that_did_not_start_says_hamster_failed_not_the_model() {
         let event = turn_failed(json!({
             "code":"MODEL_CALL_FAILED",
             "message":"Hosted model broker is unavailable.",
@@ -300,7 +300,7 @@ mod tests {
         assert_eq!(failure.code, "model_call_not_started");
         assert_eq!(
             failure.reason,
-            "Studio could not start the model call, so the model was not asked."
+            "Hamster could not start the model call, so the model was not asked."
         );
         assert!(!failure.retryable);
         assert_eq!(failure.effect.as_deref(), Some("none"));
