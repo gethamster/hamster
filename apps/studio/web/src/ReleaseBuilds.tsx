@@ -241,7 +241,7 @@ function BuildResult({ detail, orgId, projectId, repository }: { detail: BuildDe
     {!!inputs.length && <BuildSection label="Build inputs" title="Inputs">{inputs.map(input => <p className="wrap-anywhere" key={input}>{input}</p>)}</BuildSection>}
     <BuildSection label="Build source" title="Source"><code className="font-mono text-xs wrap-anywhere">{detail.build.source.commit_sha}</code></BuildSection>
     {!!result?.artifacts?.length && <BuildSection label="Build artifacts" title="Artifacts">{result.artifacts.map(artifact => <p className="wrap-anywhere" key={artifact.name}>
-      <a className={fileLink} href={download(artifact.sha256)} download={artifact.name.split('/').pop()}>{artifact.name}</a><span className="text-muted-foreground"> · {artifact.size.toLocaleString()} bytes</span></p>)}</BuildSection>}
+      <a className={fileLink} href={download(artifact.sha256)} download={artifact.name.split('/').pop()}>{artifact.name}</a><span className="text-muted-foreground"> · {artifact.size.toLocaleString()} {artifact.size === 1 ? 'byte' : 'bytes'}</span></p>)}</BuildSection>}
     {!!detail.result?.logs?.length && <BuildSection label="Build logs" title="Logs">{detail.result.logs.map(log => <p className="wrap-anywhere" key={log.sha256}>
       <a className={fileLink} href={download(log.sha256)} download={log.name.split('/').pop()}>{log.name}</a></p>)}</BuildSection>}
     {!!(detail.actions?.length || detail.publications.length) && <BuildSection label="Publication and deployment" title="Publication and deployment">

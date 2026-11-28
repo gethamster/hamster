@@ -485,7 +485,8 @@ pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> 
     if added + removed == 0 && sections == ["title"] {
         return "title changed".to_owned();
     }
-    let mut said = format!("{added} lines added, {removed} removed");
+    let noun = if added == 1 { "line" } else { "lines" };
+    let mut said = format!("{added} {noun} added, {removed} removed");
     if !sections.is_empty() {
         said.push_str(&format!("; changed: {}", sections.join(", ")));
     }
@@ -1226,6 +1227,26 @@ mod tests {
                 retitled["titleAfter"].as_str()
             ),
             (Some("5 s"), Some("8 s"))
+        );
+    }
+
+    #[test]
+    fn changed_line_uses_singular_for_one_line_added() {
+        assert_eq!(
+            super::changed_line::<&str>(1, 0, &[]),
+            "1 line added, 0 removed"
+        );
+        assert_eq!(
+            super::changed_line(1, 1, &["Decision"]),
+            "1 line added, 1 removed; changed: Decision"
+        );
+        assert_eq!(
+            super::changed_line::<&str>(0, 1, &[]),
+            "0 lines added, 1 removed"
+        );
+        assert_eq!(
+            super::changed_line(2, 1, &["Payload"]),
+            "2 lines added, 1 removed; changed: Payload"
         );
     }
 
