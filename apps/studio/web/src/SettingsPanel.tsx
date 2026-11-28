@@ -208,7 +208,7 @@ export function SettingsPanel({ open, onOpenChange, orgId, projectId, initialPag
           {onProjectPage && projectPicker("field")}
         </div>
       </aside>
-      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere" key={`${orgId}:${page}`}>
+      <div ref={content} tabIndex={-1} className="settings-content min-h-0 min-w-0 overflow-auto outline-none wrap-anywhere sm:pe-14" key={`${orgId}:${page}`}>
         <div className="mx-auto w-full max-w-4xl p-4 sm:px-8 sm:pt-6 sm:pb-8">
           <SettingsLayout>
             {isOrganizationPage(page) && orgId && <OrganizationAdmin key={page === "access" ? activeProjectId : page} orgId={orgId} projectId={activeProjectId} page={page} />}

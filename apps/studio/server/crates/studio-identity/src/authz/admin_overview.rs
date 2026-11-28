@@ -53,6 +53,12 @@ async fn overview(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Json<Va
     let groups = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(g)||jsonb_build_object('members',COALESCE((SELECT jsonb_agg(jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'active',m.active AND u.active,'kind',m.kind) ORDER BY u.name) FROM authz_group_members gm JOIN users u ON u.id=gm.user_id JOIN memberships m ON m.user_id=u.id AND m.org_id=gm.org_id WHERE gm.org_id=g.org_id AND gm.group_id=g.id),'[]'::jsonb)) FROM authz_groups g WHERE org_id=$1 ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
     let roles = sqlx::query_scalar::<_, Value>("SELECT to_jsonb(r)-'tier' FROM authz_roles r WHERE org_id=$1 AND tier IS NULL AND name NOT LIKE 'Owner: %' ORDER BY name").bind(org).fetch_all(&mut *tx).await?;
     let members = sqlx::query_scalar::<_,Value>(&format!("SELECT jsonb_build_object('id',u.id,'name',u.name,'email',u.email,'kind',m.kind,'active',m.active AND u.active,'access',{MEMBER_ACCESS}) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1 ORDER BY u.name LIMIT 500")).bind(org).fetch_all(&mut *tx).await?;
+    let member_count = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM users u JOIN memberships m ON m.user_id=u.id WHERE m.org_id=$1",
+    )
+    .bind(org)
+    .fetch_one(&mut *tx)
+    .await?;
     let tiers = tier_role_list(&mut tx, org).await?;
     // The resources the reader may read or manage, checked once as a set for the directory
     // and the audit log, not once per row.
@@ -75,7 +81,7 @@ async fn overview(s: &AppState, u: &CurrentUser, org: Uuid) -> AppResult<Json<Va
         .await?;
     tx.commit().await?;
     Ok(Json(
-        json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"tiers":tiers,"members":members,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
+        json!({"actorId":u.user_id,"units":units,"projects":projects,"groups":groups,"roles":roles,"tiers":tiers,"members":members,"memberCount":member_count,"resources":resources,"repositories":repositories,"repositoriesUnavailable":repositories_unavailable,"audit":audit,"actions":ACTIONS}),
     ))
 }
 

@@ -64,6 +64,7 @@ pub mod prompts;
 pub mod setup;
 pub mod slack;
 pub mod surface;
+pub mod thread_list;
 pub mod update;
 pub mod worker;
 
@@ -132,6 +133,15 @@ pub struct CommandCall {
     pub later: Option<String>,
 }
 
+/// A file shared on a message. The bytes stay with the provider until a later read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedFile {
+    /// The provider's file id.
+    pub id: String,
+    /// The file's name, used as a label until the file is read.
+    pub name: String,
+}
+
 /// Ask: one message a chat user sent the app.
 #[derive(Debug, PartialEq)]
 pub struct Message {
@@ -151,6 +161,8 @@ pub struct Message {
     pub mention: bool,
     /// A message that mentions another person.
     pub mentions_other: bool,
+    /// Files shared on the message. Empty when the event named none.
+    pub files: Vec<SharedFile>,
 }
 
 /// Words that only thank. A reply that is one of them, or only emoji, runs no turn. Agreement
@@ -578,7 +590,7 @@ impl Provider {
     /// provider cannot show them (the text is too long to sit beside images, or it refuses an
     /// image, for example one it could not fetch), posts `text` alone: the text already
     /// carries each item's caption and link.
-    async fn post_with_images(
+    pub(crate) async fn post_with_images(
         self,
         install: &Install,
         conversation: &str,
@@ -599,6 +611,8 @@ impl Provider {
                     .await
                     {
                         Ok(_) => return Ok(()),
+                        // Nothing was posted. The text already carries each link, so the reply
+                        // still goes out when Slack cannot fetch an image.
                         Err(error) if slack::refused_blocks(&error) => {
                             tracing::warn!(%error, install = %install.id, "chat media posted as links: Slack refused the images");
                         }
@@ -925,6 +939,7 @@ pub fn router() -> axum::Router<AppState> {
         .merge(setup::router())
         .merge(decisions::router())
         .merge(channels::router())
+        .merge(thread_list::router())
         .merge(ambient::router())
         .merge(app::router())
         .merge(update::router())
@@ -1004,6 +1019,7 @@ mod tests {
             direct,
             mention,
             mentions_other,
+            files: Vec::new(),
         };
         let reply = |text: &str, mention: bool, mentions_other: bool| {
             message(text, mention, mentions_other, false)
@@ -1050,6 +1066,7 @@ mod tests {
             direct,
             mention,
             mentions_other,
+            files: Vec::new(),
         };
         for stop in [
             "stop",

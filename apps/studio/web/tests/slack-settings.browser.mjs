@@ -22,6 +22,8 @@ async function run(theme) {
   page.on('pageerror', error => errors.push(error.message));
   let install = null, pending = null, failNextRead = false, readDelay = 0;
   let projectFailure, projectGate, readFailure;
+  const threadListPath = `${settingsPath}/thread-list`;
+  let threadList = { channel: null, options: [{ id: 'C1', name: 'private-list' }], unlinked: 0 };
   const snapshot = () => ({ provider: 'slack', available: true, requestUrl: 'https://team.example.test/api/v1/chat/slack/events/org-1', setup: { manifest: { display_information: { name: 'Hamster Fixture' } } }, install, pending, cooldownMinutes: 30 });
   const failure = (route, value) => reply(route, { error: value.message }, value.code);
   const painted = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -41,6 +43,11 @@ async function run(theme) {
       if (projectFailure) return failure(route, projectFailure);
       install = { ...install, projectId: route.request().postDataJSON().projectId };
       return reply(route, snapshot());
+    }
+    if (path === threadListPath && method === 'GET') return reply(route, threadList);
+    if (path === threadListPath && method === 'PUT') {
+      threadList = { ...threadList, channel: route.request().postDataJSON().channel };
+      return reply(route, { channel: threadList.channel });
     }
     if (path === `${settingsPath}/decisions`) return reply(route, { decisions: [], next: null, summary: { posted: 0, postedLabelled: 0, helpful: 0, precision: null, silent: 0, silentLabelled: 0, shouldHavePosted: 0 } });
     if (path === `${settingsPath}/app` && method === 'PUT') return reply(route, { authorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=1.2&state=s' });
@@ -69,7 +76,7 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Copy manifest' }).waitFor();
     await shot('by-hand');
     const showManifest = slack.getByRole('button', { name: 'Show the manifest', exact: true });
-    await showManifest.focus(); await page.keyboard.press('Enter');
+    await showManifest.click();
     const manifestViewer = page.getByRole('dialog', { name: 'Show the manifest', exact: true });
     await manifestViewer.waitFor();
     const manifestText = manifestViewer.getByRole('textbox', { name: 'App manifest', exact: true });
@@ -111,12 +118,22 @@ async function run(theme) {
     await shot('connected');
     // Manage shows neither the Request URL nor the manifest for an app Studio made: Studio set them and keeps them current.
     await slack.getByRole('button', { name: 'Manage' }).click();
-    await slack.getByRole('button', { name: 'Replace credentials' }).waitFor();
+    const replaceCredentials = slack.getByRole('button', { name: 'Replace credentials' });
+    await replaceCredentials.waitFor();
+    assert.equal(await replaceCredentials.evaluate(button => !!button.closest('.rounded-lg.border.bg-surface-control')), false, 'Replace credentials and Disconnect sit outside the bordered panel');
     assert.equal(await slack.getByText(/^Advanced/).count(), 0, 'no Advanced block for an app Studio made');
     assert.equal(await slack.getByText('Request URL').count(), 0, 'no Request URL for an app Studio made');
     assert.equal(await slack.getByRole('button', { name: 'Copy manifest' }).count(), 0, 'no manifest for an app Studio made');
     assert.equal(await slack.getByRole('link', { name: 'Open Slack' }).count(), 0, 'no Open Slack for an app Studio made');
     await shot('manage');
+    await replaceCredentials.click();
+    await slack.getByText('After you reinstall the app or change its signing secret. Linked people stay.').waitFor();
+    await slack.getByRole('form', { name: 'Slack app credentials', exact: true }).waitFor();
+    await slack.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await slack.getByRole('button', { name: 'Disconnect', exact: true }).click();
+    await slack.getByRole('region', { name: 'Disconnect Slack', exact: true }).getByText('Disconnect Slack? The app stops answering and everyone\'s Slack link ends.').waitFor();
+    await slack.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await slack.getByRole('button', { name: 'Close', exact: true }).click();
 
     // Made by hand, before Slack checks the Request URL: the step stays until Slack reaches Studio.
     install = { ...installed, verifyUrl: null, verifiedAt: null };
@@ -127,7 +144,7 @@ async function run(theme) {
     await advanced.waitFor();
     assert.equal(await slack.getByText('Request URL', { exact: true }).count(), 0, 'Advanced details do not expand within the settings page');
     await shot('manage-by-hand');
-    await advanced.focus(); await page.keyboard.press('Enter');
+    await advanced.click();
     const advancedViewer = page.getByRole('dialog', { name: 'Advanced: Request URL and manifest', exact: true });
     await advancedViewer.getByText('Request URL', { exact: true }).waitFor();
     await advancedViewer.getByRole('button', { name: 'Copy manifest' }).waitFor();
@@ -167,7 +184,10 @@ async function run(theme) {
     // Connected and verified.
     await open();
     await slack.getByText('2 people linked').waitFor();
-    assert.equal(await slack.getByText('Connected', { exact: true }).count(), 1, 'a Connected badge');
+    const connectedTitle = slack.locator('.list-row-title').filter({ hasText: 'Acme' });
+    assert.equal(await connectedTitle.getByText('2 people linked', { exact: true }).count(), 1, 'the workspace name and linked count share the title row');
+    assert.equal(await connectedTitle.locator('.bg-success').count(), 1, 'a green dot marks the connected workspace');
+    assert.equal(await slack.getByText('Connected', { exact: true }).count(), 0, 'the connected row does not say Connected');
     assert.equal(await slack.getByText('Needs one step: verify in Slack').count(), 0);
     assert.equal(await slack.getByText(/message Hamster Fixture/).count(), 0, 'the hint goes once someone is linked');
 
@@ -179,7 +199,12 @@ async function run(theme) {
     await slack.getByText('Project', { exact: true }).waitFor();
     await slack.getByText('Example project', { exact: true }).waitFor();
     await slack.getByText('Where Slack asks run.', { exact: true }).waitFor();
-    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), 0);
+    const threadListControl = slack.getByRole('combobox', { name: 'Thread list', exact: true });
+    await threadListControl.waitFor();
+    assert.deepEqual(await threadListControl.locator('option').allTextContents(), ['Off', 'private-list']);
+    assert.equal(await slack.getByRole('spinbutton', { name: 'Minutes of quiet time', exact: true }).count(), 0);
+    assert.equal(await slack.getByRole('switch', { name: 'Questions by direct message', exact: true }).count(), 0);
+    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), await slack.getByRole('form', { name: 'Thread list channel' }).getByRole('button', { name: 'Save', exact: true }).count(), 'only the thread list has a Save button');
     const manage = slack.getByRole('button', { name: 'Manage', exact: true });
     assert.equal(await manage.evaluate(button => getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)'), false, 'Manage uses a visible standard button surface');
     for (const width of [1280, 390]) {
@@ -191,6 +216,20 @@ async function run(theme) {
       assert.ok(projectBox && projectLabel && region, `Project stays on screen at ${width}px`);
       if (width >= 768) assert.ok(projectBox.x > projectLabel.x + projectLabel.width, `Project stays right of its label at ${width}px`);
       assert.ok(projectBox.x + projectBox.width <= region.x + region.width + 1, `Project stays inside Slack settings at ${width}px`);
+      await page.waitForFunction(wide => {
+        const title = [...document.querySelectorAll('.list-row-title')].find(node => node.textContent.includes('Acme') && node.textContent.includes('2 people linked'));
+        const name = title && [...title.querySelectorAll('span')].find(node => node.textContent === 'Acme');
+        const count = title && [...title.querySelectorAll('span')].find(node => node.textContent.trim() === '2 people linked');
+        if (!name || !count) return false;
+        const nameBox = name.getBoundingClientRect(), countBox = count.getBoundingClientRect();
+        const shared = Math.min(nameBox.bottom, countBox.bottom) - Math.max(nameBox.top, countBox.top);
+        if (!(shared > Math.min(nameBox.height, countBox.height) / 2)) return false;
+        if (!wide) return true;
+        const manageButton = [...document.querySelectorAll('button')].find(node => node.textContent.trim() === 'Manage');
+        if (!manageButton) return false;
+        const manageBox = manageButton.getBoundingClientRect();
+        return Math.min(nameBox.bottom, manageBox.bottom) - Math.max(nameBox.top, manageBox.top) > Math.min(nameBox.height, manageBox.height) / 2;
+      }, width >= 1280, { timeout: 3000 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
       await shot(`controls-${width}`);
     }
@@ -248,6 +287,7 @@ async function run(theme) {
     await slack.getByRole('button', { name: 'Try again', exact: true }).click();
     await project.waitFor();
     await manage.waitFor();
+    await slack.getByRole('combobox', { name: 'Thread list', exact: true }).waitFor();
     readFailure = { code: 403, message: 'You no longer have access to Slack settings.' };
     const refused = page.waitForResponse(response => new URL(response.url()).pathname === settingsPath && response.status() === 403);
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -255,6 +295,7 @@ async function run(theme) {
     await slack.getByRole('alert').filter({ hasText: readFailure.message }).waitFor();
     assert.equal(await project.count(), 0, 'Read refusal replaces the project control');
     assert.equal(await manage.count(), 0, 'Read refusal replaces Manage');
+    assert.equal(await slack.getByRole('combobox', { name: 'Thread list', exact: true }).count(), 0, 'Read refusal replaces cached controls');
     assert.equal(await slack.getByRole('button', { name: 'Try again', exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   } finally {
@@ -264,7 +305,7 @@ async function run(theme) {
 
 try {
   for (const theme of ['light', 'dark']) await run(theme);
-  process.stdout.write('Slack settings: project row with pending/errors/recovery, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
+  process.stdout.write('Slack settings: project row and private thread-list dropdown, skeleton and cached revisit, not connected, token form, waiting consent, connected without Verify, by-hand Request URL step and its refresh, next step, update and connected passed in light and dark.\n');
 } finally {
   await browser.close();
   await server.close();

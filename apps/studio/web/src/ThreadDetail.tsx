@@ -502,7 +502,7 @@ export function Detail({
     const sentText = outbox.reserved?.value.payload.text ?? "";
     onResend()?.catch(error => failed(error, sentText));
   }
-  // A pending message reads as its stored copy will: the author's name, mentions marked.
+  // A pending message reads as its stored copy will: "You", mentions marked. `ownName` groups it with stored messages.
   const ownName = thread.members.find(member => member.id === currentUserId)?.name ?? apiSession()?.user.name ?? "You";
   const mentionText = (text: string) => mentionSegments(text, thread.members).map(
     (part: { text: string; mention: boolean }, partIndex: number) =>
@@ -822,7 +822,7 @@ export function Detail({
                 <Fragment key={`pending:${message.operationId}`}>
                   <MessageBubble
                     showAuthor={!sameMessageAuthor(index ? { author: ownName } : displayedConversation.messages.at(-1), { author: ownName })}
-                    author={ownName}
+                    author="You"
                     outgoing
                     attachments={message.attachments.length ? <MessageAttachments files={message.attachments} /> : undefined}
                   >

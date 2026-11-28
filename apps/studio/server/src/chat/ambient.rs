@@ -76,6 +76,10 @@ pub(crate) async fn buffer(
     if message.text.is_empty() {
         return Ok(());
     }
+    // The thread-list channel is a projection, not a discussion. Mentions never reach here.
+    if super::thread_list::is_list_channel(&state.pool, install, &message.conversation).await? {
+        return Ok(());
+    }
     let text: String = message.text.chars().take(40_000).collect();
     if keep(&state.pool, install, event_id, &message, &ts, &text).await? {
         notice::spawn(state, install, &message.conversation);
@@ -146,6 +150,10 @@ pub(crate) async fn step(state: &AppState) -> AppResult<bool> {
     let Some(burst) = claim(&state.pool).await? else {
         return Ok(false);
     };
+    // A channel marked as the thread list after messages were already buffered stays silent.
+    if super::thread_list::is_list_channel(&state.pool, burst.install, &burst.conversation).await? {
+        return Ok(true);
+    }
     // Off and a mute mean no decision at all; shadow decides and records but never posts.
     let held = channels::suppression(
         channels::mode(&state.pool, burst.install, &burst.conversation).await?,
@@ -811,6 +819,7 @@ mod tests {
                 direct: false,
                 mention: false,
                 mentions_other: false,
+                files: Vec::new(),
             };
             let kept = |event: &'static str| {
                 let pool = pool.clone();
@@ -957,6 +966,7 @@ mod tests {
                 direct: false,
                 mention: false,
                 mentions_other: false,
+                files: Vec::new(),
             };
             // U1 posts three top-level messages; U2 posts one between; U1 replies inside a real thread.
             for (event, user, ts, thread) in [

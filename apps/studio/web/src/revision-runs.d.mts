@@ -9,5 +9,6 @@ export type RevisionStep = {
 export type RunEntry = ConversationEntry & { since?: string; entryIds?: string[]; revisions?: RevisionStep[] };
 
 export const REVISION_GAP_MS: number;
+export function changedLine(added: number, removed: number, sections: string[]): string;
 /** The conversation, oldest first, with each run of two or more revisions as one entry. */
 export function revisionRuns(conversation: ConversationEntry[] | null | undefined): RunEntry[];
