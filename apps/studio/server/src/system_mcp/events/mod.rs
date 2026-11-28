@@ -32,6 +32,7 @@ pub mod observe;
 pub mod settings;
 pub(crate) mod store;
 mod sweep;
+pub(crate) mod thread_list_feed;
 pub mod updates;
 
 pub(crate) use sweep::sweep;

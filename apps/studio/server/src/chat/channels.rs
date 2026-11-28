@@ -438,6 +438,7 @@ mod tests {
                 direct: false,
                 mention: false,
                 mentions_other: false,
+                files: Vec::new(),
             };
             let kept = |pool: PgPool| async move {
                 sqlx::query_scalar::<_, i64>("SELECT count(*) FROM chat_ambient_messages")

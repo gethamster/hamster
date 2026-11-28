@@ -33,6 +33,21 @@ export const chooseChatDirectMessages = <Setup,>(org: string, provider: ChatProv
 export const saveChatCooldown = (org: string, cooldownMinutes: number) =>
   request<{ cooldownMinutes: number }>(`/api/v1/admin/organizations/${org}/chat/decisions/cooldown`, { method: 'PUT', body: JSON.stringify({ cooldownMinutes }) });
 
+/** The private channel used as the thread list, and the private channels the app is in. */
+export type ChatThreadList = {
+  channel: string | null;
+  options: { id: string; name: string }[];
+  optionsError?: string;
+  /** Why the list cannot post in the selected channel. */
+  problem?: string;
+  /** People in the channel with no Studio link. Bots are not counted. */
+  unlinked?: number;
+};
+export const loadChatThreadList = (org: string, signal?: AbortSignal) =>
+  request<ChatThreadList>(`/api/v1/admin/organizations/${org}/chat/slack/thread-list`, { signal });
+export const saveChatThreadList = (org: string, channel: string | null) =>
+  request<{ channel: string | null }>(`/api/v1/admin/organizations/${org}/chat/slack/thread-list`, { method: 'PUT', body: JSON.stringify({ channel }) });
+
 /** Studio makes the app with a one-time provider token (never stored); the admin then allows it at `authorizeUrl`. */
 export const startChatApp = (org: string, provider: ChatProvider, providerToken: string, projectId?: string) =>
   request<{ authorizeUrl: string }>(`${settingsPath(org, provider)}/app`, { method: 'PUT', body: JSON.stringify({ providerToken, projectId }) });

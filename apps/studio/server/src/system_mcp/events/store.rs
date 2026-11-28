@@ -540,6 +540,38 @@ pub async fn changed_threads(
         .fetch_all(pool).await?)
 }
 
+/// Threads whose title changed since this subscription last recorded them. A rename updates
+/// `resources` and not team work, so [`changed_threads`] does not see it. Only the list
+/// mirror asks: a title-only change is not a `thread.updated` for every subscriber.
+pub async fn changed_thread_titles(
+    pool: &PgPool,
+    grant: &crate::agent_access::Grant,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    subscription: &str,
+) -> AppResult<Vec<Changed>> {
+    Ok(sqlx::query_as(
+        "SELECT r.project_id, t.id, r.updated_at FROM workspace_threads t \
+         JOIN resources r ON r.id=t.id \
+         LEFT JOIN mcp_event_observations o ON o.subscription_id=$6 AND o.resource_id=t.id \
+         WHERE r.org_id=$1 AND r.project_id=ANY($2) AND r.project_id IS NOT NULL \
+           AND r.kind='thread' AND ($3::uuid IS NULL OR t.id=$3) \
+           AND r.updated_at > COALESCE(o.observed_at, $4) \
+           AND (CASE WHEN o.state_key IS NULL THEN NULL ELSE o.state_key::jsonb ->> 'title' END) \
+               IS DISTINCT FROM t.title \
+         ORDER BY r.updated_at LIMIT $5",
+    )
+    .bind(grant.org_id)
+    .bind(projects)
+    .bind(only)
+    .bind(since)
+    .bind(CHANGED_LIMIT as i64)
+    .bind(subscription)
+    .fetch_all(pool)
+    .await?)
+}
+
 /// Each of `projects` whose knowledge moved after `since`, with when it last did: a
 /// publication (a new, changed or removed proposal) or a decision. Whether a file is proposed
 /// lives in the file, not in a column, so a project that moved is listed again rather than

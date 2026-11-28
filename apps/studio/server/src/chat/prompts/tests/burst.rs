@@ -483,6 +483,7 @@ async fn postgres_a_reply_under_a_grouped_card_takes_every_message_on_it() -> an
             direct: true,
             mention: false,
             mentions_other: false,
+            files: Vec::new(),
         };
         let state_of = |message: Uuid| {
             let pool = pool.clone();
