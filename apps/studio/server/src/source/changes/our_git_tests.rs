@@ -1259,7 +1259,7 @@ async fn finished_thread_resolves_its_conflict(
     );
     assert!(
         held.blockers[0].contains(
-            "in owner.rs. Accept the change, and Studio starts the thread again to merge main"
+            "in owner.rs. Accept the change, and Hamster starts the thread again to merge main"
         ),
         "{:?}",
         held.blockers
@@ -1291,7 +1291,7 @@ async fn finished_thread_resolves_its_conflict(
     );
     assert!(
         accepted.blockers[0]
-            .contains("Studio asked the thread to merge main and resolve the conflicts"),
+            .contains("Hamster asked the thread to merge main and resolve the conflicts"),
         "{:?}",
         accepted.blockers
     );

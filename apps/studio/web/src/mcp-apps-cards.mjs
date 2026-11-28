@@ -695,9 +695,9 @@ export function changeAct(card) {
 }
 
 /** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
- * preview, change: the change's review page in Studio, studio: the thread in Studio). A change offers its next step and
- * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
- * delivered thread offers its pull request and preview, any other thread Studio, then its pull request or preview.
+ * preview, change: the change's review page in Hamster, studio: the thread in Hamster). A change offers its next step and
+ * the preview; a merged one its pull request (or Hamster) and the preview; a held one Hamster. Without a change, a
+ * delivered thread offers its pull request and preview, any other thread Hamster, then its pull request or preview.
  * Never a button its person can't use: Submit and Approve need their approval (`changeAct`). */
 export function threadActionPlan(card) {
   const preview = card.previewUrl ? [{ key: "preview", label: THREAD_WORDS.openPreview }] : [];
@@ -709,7 +709,7 @@ export function threadActionPlan(card) {
       if (card.work !== "completed") return [studio, ...delivered];
       return delivered.length ? delivered : [studio];
     }
-    // The change's review page in Studio, named apart from the thread's own "Open in Studio"; the thread's page
+    // The change's review page in Hamster, named apart from the thread's own "Open in Hamster"; the thread's page
     // when the change has no link.
     const changePage = review => change.studioUrl
       ? [{ key: "change", label: review ? THREAD_WORDS.reviewChangeInStudio : THREAD_WORDS.openChangeInStudio }]
@@ -961,7 +961,7 @@ function cancelledCard(result, kind, input) {
 
 /** The model's view of a cancelled capture: unknown, so it must not be taken for one that saved nothing. */
 export function cancelledCaptureContext(card) {
-  return `Studio capture ${fence(card.title)}: the person stopped waiting before Hamster answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Hamster before capturing again.`;
+  return `Hamster capture ${fence(card.title)}: the person stopped waiting before Hamster answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Hamster before capturing again.`;
 }
 
 /** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links
@@ -1095,8 +1095,8 @@ export function fence(value) {
   return `<untrusted>${content}</untrusted>`;
 }
 
-/** The capture card's words for what Studio's receipt says this turn saved. They assert only that: the turn may also
- * have recorded a decision on a saved document, and a person may decide later, so Studio shows where it stands. An
+/** The capture card's words for what Hamster's receipt says this turn saved. They assert only that: the turn may also
+ * have recorded a decision on a saved document, and a person may decide later, so Hamster shows where it stands. An
  * empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found one already. */
 export const CAPTURE_WORDS = {
   savedTitle: "Saved to the project's knowledge",
@@ -1109,12 +1109,12 @@ export const CAPTURE_WORDS = {
 /** What a capture's turn saved, for the model: how many documents and where Studio shows them. */
 function savedDocuments(saved) {
   const where = saved.map(item => item.studioUrl || item.documentId).join(", ");
-  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Studio shows where each stands, including whether it still needs a decision`;
+  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Hamster shows where each stands, including whether it still needs a decision`;
 }
 
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
 export function captureContext(card) {
-  const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
+  const capture = `Hamster capture ${card.invocationId || fence(card.title)}`;
   switch (card.status) {
     case "input_required": {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
@@ -1136,7 +1136,7 @@ export function captureContext(card) {
 
 /** The model's view of a capture whose status the card stopped reading: Studio refused the read, or it ran past the polling limit. */
 export function captureStoppedContext(card, refusalCode) {
-  const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
+  const capture = `Hamster capture ${card.invocationId || fence(card.title)}`;
   return refusalCode
     ? `${capture}: Hamster refused the status read (${refusalCode}), so the card no longer tracks it. Check its state in Hamster: ${card.studioUrl}.`
     : `${capture} is still running after 10 minutes; the card stopped checking. Check its state in Hamster: ${card.studioUrl}.`;
