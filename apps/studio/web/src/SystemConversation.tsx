@@ -417,8 +417,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   // projectAgentConversation already deduplicates each turn's references; a child created again in a later turn shows there too.
   function threadReferences(ids:string[]|undefined){
     return ids?.map(id=><div key={id} data-chief-thread-reference={id} className="flex items-center gap-2 text-sm">
-      <a className="underline underline-offset-4" href={`#${new URLSearchParams({thread:id})}`} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpenThread(id);}}}>{threads.find(thread=>thread.id===id)?.title||"Open thread"}</a>
-      <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief"/>
+      <a className="min-w-0 underline underline-offset-4 wrap-anywhere" href={`#${new URLSearchParams({thread:id})}`} onClick={event=>{if(event.button===0&&!event.metaKey&&!event.ctrlKey&&!event.shiftKey&&!event.altKey){event.preventDefault();onOpenThread(id);}}}>{threads.find(thread=>thread.id===id)?.title||"Open thread"}</a>
+      <ThreadActivityIndicator {...getThreadActivity(id)} surface="chief" className="shrink-0"/>
     </div>);
   }
   const empty=messages.length===0&&!hasThreadReferences&&!outbox&&!admissions.length;
@@ -448,7 +448,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
-            <p className="m-0">Chief asked: {question.question||question.prompt}</p>
+            <p className="m-0 wrap-anywhere">Chief asked: {question.question||question.prompt}</p>
             <div className="flex items-center justify-between gap-2"><p className="m-0 text-xs text-muted-foreground">{question.reason||"This conversation ended, so this question can no longer be answered."} {question.step||"Reply below to carry on, or dismiss it."}</p><Button type="button" size="sm" variant="ghost" onClick={()=>void dismiss(question.requestId)}><X/>Dismiss</Button></div>
           </div>)}
           {intelligence.error&&<p role="alert">{intelligence.error}</p>}
