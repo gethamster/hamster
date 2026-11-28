@@ -60,7 +60,7 @@ pub(super) async fn accept(
     id: Uuid,
     input: &Message,
 ) -> AppResult<Response> {
-    if input.text.trim().is_empty() || input.text.len() > 32_000 {
+    if input.text.trim().is_empty() || input.text.len() > MESSAGE_MAX {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
