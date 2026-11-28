@@ -415,7 +415,7 @@ pub(super) async fn approve_as(
     }
     if row.get::<String, _>("state") == "held" {
         return Err(AppError::Conflict(
-            "Studio is bringing this change up to date with its base branch. Approve it when it returns for approval.".into(),
+            "Hamster is bringing this change up to date with its base branch. Approve it when it returns for approval.".into(),
         ));
     }
     sqlx::query("UPDATE source_submissions SET state='approved',approved_by=$2,approved_at=now(),updated_at=now() WHERE id=$1 AND state='pending'").bind(id).bind(actor).execute(&mut *tx).await?;

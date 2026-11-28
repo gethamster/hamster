@@ -206,7 +206,7 @@ export function DecisionDetail({ card, onDecided, landing }: { card: DecisionCar
 
 /** The inline card, main's: title, standing pill and Expand on one row; the reason line (its type, then why it holds),
  * or a rejecting or retiring person's note in its place; the chip row; Accept and Reject on a decidable card (its
- * title opens Studio), else Open in Studio. */
+ * title opens Hamster), else Open in Hamster. */
 function Compact({ card, landing }: { card: DecisionCard; landing: Landing }) {
   const { document } = card;
   const { actions, exit, notice, pending, decides } = useDecide(card, bridge.showFollowUp);

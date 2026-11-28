@@ -1078,13 +1078,17 @@ impl Card {
                 concat!(
                     "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a ",
                     studio_core::product_name!(),
-                    " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and ",
+                    " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and label the link Open in ",
                     studio_core::product_name!(),
-                    " link without claiming a card was displayed."
+                    ", without claiming a card was displayed."
                 )
             }
             Card::Capture => {
-                "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, Studio shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
+                concat!(
+                    "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, ",
+                    studio_core::product_name!(),
+                    " shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
+                )
             }
             Card::ShowThread => {
                 "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
