@@ -172,7 +172,8 @@ export function decisionCard(data) {
     const target = object(object(link).document);
     const rel = text(object(link).rel);
     const label = RELATION_LABELS[rel]?.[direction];
-    if (!label || !text(target.id)) return null;
+    // A host that cuts the document id still has the title. Dropping the row hides the link.
+    if (!label || (!text(target.id) && !text(target.title) && !text(target.path))) return null;
     return {
       rel, direction, label, id: text(target.id), title: displayTitle(target),
       standing: text(target.standing) || "reference", status: text(target.status),
@@ -869,19 +870,50 @@ export function isEntrypoint(tool, input, result) {
   return !result && !input && (!tool || tool === "open_decisions");
 }
 
+/** JSON object embedded in a tool-result text block. Hosts sometimes wrap it in prose or pass the
+ * structured object as a string. */
+function jsonObjectFromText(value) {
+  if (typeof value !== "string") return null;
+  const start = value.indexOf("{");
+  const end = value.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(value.slice(start, end + 1));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function linkRows(data) {
+  const links = object(object(data).links);
+  return [...list(links.outgoing), ...list(links.backlinks)];
+}
+
+/** Whether a result still names the linked documents. An empty links object, or documents with no
+ * title or path, is what a truncated structured result looks like. */
+function titledLinks(data) {
+  return linkRows(data).some(link => {
+    const target = object(object(link).document);
+    return text(target.title) || text(target.path);
+  });
+}
+
 /** A tool result with its structuredContent. Some hosts (Claude Desktop) hand the view a result without it; the
- * server's first text item is the same JSON, so it is read from there. A result that carries neither is returned as
- * it is. */
+ * server's first text item is the same JSON, so it is read from there. A host that keeps structuredContent but
+ * drops the link documents (Grok fullscreen) still has those documents in the JSON text, and that text fills
+ * the links back in. A result that carries neither is returned as it is. */
 export function withStructuredContent(result) {
   const source = object(result);
-  if (source.structuredContent !== undefined) return result;
-  const first = object(list(source.content)[0]);
-  if (first.type !== "text" || typeof first.text !== "string") return result;
-  try {
-    return { ...source, structuredContent: JSON.parse(first.text) };
-  } catch {
-    return result;
+  const fromText = list(source.content).map(block => jsonObjectFromText(object(block).text)).find(Boolean) ?? null;
+  let structured = source.structuredContent;
+  if (typeof structured === "string") structured = jsonObjectFromText(structured);
+  if (structured == null) return fromText ? { ...source, structuredContent: fromText } : result;
+  if (typeof structured !== "object" || Array.isArray(structured)) return result;
+  if (fromText && !titledLinks(structured) && titledLinks(fromText)) {
+    return { ...source, structuredContent: { ...structured, links: fromText.links } };
   }
+  return result;
 }
 
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */

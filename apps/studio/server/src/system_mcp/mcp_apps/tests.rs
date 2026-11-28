@@ -424,6 +424,41 @@ fn a_capture_is_one_keyed_ask_for_its_wording() {
     assert_eq!(Card::FindDecisions.wait(), None);
 }
 
+#[test]
+fn a_capture_of_an_existing_decision_asks_replace_or_keep_both() {
+    let existing = crate::knowledge_files::SameDecision {
+        id: Uuid::new_v4(),
+        path: "decisions/frankfurt.md".into(),
+        title: "Hold EU-Frankfurt at the 25% step through Resolve week".into(),
+        standing: "proposed".into(),
+    };
+    let arguments = json!({
+        "kind": "decision",
+        "title": "Hold EU-Frankfurt",
+        "statement": "Hold the 25% step through Resolve week.",
+    });
+    let ordinary = routed(&translated(Card::Capture, arguments.clone()));
+    let rewritten = rewrite_capture_for_match(&arguments, &existing).unwrap();
+    let mut matched = translated(Card::Capture, arguments);
+    matched.arguments = rewritten;
+    let call = routed(&matched);
+    let message = call.arguments["message"].as_str().unwrap();
+    assert!(message.contains("Replace it"), "{message}");
+    assert!(message.contains("Keep both"), "{message}");
+    assert!(message.contains(&existing.id.to_string()), "{message}");
+    assert!(
+        !message.contains("Publish it as one proposed document"),
+        "{message}"
+    );
+    assert_ne!(
+        call.arguments["idempotencyKey"], ordinary.arguments["idempotencyKey"],
+        "the question is its own ask"
+    );
+    assert!(
+        capture_decision_title(&json!({"kind":"intent","title":"T","statement":"S"})).is_none()
+    );
+}
+
 fn doc(title: &str, standing: &str) -> Value {
     let id = Uuid::new_v4();
     json!({"id": id, "path": format!("decisions/{id}.md"), "type": "decision", "title": title, "standing": standing, "snippet": "", "studioUrl": "https://studio.example/#x"})
