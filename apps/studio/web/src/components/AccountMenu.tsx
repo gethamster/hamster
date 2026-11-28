@@ -35,7 +35,7 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
           <AvatarFallback className="bg-secondary text-xs font-semibold text-foreground">{initialsOf(name)}</AvatarFallback>
         </Avatar>
       </DropdownMenuTrigger>
-      <DropdownMenuContent side="top" aria-label="Account" className="w-56 p-1">
+      <DropdownMenuContent side="top" aria-label="Account" className="w-56 p-1" positionerClassName="z-110">
         <DropdownMenuGroup>
           <DropdownMenuLabel className="grid gap-0.5 px-2 py-1.5 text-sm font-normal text-foreground wrap-anywhere">
             <span className="font-medium">{name}</span>
@@ -46,8 +46,8 @@ export function AccountMenu({ orgId, onOrganizationChange, onSettings }: {
           <DropdownMenuSeparator />
           <DropdownMenuRadioGroup aria-label="Organization" value={orgId} disabled={pending}
             onValueChange={id => { if (id !== orgId) onOrganizationChange(id); }}>
-            {session.organizations.map(org => <DropdownMenuRadioItem key={org.id} value={org.id} closeOnClick className={`${row} pr-8`}>
-              <span className="min-w-0 truncate">{org.name}</span>
+            {session.organizations.map(org => <DropdownMenuRadioItem key={org.id} value={org.id} closeOnClick className={`${row} items-start py-1.5 pr-8`}>
+              <span className="min-w-0 wrap-anywhere">{org.name}</span>
             </DropdownMenuRadioItem>)}
           </DropdownMenuRadioGroup>
         </>}
