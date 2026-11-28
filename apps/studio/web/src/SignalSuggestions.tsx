@@ -93,7 +93,7 @@ function FeedbackReport({ report, path, refresh }: {
       {signalLabel(report.kind)} · {feedbackAbout(report.about)} · <time dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleString()}</time>
       {" · "}{[report.reportId, report.sender, report.operation, report.sourceRevision].filter(Boolean).join(" · ")}
     </p>
-    <p className="whitespace-pre-wrap break-words">{report.body}</p>
+    <p className="whitespace-pre-wrap wrap-anywhere">{report.body}</p>
     {report.started && <p className="signal-evidence">{suggestionLabels.started}</p>}
     <div className="flex flex-wrap gap-2">
       {report.threadId && <a className={buttonVariants({ size: "sm", variant: "outline" })}
@@ -139,7 +139,7 @@ function Suggestion({ item, base, project, onChanged }: {
   return <li className="signal-suggestion">
     <h3>{display.title || `${signalLabel(display.kind)} investigation`}</h3>
     <p className="signal-evidence">{[signalLabel(display.kind), suggestionLabels[display.status] ?? signalLabel(display.status)].filter(Boolean).join(" · ")}</p>
-    {display.summary && <p className="whitespace-pre-wrap break-words">{display.summary}</p>}
+    {display.summary && <p className="whitespace-pre-wrap wrap-anywhere">{display.summary}</p>}
     <div className="flex flex-wrap gap-2">
       {display.thread_id && <a className={buttonVariants({ size: "sm", variant: "outline" })} href={`#thread=${encodeURIComponent(display.thread_id)}`}>Open Thread <ArrowUpRight aria-hidden="true" /></a>}
       {display.status === "suggested" && <Button size="sm" disabled={busy} onClick={() => void start()}>{busy ? "Starting…" : "Start Thread"}</Button>}
