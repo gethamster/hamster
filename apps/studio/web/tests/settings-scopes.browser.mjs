@@ -145,15 +145,16 @@ try {
   const choose = async (picker, name) => { await picker.click(); await page.getByRole('option', { name, exact: true }).click(); };
   await instance.getByRole('button', { name: 'Inference', exact: true }).waitFor();
   for (const name of ['Source', 'Build', 'Networks', 'Updates']) assert.equal(await instance.getByRole('button', { name, exact: true }).count(), 0);
-  for (const name of ['Source', 'Agents', 'Slack decisions']) await organization.getByRole('button', { name, exact: true }).waitFor();
+  for (const name of ['Source', 'Agents', 'People']) await organization.getByRole('button', { name, exact: true }).waitFor();
+  assert.equal(await organization.getByRole('button', { name: 'Slack decisions', exact: true }).count(), 0, 'decision review is not an organization setting');
   await organization.getByRole('button', { name: 'Projects', exact: true }).waitFor();
   assert.equal(await instance.getByRole('button', { name: 'Projects', exact: true }).count(), 0);
   // One Project section, whatever the project count: its switcher picks the project, its pages appear once.
   assert.deepEqual(await page.locator('.settings-navigation-group h3').allTextContents(), ['Personal', 'Instance', 'Project', 'Organization']);
   assert.deepEqual(await page.getByRole('region', { name: 'Personal', exact: true }).getByRole('button').allTextContents(), ['Appearance', 'Security', 'Agents', 'Inference', 'Source']);
   assert.deepEqual(await instance.getByRole('button').allTextContents(), ['Alerts', 'Inference']);
-  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Variables and secrets', 'Source', 'Build', 'Dependencies', 'Telemetry', 'Access']);
-  assert.deepEqual((await organization.getByRole('button').allTextContents()).slice(0, 3), ['Agents', 'Source', 'Slack decisions']);
+  assert.deepEqual(await project.getByRole('button').allTextContents(), ['Variables and secrets', 'Source', 'Delivery', 'Build', 'Dependencies', 'Telemetry', 'Access']);
+  assert.deepEqual((await organization.getByRole('button').allTextContents()).slice(0, 3), ['Agents', 'Source', 'People']);
   assert.equal(await organization.getByRole('button', { name: 'Integrations', exact: true }).count(), 0);
   assert.equal(await organization.getByRole('button', { name: 'Telemetry', exact: true }).count(), 0);
   assert.equal(await instance.getByRole('button', { name: 'Updates', exact: true }).count(), 0);
