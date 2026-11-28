@@ -843,6 +843,28 @@ test("a content-only result reads its structuredContent from its JSON text", () 
   assert.equal(withStructuredContent(empty), empty);
 });
 
+test("fullscreen keeps link titles a structured result dropped", () => {
+  const full = {
+    document: { id: "d", title: "Accepted", standing: "accepted" },
+    links: { outgoing: [], backlinks: [{ rel: "constrained_by", document: { id: "c", title: "Hold EU-Frankfurt", standing: "accepted" } }] },
+  };
+  const dropped = withStructuredContent({
+    structuredContent: { document: full.document, links: { outgoing: [], backlinks: [] } },
+    content: [{ type: "text", text: `card ${JSON.stringify(full)}` }],
+  });
+  const card = cardModel("decision", { ...dropped, isError: false });
+  assert.deepEqual(relationGroups(card.links).map(group => [group.label, group.links.map(link => link.title)]), [["Constrains", ["Hold EU-Frankfurt"]]]);
+  const untitled = cardModel("decision", { structuredContent: { document: { id: "d", title: "Accepted" }, links: { backlinks: [{ rel: "constrained_by", document: { title: "Hold EU-Frankfurt", standing: "accepted" } }] } }, isError: false });
+  assert.equal(relationGroups(untitled.links)[0].links[0].title, "Hold EU-Frankfurt");
+});
+
+test("fullscreen paints a surface so link rows stay readable", () => {
+  const css = readFileSync(new URL("./mcp-apps/view.css", import.meta.url), "utf8");
+  const block = css.slice(css.indexOf(".mcp-apps-full:has(> .mcp-apps-detail)"));
+  assert.match(block, /background:\s*var\(--background\)/);
+  assert.match(block, /\.mcp-apps-full \.list-row \{\s*color:\s*var\(--text-primary\)/);
+});
+
 test("a poll or answer result keeps the card's kind and Studio link, without toolInfo", () => {
   const first = { ...ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }), _meta: { "supabuild/card": { kind: "capture", title: "Capture" } } };
   const polled = followUpResult(first, ok({ invocationId: "conv-1", status: "completed", result: { text: "Done" } }));

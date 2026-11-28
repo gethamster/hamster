@@ -6,10 +6,12 @@ pub mod artifacts;
 pub(crate) mod context;
 mod create;
 pub(crate) mod decision_items;
+mod decisions;
 mod drafts;
 pub(crate) mod graph;
 pub(crate) mod guidance;
 mod lessons;
+pub(crate) use decisions::{SameDecision, find_same_decision};
 #[cfg(test)]
 mod lifecycle_smoke;
 mod normalize;
@@ -978,6 +980,7 @@ async fn publish(
     authorize_changes(state, grant, &base, &proposed_set).await?;
     lifecycle_guard(&base, &proposed_set)?;
     lessons::duplicate_guard(&base, &proposed_set)?;
+    decisions::duplicate_guard(&base, &proposed_set)?;
     // Retain the exact proposed bytes for the live-policy recheck after storage I/O.
     let proposed = proposed_set.clone();
     let titles: std::collections::HashMap<Uuid, String> = proposed_set
