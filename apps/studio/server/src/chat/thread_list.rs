@@ -125,7 +125,7 @@ pub(crate) async fn remember_event(
     Ok(inserted.is_some())
 }
 
-pub(crate) const HIDDEN: &str = "Hidden. Someone in this channel cannot read this thread.";
+pub(crate) const HIDDEN: &str = "Hidden. No linked member of this channel can read this thread.";
 
 pub(crate) fn body_hash(text: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
@@ -1195,7 +1195,11 @@ async fn fresh_parent(
     Ok(ts)
 }
 
-/// `false` when the channel is public, holds an unlinked person, or someone cannot read the thread.
+/// `false` when the channel is public, or no linked member of it can read the thread.
+///
+/// An unlinked person can see the Slack post and does not hide it. A linked member who
+/// cannot read the thread does not hide it from a linked member who can. Slack has one
+/// parent for the whole channel. Bots are not members.
 async fn audience_can_read(
     state: &AppState,
     install: &super::Install,
@@ -1226,9 +1230,8 @@ async fn audience_can_read(
             actors.push(actor);
             continue;
         }
-        if !install.provider.is_bot(install, &member).await? {
-            return Ok(false);
-        }
+        // Bots and unlinked humans are not linked members. Neither hides the thread.
+        let _ = install.provider.is_bot(install, &member).await?;
     }
     if actors.is_empty() {
         return Ok(false);
@@ -1240,17 +1243,16 @@ async fn audience_can_read(
     let Some(org) = org else {
         return Ok(false);
     };
-    let mut visible = vec![thread_id];
     for actor in actors {
-        visible = state
+        let visible = state
             .authz
-            .filter_visible(actor, org, visible, "read")
+            .filter_visible(actor, org, vec![thread_id], "read")
             .await?;
-        if !visible.contains(&thread_id) {
-            return Ok(false);
+        if visible.contains(&thread_id) {
+            return Ok(true);
         }
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// Admin route: read or set the install's thread-list channel. A null channel turns it off.
@@ -1870,33 +1872,45 @@ mod tests {
         .await
     }
 
-    #[derive(Clone)]
-    struct StubMembers(Vec<String>);
-
-    /// `STUDIO_SLACK_API_URL` stub: private channel members and a plain `users.info` bot check.
-    async fn stub_slack_audience(members: &[&str]) -> String {
-        let members = StubMembers(members.iter().map(|id| (*id).to_owned()).collect());
-        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
-            let members = members.clone();
-            async move {
-                let method = uri.path().trim_start_matches('/');
-                let response = match method {
-                    "conversations.info" => json!({
-                        "ok": true,
-                        "channel": {"is_private": true, "is_archived": false, "is_mpim": false}
-                    }),
-                    "conversations.members" => json!({"ok": true, "members": members.0}),
-                    "users.info" => {
-                        let bot = body.contains("UBOT");
-                        json!({"ok": true, "user": {"is_bot": bot}})
+    /// `STUDIO_SLACK_API_URL` stub. Channel ids select the audience:
+    /// `CREAD` reader plus an unlinked human, `CSPLIT` reader plus a linked non-reader,
+    /// `CNONE` only the linked non-reader, `CUNLINK` an unlinked human and a bot,
+    /// `CPUB` a public channel.
+    async fn stub_slack_audience() -> String {
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| async move {
+            let method = uri.path().trim_start_matches('/');
+            let members: &[&str] = if body.contains("CREAD") {
+                &["UBOT", "UREADER", "USTRANGER"]
+            } else if body.contains("CSPLIT") {
+                &["UBOT", "UBLOCKED", "UREADER"]
+            } else if body.contains("CNONE") {
+                &["UBOT", "UBLOCKED"]
+            } else if body.contains("CUNLINK") {
+                &["UBOT", "USTRANGER", "UOTHERBOT"]
+            } else {
+                &[]
+            };
+            let response = match method {
+                "conversations.info" => json!({
+                    "ok": true,
+                    "channel": {
+                        "is_private": !body.contains("CPUB"),
+                        "is_archived": false,
+                        "is_mpim": false,
+                        "is_member": true
                     }
-                    "chat.update" | "chat.postMessage" => {
-                        json!({"ok": true, "channel": "C9", "ts": "1.1"})
-                    }
-                    _ => json!({"ok": true}),
-                };
-                Json(response)
-            }
+                }),
+                "conversations.members" => json!({"ok": true, "members": members}),
+                "users.info" => {
+                    let bot = body.contains("UBOT") || body.contains("UOTHERBOT");
+                    json!({"ok": true, "user": {"is_bot": bot}})
+                }
+                "chat.update" | "chat.postMessage" => {
+                    json!({"ok": true, "channel": "C9", "ts": "1.1"})
+                }
+                _ => json!({"ok": true}),
+            };
+            Json(response)
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1936,7 +1950,7 @@ mod tests {
         org: Uuid,
         install: Uuid,
         slack_user: &str,
-    ) -> anyhow::Result<Uuid> {
+    ) -> anyhow::Result<(Uuid, Uuid)> {
         let (actor, connection, link) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         sqlx::query("INSERT INTO users(id,name) VALUES($1,$2)")
             .bind(actor)
@@ -1972,22 +1986,63 @@ mod tests {
         .bind(connection)
         .execute(pool)
         .await?;
-        Ok(actor)
+        Ok((actor, project))
     }
 
-    /// An unlinked human in the list channel makes the parent show [`HIDDEN`]; no new parent when
-    /// the thread was never listed.
+    /// A thread resource the `actor` may read. Other members of the org may not.
+    async fn thread_reader_can_read(
+        pool: &PgPool,
+        org: Uuid,
+        actor: Uuid,
+        project: Uuid,
+    ) -> anyhow::Result<Uuid> {
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(org)
+        .bind(actor)
+        .execute(pool)
+        .await?;
+        sqlx::query(
+            "INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) \
+             VALUES($1,$2,$2,$1,'project',$3) ON CONFLICT DO NOTHING",
+        )
+        .bind(project)
+        .bind(org)
+        .bind(actor)
+        .execute(pool)
+        .await?;
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+            .bind(org)
+            .bind(actor)
+            .execute(pool)
+            .await?;
+        let thread = crate::media::tests::thread(pool, org, project, actor).await;
+        crate::media::tests::grant(pool, org, thread, actor, &["read"]).await;
+        Ok(thread)
+    }
+
+    /// One linked reader is enough to show the parent. An unlinked person, a linked member
+    /// who cannot read, a channel with no linked humans, and a public channel do not.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_thread_list_postgres_audience_hides() -> anyhow::Result<()> {
-        let url = stub_slack_audience(&["UBOT", "UREADER", "USTRANGER"]).await;
+        let url = stub_slack_audience().await;
         // SAFETY: ignored test owns the process; env is set before other threads read it.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
         studio_db::test_util::isolated("slack_thread_list_audience", |pool| async move {
             let (org, install_id) = super::super::worker::tests::install(&pool).await?;
-            let thread = Uuid::new_v4();
-            set_channel(&pool, install_id, Some("C9")).await?;
-            link_slack_actor(&pool, org, install_id, "UREADER").await?;
+            let (reader, project) = link_slack_actor(&pool, org, install_id, "UREADER").await?;
+            let (blocked, _) = link_slack_actor(&pool, org, install_id, "UBLOCKED").await?;
+            sqlx::query(
+                "INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
+            )
+            .bind(org)
+            .bind(blocked)
+            .execute(&pool)
+            .await?;
+            let readable = thread_reader_can_read(&pool, org, reader, project).await?;
             let state = test_state(pool.clone()).await;
             let install = Install {
                 id: install_id,
@@ -1997,36 +2052,120 @@ mod tests {
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             };
-            assert!(
-                !audience_can_read(&state, &install, "C9", thread).await?,
-                "an unlinked channel member blocks the audience"
-            );
             let visible = parent_text("Checkout", "building", "A change waits.");
             let visible_hash = body_hash(&visible);
-            upsert_row(&pool, install_id, thread, "C9", "1.1", &visible_hash).await?;
             let event = json!({"name": "thread.updated", "data": {"summary": "A change waits."}});
-            show_in_list(&state, &install, "C9", thread, "building", &visible, &event).await?;
-            let stored = row(&pool, install_id, thread).await?.expect("row stays");
-            assert_eq!(stored.parent_body_hash, body_hash(HIDDEN));
-            let hidden_only = Uuid::new_v4();
+
+            // Linked reader plus an unlinked human: the real parent.
             assert!(
-                !audience_can_read(&state, &install, "C9", hidden_only).await?,
-                "still blocked for a thread with no row yet"
+                audience_can_read(&state, &install, "CREAD", readable).await?,
+                "an unlinked human does not hide a thread a linked member can read"
+            );
+            show_in_list(
+                &state, &install, "CREAD", readable, "building", &visible, &event,
+            )
+            .await?;
+            let stored = row(&pool, install_id, readable)
+                .await?
+                .expect("parent posted");
+            assert_eq!(stored.parent_body_hash, visible_hash);
+
+            // Two linked members, only one can read: the real parent.
+            assert!(
+                audience_can_read(&state, &install, "CSPLIT", readable).await?,
+                "one linked reader is enough"
+            );
+            let split = thread_reader_can_read(&pool, org, reader, project).await?;
+            show_in_list(
+                &state, &install, "CSPLIT", split, "building", &visible, &event,
+            )
+            .await?;
+            assert_eq!(
+                row(&pool, install_id, split)
+                    .await?
+                    .expect("split parent")
+                    .parent_body_hash,
+                visible_hash
+            );
+
+            // Every linked member cannot read: no new parent; an existing one becomes Hidden.
+            let secret = Uuid::new_v4();
+            assert!(
+                !audience_can_read(&state, &install, "CNONE", secret).await?,
+                "no linked member can read this thread"
             );
             show_in_list(
                 &state,
                 &install,
-                "C9",
-                hidden_only,
+                "CNONE",
+                secret,
                 "building",
                 &parent_text("Quiet", "building", ""),
                 &event,
             )
             .await?;
             assert!(
-                row(&pool, install_id, hidden_only).await?.is_none(),
-                "no parent when the audience cannot read and nothing was listed yet"
+                row(&pool, install_id, secret).await?.is_none(),
+                "no new parent"
             );
+            upsert_row(&pool, install_id, secret, "CNONE", "9.9", &visible_hash).await?;
+            show_in_list(
+                &state, &install, "CNONE", secret, "building", &visible, &event,
+            )
+            .await?;
+            assert_eq!(
+                row(&pool, install_id, secret)
+                    .await?
+                    .expect("hidden row")
+                    .parent_body_hash,
+                body_hash(HIDDEN)
+            );
+            let restored = crate::media::tests::thread(&pool, org, project, reader).await;
+            // Nobody linked in CNONE can read it yet. After the grant, the title comes back.
+            assert!(!audience_can_read(&state, &install, "CNONE", restored).await?);
+            upsert_row(&pool, install_id, restored, "CNONE", "9.8", &visible_hash).await?;
+            show_in_list(
+                &state, &install, "CNONE", restored, "building", &visible, &event,
+            )
+            .await?;
+            assert_eq!(
+                row(&pool, install_id, restored)
+                    .await?
+                    .expect("still hidden")
+                    .parent_body_hash,
+                body_hash(HIDDEN)
+            );
+            crate::media::tests::grant(&pool, org, restored, blocked, &["read"]).await;
+            show_in_list(
+                &state, &install, "CNONE", restored, "building", &visible, &event,
+            )
+            .await?;
+            assert_eq!(
+                row(&pool, install_id, restored)
+                    .await?
+                    .expect("title back")
+                    .parent_body_hash,
+                visible_hash,
+                "a linked member who can read again puts the title back"
+            );
+
+            // No linked humans: do not show.
+            let unlinked = Uuid::new_v4();
+            assert!(!audience_can_read(&state, &install, "CUNLINK", unlinked).await?);
+            show_in_list(
+                &state, &install, "CUNLINK", unlinked, "building", &visible, &event,
+            )
+            .await?;
+            assert!(row(&pool, install_id, unlinked).await?.is_none());
+
+            // A public channel still does not list.
+            assert!(!audience_can_read(&state, &install, "CPUB", readable).await?);
+            let public = Uuid::new_v4();
+            show_in_list(
+                &state, &install, "CPUB", public, "building", &visible, &event,
+            )
+            .await?;
+            assert!(row(&pool, install_id, public).await?.is_none());
             Ok(())
         })
         .await
@@ -2034,6 +2173,6 @@ mod tests {
 
     #[test]
     fn hidden_parent_body_hash_is_stable() {
-        assert_eq!(body_hash(HIDDEN), "98932a6cbd02227c");
+        assert_eq!(body_hash(HIDDEN), "56d89bcf50ce2da1");
     }
 }
