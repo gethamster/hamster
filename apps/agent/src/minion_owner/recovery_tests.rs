@@ -4637,9 +4637,7 @@ async fn a_stopping_owner_boots_no_workspace_after_a_step() {
     assert!(h.sent("workspace_activate").await.is_empty());
     let journal = std::fs::read_to_string(h._root.path().join("owner-journal.jsonl")).unwrap();
     assert!(
-        journal
-            .lines()
-            .any(|line| line.contains("\"start_deferred\"")),
+        journal.lines().any(|line| line.contains("\"start_deferred\"")),
         "{journal}"
     );
 }
