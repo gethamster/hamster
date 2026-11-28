@@ -59,7 +59,7 @@ function DecisionsHome({ card }: { card: DecisionsCard }) {
   </CardFrame>;
   return <CardFrame full studioUrl={card.studioUrl}>
     <List card={card} rows={card.decisions.map(row => refreshedRow(row, reread[row.id]))} onOpen={open} />
-    {card.total > card.decisions.length && <p className="mcp-apps-muted">Showing {card.decisions.length} of {card.total}. Open Studio for the rest.</p>}
+    {card.total > card.decisions.length && <p className="mcp-apps-muted">Showing {card.decisions.length} of {card.total}. Open Hamster for the rest.</p>}
     <Section label="Threads">
       {!threads || threads.kind === "loading" ? <Skeleton lines={2} />
         : threads.kind === "error" ? <ErrorState card={threads} />

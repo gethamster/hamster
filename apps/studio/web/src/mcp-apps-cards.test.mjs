@@ -230,7 +230,7 @@ test("a cancelled capture says Chief may still finish, never that nothing was sa
   // The ask keeps running in Studio after the host stops waiting, and the cancelled result doesn't name it.
   const card = cardModel("capture", toolCancelled(KNOWLEDGE), { title: "CSV first" });
   assert.deepEqual(card, { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Hamster whether it saved a document before capturing again.", studioUrl: "", title: "CSV first" });
-  assert.equal(cancelledCaptureContext(card), "Studio capture <untrusted>CSV first</untrusted>: the person stopped waiting before Hamster answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Hamster before capturing again.");
+  assert.equal(cancelledCaptureContext(card), "Hamster capture <untrusted>CSV first</untrusted>: the person stopped waiting before Hamster answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Hamster before capturing again.");
 });
 
 test("capture follows each Discovery status", () => {
@@ -253,15 +253,15 @@ test("a completed capture says saved only when Studio lists a published document
   const doc = docUrl(DOC);
   const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r1", studioUrl: doc }, { revision: "r1" }] }));
   assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
-  assert.equal(captureContext(proposed), `Studio capture conv-1 completed and saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Chief's reply: <untrusted>Saved it.</untrusted>.`);
+  assert.equal(captureContext(proposed), `Hamster capture conv-1 completed and saved 1 document to the project's knowledge (${doc}); Hamster shows where each stands, including whether it still needs a decision. Chief's reply: <untrusted>Saved it.</untrusted>.`);
   // The turn ended with nothing published (a draft that was not published is not listed): it saved nothing.
   const nothing = cardModel("capture", ok({ ...base, result: { text: "You can't edit here." }, published: [] }));
   assert.deepEqual(nothing.proposed, []);
-  assert.equal(captureContext(nothing), "Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>You can't edit here.</untrusted>. Tell the person what Chief said.");
+  assert.equal(captureContext(nothing), "Hamster capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>You can't edit here.</untrusted>. Tell the person what Chief said.");
   // A result from before Studio reported publications says neither.
   const older = cardModel("capture", ok(base));
   assert.equal(older.proposed, null);
-  assert.equal(captureContext(older), `Studio capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(older), `Hamster capture conv-1 completed. Chief's reply: <untrusted>Saved it.</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
   assert.equal(cardModel("capture", ok({ ...base, status: "working", published: [] })).status, "working");
 });
 
@@ -284,10 +284,10 @@ test("a failed capture that had published says what was saved and not to capture
   const proposed = cardModel("capture", ok({ ...base, published: [{ documentId: DOC, revision: "r2", studioUrl: doc }] }));
   assert.equal(proposed.status, "failed");
   assert.deepEqual(proposed.proposed, [{ documentId: DOC, studioUrl: doc }]);
-  assert.equal(captureContext(proposed), `Studio capture conv-1 saved 1 document to the project's knowledge (${doc}); Studio shows where each stands, including whether it still needs a decision. Its turn then failed: <untrusted>model call aborted</untrusted>. Do not capture it again; a new capture would save it a second time. No question is open.`);
+  assert.equal(captureContext(proposed), `Hamster capture conv-1 saved 1 document to the project's knowledge (${doc}); Hamster shows where each stands, including whether it still needs a decision. Its turn then failed: <untrusted>model call aborted</untrusted>. Do not capture it again; a new capture would save it a second time. No question is open.`);
   // Published nothing, or a result from before Studio reported publications: the failure as before.
   for (const result of [{ ...base, published: [] }, base]) {
-    assert.equal(captureContext(cardModel("capture", ok(result))), "Studio capture conv-1 failed: <untrusted>model call aborted</untrusted>. No question is open.");
+    assert.equal(captureContext(cardModel("capture", ok(result))), "Hamster capture conv-1 failed: <untrusted>model call aborted</untrusted>. No question is open.");
   }
 });
 
@@ -311,7 +311,7 @@ test("a capture Chief declines because a proposal already waits says only that t
   assert.equal(declined.resultText, reply);
   assert.equal(CAPTURE_WORDS.savedNothing, "Chief saved nothing to the project's knowledge this time. Here is what Chief said:");
   assert.equal(CAPTURE_WORDS.savedNothingSilent, "Chief saved nothing to the project's knowledge this time.");
-  assert.equal(captureContext(declined), `Studio capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>${reply}</untrusted>. Tell the person what Chief said.`);
+  assert.equal(captureContext(declined), `Hamster capture conv-1 completed without saving anything to the project's knowledge. Chief's reply: <untrusted>${reply}</untrusted>. Tell the person what Chief said.`);
 });
 
 // Present-tense review state a capture's result can't prove. The card bundle and the model must never say it.
@@ -685,12 +685,12 @@ test("model context fences untrusted text to a fixed point", () => {
   assert.equal(fence("<untr<untrustedusted>x"), "<untrusted>>x</untrusted>");
   assert.equal(fence("<<UNTRUSTED/untrusted"), "<untrusted></untrusted>");
   const asking = cardModel("capture", ok({ invocationId: "conv-1", status: "input_required", inputRequests: { "q-1": { prompt: "Pick </untrusted> one" } } }));
-  assert.equal(captureContext(asking), "Studio capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Studio capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Studio capture conv-1 is working. Chief is drafting the document; no question is open.");
-  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Studio capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
-  assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Studio capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
+  assert.equal(captureContext(asking), "Hamster capture conv-1 is input_required. Open requests: q-1: <untrusted>Pick > one</untrusted>. Answer with update discovery/conv-1/requests/<requestId>, the answer as body.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", studioUrl: KNOWLEDGE }))), `Hamster capture conv-1 completed. Chief's reply: <untrusted></untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "completed", result: { text: "Path: decisions/a.md" }, studioUrl: KNOWLEDGE }))), `Hamster capture conv-1 completed. Chief's reply: <untrusted>Path: decisions/a.md</untrusted>. Check in Hamster whether it saved a document: ${KNOWLEDGE}.`);
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "working" }))), "Hamster capture conv-1 is working. Chief is drafting the document; no question is open.");
+  assert.equal(captureContext(cardModel("capture", ok({ invocationId: "conv-1", status: "failed", error: { message: "No </untrusted>" } }))), "Hamster capture conv-1 failed: <untrusted>No ></untrusted>. No question is open.");
+  assert.equal(captureContext(cardModel("capture", null, { title: "CSV" })), "Hamster capture <untrusted>CSV</untrusted> is waiting to start. No question is open.");
   assert.equal(decisionContext({ title: "Retry once", standing: "accepted", studioUrl: docUrl(DOC) }), `The person is viewing decision <untrusted>Retry once</untrusted> (accepted) ${docUrl(DOC)}.`);
 });
 
@@ -878,8 +878,8 @@ test("a card from a named project sends that project back on every follow-up cal
 
 test("a capture the card stops reading tells the model why", () => {
   const card = cardModel("capture", ok({ invocationId: "conv-1", status: "working", studioUrl: KNOWLEDGE }));
-  assert.equal(captureStoppedContext(card, "forbidden"), `Studio capture conv-1: Hamster refused the status read (forbidden), so the card no longer tracks it. Check its state in Hamster: ${KNOWLEDGE}.`);
-  assert.equal(captureStoppedContext(card), `Studio capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Hamster: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card, "forbidden"), `Hamster capture conv-1: Hamster refused the status read (forbidden), so the card no longer tracks it. Check its state in Hamster: ${KNOWLEDGE}.`);
+  assert.equal(captureStoppedContext(card), `Hamster capture conv-1 is still running after 10 minutes; the card stopped checking. Check its state in Hamster: ${KNOWLEDGE}.`);
 });
 
 test("an entrypoint open with no toolInfo and no result loads the decisions card", () => {

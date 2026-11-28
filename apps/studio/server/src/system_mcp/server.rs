@@ -49,7 +49,10 @@ pub const INSTRUCTIONS: &str = concat!(
     ),
     "Five tools act on it by path: read and search look things up; create, update and message change or end things, with a Markdown body where the path takes one. ",
     "A ?key=<key> in the path makes a change apply once: every create and message, and an update of a thread question, fact or stop, carries one, so a retry with the same path, key and body is safe. ",
-    "A failed call returns error.code, error.retryable and error.recovery, and error.recovery names the next step.",
+    "A failed call returns error.code, error.retryable and error.recovery, and error.recovery names the next step. ",
+    "When you show a person a link from a result, label it Open in ",
+    studio_core::product_name!(),
+    ".",
 );
 
 /// The instructions this installation serves: `INSTRUCTIONS`, after `tools::SCOPE` where the
