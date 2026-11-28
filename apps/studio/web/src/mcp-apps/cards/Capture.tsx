@@ -86,7 +86,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
     case "working":
       if (timedOut) return <>
         <h2 className="mcp-apps-title">Still working</h2>
-        <p className="mcp-apps-muted">Open Studio or ask again later.</p>
+        <p className="mcp-apps-muted">Open Hamster or ask again later.</p>
         <Actions actions={[studioAction(card.studioUrl)]} />
       </>;
       return <>
@@ -119,7 +119,7 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
       return <>
         <div className="mcp-apps-stack-tight">
           <h2 className="mcp-apps-title" dir="auto">{card.title || "Capture finished"}</h2>
-          <p className="mcp-apps-muted">Chief finished. Open Studio to see whether it saved a document.</p>
+          <p className="mcp-apps-muted">Chief finished. Open Hamster to see whether it saved a document.</p>
         </div>
         {!full && <Actions actions={[studioAction(card.studioUrl)]} />}
       </>;
@@ -142,6 +142,6 @@ function Body({ card, full }: { card: CaptureCard; full: boolean }) {
 }
 
 export function Capture({ card, full }: { card: CaptureCard; full: boolean }) {
-  // Nothing on a capture card asks for a review: Studio shows where its document stands.
+  // Nothing on a capture card asks for a review: Hamster shows where its document stands.
   return <CardFrame full={full} studioUrl={captureStudioUrl(card)}><Body card={card} full={full} /></CardFrame>;
 }
