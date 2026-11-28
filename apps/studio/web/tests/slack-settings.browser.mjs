@@ -13,7 +13,7 @@ const reply = (route, body, status = 200) => route.fulfill({ status, contentType
 const session = { user: { id: 'owner', name: 'Owner', email: 'owner@example.test' }, csrfToken: 'fixture', canManageInstance: true, organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization: true }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }] };
 const settingsPath = '/api/v1/admin/organizations/org-1/chat/slack';
 const verifyUrl = 'https://app.slack.com/app-settings/T1/A1/app-manifest';
-const installed = { directMessages: true, workspaceId: 'T1', workspaceName: 'Acme', linkedPeople: 2, verifyUrl, updateAvailable: false, appUserId: 'UBOT', projectId: 'project-1', verifiedAt: '2026-11-20T00:00:00Z', connectedAt: '2026-11-20T00:00:00Z' };
+const installed = { directMessages: true, workspaceId: 'T1', workspaceName: 'Acme', linkedPeople: 2, verifyUrl, updateAvailable: false, appVersion: 8, manifestVersion: 8, updateNotes: [], appUserId: 'UBOT', projectId: 'project-1', verifiedAt: '2026-11-20T00:00:00Z', connectedAt: '2026-11-20T00:00:00Z' };
 
 async function run(theme) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
@@ -165,7 +165,7 @@ async function run(theme) {
     assert.equal(await slack.getByText('/invite @Hamster Fixture').count(), 1);
 
     // A newer app version: Update takes a fresh token and needs no consent when no permission was added.
-    install = { ...installed, updateAvailable: true };
+    install = { ...installed, updateAvailable: true, appVersion: 7, manifestVersion: 8, updateNotes: ['Image and file replies under a thread list parent become Hamster comments.'] };
     await open();
     await slack.getByText('Update available').waitFor();
     await slack.getByRole('button', { name: 'Update', exact: true }).click();

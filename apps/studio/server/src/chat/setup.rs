@@ -70,10 +70,21 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     .await?;
     let install = row.map(|r| {
         let app_id = r.get::<Option<String>, _>("app_id");
+        let app_version = r.get::<Option<i64>, _>("app_version").unwrap_or(0);
+        let manifest_version = provider.app_version();
+        let update_available = app_version < manifest_version;
+        let update_notes = if update_available && matches!(provider, Provider::Slack) {
+            super::slack::update_notes(app_version, manifest_version)
+        } else {
+            Vec::new()
+        };
         json!({
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Studio made can be updated by Studio.
-            "updateAvailable": r.get::<Option<i64>, _>("app_version").is_some_and(|v| v < provider.app_version()),
+            "updateAvailable": update_available,
+            "appVersion": app_version,
+            "manifestVersion": manifest_version,
+            "updateNotes": update_notes,
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),

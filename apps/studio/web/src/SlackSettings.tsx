@@ -310,7 +310,15 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     <div className="grid gap-1"><span className="text-sm font-medium">Request URL</span><span className="text-xs text-muted-foreground">Under Event Subscriptions in your Slack app.</span>{requestUrl}</div>
     <div className="grid gap-1"><span className="text-sm font-medium">App manifest</span>{manifestActions}{manifestContent}</div>
   </>;
-  const manageForm = mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
+  const updateNotes = install.updateAvailable && install.updateNotes.length > 0
+    ? <ul className="m-0 list-disc pl-5 text-sm text-muted-foreground">{install.updateNotes.map(note => <li key={note}>{note}</li>)}</ul>
+    : install.updateAvailable
+      ? <p className="m-0 text-sm text-muted-foreground">Slack scopes and event settings stay in sync with Hamster.</p>
+      : null;
+  const updateVersion = install.updateAvailable
+    ? <p className="m-0 text-sm">App version {install.appVersion} → {install.manifestVersion}.</p>
+    : null;
+  const manageForm = mode === 'update' ? <div className="grid gap-2"><span className="text-sm font-medium">Update the Slack app</span>{updateVersion}{updateNotes}<p className="m-0 text-sm text-muted-foreground">Hamster needs a short-lived Slack app configuration token to push the new manifest. Your thread list channel and linked people stay as they are.</p><ol className={stepsClass}>{tokenSteps}<li>Choose <b>Update</b>. Slack may ask you to allow the app again.</li></ol>
       <form className={formClass} aria-label="Update the Slack app" aria-describedby={error ? formErrorId : undefined} onSubmit={update}>{tokenField}{formError}
         <SettingsActions busy={busy} busyLabel="Updating…" submitLabel="Update" onCancel={() => open('manage')} />
       </form></div>
@@ -344,7 +352,14 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => open('disconnect')}>Disconnect</Button>
           </div>}
           {advanced}
-          {install.updateAvailable && !mode && <div role="status" className="flex flex-wrap items-center gap-2 text-sm"><span>Update available</span><Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button></div>}
+          {install.updateAvailable && !mode && <div role="status" className="grid gap-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>Update available</span>
+              <span className="text-muted-foreground">(v{install.appVersion} → v{install.manifestVersion})</span>
+              <Button size="sm" variant="outline" onClick={() => open('update')}>Update</Button>
+            </div>
+            {updateNotes}
+          </div>}
           {!reachable && !mode && <div role="status" className="grid gap-2 text-sm">
             <span>In your Slack app, save this Request URL under <b>Event Subscriptions</b>.</span>{requestUrl}
           </div>}
