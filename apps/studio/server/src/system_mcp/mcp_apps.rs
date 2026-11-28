@@ -13,7 +13,11 @@
 //! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
 //! title. A refusal is `isError` with `{error}`, as for the path tools.
 use super::{links, tools, tools::Verb};
-use crate::{AppState, agent_access, agent_access::Grant, knowledge_files::acceptance::Decide};
+use crate::{
+    AppState, agent_access,
+    agent_access::Grant,
+    knowledge_files::{self, acceptance::Decide},
+};
 use axum::{
     Router,
     http::{HeaderValue, header},
@@ -1500,6 +1504,62 @@ impl CaptureInput {
             statement = self.statement,
         )
     }
+
+    /// The ask when a proposed or accepted decision already has this title. Chief asks
+    /// Replace it or Keep both before publishing, so capture does not save a second copy.
+    fn message_for_match(&self, existing: &knowledge_files::SameDecision) -> String {
+        let (kind, label) = match self.kind {
+            Record::Decision => ("decision", "Decision"),
+            Record::Intent => ("intent", "Intent"),
+        };
+        let rationale = self.rationale.as_deref().unwrap_or("Not stated.");
+        let context = self.context.as_deref().unwrap_or("None given.");
+        format!(
+            concat!(
+                "Record this {kind} from this conversation as proposed knowledge. ",
+                people_decide!(),
+                ".\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\n",
+                "An existing {standing} decision already matches this title: \"{existing_title}\" ({path}, document {existing_id}). Do not publish a second copy until the person answers.\n\n",
+                "Ask one question before you publish. The prompt is: Should this replace \"{existing_title}\" or sit beside it?\n",
+                "The options are replace, labelled Replace it, and beside, labelled Keep both.\n\n",
+                "On Replace it: when that decision is proposed, revise document {existing_id} in place. When it is accepted, publish one proposed decision that supersedes {existing_id}.\n",
+                "On Keep both: publish this as a new proposed decision and add a references link to {existing_id}.\n",
+                "Do not start delivery. Reply with the document's title and path."
+            ),
+            kind = kind,
+            label = label,
+            rationale = rationale,
+            context = context,
+            title = self.title,
+            statement = self.statement,
+            standing = existing.standing,
+            existing_title = existing.title,
+            path = existing.path,
+            existing_id = existing.id,
+        )
+    }
+}
+
+/// The decision title a capture would publish, when the capture is a decision.
+pub(crate) fn capture_decision_title(arguments: &Value) -> Option<String> {
+    let input: CaptureInput = serde_json::from_value(arguments.clone()).ok()?;
+    (input.kind == Record::Decision).then_some(input.title)
+}
+
+/// The discovery arguments that ask Replace it or Keep both instead of publishing at once.
+pub(crate) fn rewrite_capture_for_match(
+    arguments: &Value,
+    existing: &knowledge_files::SameDecision,
+) -> Option<Value> {
+    let input: CaptureInput = serde_json::from_value(arguments.clone()).ok()?;
+    if input.kind != Record::Decision {
+        return None;
+    }
+    let message = input.message_for_match(existing);
+    Some(json!({
+        "path": format!("discovery?key={}", input.key(&message)),
+        "body": message,
+    }))
 }
 
 /// The view resource's `_meta`, the same on the resource and on its contents. The view loads
