@@ -175,7 +175,8 @@ export function productFailure(evidence) {
   const requests = evidence.product.requests;
   if (requests) {
     const failed = Math.round(evidence.value * requests);
-    return `${failed} of ${requests} requests failed (${percent(evidence.value)}), ${comparison} ${percent(evidence.threshold)}`;
+    const unit = requests === 1 ? "request" : "requests";
+    return `${failed} of ${requests} ${unit} failed (${percent(evidence.value)}), ${comparison} ${percent(evidence.threshold)}`;
   }
   const logs = evidence.value === 1 ? "error log" : "error logs";
   return `${evidence.value} ${logs}, ${comparison} ${evidence.threshold}`;
