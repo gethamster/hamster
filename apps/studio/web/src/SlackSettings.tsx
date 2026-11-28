@@ -128,7 +128,7 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
     {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
     {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
     {!problem && unlinked > 0 && <span className="mt-1 block">
-      {unlinked === 1 ? '1 person in this channel is not linked' : `${unlinked} people in this channel are not linked`}, so threads stay hidden until they link. Mention the app to get a link.
+      {unlinked === 1 ? '1 person in this channel is not linked.' : `${unlinked} people in this channel are not linked.`} They can see the channel and cannot comment until they link. Mention the app to get a link.
     </span>}
     {!optionsError && options !== null && options.length === 0 && <span className="mt-1 block">
       Invite the app to a private channel with {invite}, then Refresh.
