@@ -1435,6 +1435,22 @@ CREATE TABLE public.dependency_preparation_runtimes (
 );
 
 --
+-- Name: desktop_authorizations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.desktop_authorizations (
+    state text NOT NULL,
+    binding_hash text NOT NULL,
+    redirect_uri text NOT NULL,
+    code_challenge text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    code_hash text,
+    code_expires_at timestamp with time zone,
+    browser_session_id uuid,
+    used_at timestamp with time zone
+);
+
+--
 -- Name: documents; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4998,6 +5014,27 @@ ALTER TABLE ONLY public.dependency_preparation_runtimes
     ADD CONSTRAINT dependency_preparation_runtimes_pkey PRIMARY KEY (singleton);
 
 --
+-- Name: desktop_authorizations desktop_authorizations_binding_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_binding_hash_key UNIQUE (binding_hash);
+
+--
+-- Name: desktop_authorizations desktop_authorizations_code_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_code_hash_key UNIQUE (code_hash);
+
+--
+-- Name: desktop_authorizations desktop_authorizations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_pkey PRIMARY KEY (state);
+
+--
 -- Name: documents documents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7024,6 +7061,18 @@ CREATE INDEX conversation_sessions_due ON public.conversation_sessions USING btr
 CREATE UNIQUE INDEX conversation_sessions_one_active ON public.conversation_sessions USING btree (conversation_id) WHERE (state = 'active'::text);
 
 --
+-- Name: desktop_authorizations_browser_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX desktop_authorizations_browser_session ON public.desktop_authorizations USING btree (browser_session_id) WHERE (browser_session_id IS NOT NULL);
+
+--
+-- Name: desktop_authorizations_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX desktop_authorizations_expiry ON public.desktop_authorizations USING btree (expires_at);
+
+--
 -- Name: email_confirmations_actor; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -8273,6 +8322,13 @@ ALTER TABLE ONLY public.conversation_question_endings
 
 ALTER TABLE ONLY public.conversation_sessions
     ADD CONSTRAINT conversation_sessions_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
+-- Name: desktop_authorizations desktop_authorizations_browser_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_browser_session_id_fkey FOREIGN KEY (browser_session_id) REFERENCES public.browser_sessions(id) ON DELETE SET NULL;
 
 --
 -- Name: documents documents_document_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
