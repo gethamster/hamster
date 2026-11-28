@@ -28,20 +28,31 @@ pub fn register(pool: PgPool) {
 
 /// Studio as model admission runs it: the same configuration and authorization scopes, over
 /// the admission pool once one is registered, and over the shared pool before that.
+/// Authorization takes a shared lock on the organization ([`share_reads`]).
 pub(crate) fn state(state: &AppState) -> AppState {
     match POOL.get() {
         Some(pool) => over(state, pool),
-        None => state.clone(),
+        None => share_reads(state.clone()),
     }
 }
 
 /// `state` with its reads and authorization checks on `pool`.
 pub(super) fn over(state: &AppState, pool: &PgPool) -> AppState {
-    AppState {
+    share_reads(AppState {
         pool: pool.clone(),
         config: state.config.clone(),
         authz: Arc::new(state.authz.on_pool(pool.clone())),
-    }
+    })
+}
+
+/// Admission checks the caller, then writes its own budget rows. The check takes `FOR SHARE`
+/// on the organization, not `FOR UPDATE`. A revocation still waits until the check commits, so
+/// the check stays linearizable. A second admission and an audit insert's foreign-key
+/// `FOR KEY SHARE` do not wait. `FOR UPDATE` held every other model call, and every insert into
+/// `audit_events`, until that check committed (Foundry, 2026-11-26).
+fn share_reads(mut state: AppState) -> AppState {
+    state.authz = Arc::new(state.authz.for_callback_reads());
+    state
 }
 
 /// How long one attempt of a reservation or a policy read waits for any one lock. Every
@@ -103,4 +114,4 @@ fn lock_wait(error: &AppError) -> Option<&'static str> {
         _ => None,
     }
 }
-const BUSY: &str = "Studio is busy and did not start the model call. Try again in a few seconds.";
+const BUSY: &str = "Hamster is busy and did not start the model call. Try again in a few seconds.";

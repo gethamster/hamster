@@ -781,9 +781,9 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
     outcome
 }
 
-/// Two first calls of one organization at once. Through Studio's callbacks they serialize on
-/// the organization's authorization row, which `check_in_tx` locks before the connection is
-/// chosen. `ensure_platform` does not rely on that lock: when both transactions pass the
+/// Two first calls of one organization at once. Admission's authorization check takes
+/// `FOR SHARE` on the organization, so it does not serialize the calls. `ensure_platform`
+/// does not rely on an exclusive lock: when both transactions pass the
 /// existence check before either inserts, one inserts the derived connection and the other's
 /// insert adds nothing and finds that row. One row, two successes, no unique violation.
 #[tokio::test]

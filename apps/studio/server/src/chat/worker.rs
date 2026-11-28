@@ -1775,12 +1775,12 @@ pub(in crate::chat) mod tests {
     fn a_failed_ask_says_what_failed_and_whether_replying_helps() {
         let not_started = serde_json::json!({"code":-32000,"message":"…","failure":{
             "code":"model_call_not_started",
-            "reason":"Studio could not start the model call, so the model was not asked.",
-            "next":"Ask the people who run this Studio installation to check Studio, then send your message again.",
+            "reason":"Hamster could not start the model call, so the model was not asked.",
+            "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
             super::failed_ask(&not_started),
-            "Chief could not finish this ask. Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. Error `01JDXV`."
+            "Chief could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",

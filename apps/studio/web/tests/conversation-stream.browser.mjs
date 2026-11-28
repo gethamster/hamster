@@ -315,7 +315,7 @@ try {
       // not the model, and names the harness's error id.
       ['chief-call-not-started', { code: 'MODEL_CALL_FAILED', message: 'Hosted model broker is unavailable.', details: { errorId: 'err_7c1' },
         failure: { success: false, code: 'model_call_not_started', reason: 'The model call did not start.', effect: 'none', retryable: false, next: 'Send a message.' } },
-        'Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error err_7c1)'],
+        'Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. (Error err_7c1)'],
     ]) {
       const fixture = await freshOwnScenario();
       await consumed(fixture, event('turn.started', `${name}-turn`));
