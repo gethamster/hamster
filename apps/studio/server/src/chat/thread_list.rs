@@ -388,12 +388,12 @@ pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
     format!("\n[{}]({origin}/api/v1/media/{id})", slack_safe(label))
 }
 
-const STOP_NOT_IN: &str = "The app is not in this channel, so the list cannot post. In Slack, invite it with /invite, then save the channel again.";
+const STOP_NOT_IN: &str = "The app is not in this channel, so sync cannot post. In Slack, invite it with /invite, then save the channel again.";
 const STOP_ARCHIVED: &str =
-    "This channel is archived, so the list cannot post. Unarchive it, or choose another channel.";
+    "This channel is archived, so sync cannot post. Unarchive it, or choose another channel.";
 const STOP_PUBLIC: &str = "This channel is public. Choose a private channel the app is in.";
 const SAVE_NOT_IN: &str = "The app has to be in the channel. Invite it with /invite, then refresh.";
-const SAVE_OUTSIDE: &str = "Choose a channel in this workspace. Direct messages and channels shared outside it cannot be the list.";
+const SAVE_OUTSIDE: &str = "Choose a channel in this workspace. Direct messages and channels shared outside it cannot stay in sync.";
 
 /// Why posting to this channel should stop, from a Slack error. `None` for a limit or any
 /// other refusal, which is retried or reported, not treated as a dead channel.
@@ -1070,7 +1070,7 @@ async fn ensure_list_feed(
         actor,
         project,
         LIST_FEED_CLIENT,
-        "Slack thread list",
+        "Slack two-way sync",
     )
     .await?;
     sqlx::query(
@@ -1336,7 +1336,7 @@ async fn set(
         }
         Some(_) => {
             return Err(AppError::Invalid(
-                "Choose a channel, or leave it empty to turn the list off.".into(),
+                "Choose a channel, or leave it empty to turn sync off.".into(),
             ));
         }
     };
@@ -1368,7 +1368,7 @@ async fn set(
                 &install.token,
                 id,
                 None,
-                "This channel is the thread list. Each thread everyone here can read gets a message. Reply under it to comment. Mention me to ask.",
+                "This channel stays in sync both ways. Each thread everyone here can read gets a message. Reply under it to comment. Mention me to ask.",
             )
             .await;
         }
