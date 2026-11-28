@@ -966,7 +966,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                     .execute(&mut *tx)
                     .await?;
                 // Deliveries wait until the owner confirms this generation's process is serving.
-                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
+                // A new generation's sandbox has not had its providers refreshed: the revision the
+                // last one applied does not count, or a checkout of a recorded repository would
+                // clone before Our Git is admitted (`team.source.checkout` answers `pending`).
+                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
                     // Failed work keeps its sandbox for `team.retry`, but only a retry
