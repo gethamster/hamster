@@ -45,7 +45,7 @@ export function DetailTitle({ children }: { children: ReactNode }) {
 
 /** A small section heading inside a detail view. */
 export function SectionTitle({ children, as: Tag = 'h3' }: { children: ReactNode; as?: 'h2' | 'h3' }) {
-  return <Tag className="m-0 text-sm font-medium">{children}</Tag>;
+  return <Tag className="m-0 text-sm font-medium wrap-anywhere">{children}</Tag>;
 }
 
 /** A detail view on the Releases page: a change review, a build, imported source. */

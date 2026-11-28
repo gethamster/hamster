@@ -485,7 +485,8 @@ pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> 
     if added + removed == 0 && sections == ["title"] {
         return "title changed".to_owned();
     }
-    let mut said = format!("{added} lines added, {removed} removed");
+    let noun = if added == 1 { "line" } else { "lines" };
+    let mut said = format!("{added} {noun} added, {removed} removed");
     if !sections.is_empty() {
         said.push_str(&format!("; changed: {}", sections.join(", ")));
     }
@@ -780,6 +781,36 @@ pub async fn changed(
         AND ($4=ANY(e.addressed) OR EXISTS(SELECT 1 FROM thread_subscriptions s WHERE s.thread_id=t.thread AND s.member_id=$4 AND s.subscribed AND s.updated_at<=e.created_at)) \
         ORDER BY e.created_at,e.id LIMIT $6")
         .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
+        .fetch_all(pool).await?)
+}
+
+/// Kinds kept out of the Slack thread-list mirror (DMs, knowledge proposals, agent pickup).
+pub const MIRROR_SKIP_KINDS: &[&str] = &["message", "proposal", "decision", "picked_up"];
+
+/// Org timeline activity for the thread-list channel: same settle rules as [`changed`], without
+/// follower or DM filters.
+pub async fn changed_for_mirror(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
+    let skip: Vec<String> = MIRROR_SKIP_KINDS.iter().map(|s| (*s).to_owned()).collect();
+    Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
+        CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
+        WHERE e.org_id=$1 AND e.project_id=ANY($2) AND NOT (e.kind = ANY($5)) \
+        AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
+            THEN e.created_at>$3-make_interval(secs=>$6*2) AND e.created_at<=now()-make_interval(secs=>$6) \
+            ELSE e.created_at>$3 END) \
+        AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
+            AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
+        AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
+            AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$6))) \
+        AND ($4::uuid IS NULL OR t.thread=$4) \
+        ORDER BY e.created_at,e.id LIMIT $7")
+        .bind(org).bind(projects).bind(since).bind(only).bind(&skip).bind(SETTLE_SECONDS as f64).bind(limit)
         .fetch_all(pool).await?)
 }
 
@@ -1226,6 +1257,26 @@ mod tests {
                 retitled["titleAfter"].as_str()
             ),
             (Some("5 s"), Some("8 s"))
+        );
+    }
+
+    #[test]
+    fn changed_line_uses_singular_for_one_line_added() {
+        assert_eq!(
+            super::changed_line::<&str>(1, 0, &[]),
+            "1 line added, 0 removed"
+        );
+        assert_eq!(
+            super::changed_line(1, 1, &["Decision"]),
+            "1 line added, 1 removed; changed: Decision"
+        );
+        assert_eq!(
+            super::changed_line::<&str>(0, 1, &[]),
+            "0 lines added, 1 removed"
+        );
+        assert_eq!(
+            super::changed_line(2, 1, &["Payload"]),
+            "2 lines added, 1 removed; changed: Payload"
         );
     }
 

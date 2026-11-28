@@ -32,7 +32,7 @@ const step = entry => ({
 /** "3 lines added, 1 removed; changed: Payload", or "title changed" when only the title did, as the server says it. */
 export function changedLine(added, removed, sections) {
   if (added + removed === 0 && sections.length === 1 && sections[0] === 'title') return 'title changed';
-  return `${added} lines added, ${removed} removed${sections.length ? `; changed: ${sections.join(', ')}` : ''}`;
+  return `${added} ${added === 1 ? 'line' : 'lines'} added, ${removed} removed${sections.length ? `; changed: ${sections.join(', ')}` : ''}`;
 }
 
 /** "Max revised the proposal “Plan” 3 times: v1 → v4", as the server says it (`summary`). */

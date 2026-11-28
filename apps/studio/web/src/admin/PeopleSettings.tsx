@@ -191,6 +191,7 @@ export function PeopleSettings({
     ]}>
     {tab === 'members' && <section className="grid gap-3" aria-label="Members">
       {!organization.members.length && <SettingsStatus label="No people in this organization" />}
+      {organization.memberCount != null && organization.memberCount > organization.members.length && <p className="text-sm text-muted-foreground">Showing {organization.members.length.toLocaleString()} of {organization.memberCount.toLocaleString()} members</p>}
       <DividedList card>{organization.members.map(person => {
         const identity = data?.users.find(user => user.id === person.id);
         const hasRole = person.kind !== 'guest' && !!person.access;

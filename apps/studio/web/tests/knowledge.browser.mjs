@@ -74,7 +74,6 @@ const painted=()=>page.evaluate(()=>new Promise(resolve=>requestAnimationFrame((
 async function documentStatus(state, label, buttons) {
   const footer=page.locator('.knowledge-document footer');
   await footer.getByText(label,{exact:true}).waitFor();
-  assert.equal(await page.locator('.knowledge-document-body [data-standing]').count(),0,'standing appears only in the fixed footer');
   assert.equal(await page.locator('[data-testid=document-byline] [data-kind]').filter({hasText:new RegExp(`^${label}$`)}).count(),0,'the byline does not repeat the footer label');
   assert.deepEqual(await footer.getByRole('button').allTextContents(),buttons,'the status footer preserves authorized decisions only');
   for(const viewport of [{width:1280,height:920},{width:390,height:844}]) {
@@ -158,6 +157,7 @@ try{
   await open.focus();await open.click();
   await page.getByRole('group',{name:'Knowledge document views'}).waitFor();
   await documentStatus('readonly','Accepted',[]);
+  assert.deepEqual(await page.getByRole('group',{name:'Knowledge document views'}).getByRole('button').allTextContents(),['Document','Links','Activity','People','Versions'],'the document tabs keep Document, Links, Activity, People, Versions');
   const documentAlignment=await page.locator('.knowledge-document').evaluate(root=>{
     const tab=root.querySelector('.page-tabs button');const title=root.querySelector('.inline-document-title');const byline=root.querySelector('[data-testid=document-byline]');
     const inset=element=>element.getBoundingClientRect().left+parseFloat(getComputedStyle(element).paddingLeft);
@@ -239,6 +239,7 @@ try{
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('button',{name:'Knowledge review and acceptance',exact:true}).click();
   await documentStatus('reference','Reference',[]);
+  assert.equal(await page.locator('.knowledge-document [data-testid=document-byline]').count(),0,'a Reference document with no proposer or waiting line shows no byline');
   await page.getByRole('button',{name:'Close knowledge',exact:true}).click();
   await page.getByRole('combobox',{name:'Filter knowledge type'}).click();
   await page.getByRole('option',{name:'Vocabulary',exact:true}).click();

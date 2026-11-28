@@ -70,6 +70,7 @@ test("a feedback row says whether a report is about a tool or the product", () =
 test("A product incident reads as its failed share or error-log count and is named by its route", () => {
   assert.deepEqual(["gt", "gte", "lt", "lte", "eq"].map(thresholdComparison), ["Above", "At or above", "Below", "At or below", ""]);
   assert.equal(productFailure({ value: 0.1, threshold: 0.05, operator: "gte", product: { requests: 40 } }), "4 of 40 requests failed (10%), at or above 5%");
+  assert.equal(productFailure({ value: 1, threshold: 0.05, operator: "gte", product: { requests: 1 } }), "1 of 1 request failed (100%), at or above 5%");
   assert.equal(productFailure({ value: 3, threshold: 1, operator: "gte", product: {} }), "3 error logs, at or above 1");
   assert.equal(productFailure({ value: 1, threshold: 1, operator: "gte", product: {} }), "1 error log, at or above 1");
   const errors = [{ error_type: "" }, { error_type: "PaymentDeclined" }];

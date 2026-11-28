@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { revisionRuns } from './revision-runs.mjs';
+import { changedLine, revisionRuns } from './revision-runs.mjs';
 import { revisionEntryId, revisionVersions, timelineEvents } from './thread-timeline.mjs';
 
 const revision = (id, at, from, added, sections = [], extra = {}) => ({
@@ -65,4 +65,8 @@ test('a run of wording fixes keeps every change note and says the title changed'
   assert.equal(run.data.titleBefore, 'Batch (5 s)');
   assert.equal(run.body, 'Title says 8 s.\n\nReads better.');
   assert.equal(run.revisions[0].body, 'Title says 8 s.');
+});
+
+test('a single added line reads as singular', () => {
+  assert.equal(changedLine(1, 0, []), '1 line added, 0 removed');
 });
