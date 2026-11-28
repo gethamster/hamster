@@ -34,6 +34,8 @@ use futures::{StreamExt, TryStreamExt, stream};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::sync::LazyLock;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 /// The longest a link lasts.
@@ -94,7 +96,10 @@ pub(crate) async fn issue_for(
     // Items are checked and recorded a few at a time, in order: a thread with many images is
     // not one database round trip per check after another. The futures are built first so the
     // stream holds no closure over their borrows.
-    let lookups: Vec<_> = media.iter().map(|&id| viewable(state, id)).collect();
+    let lookups: Vec<_> = media
+        .iter()
+        .map(|&id| issuing(viewable(state, id)))
+        .collect();
     let items: Vec<Option<Item>> = stream::iter(lookups)
         .buffered(ISSUING_AT_ONCE)
         .try_collect()
@@ -105,7 +110,7 @@ pub(crate) async fn issue_for(
         let live = match grants.iter().find(|(project, _)| *project == item.project) {
             Some((_, live)) => live.clone(),
             None => {
-                let live = live_grant(state, grant, item.project).await?;
+                let live = issuing(live_grant(state, grant, item.project)).await?;
                 grants.push((item.project, live.clone()));
                 live
             }
@@ -116,7 +121,7 @@ pub(crate) async fn issue_for(
     }
     let issuing: Vec<_> = covered
         .iter()
-        .map(|(item, live)| links(state, item, live, version, now, expires))
+        .map(|(item, live)| issuing(links(state, item, live, version, now, expires)))
         .collect();
     let issued: Vec<Option<MemberLinks>> = stream::iter(issuing)
         .buffered(ISSUING_AT_ONCE)
@@ -159,11 +164,18 @@ async fn links(
     }))
 }
 
-/// How many items [`issue_for`] checks and records at once, and how many previews a read
-/// fetches at once. Each holds a database connection while it runs, so one read takes at most
-/// a third of Studio's pool ([`crate::db_watch::MAX_CONNECTIONS`], 12) and other requests
-/// still get a connection while a thread with many images is read.
-pub(crate) const ISSUING_AT_ONCE: usize = 4;
+/// How many items [`issue_for`] checks and records at once, in one read and across every
+/// read in this process together: each item's database work runs under one of [`ISSUING`]'s
+/// permits and uses one connection at a time. So link issuing holds at most a third of
+/// Studio's pool ([`crate::db_watch::MAX_CONNECTIONS`], 12), however many reads run at once.
+pub(super) const ISSUING_AT_ONCE: usize = 4;
+static ISSUING: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(ISSUING_AT_ONCE));
+
+/// Runs one item's database work under a permit of [`ISSUING`].
+async fn issuing<T>(work: impl Future<Output = T>) -> T {
+    let _permit = ISSUING.acquire().await.expect("ISSUING is never closed");
+    work.await
+}
 
 /// Stores the record for one link and returns its absolute URL. The same link issued twice
 /// is one record.
