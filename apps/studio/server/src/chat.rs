@@ -54,7 +54,6 @@ pub mod app;
 pub mod audience;
 pub mod channels;
 pub mod command;
-pub mod decisions;
 pub mod ingress;
 pub mod link;
 pub mod media;
@@ -937,7 +936,6 @@ pub(crate) fn public_origin(state: &AppState) -> String {
 pub fn router() -> axum::Router<AppState> {
     ingress::router()
         .merge(setup::router())
-        .merge(decisions::router())
         .merge(channels::router())
         .merge(thread_list::router())
         .merge(ambient::router())
