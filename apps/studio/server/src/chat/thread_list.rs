@@ -164,6 +164,88 @@ pub(crate) fn parent_text(title: &str, phase: &str, summary: &str) -> String {
     }
 }
 
+/// The channel message: the title once, the status under it, and Open in Hamster as a link.
+/// Notices quote the title because they stand alone. Here the title is already the first line.
+pub(crate) fn channel_parent(title: &str, phase: &str, summary: &str) -> String {
+    let (status, url) = split_studio_link(summary);
+    let status = without_repeated_title(title, &status);
+    let body = with_status(&parent_text(title, phase, &status), phase);
+    let link = url.map(|url| format!("[{}]({url})", crate::chat::surface::label("openInStudio")));
+    let reserve = link
+        .as_ref()
+        .map(|line| line.chars().count() + 1)
+        .unwrap_or(0);
+    let room = SLACK_FIT.saturating_sub(reserve).max(1);
+    let mut text = fit_slack(&slack_safe(&body), room);
+    if let Some(link) = link {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&link);
+    }
+    text
+}
+
+/// Pulls `Open in Hamster: <url>` off the end so the address can be a link. Anything else
+/// stays in the status.
+fn split_studio_link(summary: &str) -> (String, Option<String>) {
+    let marker = format!("{}: ", crate::chat::surface::label("openInStudio"));
+    let Some(at) = summary.rfind(&marker) else {
+        return (summary.to_owned(), None);
+    };
+    let url = summary[at + marker.len()..].trim();
+    let http = url.starts_with("https://") || url.starts_with("http://");
+    if !http || url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']')) {
+        return (summary.to_owned(), None);
+    }
+    (summary[..at].trim().to_owned(), Some(url.to_owned()))
+}
+
+/// Drops a leading quoted copy of `title`. A cut title ends with `…` and still counts.
+fn without_repeated_title(title: &str, summary: &str) -> String {
+    let summary = summary.trim();
+    let (quoted, after) = if let Some(rest) = summary.strip_prefix('“') {
+        let Some(end) = rest.find('”') else {
+            return summary.to_owned();
+        };
+        (&rest[..end], rest[end + '”'.len_utf8()..].trim_start())
+    } else if let Some(rest) = summary.strip_prefix('"') {
+        let Some(end) = rest.find('"') else {
+            return summary.to_owned();
+        };
+        (&rest[..end], rest[end + 1..].trim_start())
+    } else {
+        return summary.to_owned();
+    };
+    if !repeats_title(title, quoted) {
+        return summary.to_owned();
+    }
+    let mut chars = after.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut line = first.to_uppercase().collect::<String>();
+    line.extend(chars);
+    line
+}
+
+fn repeats_title(title: &str, quoted: &str) -> bool {
+    let title = title.trim();
+    let quoted = quoted.trim();
+    if title.is_empty() || quoted.is_empty() {
+        return false;
+    }
+    let bare = quoted.trim_end_matches(['.', '…']);
+    if title.eq_ignore_ascii_case(bare) {
+        return true;
+    }
+    quoted.ends_with('…')
+        && bare.chars().count() >= 40
+        && title
+            .to_ascii_lowercase()
+            .starts_with(&bare.to_ascii_lowercase())
+}
+
 /// What to do with the list parent already stored for this thread.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ParentWrite<'a> {
@@ -496,10 +578,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     } else {
         ""
     };
-    let text = fit_slack(
-        &slack_safe(&with_status(&parent_text(&title, &phase, summary), &phase)),
-        SLACK_FIT,
-    );
+    let text = channel_parent(&title, &phase, summary);
     let installs = sqlx::query(
         "SELECT id FROM chat_installs \
          WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL \
@@ -1493,6 +1572,26 @@ mod tests {
             parent_text("Checkout", "building", "A change waits."),
             "Checkout\nA change waits."
         );
+        let notice = "“Qualify Docker” started work. Open in Hamster: https://foundry.tryhamster.dev/#thread=1";
+        assert_eq!(
+            channel_parent("Qualify Docker", "building", notice),
+            "Qualify Docker\nStarted work.\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)"
+        );
+        assert_eq!(
+            channel_parent(
+                "Emit change events",
+                "building",
+                "“Emit change events” finished, including “Delivery result”. Open in Hamster: https://foundry.tryhamster.dev/#thread=2",
+            ),
+            "Emit change events\nFinished, including “Delivery result”.\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=2)"
+        );
+        let shown = channel_parent("Qualify Docker", "building", notice);
+        assert_eq!(
+            shown.lines().nth(1),
+            Some("Started work."),
+            "the status does not repeat the title or paste the address"
+        );
+        assert!(shown.contains("[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)"));
         assert_eq!(parent_text("", "", ""), "Thread");
         assert_eq!(parent_text("Quiet time", "discovery", ""), "Quiet time");
         assert_eq!(
