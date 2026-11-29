@@ -18,8 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// Where a delivery sandbox's knowledge copy is.
 pub(crate) const KNOWLEDGE: &str = "/sandbox/knowledge";
-/// The index of every document, in the knowledge directory, when the sandbox started with the
-/// thread's guidance and an index instead of the whole copy.
+/// The index of every document the start does not carry in full, in the knowledge directory.
 pub(crate) const INDEX_FILE: &str = "INDEX.md";
 /// The thread's bound revision, in the knowledge directory.
 pub(crate) const REVISION_FILE: &str = ".revision";

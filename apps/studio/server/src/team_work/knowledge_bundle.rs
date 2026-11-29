@@ -6,13 +6,15 @@
 //! sandboxes start with the thread's guidance and an index, and fetch other knowledge on
 //! demand"):
 //!
-//! - by default, the thread's guidance in full and `INDEX.md`, one line for every other
-//!   document (path, title, type, status, one line). The coding session fetches the rest with
-//!   `system-agent knowledge` (`knowledge_fetches`).
-//! - with the install setting [`SETTING`] `full`, the whole published tree, as before. The
-//!   setting goes with the full-copy path once the measure phase shows no regression.
+//! - the thread's guidance in full,
+//! - `INDEX.md`, one line for every other document (path, title, type, status, one line),
+//! - `.revision`, the bound revision, for the sandbox's `knowledge` command.
 //!
-//! Both carry `.revision`, the bound revision, for the sandbox's `knowledge` command.
+//! The coding session fetches every other document with `system-agent knowledge`
+//! (`knowledge_fetches`). There is no whole-tree copy and no setting that brings it back: at
+//! about 1,400 documents the copy never started, because the owner places it one file per
+//! sandbox command and hits the sandbox service's rate limit (decision 23d01bb1, phase 4).
+//! Every owner gets this start, an older one that does not say `accepts` too.
 use crate::{
     AppState,
     error::{AppError, AppResult},
@@ -24,11 +26,6 @@ use uuid::Uuid;
 
 /// Files Chief may reference in one delegation, beyond the scope, decisions and method.
 pub(crate) const MAX_REFERENCES: usize = 20;
-/// Upper bound on the delivered tree.
-const MAX_BYTES: usize = 32 * 1024 * 1024;
-/// The install setting that chooses what a new delivery sandbox starts with: `index` (the
-/// default) or `full`.
-pub(crate) const SETTING: &str = "SYSTEM_DELIVERY_KNOWLEDGE";
 /// The index file, as the agent reads it (`apps/agent/src/knowledge_use.rs` `INDEX_FILE`).
 const INDEX_FILE: &str = "INDEX.md";
 /// The bound revision's file (`apps/agent/src/knowledge_use.rs` `REVISION_FILE`).
@@ -36,28 +33,6 @@ const REVISION_FILE: &str = ".revision";
 /// Longest one-line summary in the index.
 const LINE_CHARS: usize = 160;
 
-/// What a new delivery sandbox starts with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Start {
-    /// The thread's guidance in full, and an index of every other document.
-    Index,
-    /// The whole published tree.
-    Full,
-}
-
-impl Start {
-    /// The install's setting; anything but `full` is the default.
-    pub(crate) fn configured() -> Self {
-        Self::from_setting(std::env::var(SETTING).ok().as_deref())
-    }
-
-    fn from_setting(value: Option<&str>) -> Self {
-        match value.map(str::trim) {
-            Some(value) if value.eq_ignore_ascii_case("full") => Self::Full,
-            _ => Self::Index,
-        }
-    }
-}
 /// Where the minion finds the bundle.
 pub(crate) const MINION_PATH: &str = "/sandbox/knowledge";
 
@@ -116,13 +91,8 @@ fn safe(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-/// The published tree for a thread, at its bound revision.
-/// `accepts_index`: the owner places the guidance and an index (agent with `knowledge`).
-pub(crate) async fn bundle(
-    state: &AppState,
-    thread: Uuid,
-    accepts_index: bool,
-) -> AppResult<Value> {
+/// What a thread's delivery sandbox starts with, at its bound revision.
+pub(crate) async fn bundle(state: &AppState, thread: Uuid) -> AppResult<Value> {
     let row = sqlx::query("SELECT project_id,scope_binding FROM team_work WHERE thread_id=$1")
         .bind(thread)
         .fetch_optional(&state.pool)
@@ -131,14 +101,7 @@ pub(crate) async fn bundle(
     let Some(binding) = row.get::<Option<Value>, _>("scope_binding") else {
         return Ok(json!({"files": []}));
     };
-    match if accepts_index {
-        Start::configured()
-    } else {
-        Start::Full
-    } {
-        Start::Full => tree(state, row.get("project_id"), &binding).await,
-        Start::Index => guidance_and_index(state, row.get("project_id"), &binding).await,
-    }
+    guidance_and_index(state, row.get("project_id"), &binding).await
 }
 
 /// Every document a binding names: scope, decisions, method, lessons, vocabulary, references.
@@ -182,7 +145,7 @@ fn index(
         .collect();
     nodes.sort_by(|a, b| a.path.cmp(&b.path));
     let mut text = format!(
-        "# Knowledge index\n\nRevision {}. The thread's guidance is in full beside this file. These {} other documents are not: read one with `system-agent knowledge read <path>`, or search them all with `system-agent knowledge search <text>`.\n\nEach line: path | title | type | status | one line.\n\n",
+        "# Knowledge index\n\nRevision {}. The thread's guidance is in full beside this file. These {} other documents are not: read one with `system-agent knowledge read <path>`, or search them all with `system-agent knowledge search <text>`. If this sandbox has no `system-agent knowledge` command, its delivery agent is out of date: work from the guidance beside this file and say in your report which documents you could not read.\n\nEach line: path | title | type | status | one line.\n\n",
         graph.revision,
         nodes.len()
     );
@@ -249,33 +212,6 @@ pub(crate) async fn guidance_and_index(
     )
 }
 
-/// The published tree a binding names, at its revision.
-pub(crate) async fn tree(state: &AppState, project: Uuid, binding: &Value) -> AppResult<Value> {
-    let revision: Uuid = serde_json::from_value(binding["revision"].clone())
-        .map_err(|_| AppError::Conflict("The thread's binding has no revision.".into()))?;
-    let snapshot =
-        knowledge_files::load_unchecked(state, project, Some(revision), &Storage::configured()?)
-            .await?;
-    let mut size = 0;
-    let mut files = Vec::new();
-    for (id, path, content, _) in &snapshot.files {
-        if !safe(path) {
-            return Err(AppError::Conflict(format!(
-                "Published file {id} has an unsafe path."
-            )));
-        }
-        size += content.len();
-        if size > MAX_BYTES {
-            return Err(AppError::Conflict(
-                "The published knowledge exceeds the delivery sandbox limit.".into(),
-            ));
-        }
-        files.push(json!({"fileId": id, "path": path, "content": content}));
-    }
-    files.push(json!({"path": REVISION_FILE, "content": format!("{revision}\n")}));
-    Ok(json!({"revision": revision, "start": "full", "files": files}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,14 +222,6 @@ mod tests {
         for unsafe_path in ["", "/etc/passwd", "../secret", "a/../../b", "a//b", "./a"] {
             assert!(!safe(unsafe_path), "{unsafe_path}");
         }
-    }
-
-    #[test]
-    fn the_start_is_the_index_unless_the_install_says_full() {
-        assert_eq!(Start::from_setting(None), Start::Index);
-        assert_eq!(Start::from_setting(Some("index")), Start::Index);
-        assert_eq!(Start::from_setting(Some(" FULL ")), Start::Full);
-        assert_eq!(Start::from_setting(Some("whatever")), Start::Index);
     }
 
     #[test]
