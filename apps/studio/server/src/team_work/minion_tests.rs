@@ -2741,7 +2741,7 @@ async fn stopped_thread(
         external(state, &owner, "team.stop", &stop).await?["progress"],
         stopped["progress"]
     );
-    super::super::member_stop(state, actor, org, thread).await?;
+    super::super::member_stop(state, actor, org, thread, None).await?;
     lifecycle_action(
         state,
         &json!({"action":"retired","threadId":thread,"sandboxId":"stop-2"}),

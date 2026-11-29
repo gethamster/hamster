@@ -104,7 +104,7 @@ async fn exercise(pool: PgPool) -> anyhow::Result<()> {
         .bind(held)
         .execute(&mut *dispatch)
         .await?;
-    member_stop(&state, actor, org, stopped).await?;
+    member_stop(&state, actor, org, stopped, None).await?;
     withdraw_if_stopped(&mut dispatch, held, stopped).await?;
     dispatch.commit().await?;
     assert_eq!(

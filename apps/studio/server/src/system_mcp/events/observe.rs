@@ -891,7 +891,10 @@ pub fn finish_summary(data: &mut Value) {
     if summary.contains(url) {
         return;
     }
-    data["summary"] = json!(format!("{summary} {}", crate::chat::surface::open_line(url)));
+    data["summary"] = json!(format!(
+        "{summary} {}",
+        crate::chat::surface::open_line(url)
+    ));
 }
 
 type Facts = (String, bool, String, Option<(&'static str, Value)>);

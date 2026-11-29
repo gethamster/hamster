@@ -261,14 +261,16 @@ async fn dispatch_as(
         refuse_native_delivery_retry(state, actor, id, permission).await?;
     }
     // A native delivery has no Run to cancel: stopping it ends its team work.
+    // A thread that never had work (and has no legacy Run) is stopped the same way: it has
+    // nothing to end, and its stop is recorded with who stopped it and why.
     if action == "stop"
-        && let Some(org) =
-            sqlx::query_scalar::<_, Uuid>("SELECT org_id FROM team_work WHERE thread_id=$1")
-                .bind(id)
-                .fetch_optional(&state.pool)
-                .await?
+        && let Some(org) = sqlx::query_scalar::<_, Uuid>("SELECT r.org_id FROM resources r WHERE r.id=$1 AND r.kind='thread' AND (EXISTS(SELECT 1 FROM team_work WHERE thread_id=r.id) OR NOT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=r.id))")
+            .bind(id)
+            .fetch_optional(&state.pool)
+            .await?
     {
-        crate::team_work::member_stop(state, actor, org, id).await?;
+        let reason = payload["reason"].as_str().filter(|r| !r.trim().is_empty());
+        crate::team_work::member_stop(state, actor, org, id, reason).await?;
         return Ok(json!({}));
     }
     // A native delivery's question is a `team_questions` row, answered by the member it asked.
