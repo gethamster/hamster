@@ -15,6 +15,8 @@ use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+pub mod wind_down;
+
 const ROOT: &str = "/sandbox/.coding";
 const APP: &str = "/sandbox/app";
 /// The repositories checked out on demand in this thread.
