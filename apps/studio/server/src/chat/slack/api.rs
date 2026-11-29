@@ -376,7 +376,9 @@ pub(crate) async fn post_blocks(
 }
 
 /// Replaces the message `ts` in `channel` with `text` and `blocks` (`chat.update`; an edit does
-/// not notify anyone). An empty `blocks` list updates the text only: Slack rejects `blocks: []`.
+/// not notify anyone). An empty `blocks` list updates the text as Markdown (or Slack mrkdwn when
+/// over `MARKDOWN_TEXT_MAX`) without sending `blocks: []`, which Slack rejects. Non-empty `blocks`
+/// keep `plain(text)` as the notification and no-blocks fallback.
 /// `Ok(false)` when the message can no longer be edited (deleted, too old, or not the app's
 /// own): the caller posts a new one. Any other refusal, a rate limit included, is an error, so
 /// a failed edit never turns into a new post.
@@ -387,14 +389,23 @@ pub(crate) async fn update_blocks(
     text: &str,
     blocks: Vec<Value>,
 ) -> AppResult<bool> {
-    let text = bounded(&plain(text));
-    let body = if blocks.is_empty() {
-        json!({"channel": channel, "ts": ts, "text": text})
-    } else {
-        json!({"channel": channel, "ts": ts, "text": text, "blocks": blocks})
-    };
+    let body = update_body(channel, ts, text, blocks);
     let response = request(token, "chat.update", body).await?;
     update_outcome(&response)
+}
+
+fn update_body(channel: &str, ts: &str, text: &str, blocks: Vec<Value>) -> Value {
+    if blocks.is_empty() {
+        if adam_channel_slack::limits::js_length(text) <= MARKDOWN_TEXT_MAX {
+            json!({"channel": channel, "ts": ts, "markdown_text": text})
+        } else {
+            let text = bounded(&adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(text));
+            json!({"channel": channel, "ts": ts, "text": text})
+        }
+    } else {
+        let text = bounded(&plain(text));
+        json!({"channel": channel, "ts": ts, "text": text, "blocks": blocks})
+    }
 }
 
 fn update_outcome(response: &Value) -> AppResult<bool> {
@@ -656,5 +667,131 @@ mod tests {
         assert!(!lost_thread(&AppError::Unavailable(
             "Slack refused chat.postMessage (ratelimited).".into(),
         )));
+    }
+
+    #[test]
+    fn update_body_keeps_markdown_links_without_blocks_and_plain_fallback_with_blocks() {
+        let url = "https://foundry.tryhamster.dev/#thread=1";
+        let short = format!("Title\nStatus\n[Open in Hamster]({url})");
+        let md = update_body("C9", "1.1", &short, Vec::new());
+        assert_eq!(md["channel"], "C9");
+        assert_eq!(md["ts"], "1.1");
+        assert_eq!(md["markdown_text"], short);
+        assert!(md.get("text").is_none());
+        assert!(md.get("blocks").is_none());
+
+        let long = format!(
+            "{}\n[Open in Hamster]({url})",
+            "a".repeat(MARKDOWN_TEXT_MAX)
+        );
+        let mrkdwn = update_body("C9", "1.1", &long, Vec::new());
+        assert!(mrkdwn.get("markdown_text").is_none());
+        assert!(mrkdwn.get("blocks").is_none());
+        let mrkdwn_text = mrkdwn["text"].as_str().expect("long update text");
+        assert!(
+            mrkdwn_text.contains(&format!("<{url}|Open in Hamster>")),
+            "long update must preserve Slack mrkdwn link: {}",
+            &mrkdwn_text[mrkdwn_text.len().saturating_sub(120)..]
+        );
+
+        let blocks = vec![json!({"type": "section", "text": {"type": "mrkdwn", "text": "hi"}})];
+        let with_blocks = update_body("C9", "1.1", &short, blocks.clone());
+        assert!(with_blocks.get("markdown_text").is_none());
+        assert_eq!(with_blocks["text"], "Title\nStatus\nOpen in Hamster");
+        assert_eq!(with_blocks["blocks"], json!(blocks));
+    }
+
+    #[tokio::test]
+    async fn thread_list_parent_post_and_update_keep_clickable_open_link() {
+        use axum::{Json, Router};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        let calls: Arc<Mutex<Vec<(String, HashMap<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let recorded = calls.clone();
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                let fields: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
+                    .into_owned()
+                    .collect();
+                recorded.lock().unwrap().push((method, fields));
+                Json(json!({"ok": true, "channel": "C9", "ts": "1.1"}))
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind stub slack");
+        let base_url = format!("http://{}", listener.local_addr().expect("stub addr"));
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: only non-ignored unit test that sets STUDIO_SLACK_API_URL.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
+
+        let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let initial = crate::chat::thread_list::channel_parent(
+            "A revoked model provider parks a team workspace forever",
+            "building",
+            &format!("Started work. Open in Hamster: {url}"),
+        );
+        let updated = crate::chat::thread_list::channel_parent(
+            "A revoked model provider parks a team workspace forever",
+            "released",
+            &format!(
+                "On “A revoked model provider parks a team workspace forever”, \
+                 “A revoked model provider never parks a team workspace” was merged. \
+                 Open in Hamster: {url}"
+            ),
+        );
+
+        let posted = post_blocks("xoxb-test", "C9", None, &initial, Vec::new()).await;
+        let edited = update_blocks("xoxb-test", "C9", "1.1", &updated, Vec::new()).await;
+
+        // SAFETY: restore process environment after mock calls complete.
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+
+        assert!(posted.is_ok(), "post_blocks failed: {posted:?}");
+        assert_eq!(edited.unwrap(), true);
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2, "expected post + update: {calls:?}");
+
+        let (post_method, post_fields) = &calls[0];
+        assert_eq!(post_method, "chat.postMessage");
+        let expected_link = format!("[Open in Hamster]({url})");
+        assert!(
+            post_fields
+                .get("markdown_text")
+                .is_some_and(|md| md.contains(&expected_link)),
+            "chat.postMessage must send clickable markdown_text link, got: {post_fields:?}"
+        );
+        assert!(
+            !post_fields.contains_key("text"),
+            "chat.postMessage with markdown_text must omit text: {post_fields:?}"
+        );
+
+        let (update_method, update_fields) = &calls[1];
+        assert_eq!(update_method, "chat.update");
+        assert!(
+            update_fields
+                .get("markdown_text")
+                .is_some_and(|md| md.contains(&expected_link)),
+            "chat.update must send clickable markdown_text link, got: {update_fields:?}"
+        );
+        assert!(
+            !update_fields.contains_key("text"),
+            "chat.update with markdown_text must omit text: {update_fields:?}"
+        );
     }
 }
