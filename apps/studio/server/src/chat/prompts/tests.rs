@@ -1537,24 +1537,100 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
 }
 
 #[test]
-fn a_decided_card_becomes_its_title_and_who_decided() {
+fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     use super::super::slack::outcome_blocks;
-    let item = &items(&decision("Use one queue", "Because."))[0];
+    let item = &items(&decision(
+        "Use one queue",
+        "Proposed by Max from local work on oss-system branch b. Quiet DMs matter.",
+    ))[0];
     let mut detail = item.detail.clone();
     detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
         "change": "accepted", "decidedBy": {"actor": "Edwin"}}}));
-    let (_, blocks) = crate::chat::slack::outcome_blocks(&lead(&detail), &detail);
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Use one queue") && all.contains("*Accepted* by Edwin"),
+        all.contains("Use one queue")
+            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("From local work on oss-system branch b")
+            && all.contains("*Accepted* by Edwin"),
         "{all}"
     );
+    assert!(text.contains("Why: Quiet DMs matter."), "{text}");
     assert!(!all.contains("\"actions\""), "{all}");
+
+    // Rejected via Slack button/typed reply with a reason.
     detail["outcome"] =
-        elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
+        json!({"answer": "Reject: two queues are clearer", "by": "U1", "at": 1_700_000_000});
+    let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
+    let all = texts(&blocks);
     assert!(
-        texts(&crate::chat::slack::outcome_blocks(&lead(&detail), &detail).1).contains("Rejected")
+        all.contains("Use one queue")
+            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("*Rejected* by <@U1>")
+            && all.contains("two queues are clearer"),
+        "{all}"
     );
+    assert!(text.contains("Why: Quiet DMs matter."), "{text}");
+    assert!(!all.contains("\"actions\""), "{all}");
+
+    // Retired via event sync.
+    detail["outcome"] = elsewhere(&json!({"name": "decision.requested", "data": {
+        "change": "retired", "decidedBy": {"actor": "Edwin"}}}));
+    let all = texts(&outcome_blocks(&lead(&detail), &detail).1);
+    assert!(
+        all.contains(">Why: Quiet DMs matter.") && all.contains("*Retired* by Edwin"),
+        "{all}"
+    );
+
+    // Long title (> 90 chars) keeps both the full body and why, and escapes Slack tokens.
+    let long = format!(
+        "Grouped per sender: {} <!channel> & <https://bad.example>",
+        "reasons go on and on ".repeat(6)
+    );
+    let long_item = &items(&decision(&long, "Keep context visible after resolving."))[0];
+    let mut long_detail = long_item.detail.clone();
+    long_detail["outcome"] = json!({"answer": "Accept", "by": "U2", "at": 1_700_000_000});
+    let (text, blocks) = outcome_blocks(&lead(&long_detail), &long_detail);
+    let all = texts(&blocks);
+    assert!(
+        all.contains("reasons go on and on")
+            && all.contains("&lt;!channel&gt;")
+            && all.contains(">Why: Keep context visible after resolving.")
+            && all.contains("*Accepted* by <@U2>"),
+        "{all}"
+    );
+    assert!(!all.contains("<!channel>"), "must escape mrkdwn: {all}");
+    assert!(
+        text.contains("reasons go on and on")
+            && text.contains("Why: Keep context visible after resolving."),
+        "{text}"
+    );
+
+    // Empty description: no empty section block, cleanly collapses to divider + title + outcome.
+    let bare = &items(&decision("Use one queue", ""))[0];
+    let mut bare_detail = bare.detail.clone();
+    bare_detail["outcome"] =
+        elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
+    let (text, blocks) = outcome_blocks(&lead(&bare_detail), &bare_detail);
+    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert!(texts(&blocks).contains("Rejected"));
+    assert!(text.starts_with("Use one queue\n"), "{text}");
+
+    // Oversized description is truncated within Slack's 3000-char section limit.
+    let mut huge_detail = bare.detail.clone();
+    huge_detail["card"]["body"] = json!("x".repeat(4000));
+    huge_detail["card"]["why"] = json!("y".repeat(500));
+    huge_detail["outcome"] = json!({"answer": "Accept", "by": "U1", "at": 1_700_000_000});
+    let (_, blocks) = outcome_blocks(&lead(&huge_detail), &huge_detail);
+    let desc_text = blocks[2]["text"]["text"]
+        .as_str()
+        .expect("description section");
+    assert!(
+        desc_text.chars().count() <= 3000,
+        "len={}",
+        desc_text.chars().count()
+    );
+    assert!(desc_text.ends_with('…'));
 }
 
 fn submitted() -> Value {

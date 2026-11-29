@@ -905,8 +905,36 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// A decision card's description lines (`body` and `why`), escaped for Slack mrkdwn.
+fn decision_description(card: &Value) -> Option<String> {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let mut lines = Vec::new();
+    if let Some(body) = words("body") {
+        lines.push(escaped(body));
+    }
+    if let Some(why) = words("why") {
+        lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
+    }
+    (!lines.is_empty()).then(|| cut(&lines.join("\n"), 3000))
+}
+
+/// Plain-text decision description for Slack notification fallback text.
+fn decision_description_plain(card: &Value) -> Option<String> {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let mut lines = Vec::new();
+    if let Some(body) = words("body") {
+        lines.push(body.to_owned());
+    }
+    if let Some(why) = words("why") {
+        lines.push(format!("Why: {}", why.replace('\n', " ")));
+    }
+    (!lines.is_empty()).then(|| cut(&lines.join("\n"), 3000))
+}
+
 /// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
-/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+/// with the answer, who gave it and when. Decision cards keep their description (`body`, `why`,
+/// `source`) so readers can still see what the decision was about. No actions block, so buttons
+/// are gone.
 pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
     let outcome = &detail["outcome"];
     let answer = outcome["answer"]
@@ -946,6 +974,7 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         let (mark, done) = match action {
             "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
             "Reject" | "Rejected" => ("", "Rejected"),
+            "retire" | "Retire" | "Retired" => ("", "Retired"),
             _ => ("", "Withdrawn"),
         };
         let reason = if reason.is_empty() {
@@ -985,17 +1014,36 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
         }
     };
-    let text = format!("{question}\n{}", api::plain(&line));
-    // A card collapses to its title; an older prompt keeps its question.
-    let title = detail["card"]["title"]
+    let card = &detail["card"];
+    let decision_desc = (detail["decide"] == true)
+        .then(|| decision_description(card))
+        .flatten();
+    let decision_desc_plain = (detail["decide"] == true)
+        .then(|| decision_description_plain(card))
+        .flatten();
+    let text = match decision_desc_plain {
+        Some(desc) => format!("{question}\n{desc}\n{}", api::plain(&line)),
+        None => format!("{question}\n{}", api::plain(&line)),
+    };
+    // A card collapses to its title (decision cards keep their description); an older prompt
+    // keeps its question.
+    let title = card["title"]
         .as_str()
         .map(|title| format!("*{}*", escaped(title)))
         .unwrap_or_else(|| api::bounded_section(question));
-    let blocks = vec![
+    let mut blocks = vec![
         json!({"type": "divider"}),
         json!({"type": "section", "text": {"type": "mrkdwn", "text": title}}),
-        json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}),
     ];
+    if let Some(desc) = decision_desc {
+        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": desc}}));
+    }
+    if detail["decide"] == true
+        && let Some(source) = card["source"].as_str().filter(|s| !s.trim().is_empty())
+    {
+        blocks.push(context(escaped(source)));
+    }
+    blocks.push(json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}));
     (text, blocks)
 }
 

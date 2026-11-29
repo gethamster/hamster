@@ -508,6 +508,7 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
         outcome["answer"] = match data["change"].as_str() {
             Some("accepted") => json!("Accepted"),
             Some("rejected") => json!("Rejected"),
+            Some("retired") => json!("Retired"),
             _ => json!("Withdrawn"),
         };
         if let Some(name) = data["decidedBy"]["actor"].as_str() {
