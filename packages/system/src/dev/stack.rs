@@ -399,11 +399,6 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {
         studio.env("STUDIO_WORKSPACE_IDLE_SECONDS", idle);
     }
-    // Optional: what new delivery sandboxes start with (`full` switches back to the whole
-    // knowledge tree; `team_work/knowledge_bundle.rs`).
-    if let Some(start) = env::var_os("SYSTEM_DELIVERY_KNOWLEDGE") {
-        studio.env("SYSTEM_DELIVERY_KNOWLEDGE", start);
-    }
     // Optional preview runtime origin; Studio offers `team.preview` only when it is set.
     if let Some(url) = env::var_os("STUDIO_SANDBOX_PREVIEW_URL") {
         studio.env("STUDIO_SANDBOX_PREVIEW_URL", url);

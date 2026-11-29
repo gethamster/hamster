@@ -52,6 +52,11 @@ struct Scripted {
     admitted_payloads: Mutex<Vec<Value>>,
     fail_save_after_admission: Mutex<Option<PathBuf>>,
     preflight_fails: Mutex<bool>,
+    /// The sandbox's own helper refuses the export, as an older image's does.
+    preflight_refused: Mutex<bool>,
+    /// The provider refuses every start and the sandbox stays stopped, as a
+    /// Docker-capable sandbox past its 24-hour limit does.
+    start_refused: Mutex<bool>,
     preflight_requests: Mutex<Vec<(Authority, String, String)>>,
     /// Logical stage markers only; these do not model native guest files or process death.
     staged_targets: Mutex<std::collections::HashSet<String>>,
@@ -160,6 +165,13 @@ impl Placement for Scripted {
             !*self.preflight_fails.lock().unwrap(),
             "logical export exceeds transfer limit"
         );
+        if *self.preflight_refused.lock().unwrap() {
+            return Err(placement::HelperRefused {
+                exit_code: 1,
+                stderr: "kata-workspace: a path led outside of the filesystem\n".into(),
+            }
+            .into());
+        }
         Ok(())
     }
     async fn transfer_workspace(
@@ -473,6 +485,14 @@ impl Placement for Scripted {
                 &tonic::Status::failed_precondition(
                     "sandbox must be Stopped, Suspended, Completed, or a failed main-process \
                      Error to start (current phase: Error); stop the sandbox before retrying start",
+                ),
+            ));
+        }
+        if *self.start_refused.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::internal(
+                    "start sandbox failed: isolated guest operation failed; inspect adapter logs",
                 ),
             ));
         }
@@ -6620,6 +6640,9 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
 
 #[path = "promotion_retry_tests.rs"]
 mod promotion_retry_tests;
+
+#[path = "docker_recovery_tests.rs"]
+mod docker_recovery_tests;
 
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {

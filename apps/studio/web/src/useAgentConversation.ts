@@ -13,6 +13,7 @@ import { agentFailureReason } from "./agent-delivery.mjs";
  * 3 s read retries, and the messages already shown stay. */
 export function useAgentConversation(id?:string){
  const [messages,setMessages]=useState<AgentMessage[]>([]);
+ const [loaded,setLoaded]=useState(false);
  const [failedTurn,setFailedTurn]=useState("");
  const [refusal,setRefusal]=useState("");
  // Cursor of the older stored page, when Studio's history holds more than one page.
@@ -22,13 +23,14 @@ export function useAgentConversation(id?:string){
  useEffect(()=>{
   // The conversation this tab last showed appears at once on reload; the first read replaces it.
   const userId=apiSession()?.user.id;const tab=userId?tabCache(userId):null;
-  setMessages(id&&tab?tab.read<AgentMessage[]>(CONVERSATION_SLOT,id)??[]:[]);setFailedTurn("");setRefusal("");setBefore("");if(!id)return;
+  const cached=id&&tab?tab.read<AgentMessage[]>(CONVERSATION_SLOT,id)??[]:[];
+  setMessages(cached);setLoaded(cached.length>0);setFailedTurn("");setRefusal("");setBefore("");if(!id)return;
   let disposed=false;let streaming=false;let events:any[]=[];let older:any[]=[];
   const controller=new AbortController();
   const stop=()=>{disposed=true;controller.abort();window.clearInterval(timer);};
   const failed=(cause:unknown)=>{
    if(disposed||!isAccessRefusal(cause))return;
-   stop();tab?.forget(CONVERSATION_SLOT,id);setMessages([]);setFailedTurn("");setRefusal(userMessage(cause));
+   stop();tab?.forget(CONVERSATION_SLOT,id);setMessages([]);setLoaded(true);setFailedTurn("");setRefusal(userMessage(cause));
   };
   let streamCursor:AgentStreamCursor|null=null;
   // `keep`: the 3 s reads keep the messages for reload; stream events do not, so a fast stream
@@ -53,7 +55,7 @@ export function useAgentConversation(id?:string){
     if(snapshotCursor&&(streamCursor?.sessionId!==snapshotCursor.sessionId||snapshotCursor.nextIndex>streamCursor.nextIndex))streamCursor=snapshotCursor;
     if(older.length===0&&conversation.before)setBefore(conversation.before);
     // The first read always publishes, so it replaces the kept copy even when it holds no events.
-    const merged=mergeAgentHistory(events,incoming);if(merged!==events||!read){events=merged;read=true;publish(true);}
+    const merged=mergeAgentHistory(events,incoming);if(merged!==events||!read){events=merged;read=true;setLoaded(true);publish(true);}
     if(conversation.agentSessionId&&!streaming){
      streaming=true;
      const sessionId=conversation.agentSessionId;
@@ -73,5 +75,5 @@ export function useAgentConversation(id?:string){
   void load();const timer=window.setInterval(()=>void load(),3000);
   return stop;
  },[id]);
- return {messages,failedTurn,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
+ return {messages,loaded,failedTurn,refusal,hasOlder:before!=="",loadOlder:()=>loadOlder.current()};
 }

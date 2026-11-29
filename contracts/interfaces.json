@@ -122,9 +122,9 @@
       }
     },
     "studio-agent-api": {
-      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. L4 reserve(coding), coding(native), get(answerOp). L5 previewLink. L6 model.selection. L7 guidance roles. L8 complete. L9 startDelivery. L10 media.read. L11 media parts. L12 lessons. L13 pickup. L14 followsFrom. L15 threads q. L16 knowledge.read pages. L17 comment, knowledge, submit(title,description,media), complete(moreComing). L18 knowledge.draft changes (save changed/removed, restore changes), no revision file limit. L19 team.knowledge.used (runtime: the knowledge a delivery used, logged per use). L20 team.knowledge.read and team.knowledge.search (runtime: one document, or a line or word search, at the thread's bound revision). L21 vocabulary relateTerms, correct instruction and relations",
+      "summary": "/internal/agent/ tools, docs, broker, admission, OAuth, model auth. Levels 4 coding, answerOp; 5 previewLink; 6 model.selection; 7 guidance roles; 8 complete; 9 startDelivery; 10-11 media read, parts; 12 lessons; 13 pickup; 14 followsFrom; 15 threads q; 16 knowledge pages; 17 comment, submit, moreComing; 18 draft changes; 19 knowledge.used; 20 knowledge read/search; 21 relateTerms; 22 read offsets",
       "provider": "studio",
-      "serves": {"min": 1, "max": 21},
+      "serves": {"min": 1, "max": 22},
       "consumers": {
         "agent": {"speaks": 1}
       }
@@ -158,7 +158,7 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens, reads dependency preparations and relays the sandbox agent's Studio calls. L2 resumeRequestedAt; L3 hostedCoding (desired environments); L4 hostedCoding (activation); L5 lifecycle thread_media(_part); L6 lost stepUp (size step-up said on the thread); L7 Settings > Delivery: desired sizes (the thread sizes the owner's host offers), desired delivery (each thread's Docker mode, size and largest size), activate sandbox (the size and Docker state it placed); L8 thread_knowledge accepts=index (the thread's guidance, INDEX.md and .revision, unless the install sets SYSTEM_DELIVERY_KNOWLEDGE=full; without accepts, the whole tree).",
+      "summary": "The thread owner reads desired state, reports lifecycle, gets agent tokens, reads dependency preparations and relays agent calls. Levels 2 resumeRequestedAt; 3-4 hostedCoding environments, activation; 5 thread media; 6 lost stepUp; 7 delivery sizes and Docker; 8 thread_knowledge (guidance, INDEX.md, .revision) for every owner, with or without accepts=index; never the whole tree",
       "provider": "studio",
       "serves": {"min": 1, "max": 8},
       "consumers": {

@@ -3908,7 +3908,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "When a thread's delivery sandbox starts, the owner places the documents the thread follows in full, an index of every other document and the bound revision; the install setting SYSTEM_DELIVERY_KNOWLEDGE=full places the whole tree instead.",
+            "text": "When a thread's delivery sandbox starts, the owner places the documents the thread follows in full, an index of every other document and the bound revision. No sandbox gets the whole tree, and no setting brings it back; an older owner gets the same start.",
             "id": "move-1",
             "references": [
               {
@@ -3928,7 +3928,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "The coding session reads a document or searches every document with system-agent knowledge, through the sandbox relay under the thread's grant; Studio answers at the bound revision and logs each fetch.",
+            "text": "The coding session reads a document or searches every document with system-agent knowledge, through the sandbox relay under the thread's grant; Studio answers at the bound revision and logs each fetch. A large document comes whole, in pages, and a search reads every page.",
             "id": "move-1",
             "references": [
               {
@@ -3975,6 +3975,26 @@
                 "kind": "journey",
                 "file": "28-sandbox-reports.json",
                 "step": "a-fetch-fails-clearly-when-hamster-is-down"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D85": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A sandbox whose copy to Docker is refused three times, or that the provider will not start again, is replaced on a Docker-capable sandbox from its last code checkpoint; the thread says why.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker"
               }
             ]
           }
@@ -11855,6 +11875,46 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "a-change-merges-past-a-moved-main"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D84": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "An open change whose exact work already reached main another way, through a second change or a merge outside Hamster, reads Merged within about half a minute and leaves Needs attention and the open changes; an approved one is recorded Merged, not held.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-change-already-on-main-reads-merged"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D85": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Once every change on a thread is merged or rejected, including one whose work reached main another way, the thread's attention no longer says a change waits for review, in the thread list, on the thread page and over MCP.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-thread-whose-changes-all-ended-stops-asking-for-review"
               }
             ]
           }

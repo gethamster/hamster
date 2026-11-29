@@ -868,6 +868,30 @@ pub(super) async fn branches(
     threads: &[Uuid],
 ) -> AppResult<HashMap<Uuid, Branch>> {
     let api = Api::new(binding)?;
+    let graph = retained(pool, binding).await?;
+    compare(&api, &binding.base_branch, threads, graph).await
+}
+
+/// Where each of `heads` stands against the base branch, by its key: a submission whose
+/// exact head the base holds reads [`State::Merged`]. The same comparison as [`branches`],
+/// for heads the caller names instead of thread branch tips.
+pub(super) async fn commits(
+    pool: &sqlx::PgPool,
+    binding: &RepositoryBinding,
+    heads: HashMap<Uuid, String>,
+) -> AppResult<HashMap<Uuid, Branch>> {
+    if heads.values().any(|head| !oid(head)) {
+        return Err(invalid("commit"));
+    }
+    let api = Api::new(binding)?;
+    let graph = retained(pool, binding).await?;
+    let history = api
+        .history(&format!("refs/heads/{}", binding.base_branch), None)
+        .await?;
+    resolve(&api, history, heads, graph).await
+}
+
+async fn retained(pool: &sqlx::PgPool, binding: &RepositoryBinding) -> AppResult<Retained> {
     let key = (
         binding.repository_id.clone(),
         binding
@@ -875,24 +899,32 @@ pub(super) async fn branches(
             .clone()
             .ok_or_else(|| invalid("remote config"))?,
     );
-    let graph = match binding.repository_id.parse() {
+    Ok(match binding.repository_id.parse() {
         Ok(repository) => Retained::open(pool, repository, key).await,
         Err(_) => Retained::new(key),
-    };
-    compare(&api, &binding.base_branch, threads, graph).await
+    })
 }
 
 async fn compare(
     api: &Api,
     base_branch: &str,
     threads: &[Uuid],
-    mut graph: Retained,
+    graph: Retained,
 ) -> AppResult<HashMap<Uuid, Branch>> {
     let base_reference = format!("refs/heads/{base_branch}");
     let (history, heads) = tokio::try_join!(
         api.history(&base_reference, None),
         api.thread_heads(threads),
     )?;
+    resolve(api, history, heads, graph).await
+}
+
+async fn resolve(
+    api: &Api,
+    history: History,
+    heads: HashMap<Uuid, String>,
+    mut graph: Retained,
+) -> AppResult<HashMap<Uuid, Branch>> {
     let base = history.sha.clone();
     let mut resolved = HashMap::new();
     let mut requested = HashSet::new();
