@@ -248,27 +248,66 @@ function waitingOn(entry, viewerId) {
   return list ? `Waiting on ${list}` : null;
 }
 
+const PRIMARY_OUTCOME_STATES = new Set(['closed', 'reopened', 'finished', 'more_coming', 'completed', 'failed', 'stopped']);
+
+/**
+ * Visibility tier of a conversation entry (`thread_conversation.rs`): 'primary', 'quiet', or
+ * 'hidden'. Uses the server-classified `entry.visibility` when present and falls back to the
+ * identical classification for older payloads or test fixtures.
+ */
+export function entryVisibility(entry) {
+  if (entry?.visibility === 'primary' || entry?.visibility === 'quiet' || entry?.visibility === 'hidden') {
+    return entry.visibility;
+  }
+  switch (entry?.kind) {
+    case 'comment':
+    case 'media':
+    case 'change':
+    case 'revision':
+    case 'review_requested':
+    case 'shared':
+      return 'primary';
+    case 'outcome':
+      return PRIMARY_OUTCOME_STATES.has(entry.data?.state) ? 'primary' : 'hidden';
+    case 'joined':
+    case 'participant_added':
+    case 'participant_removed':
+    case 'nudge':
+      return 'quiet';
+    default:
+      return 'hidden';
+  }
+}
+
 /**
  * What people did around the thread that no other line shows, attributed. Joins, changes,
- * acceptances and outcomes have their own lines; messages are bubbles; back-to-back revisions are
- * one line (`revisionRuns`).
+ * acceptances and outcomes have their own lines; messages and comments are bubbles; back-to-back
+ * revisions are one line (`revisionRuns`). Visibility follows the server's classification.
  */
 function conversation(thread) {
   return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap(entry => {
     const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
-    switch (entry.kind) {
-      case 'participant_added':
-      case 'participant_removed':
+    const visibility = entryVisibility(entry);
+    if (visibility === 'hidden') {
+      // Rejected and retired proposals keep their dedicated web timeline line even though
+      // decisions are excluded from Slack two-way sync.
+      return entry.kind === 'decision' && ['reject', 'retire'].includes(entry.data?.action)
+        ? [{ ...base, quote: entry.body ?? null }]
+        : [];
+    }
+    if (visibility === 'quiet') {
+      if (entry.kind === 'joined') return [];
+      if (entry.kind === 'participant_added' || entry.kind === 'participant_removed') {
         return [{ ...base, kind: 'person', system: true }];
-      case 'nudge':
-        return [{ ...base, system: true }];
-      // A comment, on the thread or on one of its changes or proposals, is a person's words: a
-      // bubble (`exchangeMessages`), with what it is about above it.
+      }
+      return [{ ...base, system: true }];
+    }
+    switch (entry.kind) {
+      // Comments are bubbles (`exchangeMessages`); media and changes have dedicated renderers.
       case 'comment':
+      case 'media':
+      case 'change':
         return [];
-      case 'review_requested':
-      case 'shared':
-        return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
         // A line that carries its two versions opens on its changes in the side panel.
@@ -276,13 +315,12 @@ function conversation(thread) {
         // Its change note, the writer's reason, is quoted under the line.
         return [{ ...base, artifactId, quote: entry.body ?? null, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
-      case 'decision':
-        return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
       // Close and Reopen (decision 3b0dca1d): "<name> closed the thread as finished: <note>".
+      // Delivery endings and results are rendered by `ending` and `results`.
       case 'outcome':
         return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
       default:
-        return [];
+        return [{ ...base, quote: entry.body ?? null }];
     }
   });
 }

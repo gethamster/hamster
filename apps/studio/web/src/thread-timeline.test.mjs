@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
+import { entryVisibility, exchangeMessages, openingMessage, revisionEntryId, revisionVersions, shownMessages, timelineEvents, timelinePlacements } from './thread-timeline.mjs';
 import { sandboxStatus, sandboxSummary, shortenIds, paragraphs } from './sandbox-summary.mjs';
 import { branchTitle, subjectTitle } from './change-title.mjs';
 
@@ -355,4 +355,34 @@ test("a delivery sandbox's comment says whose sandbox wrote it and is never the 
   assert.equal(sandbox.authorId, undefined);
   assert.equal(own.author, 'Max');
   assert.equal(own.outgoing, true);
+});
+
+test('entry visibility matches the server classification and drives timeline rendering', () => {
+  for (const kind of ['comment', 'media', 'change', 'revision', 'review_requested', 'shared']) {
+    assert.equal(entryVisibility({ kind, data: {} }), 'primary', `${kind} should be primary`);
+  }
+  for (const state of ['closed', 'reopened', 'finished', 'more_coming', 'completed', 'failed', 'stopped']) {
+    assert.equal(entryVisibility({ kind: 'outcome', data: { state } }), 'primary', `outcome:${state} should be primary`);
+  }
+  assert.equal(entryVisibility({ kind: 'outcome', data: {} }), 'hidden');
+  assert.equal(entryVisibility({ kind: 'outcome', data: { state: 'unknown_state' } }), 'hidden');
+  for (const kind of ['joined', 'participant_added', 'participant_removed', 'nudge']) {
+    assert.equal(entryVisibility({ kind, data: {} }), 'quiet', `${kind} should be quiet`);
+  }
+  for (const kind of ['idle', 'review_withdrawn', 'picked_up', 'message', 'proposal', 'decision', 'unknown_kind']) {
+    assert.equal(entryVisibility({ kind, data: {} }), 'hidden', `${kind} should be hidden`);
+  }
+
+  // Server-supplied visibility tier takes precedence for new/future entries.
+  const entries = [
+    { entryId: 'v1', kind: 'future_primary', visibility: 'primary', at: '2026-11-28T10:00:00Z', summary: 'Primary server event', body: 'Details', by: { memberId: 'ed', name: 'Edwin' }, data: {} },
+    { entryId: 'v2', kind: 'future_quiet', visibility: 'quiet', at: '2026-11-28T10:01:00Z', summary: 'Quiet server event', by: { memberId: 'ed', name: 'Edwin' }, data: {} },
+    { entryId: 'v3', kind: 'review_withdrawn', visibility: 'hidden', at: '2026-11-28T10:02:00Z', summary: 'Max took Edwin off the review', by: { memberId: 'max', name: 'Max' }, data: {} },
+    { entryId: 'v4', kind: 'idle', visibility: 'hidden', at: '2026-11-28T10:03:00Z', summary: 'The thread went idle', by: null, data: {} },
+  ];
+  const lines = timelineEvents({ id: 't', projectId: 'p', members, records: { artifacts: [] }, teamWork: null, conversation: entries });
+  assert.deepEqual(lines.map(line => [line.entry, line.text, Boolean(line.system), line.quote ?? null]), [
+    ['future_primary', 'Primary server event', false, 'Details'],
+    ['future_quiet', 'Quiet server event', true, null],
+  ]);
 });
