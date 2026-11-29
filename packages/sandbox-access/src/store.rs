@@ -389,6 +389,29 @@ impl Store {
         )
     }
 
+    /// The host of this tenant's registered issuer, when it is an exact HTTPS origin
+    /// that no other live tenant's registration and not `platform_issuer` uses: the
+    /// tenant's own Studio host.
+    pub(crate) fn own_issuer_host(
+        &self,
+        tenant: &str,
+        platform_issuer: &str,
+    ) -> anyhow::Result<Option<String>> {
+        self.validate_tenant(tenant)?;
+        let principals = self.principals()?;
+        let Some(own) = principals.get(tenant) else {
+            return Ok(None);
+        };
+        let issuer = own.principal.issuer();
+        let shared = issuer == platform_issuer
+            || principals.iter().any(|(other, registration)| {
+                other != tenant && !self.deleted(other) && registration.principal.issuer() == issuer
+            });
+        Ok((!shared)
+            .then(|| crate::own_origin::issuer_host(issuer))
+            .flatten())
+    }
+
     pub(crate) fn principals(&self) -> anyhow::Result<BTreeMap<String, Registration>> {
         match fs::read(self.root.join("principals.json")) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
@@ -980,6 +1003,55 @@ mod tests {
         assert_eq!(
             store.registration("tenant-a").expect("read"),
             Some(replaced)
+        );
+    }
+
+    #[test]
+    fn a_tenant_owns_its_issuer_host_only_when_no_live_tenant_or_the_platform_shares_it() {
+        let root = tempfile::tempdir().expect("private state");
+        let store = Store::open(root.path()).expect("store");
+        let own = |issuer: &str, subject: &str| Registration {
+            principal: system_identity::Principal::new(issuer, subject).expect("principal"),
+            ..registration("unused", None, None)
+        };
+        let a = "https://team-a.tryhamster.dev";
+        let platform = "https://platform.tryhamster.dev";
+        store
+            .register_identity("tenant-a", &own(a, "runtime-a"))
+            .expect("tenant a");
+        assert_eq!(
+            store
+                .own_issuer_host("tenant-a", platform)
+                .expect("read")
+                .as_deref(),
+            Some("team-a.tryhamster.dev")
+        );
+        assert_eq!(store.own_issuer_host("tenant-a", a).expect("read"), None);
+        assert_eq!(
+            store.own_issuer_host("tenant-c", platform).expect("read"),
+            None
+        );
+        // A second live tenant under the same issuer: neither owns the host.
+        store
+            .register_identity("tenant-b", &own(a, "runtime-b"))
+            .expect("tenant b");
+        assert_eq!(
+            store.own_issuer_host("tenant-a", platform).expect("read"),
+            None
+        );
+        assert_eq!(
+            store.own_issuer_host("tenant-b", platform).expect("read"),
+            None
+        );
+        // Once tenant b is deleted, tenant a owns its host again.
+        store.prepare("tenant-b").expect("placement");
+        store.remove("tenant-b").expect("removed");
+        assert_eq!(
+            store
+                .own_issuer_host("tenant-a", platform)
+                .expect("read")
+                .as_deref(),
+            Some("team-a.tryhamster.dev")
         );
     }
 
