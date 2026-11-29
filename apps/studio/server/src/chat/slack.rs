@@ -838,9 +838,41 @@ fn card_context(card: &Value) -> Option<Value> {
     (!line.is_empty()).then(|| context(line))
 }
 
+/// Shared top blocks for a decision card (both pending and resolved): divider, context header
+/// ("Decision for you · proposed by …"), full bold title + optional `>Why:` quote shown once
+/// without truncating and restating, and optional source line.
+fn decision_card_blocks(card: &Value) -> Vec<Value> {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+        .chain(card_context(card))
+        .collect();
+    // Legacy rows stored a truncated `title` alongside the full `body`; prefer `body` when
+    // present so the full statement is shown once and never duplicated.
+    let statement = words("body").or_else(|| words("title"));
+    let why = words("why");
+    let mut lines = Vec::new();
+    if let Some(statement) = statement {
+        let cap = if why.is_some() { 2400 } else { 2900 };
+        lines.push(format!("*{}*", escaped(&cut(statement, cap))));
+    }
+    if let Some(why) = why {
+        let why_text = why.replace('\n', " ");
+        lines.push(format!(">Why: {}", escaped(&cut(&why_text, 450))));
+    }
+    if !lines.is_empty() {
+        blocks
+            .push(json!({"type": "section", "text": {"type": "mrkdwn", "text": lines.join("\n")}}));
+    }
+    if let Some(source) = words("source") {
+        blocks.push(context(escaped(source)));
+    }
+    blocks
+}
+
 /// Prompt: one item as a card (`prompts::Card` as JSON): a grey context line, the words, a
 /// quoted reason, a grey source line, then the bold title on the option buttons and a button
-/// that opens `link`, and a grey hint on how to reply. Every word a person or an agent wrote
+/// that opens `link`, and a grey hint on how to reply. Decision cards show the full title once
+/// above the reason so it is never truncated and restated. Every word a person or an agent wrote
 /// is escaped.
 /// Empty when Slack cannot show the options, so the caller posts the text instead.
 pub(crate) fn prompt_card_blocks(
@@ -853,35 +885,40 @@ pub(crate) fn prompt_card_blocks(
         return Vec::new();
     };
     let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
-    // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
-    // apart from the one above it. The title is the line on the buttons, so they read as this
-    // card's.
-    let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
-        .chain(card_context(card))
-        .collect();
-    let mut lines = Vec::new();
-    if let Some(body) = words("body") {
-        lines.push(escaped(body));
-    }
-    if let Some(quote) = words("quote") {
-        lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
-    }
-    if let Some(why) = words("why") {
-        lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
-    }
-    if !lines.is_empty() {
-        let text = cut(&lines.join("\n"), 3000);
-        blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
-    }
-    if let Some(source) = words("source") {
-        blocks.push(context(escaped(source)));
-    }
-    if let Some(title) = words("title") {
-        blocks.push(json!({
-            "type": "section",
-            "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
-        }));
-    }
+    let mut blocks = if card["kind"] == "decision" {
+        decision_card_blocks(card)
+    } else {
+        // Slack stacks the app's posts under one header: a rule keeps each card, and its buttons,
+        // apart from the one above it. The title is the line on the buttons, so they read as this
+        // card's.
+        let mut blocks: Vec<Value> = std::iter::once(json!({"type": "divider"}))
+            .chain(card_context(card))
+            .collect();
+        let mut lines = Vec::new();
+        if let Some(body) = words("body") {
+            lines.push(escaped(body));
+        }
+        if let Some(quote) = words("quote") {
+            lines.extend(escaped(quote).lines().map(|line| format!(">{line}")));
+        }
+        if let Some(why) = words("why") {
+            lines.push(format!(">Why: {}", escaped(why).replace('\n', " ")));
+        }
+        if !lines.is_empty() {
+            let text = cut(&lines.join("\n"), 3000);
+            blocks.push(json!({"type": "section", "text": {"type": "mrkdwn", "text": text}}));
+        }
+        if let Some(source) = words("source") {
+            blocks.push(context(escaped(source)));
+        }
+        if let Some(title) = words("title") {
+            blocks.push(json!({
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": format!("*{}*", escaped(title))},
+            }));
+        }
+        blocks
+    };
     if !link.is_empty() {
         let label = words("open").unwrap_or(concat!("Open in ", studio_core::product_name!()));
         elements.push(json!({
@@ -905,8 +942,22 @@ fn escaped(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+/// Plain-text decision summary (full title once + optional `Why:`) for Slack notification fallback.
+fn decision_fallback_text(question: &str, card: &Value) -> String {
+    let words = |field: &str| card[field].as_str().filter(|text| !text.trim().is_empty());
+    let statement = words("body").or_else(|| words("title")).unwrap_or(question);
+    let mut lines = vec![cut(statement, 2400)];
+    if let Some(why) = words("why") {
+        let why_text = why.replace('\n', " ");
+        lines.push(format!("Why: {}", cut(&why_text, 450)));
+    }
+    lines.join("\n")
+}
+
 /// Prompt: a settled prompt's message, as (fallback text, blocks): the question, then one line
-/// with the answer, who gave it and when. No actions block, so its buttons are gone.
+/// with the answer, who gave it and when. Decision cards keep their description (`body`, `why`,
+/// `source`) so readers can still see what the decision was about. No actions block, so buttons
+/// are gone.
 pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Value>) {
     let outcome = &detail["outcome"];
     let answer = outcome["answer"]
@@ -946,6 +997,7 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
         let (mark, done) = match action {
             "Accept" | "Accepted" => (":white_check_mark: ", "Accepted"),
             "Reject" | "Rejected" => ("", "Rejected"),
+            "retire" | "Retire" | "Retired" => ("", "Retired"),
             _ => ("", "Withdrawn"),
         };
         let reason = if reason.is_empty() {
@@ -985,9 +1037,20 @@ pub(crate) fn outcome_blocks(question: &str, detail: &Value) -> (String, Vec<Val
             (None, None, _) => format!(":white_check_mark: Answered in {supabuild}{when}"),
         }
     };
+    let card = &detail["card"];
+    if detail["decide"] == true {
+        let text = format!(
+            "{}\n{}",
+            decision_fallback_text(question, card),
+            api::plain(&line)
+        );
+        let mut blocks = decision_card_blocks(card);
+        blocks.push(json!({"type": "context", "elements": [{"type": "mrkdwn", "text": line}]}));
+        return (text, blocks);
+    }
     let text = format!("{question}\n{}", api::plain(&line));
     // A card collapses to its title; an older prompt keeps its question.
-    let title = detail["card"]["title"]
+    let title = card["title"]
         .as_str()
         .map(|title| format!("*{}*", escaped(title)))
         .unwrap_or_else(|| api::bounded_section(question));
