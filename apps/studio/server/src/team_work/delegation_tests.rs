@@ -440,7 +440,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "message": "Deliver it.",
         "scopeId": drafted.0,
     });
-    let refused = delegate_as(&state, &approver, others).await;
+    let other_request = invocation(&state, &approver, "other-scope").await?;
+    let refused = delegate_as(&state, &other_request, others).await;
     let Err(AppError::Conflict(message)) = refused else {
         anyhow::bail!("expected an unaccepted-scope conflict, got {refused:?}");
     };
@@ -580,20 +581,22 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     };
     let before = all_threads(pool.clone()).await?;
     let long = ask("studio-tests", "m".repeat(12000));
-    let started = delegate_as(&state, &approver, long.clone()).await?;
+    let long_request = invocation(&state, &approver, "long-request").await?;
+    let started = delegate_as(&state, &long_request, long.clone()).await?;
     let thread: Uuid = serde_json::from_value(started["threadId"].clone())?;
     let task: String = sqlx::query_scalar("SELECT text FROM team_deliveries WHERE thread_id=$1")
         .bind(thread)
         .fetch_one(&pool)
         .await?;
     assert!(task.len() > START_MESSAGE_MAX, "{}", task.len());
-    let replay = delegate_as(&state, &approver, long).await?;
+    let replay = delegate_as(&state, &long_request, long).await?;
     assert_eq!(replay["threadId"], started["threadId"], "{replay}");
     assert_eq!(replay["replayed"], json!(true));
     assert_eq!(all_threads(pool.clone()).await?, before + 1);
+    let over_request = invocation(&state, &approver, "over-request").await?;
     let over = delegate_as(
         &state,
-        &approver,
+        &over_request,
         ask_with(
             "studio-tests-over",
             "m".repeat(12000),
@@ -701,7 +704,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         "message": "Deliver the scope.",
         "scopeId": old_scope,
     });
-    let declined = delegate_as(&state, &approver, deliver_old).await;
+    let old_request = invocation(&state, &approver, "old-request").await?;
+    let declined = delegate_as(&state, &old_request, deliver_old).await;
     let Err(AppError::Conflict(message)) = declined else {
         anyhow::bail!("expected the window-edge scope to stay proposed, got {declined:?}");
     };
@@ -799,7 +803,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // back to it; a value that is not a thread id is refused before any thread starts.
     let bad = delegate_as(&state, &approver, json!({"operationId":"follow-bad","title":"Follow up","message":"More work.","startDelivery":false,"followsFrom":"not-a-thread"})).await;
     assert!(matches!(bad, Err(AppError::Invalid(_))), "{bad:?}");
-    let followed = delegate_as(&state, &approver, json!({"operationId":"follow-up","title":"Follow up on the README","message":"More README work.","startDelivery":false,"followsFrom":thread})).await?;
+    let follow_request = invocation(&state, &approver, "follow-request").await?;
+    let followed = delegate_as(&state, &follow_request, json!({"operationId":"follow-up","title":"Follow up on the README","message":"More README work.","startDelivery":false,"followsFrom":thread})).await?;
     assert_eq!(followed["followsFrom"]["id"], json!(thread), "{followed}");
     let linked: Option<Uuid> =
         sqlx::query_scalar("SELECT follows_from FROM workspace_threads WHERE id=$1")
@@ -810,7 +815,8 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
             .await?;
     assert_eq!(linked, Some(thread));
     // A second new thread can follow from the same thread: each link is its own request.
-    let again = delegate_as(&state, &approver, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
+    let another_follow = invocation(&state, &approver, "another-follow").await?;
+    let again = delegate_as(&state, &another_follow, json!({"operationId":"follow-up-2","title":"More README follow-up","message":"Even more README work.","startDelivery":false,"followsFrom":thread})).await?;
     assert_eq!(again["followsFrom"]["id"], json!(thread), "{again}");
     Ok(())
 }
@@ -887,6 +893,16 @@ async fn workless(pool: PgPool, url: String) -> anyhow::Result<()> {
     assert_eq!(created, 1);
     let thread: Uuid = serde_json::from_value(threads[0].clone())?;
     assert_eq!(started_by(&pool, org, conversation).await?, vec![thread]);
+    // A replay cannot turn a deliberately record-only thread into delivery work.
+    let replay = delegate_as(
+        &state,
+        &chief,
+        json!({"title":"Another request","message":"Start work"}),
+    )
+    .await?;
+    assert_eq!(replay["threadId"], json!(thread));
+    assert_eq!(replay["replayed"], json!(true));
+    assert_eq!(replay["startDelivery"], json!(false));
     let listed = crate::integrations::external_agents::observed_threads(
         &state,
         org,

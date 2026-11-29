@@ -2380,14 +2380,11 @@ async fn delegate_thread(
         .first()
         .copied();
     if let Some(thread) = existing {
-        let delegated: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM team_delegations WHERE conversation_id=$1)",
-        )
-        .bind(conversation)
-        .fetch_one(&state.pool)
-        .await?;
+        let delegated = delegated_by(&state.pool, grant.org_id, conversation)
+            .await?
+            .contains(&thread);
         let has_work = has_work(&state.pool, thread).await?;
-        if delegated || (!start_delivery && has_work) {
+        if delegated || has_work || observed_state(&state.pool, thread).await? == "closed" {
             return receipt(state, thread, true).await;
         }
         if !start_delivery {
@@ -2746,14 +2743,20 @@ async fn record_origin(
     thread: Uuid,
     replayed: bool,
 ) -> AppResult<Value> {
-    // Once per thread: a retry returns the same thread and records nothing more.
+    // Serialize concurrent record-only calls so they cannot both record the origin.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
         .bind(grant.org_id)
         .bind(grant.actor_id)
         .bind(thread)
         .bind(json!({"conversationId": conversation}))
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     receipt(state, thread, replayed).await
 }
 
