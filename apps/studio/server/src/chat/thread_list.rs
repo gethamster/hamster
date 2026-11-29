@@ -295,9 +295,14 @@ pub(crate) fn posts_transcript(name: &str) -> bool {
     name == "thread.activity"
 }
 
-/// Timeline kinds that belong in the list channel (not DMs, proposals, or agent pickup).
+/// Timeline kinds that belong in the list channel: only allowlisted primary kinds.
 pub(crate) fn mirrors_timeline_kind(change: &str) -> bool {
-    !crate::thread_conversation::MIRROR_SKIP_KINDS.contains(&change)
+    crate::thread_conversation::mirrors_kind(change)
+}
+
+/// Whether a `thread.activity` event belongs in the list channel, including `outcome` state.
+pub(crate) fn mirrors_timeline_event(change: &str, data: &Value) -> bool {
+    crate::thread_conversation::mirrors_entry(change, data)
 }
 
 /// The ask already lives in this parent thread, so its own posts are the transcript.
@@ -730,6 +735,13 @@ async fn show_in_list(
     text: &str,
     event: &Value,
 ) -> AppResult<()> {
+    let is_activity = posts_transcript(event["name"].as_str().unwrap_or(""));
+    if is_activity {
+        let change = event["data"]["change"].as_str().unwrap_or("");
+        if !mirrors_timeline_event(change, &event["data"]["data"]) {
+            return Ok(());
+        }
+    }
     if let Some(problem) = channel_stopped(&install.token, list_channel).await? {
         tracing::info!(problem, "thread list is not posting");
         return Ok(());
@@ -742,7 +754,7 @@ async fn show_in_list(
     }
     let hash = body_hash(text);
     let parent_ts = if let Some(stored) = &existing
-        && posts_transcript(event["name"].as_str().unwrap_or(""))
+        && is_activity
         && stored.channel_id == list_channel
         && !former_hidden(&stored.parent_body_hash)
     {
@@ -781,11 +793,7 @@ async fn show_in_list(
             }
         }
     };
-    if !posts_transcript(event["name"].as_str().unwrap_or("")) {
-        return Ok(());
-    }
-    let change = event["data"]["change"].as_str().unwrap_or("");
-    if !mirrors_timeline_kind(change) {
+    if !is_activity {
         return Ok(());
     }
     let Some(line) = transcript_line(&event["data"]) else {
@@ -1505,8 +1513,45 @@ mod tests {
         assert!(posts_transcript("thread.activity"));
         assert!(!posts_transcript("thread.updated"));
         assert!(mirrors_timeline_kind("comment"));
-        assert!(!mirrors_timeline_kind("proposal"));
-        assert!(!mirrors_timeline_kind("message"));
+        assert!(mirrors_timeline_kind("media"));
+        assert!(mirrors_timeline_kind("change"));
+        assert!(mirrors_timeline_kind("revision"));
+        assert!(mirrors_timeline_kind("review_requested"));
+        assert!(mirrors_timeline_kind("shared"));
+        assert!(mirrors_timeline_kind("outcome"));
+        for excluded in [
+            "idle",
+            "review_withdrawn",
+            "joined",
+            "participant_added",
+            "participant_removed",
+            "nudge",
+            "message",
+            "proposal",
+            "decision",
+            "picked_up",
+            "unknown_kind",
+        ] {
+            assert!(
+                !mirrors_timeline_kind(excluded),
+                "{excluded} must not mirror to Slack"
+            );
+            assert!(
+                !mirrors_timeline_event(excluded, &json!({})),
+                "{excluded} event must not mirror to Slack"
+            );
+        }
+        for state in crate::thread_conversation::MIRROR_OUTCOME_STATES {
+            assert!(
+                mirrors_timeline_event("outcome", &json!({"state": state})),
+                "outcome state {state} must mirror to Slack"
+            );
+        }
+        assert!(!mirrors_timeline_event("outcome", &json!({})));
+        assert!(!mirrors_timeline_event(
+            "outcome",
+            &json!({"state": "unknown_state"})
+        ));
         assert!(already_in_parent(Some("C9"), Some("1.1"), "C9", "1.1"));
         assert!(!already_in_parent(Some("C9"), Some("2.2"), "C9", "1.1"));
         assert!(!already_in_parent(Some("C1"), Some("1.1"), "C9", "1.1"));
