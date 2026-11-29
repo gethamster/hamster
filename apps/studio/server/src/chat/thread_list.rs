@@ -125,17 +125,6 @@ pub(crate) async fn remember_event(
     Ok(inserted.is_some())
 }
 
-/// Parents already rewritten to a Hidden line. The next update puts the real title back.
-/// The list no longer posts either sentence.
-const FORMER_HIDDEN: &[&str] = &[
-    "Hidden. Someone in this channel cannot read this thread.",
-    "Hidden. No linked member of this channel can read this thread.",
-];
-
-fn former_hidden(hash: &str) -> bool {
-    FORMER_HIDDEN.iter().any(|text| body_hash(text) == hash)
-}
-
 pub(crate) fn body_hash(text: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in text.as_bytes() {
@@ -156,29 +145,27 @@ const PHASE_WORDS: &[&str] = &[
     "closed",
 ];
 
-pub(crate) fn parent_text(title: &str, phase: &str, summary: &str) -> String {
-    let title = match title.trim() {
+/// Normalizes a thread title for a Slack list parent.
+pub(crate) fn parent_title(title: &str) -> &str {
+    match title.trim() {
         "" => "Thread",
         other => other,
-    };
-    let line = summary.trim();
-    let phase_word = !phase.trim().is_empty() && line.eq_ignore_ascii_case(phase.trim());
-    let known_phase = PHASE_WORDS
-        .iter()
-        .any(|word| line.eq_ignore_ascii_case(word));
-    if line.is_empty() || line == title || phase_word || known_phase {
-        title.to_owned()
-    } else {
-        format!("{title}\n{line}")
     }
 }
 
-/// The channel message: the title once, the status under it, and Open in Hamster as a link.
-/// Notices quote the title because they stand alone. Here the title is already the first line.
-pub(crate) fn channel_parent(title: &str, phase: &str, summary: &str) -> String {
-    let (status, url) = split_studio_link(summary);
-    let status = without_repeated_title(title, &status);
-    let body = with_status(&parent_text(title, phase, &status), phase);
+fn thread_url(state: &AppState, thread_id: Uuid) -> String {
+    format!(
+        "{}/#thread={thread_id}",
+        super::public_origin(state).trim_end_matches('/')
+    )
+}
+
+/// The channel parent message: the title once, `Closed` or `Released` when applicable, and
+/// `Open in Hamster` as a clickable link. Status summaries belong in thread replies, never on
+/// the top-level parent.
+pub(crate) fn channel_parent(title: &str, phase: &str, url_or_summary: &str) -> String {
+    let url = extract_studio_url(url_or_summary);
+    let body = with_status(parent_title(title), phase);
     let link = url.map(|url| format!("[{}]({url})", crate::chat::surface::label("openInStudio")));
     let reserve = link
         .as_ref()
@@ -195,47 +182,126 @@ pub(crate) fn channel_parent(title: &str, phase: &str, summary: &str) -> String 
     text
 }
 
-/// Pulls `Open in Hamster: <url>` off the end so the address can be a link. Anything else
-/// stays in the status.
+fn is_valid_studio_url(url: &str) -> bool {
+    let http = url.starts_with("https://") || url.starts_with("http://");
+    http && !url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'))
+}
+
+fn extract_studio_url(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if is_valid_studio_url(trimmed) {
+        return Some(trimmed.to_owned());
+    }
+    split_studio_link(input).1
+}
+
+/// Pulls `Open in Hamster: <url>` off the end so the address can be a link or omitted from
+/// thread replies. Anything else stays in the status.
 fn split_studio_link(summary: &str) -> (String, Option<String>) {
     let marker = format!("{}: ", crate::chat::surface::label("openInStudio"));
     let Some(at) = summary.rfind(&marker) else {
         return (summary.to_owned(), None);
     };
     let url = summary[at + marker.len()..].trim();
-    let http = url.starts_with("https://") || url.starts_with("http://");
-    if !http || url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']')) {
+    if !is_valid_studio_url(url) {
         return (summary.to_owned(), None);
     }
     (summary[..at].trim().to_owned(), Some(url.to_owned()))
 }
 
-/// Drops a leading quoted copy of `title`. A cut title ends with `…` and still counts.
-fn without_repeated_title(title: &str, summary: &str) -> String {
-    let summary = summary.trim();
-    let (quoted, after) = if let Some(rest) = summary.strip_prefix('“') {
-        let Some(end) = rest.find('”') else {
-            return summary.to_owned();
-        };
-        (&rest[..end], rest[end + '”'.len_utf8()..].trim_start())
-    } else if let Some(rest) = summary.strip_prefix('"') {
-        let Some(end) = rest.find('"') else {
-            return summary.to_owned();
-        };
-        (&rest[..end], rest[end + 1..].trim_start())
+/// Parses a leading `"…"` or `“…”` segment, returning `(quoted, rest_after_closing_quote)`.
+fn strip_quoted_prefix(text: &str) -> Option<(&str, &str)> {
+    if let Some(rest) = text.strip_prefix('“') {
+        let end = rest.find('”')?;
+        Some((&rest[..end], &rest[end + '”'.len_utf8()..]))
+    } else if let Some(rest) = text.strip_prefix('"') {
+        let end = rest.find('"')?;
+        Some((&rest[..end], &rest[end + 1..]))
     } else {
-        return summary.to_owned();
-    };
-    if !repeats_title(title, quoted) {
-        return summary.to_owned();
+        None
     }
-    let mut chars = after.chars();
+}
+
+fn capitalize_first(text: &str) -> String {
+    let mut chars = text.chars();
     let Some(first) = chars.next() else {
         return String::new();
     };
     let mut line = first.to_uppercase().collect::<String>();
     line.extend(chars);
     line
+}
+
+/// Drops a leading quoted copy of `title`, including `On “<title>”, ` and
+/// `The change on “<title>” `. A cut title ends with `…` and still counts.
+pub(crate) fn without_repeated_title(title: &str, summary: &str) -> String {
+    let summary = summary.trim();
+    if let Some(after_on) = summary.strip_prefix("On ")
+        && let Some((quoted, after)) = strip_quoted_prefix(after_on)
+        && repeats_title(title, quoted)
+    {
+        let after = after
+            .trim_start()
+            .strip_prefix(',')
+            .unwrap_or(after)
+            .trim_start();
+        return capitalize_first(after);
+    }
+    if let Some(after_prefix) = summary.strip_prefix("The change on ")
+        && let Some((quoted, after)) = strip_quoted_prefix(after_prefix)
+        && repeats_title(title, quoted)
+    {
+        let after = after.trim_start();
+        return if after.is_empty() {
+            String::new()
+        } else {
+            format!("The change {after}")
+        };
+    }
+    if let Some((quoted, after)) = strip_quoted_prefix(summary)
+        && repeats_title(title, quoted)
+    {
+        return capitalize_first(after.trim_start());
+    }
+    summary.to_owned()
+}
+
+/// `thread.updated` changes already mirrored by `thread.activity` (or title-only renames).
+/// Skipping these avoids posting a second reply under the parent for the same event.
+fn status_covered_by_activity(change: &str) -> bool {
+    matches!(
+        change,
+        "title" | "submitted" | "merged" | "completed" | "failed" | "stopped"
+    )
+}
+
+/// Distinct `thread.updated` status reply for inside the Slack thread, with the repeated
+/// thread title and trailing `Open in Hamster` link stripped. Returns `None` when the event
+/// has no distinct status line or is already covered by `thread.activity`.
+pub(crate) fn status_reply_line(title: &str, data: &Value) -> Option<String> {
+    let change = data["change"].as_str().unwrap_or("");
+    if status_covered_by_activity(change) {
+        return None;
+    }
+    let summary = data["summary"].as_str().unwrap_or("");
+    let (status, _) = split_studio_link(summary);
+    let line = without_repeated_title(title, &status);
+    let line = line.trim();
+    if line.is_empty()
+        || line == title.trim()
+        || PHASE_WORDS
+            .iter()
+            .any(|word| line.eq_ignore_ascii_case(word))
+    {
+        return None;
+    }
+    Some(line.to_owned())
+}
+
+/// Dedup key in `slack_thread_list_events` for a `thread.updated` status reply. Keying on
+/// the normalized reply line deduplicates across both retries and multiple subscriptions.
+pub(crate) fn status_reply_key(line: &str) -> String {
+    format!("status:{}", body_hash(line))
 }
 
 fn repeats_title(title: &str, quoted: &str) -> bool {
@@ -290,7 +356,9 @@ pub(crate) fn copies_activity(origin_channel: Option<&str>, list_channel: &str) 
     origin_channel.is_none_or(|channel| channel == list_channel)
 }
 
-/// Only activity is copied under the parent. A status update edits the parent and stops.
+/// Whether this event is a timeline transcript entry (`thread.activity`) rather than a
+/// `thread.updated` status notice. Both may post replies under the parent; only activity
+/// carries transcript attribution, body quotes, and media attachments.
 pub(crate) fn posts_transcript(name: &str) -> bool {
     name == "thread.activity"
 }
@@ -586,13 +654,9 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     let title: String = record.get("title");
     let phase: String = record.get("phase");
     let org: Uuid = record.get("org_id");
-    // Activity quotes stay in the thread. The parent keeps the latest status.
-    let summary = if name == "thread.updated" {
-        data["summary"].as_str().unwrap_or("")
-    } else {
-        ""
-    };
-    let text = channel_parent(&title, &phase, summary);
+    // The parent stays scannable: title, Closed/Released when applicable, and Open in Hamster.
+    // Status updates and activity quotes go inside the thread as replies.
+    let text = channel_parent(&title, &phase, &thread_url(state, thread_id));
     let installs = sqlx::query(
         "SELECT id FROM chat_installs \
          WHERE org_id=$1 AND provider='slack' AND revoked_at IS NULL \
@@ -614,6 +678,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
             &install,
             &list_channel,
             thread_id,
+            &title,
             &phase,
             &text,
             &event,
@@ -731,6 +796,7 @@ async fn show_in_list(
     install: &super::Install,
     list_channel: &str,
     thread_id: Uuid,
+    title: &str,
     phase: &str,
     text: &str,
     event: &Value,
@@ -753,63 +819,60 @@ async fn show_in_list(
         return Ok(());
     }
     let hash = body_hash(text);
-    let parent_ts = if let Some(stored) = &existing
-        && is_activity
-        && stored.channel_id == list_channel
-        && !former_hidden(&stored.parent_body_hash)
-    {
-        // A comment does not replace the status line already on the parent.
-        // A parent that only says the thread is hidden is rewritten to the title.
-        stored.parent_ts.clone()
-    } else {
-        match parent_write(
-            existing.as_ref().map(|stored| stored.channel_id.as_str()),
-            existing.as_ref().map(|stored| stored.parent_ts.as_str()),
-            existing
-                .as_ref()
-                .map(|stored| stored.parent_body_hash.as_str()),
-            list_channel,
-            &hash,
-        ) {
-            ParentWrite::Same(ts) => ts.to_owned(),
-            ParentWrite::Edit(ts) => {
-                let edited = super::slack::api::update_blocks(
-                    &install.token,
-                    list_channel,
-                    ts,
-                    text,
-                    Vec::new(),
-                )
-                .await?;
-                if edited {
-                    upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash).await?;
-                    ts.to_owned()
-                } else {
-                    fresh_parent(state, install, list_channel, thread_id, text, &hash).await?
-                }
-            }
-            ParentWrite::Post => {
+    let parent_ts = match parent_write(
+        existing.as_ref().map(|stored| stored.channel_id.as_str()),
+        existing.as_ref().map(|stored| stored.parent_ts.as_str()),
+        existing
+            .as_ref()
+            .map(|stored| stored.parent_body_hash.as_str()),
+        list_channel,
+        &hash,
+    ) {
+        ParentWrite::Same(ts) => ts.to_owned(),
+        ParentWrite::Edit(ts) => {
+            let edited = super::slack::api::update_blocks(
+                &install.token,
+                list_channel,
+                ts,
+                text,
+                Vec::new(),
+            )
+            .await?;
+            if edited {
+                upsert_row(&state.pool, install.id, thread_id, list_channel, ts, &hash).await?;
+                ts.to_owned()
+            } else {
                 fresh_parent(state, install, list_channel, thread_id, text, &hash).await?
             }
         }
+        ParentWrite::Post => {
+            fresh_parent(state, install, list_channel, thread_id, text, &hash).await?
+        }
     };
-    if !is_activity {
-        return Ok(());
-    }
-    let Some(line) = transcript_line(&event["data"]) else {
-        return Ok(());
+    let (line, images, key) = if is_activity {
+        let Some(line) = transcript_line(&event["data"]) else {
+            return Ok(());
+        };
+        let line = fit_slack(&slack_safe(&line), SLACK_FIT);
+        let (mut images, other) = activity_images(state, install, &event["data"]).await;
+        // Member links are minted on the instance origin. Slack fetches and shows the public host.
+        let public = super::public_origin(state);
+        for image in &mut images {
+            image.url = for_slack(&public, &image.url);
+        }
+        let other = slack_member_urls(&public, &other);
+        // The permanent Hamster media link stays in the text while the 24h preview URL
+        // goes only on Slack's inline image block.
+        let line = reply_text(&line, &images, &other);
+        (line, images, activity_key(event))
+    } else {
+        let Some(status) = status_reply_line(title, &event["data"]) else {
+            return Ok(());
+        };
+        let key = status_reply_key(&status);
+        let line = fit_slack(&slack_safe(&status), SLACK_FIT);
+        (line, Vec::new(), key)
     };
-    let line = fit_slack(&slack_safe(&line), SLACK_FIT);
-    let (mut images, other) = activity_images(state, install, &event["data"]).await;
-    // Member links are minted on the instance origin. Slack fetches and shows the public host.
-    let public = super::public_origin(state);
-    for image in &mut images {
-        image.url = for_slack(&public, &image.url);
-    }
-    let other = slack_member_urls(&public, &other);
-    // The image link is in the text as well as the block, so a preview Slack cannot
-    // fetch still leaves the reply and the link.
-    let line = reply_text(&line, &images, &other);
     let origin = sqlx::query(
         "SELECT origin_channel, origin_thread FROM intelligence_channel_threads \
          WHERE connection_id=$1 AND resource_id=$2 AND origin_channel IS NOT NULL \
@@ -835,7 +898,6 @@ async fn show_in_list(
     {
         return Ok(());
     }
-    let key = activity_key(event);
     let already: Option<i32> = sqlx::query_scalar(
         "SELECT 1 FROM slack_thread_list_events \
          WHERE install_id=$1 AND resource_id=$2 AND event_key=$3",
@@ -919,12 +981,39 @@ fn channel_stop(channel: &Value) -> Option<&'static str> {
 
 const LIST_FEED_CLIENT: &str = "slack-thread-list";
 
-/// The reply under the parent: the words, each image's link, then videos and other files.
-/// Slack shows an image from its preview block. The link stays in the text when that block
-/// is refused.
+/// Extracts `<id>` from a member-scoped media URL (`/m/<id>/...`).
+fn media_id_from_member_url(url: &str) -> Option<&str> {
+    let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
+    let path_start = after_scheme.find('/')?;
+    let rest = after_scheme[path_start..].strip_prefix("/m/")?;
+    let id = rest.split('/').next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+fn has_studio_media_link(other: &str, member_url: &str) -> bool {
+    media_id_from_member_url(member_url)
+        .is_some_and(|id| other.contains(&format!("/api/v1/media/{id})")))
+}
+
+fn media_fallback_label(kind: &str) -> &'static str {
+    match kind {
+        "image" => "Image",
+        "video" => "Video",
+        _ => "File",
+    }
+}
+
+/// The reply under the parent: the words, permanent Hamster media links (or a fallback
+/// preview link when no `/api/v1/media/<id>` link is present), then videos and other files.
+/// Slack shows an image from its inline `image` block; the permanent link stays in the text
+/// so the reply still links to the full file even when the block is refused or the 24h
+/// preview expires.
 pub(crate) fn reply_text(line: &str, images: &[super::media::Image], other: &str) -> String {
     let mut text = line.to_owned();
     for image in images {
+        if has_studio_media_link(other, &image.url) {
+            continue;
+        }
         let label = if image.caption.trim().is_empty() {
             "Image"
         } else {
@@ -1016,6 +1105,11 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
             });
             continue;
         }
+        // Items with an id get their permanent `/api/v1/media/<id>` link in `activity_images`
+        // so videos and other files are not linked twice.
+        if item["id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+            continue;
+        }
         let Some(url) = url.or(preview) else {
             continue;
         };
@@ -1029,28 +1123,27 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
     (images, other)
 }
 
-/// Inline images and other-file links for one timeline entry.
-async fn activity_images(
-    state: &AppState,
-    install: &super::Install,
+/// Inline images and permanent Hamster links collected directly from an activity payload's
+/// `media` array (before DB expansion of `unexpanded_media_ids`).
+fn activity_media_from_payload(
+    origin: &str,
     data: &Value,
-) -> (Vec<super::media::Image>, String) {
-    let (mut images, mut other) = timeline_media(data);
-    let origin = super::public_origin(state);
+) -> (Vec<super::media::Image>, String, Vec<String>) {
+    let (images, mut other) = timeline_media(data);
     let mut studio_ids = Vec::new();
     let mut push_studio = |other: &mut String, id: &str, label: &str| {
         if id.is_empty() || studio_ids.iter().any(|kept: &String| kept == id) {
             return;
         }
         studio_ids.push(id.to_owned());
-        other.push_str(&studio_media_line(&origin, id, label));
+        other.push_str(&studio_media_line(origin, id, label));
     };
     if let Some(items) = data["media"].as_array() {
         for item in items {
             if item["access"] == json!(false) {
                 continue;
             }
-            // An item with no link is expanded below, which adds the Studio line once.
+            // An item with no link is expanded below, which adds the permanent link once.
             let has_link = item["previewUrl"]
                 .as_str()
                 .is_some_and(|url| !url.is_empty())
@@ -1058,12 +1151,33 @@ async fn activity_images(
             if !has_link {
                 continue;
             }
-            if let Some(id) = item["id"].as_str() {
-                push_studio(&mut other, id, item["caption"].as_str().unwrap_or(""));
+            if let Some(id) = item["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                let caption = item["caption"].as_str().unwrap_or("").trim();
+                let label = if caption.is_empty() {
+                    media_fallback_label(item["kind"].as_str().unwrap_or(""))
+                } else {
+                    caption
+                };
+                push_studio(&mut other, id, label);
             }
         }
     }
     drop(push_studio);
+    (images, other, studio_ids)
+}
+
+/// Inline images and other-file links for one timeline entry.
+async fn activity_images(
+    state: &AppState,
+    install: &super::Install,
+    data: &Value,
+) -> (Vec<super::media::Image>, String) {
+    let origin = super::public_origin(state);
+    let (mut images, mut other, mut studio_ids) = activity_media_from_payload(&origin, data);
     let ids: Vec<Uuid> = unexpanded_media_ids(data)
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
@@ -1104,27 +1218,28 @@ async fn activity_images(
             continue;
         };
         let caption = caption.trim();
-        if kind != "video" {
-            if let Some(url) = link.preview_url.clone().or_else(|| {
-                inline_types
-                    .contains(&media_type.as_str())
-                    .then(|| link.url.clone())
-            }) {
-                images.push(super::media::Image {
-                    url,
-                    caption: caption.to_owned(),
-                });
-                other.push_str(&studio_media_line(&origin, &id.to_string(), caption));
-                continue;
-            }
-        }
         let label = if caption.is_empty() {
-            if kind == "video" { "Video" } else { "File" }
+            media_fallback_label(&kind)
         } else {
             caption
         };
-        other.push_str(&format!("\n[{label}]({})", link.url));
-        other.push_str(&studio_media_line(&origin, &id.to_string(), caption));
+        if kind != "video"
+            && let Some(url) = link.preview_url.clone().or_else(|| {
+                inline_types
+                    .contains(&media_type.as_str())
+                    .then(|| link.url.clone())
+            })
+        {
+            images.push(super::media::Image {
+                url,
+                caption: caption.to_owned(),
+            });
+        }
+        let id_str = id.to_string();
+        if !studio_ids.iter().any(|kept| kept == &id_str) {
+            studio_ids.push(id_str.clone());
+            other.push_str(&studio_media_line(&origin, &id_str, label));
+        }
     }
     (images, other)
 }
@@ -1343,10 +1458,7 @@ pub(crate) async fn reopen_parent(
     };
     let title: String = record.get("title");
     let phase: String = record.get("phase");
-    let text = fit_slack(
-        &slack_safe(&with_status(&parent_text(&title, &phase, ""), &phase)),
-        SLACK_FIT,
-    );
+    let text = channel_parent(&title, &phase, &thread_url(state, resource));
     let hash = body_hash(&text);
     let ts = fresh_parent(state, install, channel_id, resource, &text, &hash).await?;
     Ok(Some(ts))
@@ -1559,52 +1671,157 @@ mod tests {
         assert!(!opens_parent("closed", false));
         assert!(opens_parent("building", false));
         assert!(opens_parent("released", true));
-        assert_eq!(
-            parent_text("Checkout", "building", "A change waits."),
-            "Checkout\nA change waits."
-        );
+        assert_eq!(parent_title(""), "Thread");
+        assert_eq!(parent_title("  Checkout  "), "Checkout");
         let notice = "“Qualify Docker” started work. Open in Hamster: https://foundry.tryhamster.dev/#thread=1";
         assert_eq!(
             channel_parent("Qualify Docker", "building", notice),
-            "Qualify Docker\nStarted work.\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)"
+            "Qualify Docker\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)",
+            "parent message must contain only Title + Open in Hamster, never the status summary"
+        );
+        assert_eq!(
+            channel_parent(
+                "Qualify Docker",
+                "building",
+                "https://foundry.tryhamster.dev/#thread=1",
+            ),
+            "Qualify Docker\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)"
         );
         assert_eq!(
             channel_parent(
                 "Emit change events",
-                "building",
+                "released",
                 "“Emit change events” finished, including “Delivery result”. Open in Hamster: https://foundry.tryhamster.dev/#thread=2",
             ),
-            "Emit change events\nFinished, including “Delivery result”.\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=2)"
+            "Emit change events\nReleased\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=2)"
+        );
+        assert_eq!(
+            channel_parent(
+                "Emit change events",
+                "closed",
+                "https://foundry.tryhamster.dev/#thread=2",
+            ),
+            "Emit change events\nClosed\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=2)"
         );
         let shown = channel_parent("Qualify Docker", "building", notice);
-        assert_eq!(
-            shown.lines().nth(1),
-            Some("Started work."),
-            "the status does not repeat the title or paste the address"
-        );
+        assert!(!shown.contains("Started work"));
         assert!(shown.contains("[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)"));
-        assert_eq!(parent_text("", "", ""), "Thread");
-        assert_eq!(parent_text("Quiet time", "discovery", ""), "Quiet time");
+
+        // Status replies strip repeated titles and trailing Open in Hamster links.
         assert_eq!(
-            parent_text("Quiet time", "discovery", "discovery"),
-            "Quiet time"
+            status_reply_line(
+                "Qualify Docker",
+                &json!({
+                    "change": "started",
+                    "summary": notice
+                })
+            )
+            .as_deref(),
+            Some("Started work.")
         );
         assert_eq!(
-            parent_text("Quiet time", "building", "building"),
-            "Quiet time"
+            status_reply_line(
+                "Slack 2-way sync",
+                &json!({
+                    "change": "held",
+                    "summary": "On “Slack 2-way sync”, “Fix merge” needs attention before it can merge. Open in Hamster: https://foundry.tryhamster.dev/#thread=1"
+                })
+            )
+            .as_deref(),
+            Some("“Fix merge” needs attention before it can merge.")
         );
         assert_eq!(
-            parent_text("Quiet time", "released", "released"),
-            "Quiet time"
+            status_reply_line(
+                "Slack 2-way sync",
+                &json!({
+                    "change": "held",
+                    "summary": "On \"Slack 2-way sync\", \"Fix merge\" conflicts with main. Submit it for review, and Hamster starts its thread again to merge main and resolve the conflicts."
+                })
+            )
+            .as_deref(),
+            Some("\"Fix merge\" conflicts with main. Submit it for review, and Hamster starts its thread again to merge main and resolve the conflicts.")
         );
-        let before = parent_text("Quiet time should say it is minutes", "discovery", "");
-        let after = parent_text(
+        assert_eq!(
+            status_reply_line(
+                "Slack 2-way sync",
+                &json!({
+                    "change": "held",
+                    "summary": "The change on “Slack 2-way sync” needs attention before it can merge."
+                })
+            )
+            .as_deref(),
+            Some("The change needs attention before it can merge.")
+        );
+        assert_eq!(
+            status_reply_line(
+                "Slack 2-way sync",
+                &json!({
+                    "change": "held",
+                    "summary": "“Slack 2-way sync” conflicts with main. Submit it for review, and Hamster starts its thread again to merge main and resolve the conflicts."
+                })
+            )
+            .as_deref(),
+            Some("Conflicts with main. Submit it for review, and Hamster starts its thread again to merge main and resolve the conflicts.")
+        );
+        assert_eq!(
+            status_reply_line(
+                "A very long thread title that gets truncated in standalone notices",
+                &json!({
+                    "change": "held",
+                    "summary": "On “A very long thread title that gets truncated in…”, “Fix merge” needs attention before it can merge."
+                })
+            )
+            .as_deref(),
+            Some("“Fix merge” needs attention before it can merge.")
+        );
+        // Events already mirrored by thread.activity (and title renames) do not post a second reply.
+        for covered in [
+            "title",
+            "submitted",
+            "merged",
+            "completed",
+            "failed",
+            "stopped",
+        ] {
+            assert_eq!(
+                status_reply_line(
+                    "Slack 2-way sync",
+                    &json!({
+                        "change": covered,
+                        "summary": "On “Slack 2-way sync”, “Fix merge” was merged."
+                    })
+                ),
+                None,
+                "thread.updated change={covered} must not duplicate thread.activity"
+            );
+        }
+        assert_eq!(
+            status_reply_key("Started work."),
+            status_reply_key("Started work.")
+        );
+        assert_ne!(
+            status_reply_key("Started work."),
+            status_reply_key("Conflicts with main.")
+        );
+
+        let before = channel_parent(
+            "Quiet time should say it is minutes",
+            "discovery",
+            "https://foundry.tryhamster.dev/#thread=3",
+        );
+        let after = channel_parent(
             "Quiet time should say minutes, and confirm on save",
             "discovery",
-            "",
+            "https://foundry.tryhamster.dev/#thread=3",
         );
-        assert_eq!(before, "Quiet time should say it is minutes");
-        assert_eq!(after, "Quiet time should say minutes, and confirm on save");
+        assert_eq!(
+            before,
+            "Quiet time should say it is minutes\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=3)"
+        );
+        assert_eq!(
+            after,
+            "Quiet time should say minutes, and confirm on save\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=3)"
+        );
         assert_eq!(
             parent_write(
                 Some("C9"),
@@ -1865,41 +2082,57 @@ mod tests {
     /// `CREAD` reader plus an unlinked human, `CSPLIT` reader plus a linked non-reader,
     /// `CNONE` only the linked non-reader, `CUNLINK` an unlinked human and a bot,
     /// `CPUB` a public channel.
-    async fn stub_slack_audience() -> String {
-        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| async move {
-            let method = uri.path().trim_start_matches('/');
-            let members: &[&str] = if body.contains("CREAD") {
-                &["UBOT", "UREADER", "USTRANGER"]
-            } else if body.contains("CSPLIT") {
-                &["UBOT", "UBLOCKED", "UREADER"]
-            } else if body.contains("CNONE") {
-                &["UBOT", "UBLOCKED"]
-            } else if body.contains("CUNLINK") {
-                &["UBOT", "USTRANGER", "UOTHERBOT"]
-            } else {
-                &[]
-            };
-            let response = match method {
-                "conversations.info" => json!({
-                    "ok": true,
-                    "channel": {
-                        "is_private": !body.contains("CPUB"),
-                        "is_archived": false,
-                        "is_mpim": false,
-                        "is_member": true
+    async fn stub_slack_audience() -> (
+        String,
+        Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>>,
+    ) {
+        let calls: Arc<std::sync::Mutex<Vec<(String, std::collections::HashMap<String, String>)>>> =
+            Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&calls);
+        let app = Router::new().fallback(move |uri: axum::http::Uri, body: String| {
+            let recorded = Arc::clone(&recorded);
+            async move {
+                let method = uri.path().trim_start_matches('/').to_owned();
+                if matches!(method.as_str(), "chat.postMessage" | "chat.update") {
+                    let fields: std::collections::HashMap<String, String> =
+                        url::form_urlencoded::parse(body.as_bytes())
+                            .into_owned()
+                            .collect();
+                    recorded.lock().unwrap().push((method.clone(), fields));
+                }
+                let members: &[&str] = if body.contains("CREAD") {
+                    &["UBOT", "UREADER", "USTRANGER"]
+                } else if body.contains("CSPLIT") {
+                    &["UBOT", "UBLOCKED", "UREADER"]
+                } else if body.contains("CNONE") {
+                    &["UBOT", "UBLOCKED"]
+                } else if body.contains("CUNLINK") {
+                    &["UBOT", "USTRANGER", "UOTHERBOT"]
+                } else {
+                    &[]
+                };
+                let response = match method.as_str() {
+                    "conversations.info" => json!({
+                        "ok": true,
+                        "channel": {
+                            "is_private": !body.contains("CPUB"),
+                            "is_archived": false,
+                            "is_mpim": false,
+                            "is_member": true
+                        }
+                    }),
+                    "conversations.members" => json!({"ok": true, "members": members}),
+                    "users.info" => {
+                        let bot = body.contains("UBOT") || body.contains("UOTHERBOT");
+                        json!({"ok": true, "user": {"is_bot": bot}})
                     }
-                }),
-                "conversations.members" => json!({"ok": true, "members": members}),
-                "users.info" => {
-                    let bot = body.contains("UBOT") || body.contains("UOTHERBOT");
-                    json!({"ok": true, "user": {"is_bot": bot}})
-                }
-                "chat.update" | "chat.postMessage" => {
-                    json!({"ok": true, "channel": "C9", "ts": "1.1"})
-                }
-                _ => json!({"ok": true}),
-            };
-            Json(response)
+                    "chat.update" | "chat.postMessage" => {
+                        json!({"ok": true, "channel": "C9", "ts": "1.1"})
+                    }
+                    _ => json!({"ok": true}),
+                };
+                Json(response)
+            }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1908,7 +2141,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.expect("stub slack");
         });
-        url
+        (url, calls)
     }
 
     async fn test_state(pool: sqlx::PgPool) -> AppState {
@@ -1934,12 +2167,13 @@ mod tests {
         }
     }
 
-    /// The private channel sees the real title. Read access does not hide it.
-    /// A public channel still does not list.
+    /// The private channel sees the real title + Open in Hamster link on the parent, and
+    /// distinct `thread.updated` status updates land as deduplicated thread replies without
+    /// duplicating `thread.activity`. A public channel still does not list.
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
     async fn slack_thread_list_postgres_audience_hides() -> anyhow::Result<()> {
-        let url = stub_slack_audience().await;
+        let (url, calls) = stub_slack_audience().await;
         // SAFETY: ignored test owns the process; env is set before other threads read it.
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
         studio_db::test_util::isolated("slack_thread_list_audience", |pool| async move {
@@ -1953,14 +2187,25 @@ mod tests {
                 project_id: None,
                 app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
             };
-            let visible = parent_text("Checkout", "building", "A change waits.");
+            let thread_link = "https://foundry.tryhamster.dev/#thread=1";
+            let visible = channel_parent("Checkout", "building", thread_link);
             let visible_hash = body_hash(&visible);
-            let event = json!({"name": "thread.updated", "data": {"summary": "A change waits."}});
+            let held_event = json!({
+                "eventId": "evt-1",
+                "name": "thread.updated",
+                "data": {
+                    "change": "held",
+                    "summary": format!(
+                        "On “Checkout”, “Fix merge” conflicts with main. Submit it for review. Open in Hamster: {thread_link}"
+                    )
+                }
+            });
 
-            // Linked reader plus an unlinked human: the real parent.
+            // Linked reader plus an unlinked human: clean parent + status reply under parent_ts.
             let readable = Uuid::new_v4();
+            calls.lock().unwrap().clear();
             show_in_list(
-                &state, &install, "CREAD", readable, "building", &visible, &event,
+                &state, &install, "CREAD", readable, "Checkout", "building", &visible, &held_event,
             )
             .await?;
             assert_eq!(
@@ -1971,11 +2216,96 @@ mod tests {
                 visible_hash,
                 "an unlinked human does not hide the title"
             );
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(
+                    posted.len(),
+                    2,
+                    "expected parent post + 1 status reply: {posted:?}"
+                );
+                assert_eq!(posted[0].0, "chat.postMessage");
+                assert!(!posted[0].1.contains_key("thread_ts"));
+                assert_eq!(
+                    posted[0].1.get("markdown_text").map(String::as_str),
+                    Some("Checkout\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)"),
+                    "parent message must be Title + Open in Hamster only"
+                );
+                assert_eq!(posted[1].0, "chat.postMessage");
+                assert_eq!(posted[1].1.get("thread_ts").map(String::as_str), Some("1.1"));
+                assert_eq!(
+                    posted[1].1.get("text").map(String::as_str),
+                    Some("“Fix merge” conflicts with main. Submit it for review."),
+                    "status reply must strip repeated title and Open in Hamster link"
+                );
+            }
+
+            // Re-sending the same status update (even with a different eventId) is a no-op.
+            calls.lock().unwrap().clear();
+            let replay_event = json!({
+                "eventId": "evt-2",
+                "name": "thread.updated",
+                "data": {
+                    "change": "held",
+                    "summary": "On “Checkout”, “Fix merge” conflicts with main. Submit it for review."
+                }
+            });
+            show_in_list(
+                &state,
+                &install,
+                "CREAD",
+                readable,
+                "Checkout",
+                "building",
+                &visible,
+                &replay_event,
+            )
+            .await?;
+            assert!(
+                calls.lock().unwrap().is_empty(),
+                "duplicate status update must not edit parent or post a second reply"
+            );
+
+            // A thread.updated event covered by thread.activity (merged) updates parent for
+            // Released phase but does NOT post a duplicate status reply.
+            calls.lock().unwrap().clear();
+            let released = channel_parent("Checkout", "released", thread_link);
+            let merged_event = json!({
+                "eventId": "evt-3",
+                "name": "thread.updated",
+                "data": {
+                    "change": "merged",
+                    "summary": format!("On “Checkout”, “Fix merge” was merged. Open in Hamster: {thread_link}")
+                }
+            });
+            show_in_list(
+                &state,
+                &install,
+                "CREAD",
+                readable,
+                "Checkout",
+                "released",
+                &released,
+                &merged_event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert_eq!(
+                    posted.len(),
+                    1,
+                    "merged updates parent to Released only, without duplicating thread.activity reply: {posted:?}"
+                );
+                assert_eq!(posted[0].0, "chat.update");
+                assert_eq!(
+                    posted[0].1.get("markdown_text").map(String::as_str),
+                    Some("Checkout\nReleased\n[Open in Hamster](https://foundry.tryhamster.dev/#thread=1)")
+                );
+            }
 
             // Two linked members, only one can read: the real parent.
             let split = Uuid::new_v4();
             show_in_list(
-                &state, &install, "CSPLIT", split, "building", &visible, &event,
+                &state, &install, "CSPLIT", split, "Checkout", "building", &visible, &held_event,
             )
             .await?;
             assert_eq!(
@@ -1989,14 +2319,16 @@ mod tests {
 
             // No linked member can read: still the real parent, including a new one.
             let secret = Uuid::new_v4();
+            let quiet = channel_parent("Quiet", "building", thread_link);
             show_in_list(
                 &state,
                 &install,
                 "CNONE",
                 secret,
+                "Quiet",
                 "building",
-                &parent_text("Quiet", "building", ""),
-                &event,
+                &quiet,
+                &held_event,
             )
             .await?;
             assert_eq!(
@@ -2004,10 +2336,10 @@ mod tests {
                     .await?
                     .expect("posted with no linked reader")
                     .parent_body_hash,
-                body_hash(&parent_text("Quiet", "building", ""))
+                body_hash(&quiet)
             );
 
-            // A parent previously rewritten to Hidden gets the title back.
+            // A parent previously rewritten to Hidden gets the clean Title + Open in Hamster back.
             for (ts, hidden) in [
                 (
                     "9.9",
@@ -2021,7 +2353,14 @@ mod tests {
                 let restored = Uuid::new_v4();
                 upsert_row(&pool, install_id, restored, "CNONE", ts, &body_hash(hidden)).await?;
                 show_in_list(
-                    &state, &install, "CNONE", restored, "building", &visible, &event,
+                    &state,
+                    &install,
+                    "CNONE",
+                    restored,
+                    "Checkout",
+                    "building",
+                    &visible,
+                    &held_event,
                 )
                 .await?;
                 assert_eq!(
@@ -2037,7 +2376,14 @@ mod tests {
             // No linked humans: still the real parent.
             let unlinked = Uuid::new_v4();
             show_in_list(
-                &state, &install, "CUNLINK", unlinked, "building", &visible, &event,
+                &state,
+                &install,
+                "CUNLINK",
+                unlinked,
+                "Checkout",
+                "building",
+                &visible,
+                &held_event,
             )
             .await?;
             assert_eq!(
@@ -2051,7 +2397,7 @@ mod tests {
             // A public channel still does not list.
             let public = Uuid::new_v4();
             show_in_list(
-                &state, &install, "CPUB", public, "building", &visible, &event,
+                &state, &install, "CPUB", public, "Checkout", "building", &visible, &held_event,
             )
             .await?;
             assert!(row(&pool, install_id, public).await?.is_none());
@@ -2059,11 +2405,88 @@ mod tests {
         })
         .await
     }
-
     #[test]
-    fn former_hidden_parents_stay_recognizable() {
-        assert!(former_hidden("98932a6cbd02227c"));
-        assert!(former_hidden("56d89bcf50ce2da1"));
-        assert!(!former_hidden(&body_hash("Checkout")));
+    fn image_and_video_replies_emit_one_permanent_link_and_keep_preview_on_block() {
+        let origin = "https://foundry.tryhamster.dev";
+        let image_id = "11111111-1111-1111-1111-111111111111";
+        let video_id = "22222222-2222-2222-2222-222222222222";
+        let preview_url = format!("http://localhost:31765/m/{image_id}/preview/999/sig");
+        let public_preview_url = format!("{origin}/m/{image_id}/preview/999/sig");
+        let data = json!({
+            "media": [
+                {
+                    "id": image_id,
+                    "kind": "image",
+                    "caption": "Before: held change stays held",
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{image_id}/original/999/sig"),
+                    "previewUrl": preview_url,
+                },
+                {
+                    "id": video_id,
+                    "kind": "video",
+                    "caption": "Walkthrough",
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{video_id}/original/999/sig"),
+                }
+            ]
+        });
+
+        let (mut images, other, _) = activity_media_from_payload(origin, &data);
+        for image in &mut images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let other = slack_member_urls(origin, &other);
+        let text = reply_text("Max added an image to the thread:", &images, &other);
+
+        // Exactly one link for the image (permanent /api/v1/media/<id>) and one for the video.
+        let image_perm = format!("{origin}/api/v1/media/{image_id}");
+        let video_perm = format!("{origin}/api/v1/media/{video_id}");
+        assert_eq!(text.matches(&image_perm).count(), 1);
+        assert_eq!(text.matches(&video_perm).count(), 1);
+        assert!(
+            !text.contains("/m/"),
+            "expiring /m/ URLs must not duplicate permanent links in reply text: {text}"
+        );
+        assert_eq!(
+            text,
+            format!(
+                "Max added an image to the thread:\n[Before: held change stays held]({image_perm})\n[Walkthrough]({video_perm})"
+            )
+        );
+
+        // Inline image block still uses the 24h /m/<id>/preview/... URL.
+        let blocks = super::super::slack::transcript_image_blocks(&text, &images)
+            .expect("inline image blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(
+            blocks[0]["text"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .matches(&image_perm)
+                .count(),
+            1
+        );
+        assert!(
+            !blocks[0]["text"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("/m/")
+        );
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["image_url"], public_preview_url);
+        assert_eq!(blocks[1]["alt_text"], "Before: held change stays held");
+
+        // Legacy/fallback image without an id still falls back to linking image.url in text.
+        let fallback_img = super::super::media::Image {
+            url: format!("{origin}/m/33333333-3333-3333-3333-333333333333/preview/999/sig"),
+            caption: "Legacy shot".into(),
+        };
+        let fallback_text = reply_text("Posted", &[fallback_img.clone()], "");
+        assert_eq!(
+            fallback_text,
+            format!("Posted\n[Legacy shot]({})", fallback_img.url)
+        );
     }
 }

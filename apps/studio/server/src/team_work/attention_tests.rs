@@ -9,6 +9,16 @@ async fn postgres_delegated_thread_explains_its_wait() -> anyhow::Result<()> {
     studio_db::test_util::isolated("attention", |pool| exercise(pool, url)).await
 }
 
+/// What a thread's status reads once its change merged: the attention and the status row
+/// the thread list shows for it.
+fn merged_status() -> Value {
+    json!({
+        "stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true,
+        "key":"done",
+        "status":{"key":"done","label":"Done","detail":null,"waitingOn":null,"action":null,"closed":null},
+    })
+}
+
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
@@ -385,11 +395,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(submission).bind(actor).execute(&pool).await?;
     let status = super::status(&state, actor, org, thread).await?;
     assert_eq!(status["state"], "failed", "{status}");
-    assert_eq!(
-        status["attention"],
-        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true}),
-        "{status}"
-    );
+    assert_eq!(status["attention"], merged_status(), "{status}");
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Merged", "{view}");
     assert_eq!(view["state"], "Done", "{view}");
@@ -457,8 +463,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .bind(pull)
     .execute(&pool)
     .await?;
-    let merged =
-        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true});
+    let merged = merged_status();
     let status = super::status(&state, actor, org, thread).await?;
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["attention"], merged, "{status}");
@@ -1236,4 +1241,68 @@ fn a_coding_subscription_is_needed_only_without_the_hosted_model() {
     );
     let hosted = derive(&failed(false, starter_can_code(true, false, false)), viewer);
     assert_eq!(hosted["waitingFor"]["kind"], "failed", "{hosted}");
+}
+
+/// Platform, 26 November 2026: a thread's own branch was brought up to a base that already held
+/// its commits, and its earlier submission stayed pending beside merged and rejected changes.
+/// Every change had ended, yet the thread read "A change waits for review". A change whose head
+/// the base already holds is recorded merged, a rejected one leaves review, and with nothing
+/// open the thread no longer asks for a review.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_thread_whose_changes_all_ended_stops_asking_for_review() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("attention_landed", |pool| async move {
+        let (actor, thread, conversation, grant) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let mut tx = pool.begin().await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Landed')").bind(actor).execute(&mut *tx).await?;
+        let authz = crate::authz::Authorization::new(pool.clone()).await?;
+        let org = authz.bootstrap_org_in_tx(&mut tx, actor).await?;
+        let (project, repository) = (Uuid::new_v4(), Uuid::new_v4());
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Landed','landed')").bind(project).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,creator_id) VALUES($1,$2,$1,$2,'project',$3),($4,$2,$1,$1,'thread',$3),($5,$2,$1,$4,'conversation',$3)")
+            .bind(project).bind(org).bind(actor).bind(thread).bind(conversation).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,token_hash,expires_at) VALUES($1,$2,$3,$4,'other','Landed',$5,now()+interval '1 hour')")
+            .bind(grant).bind(actor).bind(org).bind(project).bind(Uuid::new_v4().to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO workspace_threads(id,title,brief) VALUES($1,'Landed','Landed')").bind(thread).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO agent_conversations(id,org_id,thread_id,project_id,creator_id,creation_operation) VALUES($1,$2,$3,$4,$5,$6)")
+            .bind(conversation).bind(org).bind(thread).bind(project).bind(actor).bind(thread.to_string()).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO team_work(thread_id,org_id,project_id,conversation_id,actor_id,grant_id,start_operation,request_sha256,state) VALUES($1,$2,$3,$4,$5,$6,'start','fixture','completed')")
+            .bind(thread).bind(org).bind(project).bind(conversation).bind(actor).bind(grant).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'landed','our-git','token','landed','organization',$2,'landed','landed','landed','active')")
+            .bind(repository).bind(org).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'acme/landed','main',true)")
+            .bind(repository).bind(project).execute(&mut *tx).await?;
+        let pending = Uuid::new_v4();
+        for (id, state, branch) in [
+            (Uuid::new_v4(), "merged", Some("feat/a")),
+            (Uuid::new_v4(), "rejected", Some("feat/b")),
+            (pending, "pending", None),
+        ] {
+            sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,source_branch) VALUES($1,$2,$3,$4,'a','b','c',$5,$6,$7)")
+                .bind(id).bind(project).bind(thread).bind(repository).bind(actor).bind(state).bind(branch).execute(&mut *tx).await?;
+        }
+        tx.commit().await?;
+        let asks_review = |pool: PgPool| async move {
+            let mut conn = pool.acquire().await?;
+            let attention = projections_in_tx(&mut conn, &[thread], actor).await?.0;
+            anyhow::Ok(attention[&thread].to_string().contains("change_review"))
+        };
+        assert!(asks_review(pool.clone()).await?, "a pending change asks for review");
+
+        // Its head is already on the base: it is recorded merged, once.
+        assert!(crate::source::changes::record_landed_for_test(&pool, pending).await?);
+        assert!(!crate::source::changes::record_landed_for_test(&pool, pending).await?);
+        assert!(!asks_review(pool.clone()).await?, "every change merged or rejected");
+
+        // A later change on the thread's branch asks again until it is rejected.
+        let later = Uuid::new_v4();
+        sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,created_at) VALUES($1,$2,$3,$4,'d','e','f',$5,now()+interval '1 second')")
+            .bind(later).bind(project).bind(thread).bind(repository).bind(actor).execute(&pool).await?;
+        assert!(asks_review(pool.clone()).await?, "a later pending change asks for review");
+        sqlx::query("UPDATE source_submissions SET state='rejected',rejected_by=$2,rejected_at=now() WHERE id=$1")
+            .bind(later).bind(actor).execute(&pool).await?;
+        assert!(!asks_review(pool.clone()).await?, "a rejected change waits for nobody");
+        Ok(())
+    })
+    .await
 }

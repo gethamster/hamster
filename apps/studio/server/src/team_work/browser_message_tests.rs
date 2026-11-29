@@ -454,35 +454,43 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
             .bind(thread)
             .fetch_one(pool)
     };
+    let refused = |lifecycle: &str, result: AppResult<Value>| match result {
+        Err(error @ AppError::Conflict(_)) => assert_eq!(
+            axum::response::IntoResponse::into_response(error).status(),
+            axum::http::StatusCode::CONFLICT,
+            "{lifecycle}"
+        ),
+        other => panic!("{lifecycle}: {other:?}"),
+    };
     for lifecycle in ["failed", "completed", "stopped"] {
         sqlx::query("UPDATE team_work SET state=$2 WHERE thread_id=$1")
             .bind(thread)
             .bind(lifecycle)
             .execute(pool)
             .await?;
+        let working = json!({"progress":"The coding session is working."});
+        refused(
+            lifecycle,
+            native(&state, &delivery, "team.progress", working).await,
+        );
+        assert_eq!(progress().await?, reported["progress"], "{lifecycle}");
         let question = json!({"operationId":format!("ended-{lifecycle}"),"respondentId":owner,
             "question":"Still there?"});
-        let refusals = [
-            native(&state, &delivery, "team.question", question).await,
-            native(
-                &state,
-                &delivery,
-                "team.progress",
-                json!({"progress":"The coding session is working."}),
+        let asked = native(&state, &delivery, "team.question", question).await;
+        if lifecycle == "completed" {
+            // Done reopens when a question is asked (decision "A thread stays the home of its
+            // idea"); failed and stopped work cannot ask.
+            assert_eq!(asked?["state"], "waiting", "{lifecycle}");
+            // The rest of the test reads the thread's earlier questions only.
+            sqlx::query(
+                "DELETE FROM team_questions WHERE thread_id=$1 AND operation_id='ended-completed'",
             )
-            .await,
-        ];
-        for refused in refusals {
-            match refused {
-                Err(error @ AppError::Conflict(_)) => assert_eq!(
-                    axum::response::IntoResponse::into_response(error).status(),
-                    axum::http::StatusCode::CONFLICT,
-                    "{lifecycle}"
-                ),
-                other => panic!("{lifecycle}: {other:?}"),
-            }
+            .bind(thread)
+            .execute(pool)
+            .await?;
+        } else {
+            refused(lifecycle, asked);
         }
-        assert_eq!(progress().await?, reported["progress"], "{lifecycle}");
     }
     sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
         .bind(thread)

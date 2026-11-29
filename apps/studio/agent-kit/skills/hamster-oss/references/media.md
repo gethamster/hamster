@@ -89,6 +89,30 @@ example Claude in Chrome), in a new tab.
 - The same rules apply: no secrets, tokens or other people's private messages in a
   screenshot. Crop to the relevant message.
 
+### Lightweight HTML surface mockups
+
+When showing before/after evidence for a surface change — such as a Slack card or thread
+layout, an MCP client card, or a static/copy UI change — where booting the full app or
+capturing a live external surface is not necessary, you can render a **basic self-contained
+HTML mockup** that faithfully represents the surface (for example, side-by-side before vs.
+after, or separate before/after views) and capture it to a **PNG** via headless Chrome or
+Playwright.
+
+- **Upload the PNG, not the HTML:** Hamster media accepts PNG, JPEG, WebP, and GIF, not raw
+  `.html` files. Capture the rendered mockup to PNG and upload it through `create media` as
+  usual. Keep temporary `.html` files out of git (for example in a temp directory or under
+  `.hamster-oss/`).
+- **Great for visual illustration:** use this to show before/after layout, copy, or
+  message-format changes (like Slack thread replies, parent cards, MCP client cards, or
+  static UI copy) without booting the full stack.
+- **Does not replace a live check:** a rendered HTML mockup complements — and never
+  replaces — a real live check when the change crosses a runtime boundary (database, auth,
+  live Slack API wire behavior, interactive wired UI), or when the developer specifically
+  asks for proof from a real external client (for example a live Slack workspace or an
+  external MCP client). Note in the caption or change description when an image is a
+  rendered mockup rather than a live capture.
+- **Never screenshot test runner output** (such as `cargo test` PNGs).
+
 ## Evidence on the change, at close-out
 
 Match the validation and evidence to what changed:
@@ -99,7 +123,9 @@ Match the validation and evidence to what changed:
   `&pair=<pair>`) and the **final state**, so wrapping, truncation and surrounding context
   are visible. Take the before shot from the base branch if you did not keep one.
 - **Copy or static visual only:** a lightweight render is enough (frontend dev server,
-  component harness/Storybook, mocked state, or an already-running slot) — no need to boot
+  component harness/Storybook, mocked state, an already-running slot, or a basic
+  self-contained HTML surface mockup captured to PNG — see
+  [Lightweight HTML surface mockups](#lightweight-html-surface-mockups)) — no need to boot
   the full backend stack.
 - **Wired or interactive UI:** validate against the running stack.
 
@@ -125,12 +151,19 @@ session (`media: no`, or nothing was shared yet), create the items directly with
   before→after response, DB state/query plan, or event payload in a change comment
   (`create changes/<changeId>/comments?key=<key>`). For heavy runs, also publish a Result
   note on the thread ([notes](notes.md#result)) with a short summary on top and scrubbed
-  output in a fenced block.
+  output in a fenced block. Where a message-format or card-layout change is easier to read
+  visually (such as Slack cards/threads or MCP client cards), you can also attach a
+  [lightweight HTML surface mockup](#lightweight-html-surface-mockups) captured to PNG to
+  illustrate the before/after layout alongside — never in place of — the live check.
 
 ### Guardrails
 
 - **Never screenshot test runner output** (for example `cargo test` PNGs) — keep test
   results as text.
+- **Mockups illustrate; live checks prove runtime behavior:** a basic self-contained HTML
+  surface mockup captured to PNG is great for before/after layout, copy, or message-format
+  changes without booting the full stack, but it never replaces live validation across a
+  runtime boundary or an explicitly requested capture from a real external client.
 - **If a live check is blocked** (missing credentials, external service unavailable),
   state explicitly *what was not live-checked and why* in the change description
   ("Not checked here: …") or a change comment instead of substituting unit-test

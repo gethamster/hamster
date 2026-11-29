@@ -39,6 +39,7 @@ pub(crate) mod sandbox_prices;
 mod sandbox_writes;
 pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
+mod stop_grace;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod spend;
@@ -430,8 +431,7 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    let mut status =
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
     // On a billed instance, what the thread's models and sandbox time cost so far.
     add_spend(state, thread, &mut status).await;
     Ok(status)
@@ -612,6 +612,8 @@ fn show_changes(
 /// One review request on a thread's branch: its head commit, who asked for the review and
 /// who approved it.
 struct Submitter {
+    /// The submission, which a change names as `submission:<id>`.
+    id: Uuid,
     head: String,
     requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
@@ -629,13 +631,14 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.id,s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
     Ok(rows
         .into_iter()
         .map(|row| Submitter {
+            id: row.get("id"),
             head: row.get("head_sha"),
             requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
@@ -662,10 +665,18 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
 /// "no edits" beside a merged change and cannot tell where the merge came from.
 fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
     for change in changes {
-        let Some(submission) = change["headSha"]
+        // A frozen change is its own submission; two changes can share a commit. The thread's
+        // live branch names none, and reads as its newest submission of that head.
+        let own = change["id"]
             .as_str()
-            .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
-        else {
+            .and_then(|id| id.strip_prefix("submission:"))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .and_then(|id| submissions.iter().find(|s| s.id == id));
+        let Some(submission) = own.or_else(|| {
+            change["headSha"]
+                .as_str()
+                .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
+        }) else {
             continue;
         };
         if let Some(id) = submission.requested_by_id {
@@ -1211,6 +1222,7 @@ pub(crate) async fn member_stop(
     actor: Uuid,
     org: Uuid,
     thread: Uuid,
+    reason: Option<&str>,
 ) -> AppResult<()> {
     let mut tx = state.pool.begin().await?;
     // The organization's authorization lock comes before the thread's, as for a client.
@@ -1222,7 +1234,7 @@ pub(crate) async fn member_stop(
         .bind(thread)
         .fetch_one(&mut *tx)
         .await?;
-    stop_in_tx(&mut tx, actor, thread, None).await?;
+    stop_in_tx(&mut tx, actor, thread, reason).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -1239,12 +1251,14 @@ async fn stop_in_tx(
     thread: Uuid,
     reason: Option<&str>,
 ) -> AppResult<()> {
-    let lifecycle: String =
+    let lifecycle: Option<String> =
         sqlx::query_scalar("SELECT state FROM team_work WHERE thread_id=$1 FOR UPDATE")
             .bind(thread)
             .fetch_optional(&mut **tx)
-            .await?
-            .ok_or(AppError::NotFound)?;
+            .await?;
+    let Some(lifecycle) = lifecycle else {
+        return stop_workless(tx, actor, thread, reason).await;
+    };
     match lifecycle.as_str() {
         "stopped" => return Ok(()),
         "completed" => {
@@ -1257,6 +1271,26 @@ async fn stop_in_tx(
     let lead = format!("Stopped by {}.", member_name(tx, actor).await?);
     let ending = Ending::Stopped { by: actor, reason };
     end_in_tx(tx, thread, &lead, ending).await
+}
+
+/// Stops a thread that was created but never given a work record: no delivery sandbox, no
+/// conversation, no work. There is nothing to end, so the stop closes the thread as dropped
+/// (`workspace::lifecycle::close_workless_in_tx`), with who stopped it and why. The same stop
+/// twice records it once. A thread with a legacy Run keeps its own stop.
+async fn stop_workless(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+    reason: Option<&str>,
+) -> AppResult<()> {
+    let legacy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backend_runs WHERE thread_id=$1) OR NOT EXISTS(SELECT 1 FROM resources WHERE id=$1 AND kind='thread')")
+        .bind(thread)
+        .fetch_one(&mut **tx)
+        .await?;
+    if legacy {
+        return Err(AppError::NotFound);
+    }
+    crate::workspace::lifecycle::close_workless_in_tx(tx, actor, thread, reason).await
 }
 
 /// Closing a thread (`workspace::lifecycle`) ends its delivery the way cancellation does, when one
@@ -2123,7 +2157,7 @@ pub(crate) async fn stop_native(
             operation_id: format!("chief:{conversation}:{op}"),
             expected_version: None,
             action: "stop".into(),
-            payload: json!({}),
+            payload: json!({"reason": stop_reason(args)?}),
         },
     )
     .await?;
@@ -2262,8 +2296,11 @@ async fn delegate_thread(
     args: &Value,
 ) -> AppResult<Value> {
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
-    let op = text(args, "operationId", 128)?;
-    crate::integrations::operations::validate_operation(op)?;
+    // The invocation is the conversation, and Studio owns its operation identity. A key the
+    // model chose varied with its wording and with every retry (a title-derived key, an
+    // incrementing suffix), so each call created a thread; whatever `operationId` it sends
+    // is not read.
+    let op = &invocation_operation(conversation);
     let title = text(args, "title", 200)?;
     let message = text(args, "message", 12000)?;
     // Without scopeId, System drafts the scope from this request (see below).
@@ -2347,16 +2384,31 @@ async fn delegate_thread(
                 .as_bytes()
         )
     );
-    if let Some(row) = sqlx::query("SELECT request_sha256,thread_id FROM team_delegations WHERE conversation_id=$1 AND operation_id=$2")
-        .bind(conversation).bind(op).fetch_optional(&state.pool).await?
-    {
-        if row.get::<String, _>("request_sha256") != fingerprint {
-            return Err(AppError::Conflict("This delegation operation already started other work.".into()));
+    // One thread per invocation: a retry, a reworded call or a second dispatch resumes the
+    // thread the invocation already created, whatever it now says. `started_by` also finds a
+    // thread whose create committed but whose start did not finish.
+    let existing = started_by(&state.pool, grant.org_id, conversation)
+        .await?
+        .first()
+        .copied();
+    if let Some(thread) = existing {
+        let delegated = delegated_by(&state.pool, grant.org_id, conversation)
+            .await?
+            .contains(&thread);
+        let has_work = has_work(&state.pool, thread).await?;
+        if delegated || has_work || observed_state(&state.pool, thread).await? == "closed" {
+            return receipt(state, thread, true).await;
         }
-        return receipt(state, row.get("thread_id"), true).await;
+        if !start_delivery {
+            return record_origin(state, &grant, conversation, thread, true).await;
+        }
     }
     if !start_delivery {
-        return record_only(state, &grant, conversation, op, title).await;
+        let thread = match existing {
+            Some(thread) => thread,
+            None => create_or_existing(state, &grant, conversation, op, title).await?,
+        };
+        return record_origin(state, &grant, conversation, thread, existing.is_some()).await;
     }
     let (binding, work) = scoped_work(
         state,
@@ -2370,13 +2422,68 @@ async fn delegate_thread(
     )
     .await?;
     // A start refused after the thread exists leaves a thread with no work and no link to this
-    // conversation, and a retry under a new operationId makes another one.
+    // conversation: the retry finds it by the invocation's key and starts it (`started_by`).
     if work.len() > BUILT_START_MESSAGE_MAX {
         return Err(AppError::Invalid(format!(
             "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
             work.len()
         )));
     }
+    let thread = match existing {
+        Some(thread) => thread,
+        None => create_or_existing(state, &grant, conversation, op, title).await?,
+    };
+    // The thread row is locked by the start, so of two racing starts one writes the work and the
+    // other finds it. A start refused for another request's work is that race, not a failure.
+    if !has_work(&state.pool, thread).await? {
+        let started = start_built(
+            state,
+            &grant,
+            &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+        )
+        .await;
+        match started {
+            Ok(_) => {}
+            Err(AppError::Conflict(_)) if has_work(&state.pool, thread).await? => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1 AND scope_binding IS NULL",
+    )
+    .bind(thread)
+    .bind(&binding)
+    .execute(&mut *tx)
+    .await?;
+    // The primary key (conversation_id, operation_id) is the last guard: the call that inserts it
+    // started the thread, any other call is a replay.
+    let recorded = sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?.rows_affected() == 1;
+    tx.commit().await?;
+    receipt(state, thread, !recorded || existing.is_some()).await
+}
+
+async fn has_work(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1)")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Creates the invocation's thread under its own key. `commands` is keyed by (organization,
+/// member, operation) and the create commits with the thread in one transaction, so of two
+/// racing calls the second waits on that key and then finds the first's thread; a different title
+/// then makes its claim a Conflict, which returns the thread that exists rather than an error.
+async fn create_or_existing(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    conversation: Uuid,
+    op: &str,
+    title: &str,
+) -> AppResult<Uuid> {
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -2389,26 +2496,82 @@ async fn delegate_thread(
         },
         Some(grant.project_id),
     )
-    .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
-        AppError::Unavailable("Studio could not create the thread. Try again.".into())
-    })?;
-    start_built(
-        state,
-        &grant,
-        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
-    )
-    .await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
-        .bind(thread)
-        .bind(&binding)
-        .execute(&mut *tx)
+    .await;
+    match created {
+        Ok(created) => serde_json::from_value(created["id"].clone()).map_err(|_| {
+            AppError::Unavailable("Studio could not create the thread. Try again.".into())
+        }),
+        Err(AppError::Conflict(message)) => {
+            match started_by(&state.pool, grant.org_id, conversation)
+                .await?
+                .first()
+            {
+                Some(thread) => Ok(*thread),
+                None => Err(AppError::Conflict(message)),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The operation identity of everything one Discovery invocation delegates. It is built from
+/// the invocation alone, so a retry, a reworded call and a re-dispatch share it.
+pub(crate) fn invocation_operation(conversation: Uuid) -> String {
+    format!("invocation-{conversation}")
+}
+
+/// The threads a Discovery invocation (its conversation) delegated to completion, oldest
+/// first: delivery work names it in `team_delegations`, a record-only thread in its
+/// `thread.origin` event. A delegation that returns one of these is a replay.
+async fn delegated_by(pool: &sqlx::PgPool, org: Uuid, conversation: Uuid) -> AppResult<Vec<Uuid>> {
+    Ok(sqlx::query_scalar("SELECT thread_id FROM (SELECT thread_id,created_at FROM team_delegations WHERE conversation_id=$1 UNION ALL SELECT resource_id,created_at FROM audit_events WHERE org_id=$2 AND action='thread.origin' AND data->>'conversationId'=$1::text AND resource_id IS NOT NULL) o ORDER BY created_at,thread_id")
+        .bind(conversation).bind(org).fetch_all(pool).await?)
+}
+
+/// Every thread the invocation started, oldest first: those it delegated to completion and
+/// a thread it created whose start did not finish (its create operation is the invocation's
+/// own key). A retry resumes that thread's start rather than creating another.
+pub(crate) async fn started_by(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    conversation: Uuid,
+) -> AppResult<Vec<Uuid>> {
+    let mut threads = Vec::new();
+    for thread in delegated_by(pool, org, conversation).await? {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    let created: Vec<Uuid> = sqlx::query_scalar("SELECT (result->>'id')::uuid FROM commands WHERE org_id=$1 AND operation_id=$2 AND kind='thread_create' AND state='complete' AND result->>'id' IS NOT NULL")
+        .bind(org)
+        .bind(format!("delegate-thread:{}", invocation_operation(conversation)))
+        .fetch_all(pool)
         .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4)")
-        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
-    tx.commit().await?;
-    receipt(state, thread, false).await
+    for thread in created {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
+    Ok(threads)
+}
+
+/// The state Studio observes for a thread the invocation started: `closed` once the thread is
+/// Closed (a stopped delivery or a stop of a thread without work included), else its delivery
+/// work's state, and `record` for a thread that is only the record of its idea.
+pub(crate) async fn observed_state(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<String> {
+    let mut conn = pool.acquire().await?;
+    if crate::workspace::lifecycle::closed_as(&mut conn, thread)
+        .await?
+        .is_some()
+    {
+        return Ok("closed".into());
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT COALESCE((SELECT state FROM team_work WHERE thread_id=$1),'record')",
+    )
+    .bind(thread)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// The accepted scope's knowledge binding and the delivery task bound to it: the steps
@@ -2590,39 +2753,33 @@ pub(crate) async fn start_in_thread(
 /// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
 /// The Chief conversation it was opened from is kept as a `thread.origin` audit event, which
 /// the thread page's timeline starts from (`workspace/projection.rs` `origin`).
-async fn record_only(
+async fn record_origin(
     state: &AppState,
     grant: &agent_access::Grant,
     conversation: Uuid,
-    op: &str,
-    title: &str,
+    thread: Uuid,
+    replayed: bool,
 ) -> AppResult<Value> {
-    let created = crate::workspace::create_thread_in_context(
-        state,
-        grant.actor_id,
-        crate::workspace::CreateThread {
-            org_id: grant.org_id,
-            project_id: Some(grant.project_id),
-            idea: title.into(),
-            operation_id: format!("delegate-thread:{op}"),
-            attachment_ids: vec![],
-        },
-        Some(grant.project_id),
-    )
-    .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
-        AppError::Unavailable("Studio could not create the thread. Try again.".into())
-    })?;
-    // Once per thread: a retry returns the same thread and records nothing more.
+    // Serialize concurrent record-only calls so they cannot both record the origin.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SELECT id FROM resources WHERE id=$1 FOR UPDATE")
+        .bind(thread)
+        .fetch_one(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
         .bind(grant.org_id)
         .bind(grant.actor_id)
         .bind(thread)
         .bind(json!({"conversationId": conversation}))
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
-    receipt(state, thread, false).await
+    tx.commit().await?;
+    receipt(state, thread, replayed).await
 }
+
+/// What a replayed receipt tells Chief, so the person hears of it and a second, different request
+/// in the same ask is not dropped without a word.
+const REPLAY_NOTE: &str = "This ask already started this thread, so this call started nothing new. Tell the person this thread already covers their ask and give them its link; if this call carried a different request, say it was not started and that a different request needs its own ask.";
 
 /// A delegation receipt names the thread, its Studio link and its binding; the thread's
 /// progress is read separately with team.get and is not a source of this conversation.
@@ -2632,15 +2789,20 @@ async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Va
         .bind(thread)
         .fetch_optional(&state.pool)
         .await?;
+    let record_state = observed_state(&state.pool, thread).await?;
     let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
-    Ok(match row {
+    let mut receipt = match row {
         Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
             "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
             "startDelivery":true,"replayed":replayed}),
         // A thread opened as a record only has no delivery work.
-        None => json!({"threadId":thread,"state":"record","studioUrl":studio_url,
+        None => json!({"threadId":thread,"state":record_state,"studioUrl":studio_url,
             "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
-    })
+    };
+    if replayed {
+        receipt["note"] = json!(REPLAY_NOTE);
+    }
+    Ok(receipt)
 }
 
 /// Only System inserts this argument after verifying the binding header.
@@ -3157,6 +3319,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     if let Err(error) = minion::reconcile_one(state).await {
         tracing::warn!(%error, "Thread minion quiescence pending");
     }
+    // A sandbox asked to stop long ago that is still allocated is stopped now.
+    if let Err(error) = stop_grace::sweep(state).await {
+        tracing::warn!(%error, "Overdue delivery sandbox stops could not be swept");
+    }
     // A sleeping thread environment is not contacted; its stored state is authoritative.
     let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
@@ -3410,6 +3576,19 @@ pub(crate) fn observed_failure(history: &Value) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The delegation identity comes from the invocation alone: no wording, retry or
+    /// model-chosen key changes it, and two invocations never share one.
+    #[test]
+    fn delegation_operation_is_stable_per_invocation() {
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        assert_eq!(invocation_operation(first), invocation_operation(first));
+        assert_ne!(invocation_operation(first), invocation_operation(second));
+        assert!(
+            crate::integrations::operations::validate_operation(&invocation_operation(first))
+                .is_ok()
+        );
+    }
+
     /// Foundry, 11 November 2026: a member pushed commits to a thread's branch and approved
     /// their own review. The thread said "no edits" and its status showed a merged change
     /// with no name on it.
@@ -3420,6 +3599,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let submissions = [
             Submitter {
+                id: Uuid::nil(),
                 head: "542a63f8".into(),
                 requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
@@ -3433,6 +3613,7 @@ mod tests {
                 rejected_by: None,
             },
             Submitter {
+                id: Uuid::nil(),
                 head: "6f795290".into(),
                 requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
@@ -3461,6 +3642,44 @@ mod tests {
         assert_eq!(changes[0]["description"], "Names who merged.");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
+    }
+    /// Local run, 30 November 2026: two changes raised on one thread at the same commit, one
+    /// approved and the other recorded merged by itself, both read as the newer one on the
+    /// thread page: its title, description and approver. Each change reads as its own submission.
+    #[test]
+    fn two_changes_at_one_commit_keep_their_own_names() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-30T09:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let submitter = |id: Uuid, subject: &str, approved_by: Option<&str>| Submitter {
+            id,
+            head: "35c83cb6".into(),
+            requested_by_id: None,
+            requested_by: Some("Priya".into()),
+            approved_by: approved_by.map(str::to_owned),
+            approved_at: approved_by.map(|_| at),
+            subject: Some(subject.into()),
+            description: Some(format!("{subject}.")),
+            raised_at: at,
+            updated_at: at,
+            rejected_at: None,
+            rejected_by: None,
+        };
+        let (first, again) = (Uuid::new_v4(), Uuid::new_v4());
+        let submissions = [
+            submitter(first, "Count items in a saved cart", None),
+            submitter(again, "Count items in a saved cart (again)", Some("Lena")),
+        ];
+        let mut changes = vec![
+            json!({"id":format!("submission:{first}"),"headSha":"35c83cb6","state":"merged"}),
+            json!({"id":format!("submission:{again}"),"headSha":"35c83cb6","state":"merged"}),
+        ];
+        attribute(&mut changes, &submissions);
+        assert_eq!(changes[0]["subject"], "Count items in a saved cart");
+        assert_eq!(changes[0]["description"], "Count items in a saved cart.");
+        assert!(changes[0].get("approvedBy").is_none(), "{}", changes[0]);
+        assert_eq!(changes[1]["subject"], "Count items in a saved cart (again)");
+        assert_eq!(changes[1]["approvedBy"], "Lena");
     }
     /// Grok Run, 13 November 2026: a thread's delivery opened pull request #109 and never
     /// completed, so no summary linked it. For fifteen minutes the thread's `pullRequest` was

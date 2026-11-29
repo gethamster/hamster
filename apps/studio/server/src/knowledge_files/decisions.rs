@@ -90,7 +90,9 @@ fn ranked_matches(graph: &Graph, title: &str, except: Option<Uuid>) -> Vec<SameD
 }
 
 /// Refuses a publication that adds a decision repeating a proposed or accepted one, unless
-/// the new document supersedes that one or references it (the Keep both choice).
+/// the new document supersedes that one or references it (the Keep both choice). A pending
+/// version (`revises`, decision 8a7ff55c rule 5b) is the next text of a published decision, not
+/// a new one, so it is never a repeat, even beside another pending version of the same one.
 pub(super) fn duplicate_guard(
     base: &[(Uuid, String, String, ObjectRef)],
     files: &[File],
@@ -100,8 +102,16 @@ pub(super) fn duplicate_guard(
         .iter()
         .filter(|file| !before.contains(&file.id))
         .filter(|file| {
-            okf::parse(&file.content)
-                .is_ok_and(|concept| concept.kind.eq_ignore_ascii_case("decision"))
+            okf::parse(&file.content).is_ok_and(|concept| {
+                concept.kind.eq_ignore_ascii_case("decision")
+                    && !concept.links.iter().any(|link| {
+                        link.rel == okf::REVISES
+                            && link
+                                .target
+                                .parse::<Uuid>()
+                                .is_ok_and(|target| before.contains(&target))
+                    })
+            })
         })
         .collect();
     if added.is_empty() {
@@ -254,6 +264,35 @@ mod tests {
                 &format!("  links:\n  - rel: references\n    target: {old}\n"),
             ),
         );
-        assert!(duplicate_guard(&base, &[kept, beside]).is_ok());
+        assert!(duplicate_guard(&base, &[kept.clone(), beside]).is_ok());
+        // An edit of an accepted decision becomes its pending version, with the same title.
+        let pending = file(
+            Uuid::new_v4(),
+            "decisions/frankfurt-pending-0a1b2c3d.md",
+            decision(
+                "Hold EU-Frankfurt at the 25% step",
+                "proposed",
+                &format!("  revises: {old}\n"),
+            ),
+        );
+        assert!(duplicate_guard(&base, &[kept.clone(), pending.clone()]).is_ok());
+        // A second pending version of the same decision is not a repeat of the first.
+        let second = file(
+            Uuid::new_v4(),
+            "decisions/frankfurt-pending-4e5f6a7b.md",
+            decision(
+                "Hold EU-Frankfurt at the 25% step",
+                "proposed",
+                &format!("  revises: {old}\n"),
+            ),
+        );
+        let mut with_first = base.to_vec();
+        with_first.push((
+            pending.id,
+            pending.path.clone(),
+            pending.content.clone(),
+            with_first[0].3.clone(),
+        ));
+        assert!(duplicate_guard(&with_first, &[kept, pending, second]).is_ok());
     }
 }

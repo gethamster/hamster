@@ -260,7 +260,12 @@ lists documents in `published`, put each on the thread with
   want that, write `media: no`. One item per meaningful state, not every frame. Take
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
-  ([media](references/media.md#take-the-screenshots-yourself)).
+  ([media](references/media.md#take-the-screenshots-yourself)). For layout, copy, or
+  message-format changes (such as Slack cards/threads, MCP client cards, or static UI copy)
+  where booting the full app or capturing a live external surface is not needed, you can
+  render a basic self-contained HTML mockup to PNG via headless Chrome or Playwright and
+  upload the PNG via `create media`
+  ([media](references/media.md#lightweight-html-surface-mockups)).
   Never screenshot test runner output (such as `cargo test` PNGs): keep test results as
   text in the change description or a change comment (`changes/<changeId>/comments`), and
   use screenshots only for visible UI changes or a visible downstream surface
@@ -325,8 +330,9 @@ lists documents in `published`, put each on the thread with
      screenshot pair and the final state with
      `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>` (reusing
      items already on the thread). Copy or static visual changes only need a lightweight
-     render (dev server, component harness, mocked state, or an already-running slot);
-     wired or interactive UI changes validate against the running stack.
+     render (dev server, component harness, mocked state, an already-running slot, or a
+     basic self-contained HTML surface mockup captured to PNG); wired or interactive UI
+     changes validate against the running stack.
    - **Backend or non-UI changes:**
      - *Pure logic, docs, comments, or internal refactors:* targeted unit or integration
        tests are enough. Put the exact command and pass summary (plus a small
@@ -337,7 +343,11 @@ lists documents in `published`, put each on the thread with
        stack and show the observed live effect — a downstream surface screenshot if
        visible (web UI, Slack message, MCP client, Signals trace), otherwise the real
        before→after response, DB state/query plan, or event payload in a change comment
-       (and a Result note on the thread for heavy runs).
+       (and a Result note on the thread for heavy runs). A basic self-contained HTML
+       surface mockup captured to PNG is great for illustrating before/after layout, copy,
+       or message-format changes (such as Slack thread replies, parent cards, or MCP client
+       cards) without booting the full stack, but it complements — and never replaces — a
+       live check across a runtime boundary or requested proof from a real external client.
    - **Never screenshot test runner output.** Keep test output as text. If a live check
      is blocked (missing credentials or an unavailable external service), state
      explicitly what was not live-checked and why instead of substituting unit-test

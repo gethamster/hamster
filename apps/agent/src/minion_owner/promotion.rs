@@ -12,6 +12,10 @@ use sha2::{Digest, Sha256};
 
 pub(super) const HELPER: &str = "/usr/local/bin/kata-workspace";
 
+/// Refusals in a row by the sandbox's own helper after which a move to Docker goes
+/// through a replacement instead of a copy (`Owner::move_by_replacement`).
+pub(super) const MOVE_REFUSALS: u32 = 3;
+
 /// Keep the original typed cause while putting its details before recovery context.
 pub(super) fn transfer_recovery_error(
     error: anyhow::Error,
@@ -127,6 +131,26 @@ fn admitted_without_outcome(error: &anyhow::Error) -> bool {
     super::refused_replay(error)
         && format!("{error:#}")
             .contains("request is admitted but has no confirmed replayable success")
+}
+
+/// Studio takes a loss reason of at most this many bytes.
+const LOST_REASON_MAX: usize = 200;
+
+/// Why a sandbox whose move its own helper refused is replaced, within Studio's bound
+/// for a loss reason (Foundry, 29 Nov 2026: a longer one was refused with "Provide
+/// bounded reason." and the replacement never started).
+pub(super) fn replacement_reason(cause: &str) -> String {
+    let mut reason = format!(
+        "Docker requested; this sandbox cannot copy its workspace, so it is replaced on Docker from its last checkpoint: {cause}"
+    );
+    if reason.len() > LOST_REASON_MAX {
+        let mut end = LOST_REASON_MAX;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+    }
+    reason
 }
 
 pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
@@ -322,8 +346,12 @@ impl Owner {
                 self.store
                     .record(json!({"event":"workspace_transfer_preflight_failed",
                     "subject":key,"error":format!("{error:#}")}));
+                if !step_up && self.move_refused(key, &error) {
+                    return self.move_by_replacement(key, work, &error).await;
+                }
                 return Ok(false);
             }
+            self.move_refusals.remove(key);
             let intent = Promotion {
                 target_name,
                 target_id: None,
@@ -394,6 +422,54 @@ impl Owner {
                 json!({"event":"docker_promotion_requested","subject":key,"runtime":"docker"}),
             );
         }
+        Ok(true)
+    }
+
+    /// Counts a failed preflight of a thread's move to Docker. Only the sandbox's own
+    /// helper refusing the export counts (`HelperRefused`); a transport failure neither
+    /// counts nor clears the count. True at the third refusal in a row.
+    fn move_refused(&mut self, key: &str, error: &anyhow::Error) -> bool {
+        if key.starts_with("workspace:") {
+            return false;
+        }
+        if error
+            .downcast_ref::<super::placement::HelperRefused>()
+            .is_none()
+        {
+            return false;
+        }
+        let refusals = self.move_refusals.entry(key.to_owned()).or_insert(0);
+        *refusals += 1;
+        *refusals >= MOVE_REFUSALS
+    }
+
+    /// The sandbox's own helper keeps refusing to copy its workspace, as an image older
+    /// than a helper fix does after a restart in place keeps that image. Asking again
+    /// cannot succeed, so the thread's sandbox is reported lost and replaced on Docker
+    /// (`Record::docker_wanted`, `Owner::replacement_authority`); its code continues from
+    /// the last code checkpoint, as after any loss.
+    async fn move_by_replacement(
+        &mut self,
+        key: &str,
+        work: &Value,
+        error: &anyhow::Error,
+    ) -> Result<bool> {
+        self.move_refusals.remove(key);
+        self.store.update(key, |record| Record {
+            docker_wanted: true,
+            ..record
+        })?;
+        self.unforward(key).await;
+        let cause = format!("{error:#}");
+        let cause = cause.trim().chars().take(160).collect::<String>();
+        self.api(
+            json!({"action":"lost","threadId":key,"generation":work["generation"],
+            "reason":replacement_reason(&cause)}),
+        )
+        .await?;
+        self.store
+            .record(json!({"event":"docker_move_by_replacement","subject":key,
+            "runtime":"docker","error":cause}));
         Ok(true)
     }
 

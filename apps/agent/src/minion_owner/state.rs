@@ -80,6 +80,10 @@ pub struct Record {
     pub agent_behind_since: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replaced: Vec<Value>,
+    /// The sandbox's work asked for Docker and the sandbox could not copy itself to a
+    /// Docker-capable one, so its replacement starts on Docker (`Owner::move_by_replacement`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub docker_wanted: bool,
     /// Access's start image report for a sandbox, kept until Studio accepts
     /// the activation that carries it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

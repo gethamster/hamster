@@ -1292,7 +1292,9 @@ mod tests {
             let (reason, text) = said(Next::Accept(Some(work.into())));
             assert_eq!(reason, "conflict");
             assert!(
-                text.contains("in owner.rs. Accept the change, and Hamster starts the thread again"),
+                text.contains(
+                    "in owner.rs. Accept the change, and Hamster starts the thread again"
+                ),
                 "{text}"
             );
         }

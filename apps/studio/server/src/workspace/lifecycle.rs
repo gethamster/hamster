@@ -217,6 +217,47 @@ pub(crate) async fn close_in_tx(
     .await
 }
 
+/// A member's stop of a thread that never had delivery work: there is nothing to end, so the stop
+/// is a Close as dropped, with who and why, and the thread reads Closed. Closing a closed thread
+/// again records nothing; a Reopen lets a later stop close it once more.
+pub(crate) async fn close_workless_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    actor: Uuid,
+    thread: Uuid,
+    reason: Option<&str>,
+) -> AppResult<()> {
+    if closed_as(tx, thread).await?.is_some() {
+        return Ok(());
+    }
+    let (org, project): (Uuid, Option<Uuid>) =
+        sqlx::query_as("SELECT org_id,project_id FROM resources WHERE id=$1")
+            .bind(thread)
+            .fetch_one(&mut **tx)
+            .await?;
+    let note = reason
+        .map(|r| r.trim().chars().take(NOTE_MAX).collect::<String>())
+        .filter(|r| !r.is_empty());
+    sqlx::query(
+        "INSERT INTO thread_closures(thread_id,state,reason,replaced_by,note,set_by) VALUES($1,'closed','dropped',NULL,$2,$3) \
+         ON CONFLICT (thread_id) DO UPDATE SET state='closed',reason='dropped',replaced_by=NULL,note=EXCLUDED.note,set_by=EXCLUDED.set_by,set_at=now()",
+    )
+    .bind(thread)
+    .bind(&note)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await?;
+    entry(
+        tx,
+        org,
+        project,
+        actor,
+        thread,
+        &format!("stop:{}", Uuid::new_v4()),
+        json!({"state":"closed","closedAs":"dropped","replacedBy":null,"reason":note}),
+    )
+    .await
+}
+
 /// Reopens a closed thread, with the `reason` it reopens. It then reads from its facts again; a
 /// thread whose work had settled reads In progress until that work closes out.
 pub(crate) async fn reopen_in_tx(
