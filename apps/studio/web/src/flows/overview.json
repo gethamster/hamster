@@ -388,6 +388,17 @@
           }
         },
         {
+          "id": "D85",
+          "label": "A thread with every change ended stops asking",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-thread-whose-changes-all-ended-stops-asking-for-review"
+          }
+        },
+        {
           "id": "D54",
           "label": "Releases reads like the thread",
           "actor": "you",

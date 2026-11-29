@@ -629,6 +629,38 @@
       "falsifier": "The change stays Awaiting approval or held with \"The base branch moved after this change was accepted\"; it stays in Needs attention; rejecting it is refused as already merged while it still reads open; or a change whose work is not on main reads Merged"
     },
     {
+      "id": "a-thread-whose-changes-all-ended-stops-asking-for-review",
+      "label": "Changes ended",
+      "title": "A thread whose changes were all merged or rejected no longer says a change waits for review",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-table",
+          "data": {
+            "groups": [
+              {
+                "label": "",
+                "rows": [
+                  {
+                    "id": "t1",
+                    "title": "Saved cart count",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-30T21:45:00Z"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's thread has three changes: one merged, one rejected, and one whose exact work reached main through the merged one",
+      "when": "nobody acts on the third change",
+      "then": "that change reads Merged by itself, and the thread leaves Needs you: its attention no longer says \"A change waits for review\" in the thread list, on the thread page or over MCP. While any change is still pending, the thread keeps asking for a review",
+      "falsifier": "The thread stays Needs you with \"A change waits for review\" after every change is merged or rejected; or it stops asking while a change is still pending"
+    },
+    {
       "id": "releases-reads-like-the-thread-page",
       "label": "Releases like threads",
       "title": "Releases shows changes, their review and builds with the thread page's rows, states and spacing, on any width",
@@ -4138,6 +4170,43 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system b286b70b"
+        }
+      },
+      {
+        "step": "a-thread-whose-changes-all-ended-stops-asking-for-review",
+        "title": "Three changes on one thread: after one was rejected and one merged, the third read Merged 6 seconds later and the thread went from Needs you to In progress",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "thread-table",
+            "data": {
+              "groups": [
+                {
+                  "label": "",
+                  "rows": [
+                    {
+                      "id": "t1",
+                      "title": "Saved cart count",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-30T21:45:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 5, no sandboxes) with a thread seeded in the slot database. The founder raised three pushed Our Git branches on it over MCP: two at the same commit (priya/cart-count, priya/cart-count-again) and one other (priya/cart-wording). The thread read Needs you, \"A change waits for review\", in the list and over MCP",
+        "when": "the founder rejected the wording change over MCP, then approved priya/cart-count-again over MCP and left priya/cart-count alone",
+        "then": "after the rejection the thread still read Needs you, because two changes were open. 6.3 seconds after the approval, read changes/<changeId> gave priya/cart-count merged with no blockers and no Approve or Reject. read threads/<threadId> then gave attention In progress with no waitingFor, and the thread list showed In progress with no \"A change waits for review\", in light, dark and at 390 px",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded in the slot database, not opened by Chief, so it has no delivery work and reads In progress rather than Done once nothing is open. The repository's connection was marked active and selected in the slot database, because its credential store needs sandboxes. The thread page lists the change that merged by itself under the title of the change that merged it",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system c5638768"
         }
       }
     ]

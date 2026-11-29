@@ -11882,6 +11882,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D85": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Once every change on a thread is merged or rejected, including one whose work reached main another way, the thread's attention no longer says a change waits for review, in the thread list, on the thread page and over MCP.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-thread-whose-changes-all-ended-stops-asking-for-review"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D54": {
         "moves": [
           {
