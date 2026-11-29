@@ -286,7 +286,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     }
     // A failed thread lost its terminal coding callback and has no draft. A recent
     // code checkpoint protects it independently of the expired coding observation.
-    sqlx::query("UPDATE team_work SET state='failed' WHERE thread_id=$1")
+    sqlx::query("UPDATE team_work SET state='failed',updated_at=now()-interval '2 hours' WHERE thread_id=$1")
         .bind(running)
         .execute(&pool)
         .await?;
