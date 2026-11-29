@@ -1028,6 +1028,17 @@
           }
         },
         {
+          "id": "D85",
+          "label": "A sandbox that cannot move or start again is replaced on Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker"
+          }
+        },
+        {
           "id": "D80",
           "label": "A delivery sandbox starts with its guidance and an index",
           "actor": "system",

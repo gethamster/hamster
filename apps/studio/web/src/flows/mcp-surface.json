@@ -3962,6 +3962,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D85": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A sandbox whose copy to Docker is refused three times, or that the provider will not start again, is replaced on a Docker-capable sandbox from its last code checkpoint; the thread says why.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D69": {
         "moves": [
           {

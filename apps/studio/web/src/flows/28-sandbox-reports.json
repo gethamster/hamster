@@ -500,6 +500,21 @@
       "falsifier": "The thread says Claude could not run, delivery starts Codex or the built-in session, or the docker command runs again without the session deciding to"
     },
     {
+      "id": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker",
+      "label": "Docker recovery",
+      "title": "A sandbox that cannot move or start again is replaced on Docker",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The thread's recovery note says the sandbox was lost and replaced on one that can run Docker, with the reason, and the work continues from its last code checkpoint."
+        }
+      ],
+      "given": "Lena's delivery needs Docker, and its sandbox either cannot copy itself to a Docker-capable sandbox (its image is older than a copy fix) or is a Docker-capable sandbox the provider will not start again",
+      "when": "the copy is refused three times in a row, or the start is refused for longer than the startup window",
+      "then": "within a few minutes the thread's sandbox is replaced by a new one that can run Docker, at the size it had, the thread says why, and the code continues from the last checkpoint",
+      "falsifier": "The thread waits 15 minutes and asks a person what to do, the owner retries the copy or the start forever, the replacement starts without Docker, or a sandbox still starting is deleted"
+    },
+    {
       "id": "the-sandbox-starts-with-guidance-and-an-index",
       "label": "Guidance plus index",
       "title": "A delivery sandbox starts with the thread's guidance and an index of everything else",
