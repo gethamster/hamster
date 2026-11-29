@@ -3,10 +3,11 @@
 //! the thread's guidance and an index, and fetch other knowledge on demand", and b97eb282, "A
 //! delivery sandbox fetches knowledge with a knowledge command").
 //!
-//! - `knowledge read <path>` prints one document at the thread's bound revision.
+//! - `knowledge read <path>` prints one whole document at the thread's bound revision, in as
+//!   many pages as it takes.
 //! - `knowledge search [--regex] [-i] [-w] [-l] [--path <prefix>] <pattern>` prints every
-//!   matching line as `path:line:text`, as rg does over a copy, over every page.
-//! - `knowledge search --words <words>` lists the documents Studio's ranked search finds.
+//!   matching document as `path:line:text`, as rg does over a copy, over every page.
+//! - `knowledge search --words <words>` lists the best documents Studio's ranked search finds.
 //! - `knowledge index` prints the index of every document placed at start.
 //!
 //! The command holds no credential. It calls the sandbox relay on guest loopback, which sends
@@ -47,8 +48,6 @@ const KNOWLEDGE: &str = crate::knowledge_use::KNOWLEDGE;
 const CACHE: &str = "/sandbox/.coding/knowledge-cache";
 /// Fetches that failed before Studio could log them, one JSON line each.
 pub(crate) const FAILED_FILE: &str = "/sandbox/.coding/knowledge-failed.jsonl";
-/// Most pages one search prints, so a search that matches everything still ends.
-const MAX_PAGES: usize = 50;
 
 /// What the session should do when a fetch fails without an answer from Studio.
 const CONTINUE: &str = "The knowledge already in /sandbox/knowledge is unchanged. Continue with it, try this once more later, and name the document or search you could not get in your report.";
@@ -117,7 +116,7 @@ async fn run(arguments: &[String], out: &mut impl Write) -> Result<(), Failure> 
         Some("index") => {
             let index = Path::new(KNOWLEDGE).join(crate::knowledge_use::INDEX_FILE);
             let text = std::fs::read_to_string(&index).map_err(|_| {
-                refused("This sandbox has no knowledge index: it started with the full knowledge copy in /sandbox/knowledge. Search that copy with rg instead.")
+                refused("This sandbox has no knowledge index, so its thread owner is out of date. Use knowledge search and knowledge read, and say in your report that the delivery agent is out of date.")
             })?;
             write(out, &text)
         }
@@ -179,24 +178,45 @@ async fn read(
     {
         return write(out, &text);
     }
-    let result = relay
-        .call(READ_PATH, &json!({"path": path}))
-        .await
-        .map_err(|failure| match failure.unanswered {
-            true => unanswered(&format!("Reading {path}")),
-            false => failure,
-        })?;
-    let content = result["content"].as_str().unwrap_or("");
-    let revision = result["revision"].as_str().map(str::to_owned).or(known);
+    let (content, revision) = read_pages(relay, &path).await?;
+    let revision = revision.or(known);
     if let Some(file) = revision.as_deref().and_then(|r| cached(cache, r, &path)) {
         // Kept for the rest of the delivery; a copy that fails to save is read again.
         let _ = file
             .parent()
             .map(std::fs::create_dir_all)
             .transpose()
-            .and_then(|_| std::fs::write(&file, content));
+            .and_then(|_| std::fs::write(&file, &content));
     }
-    write(out, content)
+    write(out, &content)
+}
+
+/// Every page of one document, joined, and the revision Studio read it at. A Studio from
+/// before paged reads answers the whole document at once, with no `next`.
+async fn read_pages(relay: &Relay, path: &str) -> Result<(String, Option<String>), Failure> {
+    let mut content = String::new();
+    let mut offset = 0;
+    loop {
+        let page = relay
+            .call(READ_PATH, &json!({"path": path, "offset": offset}))
+            .await
+            .map_err(|failure| match failure.unanswered {
+                true => unanswered(&format!("Reading {path}")),
+                false => failure,
+            })?;
+        content.push_str(page["content"].as_str().unwrap_or(""));
+        match page["next"].as_u64().map(|next| next as usize) {
+            Some(next) if page["complete"] != true => {
+                if next <= offset {
+                    return Err(refused(format!(
+                        "Reading {path} failed: Studio sent a page that does not move on. Try once more, and name the document in your report if it fails again."
+                    )));
+                }
+                offset = next;
+            }
+            _ => return Ok((content, page["revision"].as_str().map(str::to_owned))),
+        }
+    }
 }
 
 /// One `knowledge search`, as parsed from its arguments.
@@ -254,7 +274,8 @@ async fn search_all(relay: &Relay, search: &Search, out: &mut impl Write) -> Res
     let mut after: Option<String> = None;
     let mut text = String::new();
     let mut found = 0;
-    for _ in 0..MAX_PAGES {
+    // Every page, however many: each call ends within FETCH_WAIT, and each page moves on.
+    loop {
         let page = relay
             .call(SEARCH_PATH, &search.request(after.as_deref()))
             .await
@@ -274,6 +295,11 @@ async fn search_all(relay: &Relay, search: &Search, out: &mut impl Write) -> Res
                     hit["title"].as_str().unwrap_or(""),
                     hit["snippet"].as_str().unwrap_or("")
                 ));
+            }
+            if found > 0 {
+                eprintln!(
+                    "knowledge: the {found} best-ranked documents; knowledge search without --words lists every exact match"
+                );
             }
             break;
         }
@@ -302,8 +328,16 @@ async fn search_all(relay: &Relay, search: &Search, out: &mut impl Write) -> Res
         }
         write(out, &std::mem::take(&mut text))?;
         match page["next"].as_str() {
-            Some(next) if page["complete"] != true => after = Some(next.to_owned()),
-            _ => return Ok(()),
+            Some(next) if page["complete"] != true => {
+                // Pages continue after the last path, in path order.
+                if after.as_deref().is_some_and(|after| next <= after) {
+                    return Err(refused(format!(
+                        "{what} stopped after {found} documents: Studio sent a page that does not move on. The matches printed are valid; try once more."
+                    )));
+                }
+                after = Some(next.to_owned());
+            }
+            _ => break,
         }
     }
     write(out, &text)?;
@@ -514,6 +548,65 @@ mod tests {
         );
         assert!(failure.message.contains("/sandbox/knowledge is unchanged"));
         assert!(out.is_empty(), "nothing is guessed");
+    }
+
+    /// A relay that answers like Studio: `pages` pages of one document and `pages` pages of
+    /// search matches, one document each.
+    async fn paging_relay(pages: usize) -> Relay {
+        use axum::{Router, routing::post};
+        let page = move |Json(input): Json<Value>| async move {
+            let offset = input["offset"].as_u64().unwrap() as usize;
+            let next = offset + 1;
+            Json(
+                json!({"revision": "rev", "content": format!("part {offset}\n"),
+                "offset": offset, "next": (next < pages).then_some(next),
+                "complete": next >= pages}),
+            )
+        };
+        let matches = move |Json(input): Json<Value>| async move {
+            let at = input["after"]
+                .as_str()
+                .map_or(0, |after| after[5..].parse::<usize>().unwrap() + 1);
+            let path = format!("docs/{at:04}");
+            Json(json!({"matches": [{"path": path, "lineCount": 1,
+                "lines": [{"line": 1, "text": "hit"}]}],
+                "next": (at + 1 < pages).then_some(&path), "complete": at + 1 >= pages}))
+        };
+        let app = Router::new()
+            .route(READ_PATH, post(page))
+            .route(SEARCH_PATH, post(matches));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Relay { base }
+    }
+
+    #[tokio::test]
+    async fn a_large_document_is_read_whole_across_its_pages_and_kept() {
+        let relay = paging_relay(3).await;
+        let cache = tempfile::tempdir().unwrap();
+        let mut out = Vec::new();
+        read(&relay, cache.path(), "notes/large.md", &mut out)
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), "part 0\npart 1\npart 2\n");
+        let kept = cached(cache.path(), "rev", "notes/large.md").unwrap();
+        assert_eq!(
+            std::fs::read_to_string(kept).unwrap(),
+            "part 0\npart 1\npart 2\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_search_prints_every_page_however_many() {
+        // More pages than the 50 an earlier command stopped at, without saying so.
+        let relay = paging_relay(60).await;
+        let search = Search::parse(&["hit".to_owned()]).unwrap();
+        let mut out = Vec::new();
+        search_all(&relay, &search, &mut out).await.unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 60);
+        assert!(text.ends_with("docs/0059:1:hit\n"), "{text}");
     }
 
     #[tokio::test]
