@@ -74,6 +74,12 @@ its text.
 
 - One item per meaningful state, not every frame: the working state, and a before and
   after pair for a change people see.
+- For a layout, copy, or message-format change (such as a Slack card/thread, MCP client
+  card, or static UI copy) where booting the full app or capturing a live external surface
+  is not needed, a basic self-contained HTML mockup rendered to PNG (for example
+  side-by-side before vs. after) is valid visual evidence. It complements — and does not
+  replace — live checks across a runtime boundary or requested proof from a real external
+  client.
 - Never screenshot test runner output (such as `cargo test` PNGs): keep test commands and
   pass summaries as text on the change.
 - A caption is one line of plain text of at most 200 characters that says what it shows.
