@@ -486,7 +486,8 @@ async fn exercise(pool: &PgPool, url: String) -> anyhow::Result<()> {
         .as_array()
         .unwrap()
         .iter()
-        .map(|f| f["fileId"].as_str().unwrap().to_owned())
+        // `.revision` names the bound revision and is no document.
+        .filter_map(|f| f["fileId"].as_str().map(str::to_owned))
         .collect();
     for required in [scope, decision, method] {
         assert!(
