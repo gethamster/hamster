@@ -226,7 +226,7 @@ pub(crate) async fn close_workless_in_tx(
     thread: Uuid,
     reason: Option<&str>,
 ) -> AppResult<()> {
-    if closed_as(&mut **tx, thread).await?.is_some() {
+    if closed_as(tx, thread).await?.is_some() {
         return Ok(());
     }
     let (org, project): (Uuid, Option<Uuid>) =
