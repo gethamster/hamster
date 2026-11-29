@@ -9,6 +9,16 @@ async fn postgres_delegated_thread_explains_its_wait() -> anyhow::Result<()> {
     studio_db::test_util::isolated("attention", |pool| exercise(pool, url)).await
 }
 
+/// What a thread's status reads once its change merged: the attention and the status row
+/// the thread list shows for it.
+fn merged_status() -> Value {
+    json!({
+        "stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true,
+        "key":"done",
+        "status":{"key":"done","label":"Done","detail":null,"waitingOn":null,"action":null,"closed":null},
+    })
+}
+
 async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     let state = AppState {
         pool: pool.clone(),
@@ -385,11 +395,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         .bind(submission).bind(actor).execute(&pool).await?;
     let status = super::status(&state, actor, org, thread).await?;
     assert_eq!(status["state"], "failed", "{status}");
-    assert_eq!(
-        status["attention"],
-        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true}),
-        "{status}"
-    );
+    assert_eq!(status["attention"], merged_status(), "{status}");
     let view = crate::workspace::project_thread(&state, actor, thread).await?;
     assert_eq!(view["stage"], "Merged", "{view}");
     assert_eq!(view["state"], "Done", "{view}");
@@ -457,8 +463,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     .bind(pull)
     .execute(&pool)
     .await?;
-    let merged =
-        json!({"stage":"Merged","state":"Done","waitingFor":null,"progressBeforeMerge":true});
+    let merged = merged_status();
     let status = super::status(&state, actor, org, thread).await?;
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["attention"], merged, "{status}");
