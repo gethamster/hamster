@@ -133,6 +133,26 @@ fn admitted_without_outcome(error: &anyhow::Error) -> bool {
             .contains("request is admitted but has no confirmed replayable success")
 }
 
+/// Studio takes a loss reason of at most this many bytes.
+const LOST_REASON_MAX: usize = 200;
+
+/// Why a sandbox whose move its own helper refused is replaced, within Studio's bound
+/// for a loss reason (Foundry, 29 Nov 2026: a longer one was refused with "Provide
+/// bounded reason." and the replacement never started).
+pub(super) fn replacement_reason(cause: &str) -> String {
+    let mut reason = format!(
+        "Docker requested; this sandbox cannot copy its workspace, so it is replaced on Docker from its last checkpoint: {cause}"
+    );
+    if reason.len() > LOST_REASON_MAX {
+        let mut end = LOST_REASON_MAX;
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+    }
+    reason
+}
+
 pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
     let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
     let mut operation = [0u8; 16];
@@ -442,9 +462,11 @@ impl Owner {
         self.unforward(key).await;
         let cause = format!("{error:#}");
         let cause = cause.trim().chars().take(160).collect::<String>();
-        self.api(json!({"action":"lost","threadId":key,"generation":work["generation"],
-            "reason":format!("Docker capability requested, and the sandbox could not copy its workspace to a Docker-capable sandbox ({cause}). It is replaced on Docker and continues from its last code checkpoint; interrupted commands must not be replayed automatically")}))
-            .await?;
+        self.api(
+            json!({"action":"lost","threadId":key,"generation":work["generation"],
+            "reason":replacement_reason(&cause)}),
+        )
+        .await?;
         self.store
             .record(json!({"event":"docker_move_by_replacement","subject":key,
             "runtime":"docker","error":cause}));
