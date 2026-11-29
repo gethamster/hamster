@@ -595,6 +595,40 @@
       "falsifier": "A change that merges cleanly goes held when main moves, or asks its member to merge main and raise it again; the merge lands a tree other than the approved head merged with main; Studio writes to Priya's branch; or a conflicting change merges, or is held without naming its files"
     },
     {
+      "id": "a-change-already-on-main-reads-merged",
+      "label": "Already on main",
+      "title": "A change whose work is already on main reads Merged and leaves the list by itself",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-review",
+          "data": {
+            "provider": "our_git",
+            "title": "Count items in a saved cart",
+            "repositoryId": "carts",
+            "repository": "tesseralabs/carts",
+            "baseBranch": "main",
+            "threadId": "7c1e2f4a-0b9d-4c3e-8f21-5a6b7c8d9e0f",
+            "author": "Priya",
+            "checks": [],
+            "id": "submission:6",
+            "branch": "priya/saved-cart-count",
+            "headSha": "86ad0d874def82c09633c9b7e5fb9d01e2f13374",
+            "baseSha": "9d72b0c763d12086c2105fe5c85403f615b66d32",
+            "blockers": [],
+            "canReview": false,
+            "canApprove": false,
+            "canReject": false,
+            "state": "merged"
+          }
+        }
+      ],
+      "given": "Priya's change is open on the idea's thread, pending or held, and its exact work then reaches main another way: through a second change of the same work, or a merge outside Hamster",
+      "when": "nobody acts on the first change",
+      "then": "within about half a minute the first change reads Merged, offers no Approve and merge or Reject and no blocker, and leaves Needs attention and the open changes, in Releases and over MCP. An approved change whose work main already holds is recorded Merged, not held. A change whose work is not on main stays open",
+      "falsifier": "The change stays Awaiting approval or held with \"The base branch moved after this change was accepted\"; it stays in Needs attention; rejecting it is refused as already merged while it still reads open; or a change whose work is not on main reads Merged"
+    },
+    {
       "id": "releases-reads-like-the-thread-page",
       "label": "Releases like threads",
       "title": "Releases shows changes, their review and builds with the thread page's rows, states and spacing, on any width",
@@ -3612,6 +3646,45 @@
           "at": "2026-11-24",
           "on": "test instance",
           "build": "oss-system 4cdb7f7a"
+        }
+      },
+      {
+        "step": "a-change-already-on-main-reads-merged",
+        "title": "A raised change whose exact head landed through a second change read Merged 15 seconds later, with nobody acting on it, and left the open changes",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-review",
+            "data": {
+              "provider": "our_git",
+              "title": "Count items in a saved cart",
+              "repositoryId": "0acb49ea-cde1-8d71-bc74-83219aee8ff7",
+              "repository": "landed-demo",
+              "baseBranch": "main",
+              "threadId": "c12803c7-7f85-4e47-89b1-650bd650b778",
+              "author": "Local founder",
+              "checks": [],
+              "id": "submission:81f9ff33-4ece-8585-9e71-4085b6d6d22d",
+              "branch": "priya/saved-cart-count",
+              "headSha": "86ad0d874def",
+              "baseSha": null,
+              "blockers": [],
+              "canReview": false,
+              "canApprove": false,
+              "canReject": false,
+              "state": "merged"
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 4, no sandboxes) with a thread seeded by the operator command. Over the MCP the founder created the Our Git repository landed-demo; one commit was pushed as two branches, priya/saved-cart-count and priya/saved-cart-count-again",
+        "when": "the founder raised both branches as changes on the thread over MCP at the same head, then approved the second over MCP (update changes/<changeId>/approval at its head) and left the first alone",
+        "then": "the second change read merged within seconds. 15.4 seconds later read changes/<changeId> gave the first change merged, with no blockers, canApprove false and canReject false, and changes?state=available,pending,held no longer listed it. Releases › Changes showed both changes Merged, in light, dark and at 390 px. Before this fix the same head left the first change open, and an approved change whose head main already held was recorded held (shown by the Studio test on main)",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded with the operator command, not opened by Chief. The repository's enrollment was marked active in the slot database, because its credential store needs sandboxes, and branches were pushed with the slot's Source token. Only the build with the fix ran live; the before case is the Studio test run against main's merge step and Source pass. Screenshots: light, dark and 390 px of the merged change",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system ddb8496e"
         }
       },
       {

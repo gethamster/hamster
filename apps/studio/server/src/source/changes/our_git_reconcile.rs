@@ -221,6 +221,9 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     if let Err(error) = settle_raised(state).await {
         tracing::warn!(%error, "Raised changes could not be settled against their base");
     }
+    if let Err(error) = super::landed::pass(state).await {
+        tracing::warn!(%error, "Open changes already on their base could not be recorded merged");
+    }
     // A change held for longer is left to its reader, whose read still moves it on: a pass
     // starts no thread again for a change nobody has touched in two weeks.
     let waiting: HashSet<(Uuid, Uuid)> = sqlx::query_as(
