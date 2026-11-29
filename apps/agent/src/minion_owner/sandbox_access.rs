@@ -1226,12 +1226,13 @@ impl Placement for SandboxAccess {
                 },
             )
             .await?;
-        ensure!(
-            run.exit_code == 0,
-            "workspace preflight exited {}: {}",
-            run.exit_code,
-            String::from_utf8_lossy(&run.stderr)
-        );
+        if run.exit_code != 0 {
+            return Err(super::placement::HelperRefused {
+                exit_code: run.exit_code,
+                stderr: String::from_utf8_lossy(&run.stderr).into_owned(),
+            }
+            .into());
+        }
         Ok(())
     }
     async fn transfer_workspace(

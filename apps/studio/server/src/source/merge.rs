@@ -88,6 +88,9 @@ pub(super) enum Write {
     Keep(String),
     /// Hold the change, naming these conflicting paths.
     Hold(Vec<String>),
+    /// The base already held the approved head before Studio merged it: the same work
+    /// landed another way, so the change is recorded merged with no merge of its own.
+    Landed,
     /// The merge commit is on the base: the change merged.
     Merged {
         project: Uuid,
@@ -154,6 +157,16 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
                 )
                 .await);
         if moved_on {
+            // A thread that moved on from a head its base already holds has nothing left
+            // to merge for this change.
+            let landed = checkout
+                .exit(&["merge-base", "--is-ancestor", &head, &actual], None, None)
+                .await?
+                .0
+                == 0;
+            if landed {
+                return Ok(Write::Landed);
+            }
             return Ok(Write::Hold(Vec::new()));
         }
         // A base that moved after the change was frozen is merged with it, as long as the
@@ -162,6 +175,7 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
             match commit(&checkout, &actual, &head, &tree, id, date).await? {
                 // Commit identity is durable on this tick; push happens on the next.
                 Built::Commit(merge) => Write::Keep(merge),
+                Built::Landed => Write::Landed,
                 Built::Held(paths) => Write::Hold(paths),
             },
         );
@@ -183,6 +197,7 @@ async fn reconcile_submission(state: &AppState, row: sqlx::postgres::PgRow) -> A
         // kept on this tick and pushed on the next, like the first one.
         match commit(&checkout, &actual, &head, &tree, id, date).await? {
             Built::Held(paths) => return Ok(Write::Hold(paths)),
+            Built::Landed => return Ok(Write::Landed),
             Built::Commit(rebuilt) if rebuilt != merge => return Ok(Write::Keep(rebuilt)),
             Built::Commit(_) => {}
         }
@@ -251,6 +266,9 @@ pub(super) async fn apply(
     match write {
         Write::Keep(merge) => keep(&mut tx, id, &merge).await?,
         Write::Hold(paths) => hold(&mut tx, id, &paths).await?,
+        Write::Landed => {
+            super::changes::our_git::landed::record(&mut tx, id).await?;
+        }
         Write::Merged {
             project,
             thread,
@@ -312,9 +330,11 @@ async fn hold(
 enum Built {
     /// The merge commit to push.
     Commit(String),
-    /// The head conflicts with the base in these paths, or the base already contains it
-    /// (no paths): the change is held, and its read names why.
+    /// The head conflicts with the base in these paths: the change is held, and its read
+    /// names why.
     Held(Vec<String>),
+    /// The base already contains the head: there is nothing to merge.
+    Landed,
 }
 
 /// The merge commit of `base` and the approved `head`. Its tree is the head's own when the
@@ -336,7 +356,7 @@ async fn commit(
     }
     let landed = match landing(checkout, base, head).await? {
         Landing::Tree(landed) => landed,
-        Landing::Merged => return Ok(Built::Held(Vec::new())),
+        Landing::Merged => return Ok(Built::Landed),
         Landing::Conflict(paths) => return Ok(Built::Held(paths)),
     };
     checkout

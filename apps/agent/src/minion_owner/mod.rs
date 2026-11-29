@@ -39,6 +39,7 @@ mod transfer_tests;
 mod tunnel;
 mod workspace_image;
 mod workspace_lifecycle;
+mod wind_down;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -152,6 +153,12 @@ struct Owner {
     /// When commands in each environment's sandbox first failed (for example its
     /// supervisor's token went stale on a gateway restart); bounded by STARTUP_WINDOW.
     exec_failing_since: HashMap<String, Instant>,
+    /// Moves to Docker the sandbox's own helper refused in a row, per thread
+    /// (`Owner::move_refused`). The third replaces the sandbox on Docker.
+    move_refusals: HashMap<String, u32>,
+    /// When the provider first refused to start each thread's existing sandbox, and how
+    /// often since (`Owner::start_keeps_failing`).
+    start_failing: HashMap<String, (Instant, u32)>,
     /// Paces retries of failed work per thread or project.
     backoff: backoff::Backoff,
     /// Booted generations whose agent has not answered yet, by record key. Their
@@ -162,6 +169,9 @@ struct Owner {
     /// part-way, by record key. The next pass boots the same generation again
     /// (`Owner::resume_refused_boot`).
     refused_boots: HashMap<String, RefusedBoot>,
+    /// The generation of each thread whose agent turn was asked to end before a stop
+    /// (`wind_down`), so it is asked once.
+    wound_down: HashMap<String, i64>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
@@ -581,9 +591,12 @@ impl Owner {
             unschedulable_since: HashMap::new(),
             counted_losses: HashMap::new(),
             exec_failing_since: HashMap::new(),
+            move_refusals: HashMap::new(),
+            start_failing: HashMap::new(),
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             refused_boots: HashMap::new(),
+            wound_down: HashMap::new(),
             workspace_steps: HashMap::new(),
             promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
@@ -1319,6 +1332,10 @@ impl Owner {
             }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
+                // Studio asked it to stop: ask its agent turn to end first.
+                if !workspace && phase == "suspend_requested" {
+                    self.wind_down(&key, env).await;
+                }
                 if !self
                     .next_check
                     .get(&key)
@@ -1452,33 +1469,51 @@ impl Owner {
                 Presence::Ready | Presence::Stopped => {
                     self.unforward(thread).await;
                     let authority = self.authority(thread)?;
-                    let mode = self.in_place(thread, running);
+                    // A sandbox that could not copy itself to Docker is replaced on Docker.
+                    let mode = if prior.docker_wanted && !self.with_docker(thread, &authority) {
+                        InPlace::Replace
+                    } else {
+                        self.in_place(thread, running)
+                    };
                     if mode == InPlace::Replace {
                         // Repeatedly lost while the provider reports it: replace.
                         self.store
                             .record(json!({"event": "replacing_lost", "threadId": thread,
-                            "sandboxId": sandbox, "generation": generation}));
+                            "sandboxId": sandbox, "generation": generation,
+                            "dockerWanted": prior.docker_wanted}));
                         self.placement
                             .delete(&authority, &prior.name, &sandbox)
                             .await?;
                     } else {
-                        if mode == InPlace::Reboot {
-                            self.placement
-                                .stop(&authority, &prior.name, &sandbox)
-                                .await?;
+                        let started = async {
+                            if mode == InPlace::Reboot {
+                                self.placement
+                                    .stop(&authority, &prior.name, &sandbox)
+                                    .await?;
+                            }
+                            placement::start(
+                                self.placement.as_ref(),
+                                &authority,
+                                &prior.name,
+                                &sandbox,
+                            )
+                            .await
                         }
-                        placement::start(
-                            self.placement.as_ref(),
-                            &authority,
-                            &prior.name,
-                            &sandbox,
-                        )
-                        .await?;
-                        self.store
-                            .record(json!({"event": "restarted", "threadId": thread,
-                            "sandboxId": sandbox, "generation": generation,
-                            "reboot": mode == InPlace::Reboot}));
-                        return self.start_thread(thread, &sandbox, generation).await;
+                        .await;
+                        match started {
+                            Ok(()) => {
+                                self.start_failing.remove(thread);
+                                self.store
+                                    .record(json!({"event": "restarted", "threadId": thread,
+                                    "sandboxId": sandbox, "generation": generation,
+                                    "reboot": mode == InPlace::Reboot}));
+                                return self.start_thread(thread, &sandbox, generation).await;
+                            }
+                            Err(error) => {
+                                self.replace_unstartable(thread, &authority, &prior, error)
+                                    .await?;
+                            }
+                        }
                     }
                 }
                 Presence::Deleting => {
@@ -1542,8 +1577,8 @@ impl Owner {
                 Presence::Missing(_) => {}
             }
         }
-        let authority = self.new_thread_authority(env)?;
         let prior = self.store.records.get(thread).cloned();
+        let authority = self.replacement_authority(env, prior.as_ref())?;
         self.unforward(thread).await;
         let record = match &prior {
             // An unrecorded launch is retried under its journaled name.
@@ -1798,6 +1833,93 @@ impl Owner {
             authority.size = delivery.size;
         }
         Ok(authority)
+    }
+
+    /// The placement for a thread's next sandbox. A replacement keeps the Docker runtime
+    /// and the size of the sandbox it replaces, or moves to Docker when that sandbox could
+    /// not copy itself there (`Record::docker_wanted`), while this host offers them and the
+    /// project has not turned Docker off. Otherwise work that needed Docker would start
+    /// Standard again and have to ask and move once more.
+    pub(super) fn replacement_authority(
+        &self,
+        env: &Value,
+        prior: Option<&Record>,
+    ) -> Result<Authority> {
+        use crate::openshell::runtime::Runtime;
+        let mut authority = self.new_thread_authority(env)?;
+        let Some((prior, before)) =
+            prior.and_then(|prior| prior.authority.as_ref().map(|before| (prior, before)))
+        else {
+            return Ok(authority);
+        };
+        let docker = size::Delivery::of(env).docker != size::DockerMode::Off
+            && self.config.standard_policy.is_some()
+            && (before.runtime == Runtime::Docker || prior.docker_wanted);
+        if docker {
+            authority.runtime = Runtime::Docker;
+        }
+        let size = if authority.runtime == before.runtime || docker {
+            before.size
+        } else {
+            authority.size
+        };
+        if size > authority.size
+            && self.config.step_up_runtimes.contains(&authority.runtime)
+            && self.config.thread_sizes.contains(&size)
+        {
+            authority.size = size;
+        }
+        Ok(authority)
+    }
+
+    /// A start of the thread's existing sandbox failed. While the provider refuses it for
+    /// less than the startup window, or fewer than three times, the error stands and the
+    /// start is retried. After that, a sandbox the provider still reports stopped or failed
+    /// never starts again (a Docker-capable sandbox past its 24-hour limit, Foundry,
+    /// 29 Nov 2026): it is deleted and replaced, as a sandbox stuck starting is.
+    async fn replace_unstartable(
+        &mut self,
+        thread: &str,
+        authority: &Authority,
+        prior: &Record,
+        error: anyhow::Error,
+    ) -> Result<()> {
+        if !self.start_keeps_failing(thread, Instant::now()) {
+            return Err(error);
+        }
+        let sandbox = prior.sandbox_id.as_deref().context("no recorded sandbox")?;
+        match self.presence(prior).await {
+            Presence::Stopped | Presence::Failed(_) => {}
+            Presence::Missing(_) => {
+                self.start_failing.remove(thread);
+                return Ok(());
+            }
+            _ => return Err(error),
+        }
+        self.store
+            .record(json!({"event": "replacing_unstartable", "threadId": thread,
+            "sandboxId": sandbox,
+            "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+        self.start_failing.remove(thread);
+        if let Err(error) = self.placement.delete(authority, &prior.name, sandbox).await {
+            // The replacement takes a new name; the leftover stays in `replaced`.
+            self.store
+                .record(json!({"event": "delete_blocked", "threadId": thread,
+                "sandboxId": sandbox,
+                "error": format!("{error:#}").chars().take(200).collect::<String>()}));
+        }
+        Ok(())
+    }
+
+    /// Counts one more refused start of the thread's existing sandbox; true once the
+    /// refusals span the startup window and number at least three.
+    fn start_keeps_failing(&mut self, thread: &str, now: Instant) -> bool {
+        let (since, count) = self
+            .start_failing
+            .entry(thread.to_owned())
+            .or_insert((now, 0));
+        *count += 1;
+        *count >= 3 && now.duration_since(*since) >= STARTUP_WINDOW
     }
 
     /// The thread's Settings > Delivery, as Studio last handed it over.
@@ -2129,11 +2251,12 @@ impl Owner {
         }
         steps.mark("previews");
         // A thread minion starts with its knowledge at its delegation's bound revision
-        // (ADR 0008): the thread's guidance and an index, or the whole published tree.
+        // (ADR 0008): the thread's guidance, an index of every other document and the
+        // revision. It fetches the rest on demand; there is no whole-tree copy.
         if let Some(thread) = binding.thread_id() {
             let bundle = self
-                // This agent has `system-agent knowledge`, so it can start from the thread's
-                // guidance and an index (decision 23d01bb1); Studio's install setting decides.
+                // `accepts` is for a Studio from before phase 4 of decision 23d01bb1, which
+                // otherwise sent the whole tree; a current Studio sends every owner this start.
                 .api(json!({"action": "thread_knowledge", "threadId": thread, "accepts": "index"}))
                 .await?;
             steps.mark("knowledge_fetch");

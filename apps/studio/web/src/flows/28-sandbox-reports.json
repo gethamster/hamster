@@ -500,6 +500,21 @@
       "falsifier": "The thread says Claude could not run, delivery starts Codex or the built-in session, or the docker command runs again without the session deciding to"
     },
     {
+      "id": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker",
+      "label": "Docker recovery",
+      "title": "A sandbox that cannot move or start again is replaced on Docker",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The thread's recovery note says the sandbox was lost and replaced on one that can run Docker, with the reason, and the work continues from its last code checkpoint."
+        }
+      ],
+      "given": "Lena's delivery needs Docker, and its sandbox either cannot copy itself to a Docker-capable sandbox (its image is older than a copy fix) or is a Docker-capable sandbox the provider will not start again",
+      "when": "the copy is refused three times in a row, or the start is refused for longer than the startup window",
+      "then": "within a few minutes the thread's sandbox is replaced by a new one that can run Docker, at the size it had, the thread says why, and the code continues from the last checkpoint",
+      "falsifier": "The thread waits 15 minutes and asks a person what to do, the owner retries the copy or the start forever, the replacement starts without Docker, or a sandbox still starting is deleted"
+    },
+    {
       "id": "the-sandbox-starts-with-guidance-and-an-index",
       "label": "Guidance plus index",
       "title": "A delivery sandbox starts with the thread's guidance and an index of everything else",
@@ -511,7 +526,7 @@
       ],
       "given": "Lena's team has published many hundreds of documents",
       "when": "Chief hands her request to a thread and its delivery sandbox starts",
-      "then": "the sandbox's knowledge folder holds the scope, decisions, method, lessons and references the thread follows in full, INDEX.md with path, title, type, status and one line for every other document, and the bound revision; its size does not grow with the corpus beyond one index line per document",
+      "then": "the sandbox's knowledge folder holds the scope, decisions, method, lessons and references the thread follows in full, INDEX.md with path, title, type, status and one line for every other document, and the bound revision; its size does not grow with the corpus beyond one index line per document. There is no whole-tree copy and no setting for one; an older thread owner gets the same start",
       "falsifier": "The sandbox gets a copy of every document, a document the thread follows is missing, the index leaves a document out, or the start fails because the knowledge is large"
     },
     {
@@ -526,8 +541,8 @@
       ],
       "given": "Lena's delivery needs documents its guidance does not include",
       "when": "the coding session reads a document by path or searches every document",
-      "then": "each read and search answers at the thread's bound revision under the thread's permissions, a document read once is kept for the delivery, and each fetch is one row in the fetch log with its kind, target, revision and result count",
-      "falsifier": "A fetch reads another revision or a document the thread may not read, a fetch is missing from the log, or the session guesses a document's content"
+      "then": "each read and search answers at the thread's bound revision under the thread's permissions, a document of any size is read whole in pages, a search returns every page, a document read once is kept for the delivery, and each fetch is one row in the fetch log with its kind, target, revision and result count",
+      "falsifier": "A fetch reads another revision or a document the thread may not read, a read or search is cut short without saying so, a fetch is missing from the log, or the session guesses a document's content"
     },
     {
       "id": "knowledge-search-finds-what-rg-finds",
@@ -828,11 +843,11 @@
       },
       {
         "step": "the-sandbox-starts-with-guidance-and-an-index",
-        "title": "A sandbox at 1,406 documents started with its scope, the index and the revision: 340 KB instead of 2.4 MB",
+        "title": "With the full copy removed, a sandbox at 1,420 documents started with 3 files, 344 KB",
         "who": "Lena",
-        "given": "A project with 1,406 published documents (2.4 MB) and eight accepted decisions; the request bound one scope and no other guidance",
-        "when": "the harness asked Chief for a delivery and its sandbox started with the default start",
-        "then": "/sandbox/knowledge held 3 files: the scope, INDEX.md with 1,405 lines (path, title, type, status, one line) and .revision; the owner fetched them in 0.8 s. With SYSTEM_DELIVERY_KNOWLEDGE=full the same project's sandbox never started: placing the whole tree one file per sandbox command hit the sandbox service's rate limit (HTTP 429) 31 times",
+        "given": "A project with 1,420 published documents; the request bound one scope",
+        "when": "the harness asked Chief for a delivery on a build with no whole-tree copy and no switch-back setting",
+        "then": "/sandbox/knowledge held the scope, INDEX.md (1,420 lines, 342,696 bytes) and .revision, 343,769 bytes in all; Studio prepared them in 0.8 s and the owner placed them in 74 ms; the sandbox was ready 10.9 s after it was created",
         "screens": [
           {
             "wireframe": {
@@ -840,9 +855,9 @@
               "by": "live-eval harness",
               "title": "/sandbox/knowledge at start",
               "elements": [
-                "/sandbox/knowledge: .revision, INDEX.md (338,717 bytes), scopes/add-knowledge-notes-md-….md",
-                "INDEX.md: 1,405 lines · path | title | type | status | one line",
-                "full start at the same size: OpenShell 429 rate_limited, 31 retries"
+                ".revision 37 B · INDEX.md 342,696 B · scopes/add-knowledge-use-md-….md 1,036 B",
+                "knowledge_fetch 768 ms · knowledge_upload 74 ms",
+                "no whole-tree copy, no setting"
               ],
               "actions": [
                 "Read the log"
@@ -850,32 +865,32 @@
             }
           }
         ],
-        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,400 documents seeded from the repository's own record (2.4 MB)",
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,420 documents seeded from the repository's own record plus one 1 MB note",
         "departs": null,
         "recorded": {
-          "at": "2026-11-27",
+          "at": "2026-11-30",
           "on": "test instance",
-          "build": "oss-system adacff62"
+          "build": "oss-system 9812a883"
         },
-        "note": "The thread bound only its scope; a thread that binds decisions and lessons places those files too."
+        "note": "Before phase 4 the full-copy switch-back did not start at this size (HTTP 429 from the per-file copy). It replaces the 27 November recording on oss-system adacff62 (1,406 documents: 3 files, 340 KB instead of 2.4 MB)."
       },
       {
         "step": "the-session-fetches-knowledge-on-demand",
-        "title": "A Codex session searched and read 17 documents on demand and finished; every fetch was logged",
+        "title": "Two Codex deliveries fetched on demand and finished; a 1 MB note read whole in two pages; a search over every document returned all 8 pages",
         "who": "Lena",
-        "given": "A delivery asked to list every document containing an exact text, from the guidance-and-index start",
-        "when": "the coding session followed the guide and used system-agent knowledge search and read",
-        "then": "it ran 7 searches (86 documents found) and 17 reads, wrote its notes and finished; the fetch log held each with its kind, target, revision and result count, plus the 2 files it opened in the copy and 3 commands over it. Earlier runs found two faults, now fixed: the new thread operations were refused, and the session said so plainly and did not guess",
+        "given": "Two deliveries that needed documents their guidance did not include, at 1,420 documents",
+        "when": "the coding sessions used system-agent knowledge search and read, and the harness measured fetches inside the second sandbox",
+        "then": "a first read took about 0.4 s and a repeat 3 ms; search -l e listed all 1,421 documents over 8 pages in 2.3 s; the 1,030,054-byte note came back whole (two pages, 397 ms and 86 ms) with the published checksum; an older agent's unpaged read was refused plainly; the second session ran 14 searches, 2 word searches and 6 reads, asked one question when the knowledge had no answer, and finished; every fetch was one row in the fetch log",
         "screens": [
           {
             "wireframe": {
-              "page": "Studio database",
+              "page": "Delivery sandbox",
               "by": "live-eval harness",
-              "title": "thread_knowledge_fetches for one delivery",
+              "title": "On-demand fetches at 1,420 documents",
               "elements": [
-                "read 17 · search 7 (86 documents) · failed 4 · opened 2 · searched 3",
-                "20:18:33 search 2 MiB → 16",
-                "20:18:41 read decisions/a-hosted-reservation-takes-its-call-s-own-bytes.md → 1"
+                "read ~400 ms · again 3 ms · search -l e 1,421 documents, 8 pages, 2.3 s",
+                "1 MB note: page 921,600 B 397 ms + 108,454 B 86 ms, checksum equal",
+                "older agent unpaged: refused, nothing cut"
               ],
               "actions": [
                 "Read the log"
@@ -883,14 +898,14 @@
             }
           }
         ],
-        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,400 documents seeded from the repository's own record (2.4 MB)",
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,420 documents seeded from the repository's own record plus one 1 MB note",
         "departs": null,
         "recorded": {
-          "at": "2026-11-27",
+          "at": "2026-11-30",
           "on": "test instance",
-          "build": "oss-system adacff62"
+          "build": "oss-system 9812a883"
         },
-        "note": "The counts include the outage test's own fetches on the same thread."
+        "note": "A read the harness sent before the sandbox was ready took 7.4 s (Studio answered in 2 s); reads by the coding session itself took 0.36 to 0.43 s. It replaces the 27 November recording on oss-system adacff62 (one Codex session: 7 searches, 17 reads, every fetch logged)."
       },
       {
         "step": "knowledge-search-finds-what-rg-finds",

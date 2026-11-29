@@ -74,6 +74,8 @@ its text.
 
 - One item per meaningful state, not every frame: the working state, and a before and
   after pair for a change people see.
+- Never screenshot test runner output (such as `cargo test` PNGs): keep test commands and
+  pass summaries as text on the change.
 - A caption is one line of plain text of at most 200 characters that says what it shows.
 - Share them on the thread as you take them, and put the final ones on the change.
 

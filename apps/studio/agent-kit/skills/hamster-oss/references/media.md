@@ -91,27 +91,53 @@ example Claude in Chrome), in a new tab.
 
 ## Evidence on the change, at close-out
 
-After raising the change (step 4 of the skill), attach the chosen items to it. This
-reuses the uploaded items and uploads nothing again:
+Match the validation and evidence to what changed:
+
+### 1. Any visible UI change (including copy and labels)
+
+- Always attach a **before/after screenshot pair** (`&side=before` / `&side=after`, one
+  `&pair=<pair>`) and the **final state**, so wrapping, truncation and surrounding context
+  are visible. Take the before shot from the base branch if you did not keep one.
+- **Copy or static visual only:** a lightweight render is enough (frontend dev server,
+  component harness/Storybook, mocked state, or an already-running slot) — no need to boot
+  the full backend stack.
+- **Wired or interactive UI:** validate against the running stack.
+
+Attach screenshots already on the thread to the raised change without uploading again:
 
 `create media/<mediaId>/attachments?key=evidence-<mediaId>&target=change:<changeId>`
 
-- `<changeId>` is the change's id as the raise result or `read changes` gives it, for
-  example `submission:<id>`. The attachment records the change's head.
-- Attach the **final state**. For a UI change, also attach a **before/after pair**: the
-  same view before the change and after it, with `&side=before` / `&side=after` and one
-  `&pair=<pair>`. Take the before shot from the base branch if you did not keep one.
-- A backend change attaches one cropped terminal screenshot per check. Show the exact
-  command and the few result lines that prove it, readable at a glance. Take that shot
-  before, on the base, and after, on the branch, as a pair (`&side=before` /
-  `&side=after`, one `&pair=<pair>`). The caption says what that pair proves. The exact
-  command also goes in the change description, on the line that says how it was checked.
-- A change with nothing to run (docs, comments, or a pure rename) is the only one that
-  skips this. Say that in the description, and mark the close-out item done as
-  "Evidence attached to the change (nothing to run)".
-- No uploads this session (`media: no`, or nothing was shared yet): create the items
-  now with `target=change:<changeId>`, which also puts them on the thread.
-- Mark the work file's close-out item "Evidence attached to the change" done.
+`<changeId>` is the change's id as the raise result or `read changes` gives it, for
+example `submission:<id>`. The attachment records the change's head. With no uploads this
+session (`media: no`, or nothing was shared yet), create the items directly with
+`target=change:<changeId>`, which also puts them on the thread.
+
+### 2. Backend and non-UI changes
+
+- **Pure logic, docs, comments, or internal refactors:** targeted unit/integration tests
+  are enough. Put the exact command and pass summary (plus a small before→after snippet if
+  an output or contract changed) in the change description or a change comment
+  (`create changes/<changeId>/comments?key=<key>`). No terminal screenshots.
+- **Crosses a runtime boundary** (DB/migrations, auth/permissions, HTTP/MCP routes,
+  Slack/webhooks, background jobs/sync): **live-validate** against the running local stack
+  and show the **observed live effect** — attach a downstream surface screenshot if
+  visible (web UI, Slack message, MCP client, Signals trace), otherwise post the real
+  before→after response, DB state/query plan, or event payload in a change comment
+  (`create changes/<changeId>/comments?key=<key>`). For heavy runs, also publish a Result
+  note on the thread ([notes](notes.md#result)) with a short summary on top and scrubbed
+  output in a fenced block.
+
+### Guardrails
+
+- **Never screenshot test runner output** (for example `cargo test` PNGs) — keep test
+  results as text.
+- **If a live check is blocked** (missing credentials, external service unavailable),
+  state explicitly *what was not live-checked and why* in the change description
+  ("Not checked here: …") or a change comment instead of substituting unit-test
+  screenshots.
+
+Mark the work file's close-out item "Evidence attached to the change" done once the
+required screenshots or text evidence are on the change.
 
 Raising the branch again at a new head keeps the evidence; reviewers see it labelled
 with the head it was taken at. Attach a new final state when the UI changed since.

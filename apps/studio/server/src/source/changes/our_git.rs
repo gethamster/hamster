@@ -17,6 +17,8 @@ use uuid::Uuid;
 pub(super) mod backfill;
 #[path = "our_git_heads.rs"]
 pub(super) mod heads;
+#[path = "our_git_landed.rs"]
+pub(in crate::source) mod landed;
 #[path = "our_git_metadata.rs"]
 mod metadata;
 #[path = "our_git_patch.rs"]
@@ -1271,6 +1273,10 @@ mod raise_tests;
 #[cfg(test)]
 #[path = "our_git_pool_tests.rs"]
 mod pool_tests;
+
+#[cfg(test)]
+#[path = "our_git_landed_tests.rs"]
+mod landed_tests;
 
 #[cfg(test)]
 mod tests {
