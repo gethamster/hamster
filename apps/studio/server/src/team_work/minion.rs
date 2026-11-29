@@ -193,7 +193,7 @@ async fn ask_stop(
     binding: Uuid,
     checkpoint: Option<String>,
 ) -> AppResult<()> {
-    sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
+    sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',stop_requested_at=now(),preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
         .bind(thread).execute(&mut **tx).await?;
     if let Some(checkpoint) = checkpoint {
         sqlx::query("INSERT INTO team_delivery_suspensions(thread_id,generation,binding_id,operation_id,draft_checkpoint) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING")
@@ -372,7 +372,7 @@ pub(crate) async fn request_suspension(
 /// deferral ended. The caller holds those environment rows, so no delivery withdraws
 /// an ask while this statement still sees it. Returns how many it promoted.
 async fn promote<'e>(executor: impl sqlx::PgExecutor<'e>, threads: &[Uuid]) -> AppResult<u64> {
-    let promoted = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',preview_hold_started_at=NULL,updated_at=now() WHERE e.phase='active' AND e.thread_id=ANY($1) AND EXISTS({ASKED}) AND NOT {}", in_use()))
+    let promoted = sqlx::query(&format!("UPDATE team_delivery_environments e SET phase='suspend_requested',stop_requested_at=now(),preview_hold_started_at=NULL,updated_at=now() WHERE e.phase='active' AND e.thread_id=ANY($1) AND EXISTS({ASKED}) AND NOT {}", in_use()))
         .bind(threads)
         .execute(executor)
         .await?;
@@ -467,62 +467,61 @@ pub(crate) async fn record_coding(
     Ok(())
 }
 
-/// Observe quiescence outside the sandbox: after a suspension request, the
-/// minion's turn must have finished before its owner may stop compute.
+/// Observe quiescence outside the sandbox: after a suspension request, the minion's
+/// turn should finish before its owner stops compute, but a stop waits for it at most
+/// `stop_grace::GRACE_MINUTES` (`stop_grace::step`): then the turn is cut off.
 pub async fn reconcile_one(state: &AppState) -> AppResult<bool> {
-    let row = sqlx::query("SELECT e.thread_id,e.generation,w.conversation_id,w.actor_id,w.grant_id,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
+    let row = sqlx::query("SELECT e.thread_id,e.generation,EXTRACT(EPOCH FROM now()-COALESCE(e.stop_requested_at,now()))::bigint AS asked_seconds,w.conversation_id,w.actor_id,w.grant_id,w.state FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id WHERE e.phase='suspend_requested' AND e.updated_at<now()-interval '2 seconds' ORDER BY e.updated_at LIMIT 1")
         .fetch_optional(&state.pool).await?;
     let Some(row) = row else {
         return Ok(false);
     };
     let thread: Uuid = row.get("thread_id");
     let generation: i64 = row.get("generation");
-    let quiet = match quiescence(state, &row).await {
-        Ok(quiet) => quiet,
-        Err(error) => {
-            // Behind the others, so one thread that cannot be observed stalls none.
-            sqlx::query("UPDATE team_delivery_environments SET updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
-                .bind(thread).bind(generation).execute(&state.pool).await?;
-            return Err(error);
-        }
+    let asked: i64 = row.get("asked_seconds");
+    let observed = quiescence(state, &row).await;
+    // `None` in `Ok`: the owner's access lapsed, which blocks the work.
+    let lapsed = matches!(observed, Ok(None));
+    let quiet = match &observed {
+        Ok(quiet) => Some(quiet.unwrap_or("blocked")),
+        Err(_) => None,
     };
-    // `None`: the owner's access lapsed, which blocks the work.
-    let (quiet, lapsed) = (quiet.unwrap_or("blocked"), quiet.is_none());
     // A stop waits for the turn to finish, but not for a hung one. The signs are read
     // only for a turn that could be hung; a read that fails leaves the turn waited for.
     let work: String = row.get("state");
-    let silent = super::stall::hung(quiet, &work, true)
-        && super::stall::silent(state, thread, row.get("conversation_id"))
-            .await
-            .unwrap_or(false);
-    let hung = super::stall::hung(quiet, &work, silent);
-    if hung {
-        tracing::warn!(%thread, generation, work, "hung turn no longer holds its thread's stop");
-    }
-    let next = if quiet == "running" && !hung {
-        "suspend_requested"
-    } else {
-        "quiesced"
+    let hung = match quiet {
+        Some(quiet) if super::stall::hung(quiet, &work, true) => {
+            let silent = super::stall::silent(state, thread, row.get("conversation_id"))
+                .await
+                .unwrap_or(false);
+            super::stall::hung(quiet, &work, silent)
+        }
+        _ => false,
     };
+    let step = super::stop_grace::step(quiet, hung, asked);
+    if step == super::stop_grace::Step::Wait {
+        // Behind the others, so one thread that cannot be observed stalls none. An ask an
+        // older Studio recorded starts its grace period now.
+        sqlx::query("UPDATE team_delivery_environments SET stop_requested_at=COALESCE(stop_requested_at,now()),updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
+            .bind(thread).bind(generation).execute(&state.pool).await?;
+        return observed.map(|_| true);
+    }
+    let cut_off = step == super::stop_grace::Step::CutOff;
+    if cut_off {
+        tracing::warn!(%thread, generation, work, asked_seconds = asked, hung, readable = quiet.is_some(),
+            "a stop cut off its thread's unfinished turn");
+    }
     let mut tx = state.pool.begin().await?;
-    let changed = sqlx::query("UPDATE team_delivery_environments SET phase=$3,updated_at=now() WHERE thread_id=$1 AND generation=$2 AND phase='suspend_requested'")
-        .bind(thread).bind(generation).bind(next).execute(&mut *tx).await?;
-    if next == "quiesced" && changed.rows_affected() == 1 {
-        // Stored status must not keep reporting a stopped environment as running.
-        let observed = sqlx::query(
-            "UPDATE team_work SET state=$2,updated_at=now() WHERE thread_id=$1 AND state='running'",
-        )
-        .bind(thread)
-        .bind(quiet)
-        .execute(&mut *tx)
-        .await?;
-        if quiet == "failed" && observed.rows_affected() == 1 {
-            crate::thread_conversation::record_outcome(&mut tx, thread, "failed", None, None)
-                .await?;
-        }
-        if lapsed && observed.rows_affected() == 1 {
-            super::record_owner_lapse(&mut tx, thread).await?;
-        }
+    let quiesced = super::stop_grace::quiesce(
+        &mut tx,
+        thread,
+        generation,
+        quiet.unwrap_or("running"),
+        cut_off.then_some(super::stop_grace::CUT_OFF),
+    )
+    .await?;
+    if quiesced && lapsed && work == "running" {
+        super::record_owner_lapse(&mut tx, thread).await?;
     }
     tx.commit().await?;
     Ok(true)
@@ -972,7 +971,7 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 // A new generation's sandbox has not had its providers refreshed: the revision the
                 // last one applied does not count, or a checkout of a recorded repository would
                 // clone before Our Git is admitted (`team.source.checkout` answers `pending`).
-                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,updated_at=now() WHERE thread_id=$1")
+                sqlx::query("UPDATE team_delivery_environments SET phase='starting',generation=$2,applied_provider_revision=0,sandbox_id=$3,sandbox_name=$4,route_url=$5,wake_requested_at=NULL,preview_hold_started_at=NULL,stop_requested_at=NULL,updated_at=now() WHERE thread_id=$1")
                     .bind(thread).bind(generation).bind(sandbox).bind(name).bind(route).execute(&mut *tx).await?;
                 if replacing {
                     // Failed work keeps its sandbox for `team.retry`, but only a retry
@@ -1117,7 +1116,16 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             .bind(thread)
             .fetch_one(&mut *tx)
             .await?;
-            if writing && !env.get::<bool, _>("archived") {
+            // A stop past its grace period does not wait for coding either: the turn is
+            // cut off (`stop_grace`), and the stopped sandbox keeps its files.
+            let overdue: bool = sqlx::query_scalar(&format!(
+                "SELECT {} FROM team_delivery_environments e WHERE e.thread_id=$1",
+                super::stop_grace::overdue()
+            ))
+            .bind(thread)
+            .fetch_one(&mut *tx)
+            .await?;
+            if writing && !overdue && !env.get::<bool, _>("archived") {
                 return Err(AppError::Conflict(
                     "Coding may still be writing in this generation.".into(),
                 ));
@@ -1199,6 +1207,22 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 return Err(AppError::Conflict(
                     "Only an environment System wants serving can be recorded lost.".into(),
                 ));
+            }
+            // Studio asked it to stop: a sandbox that stopped serving meanwhile is not
+            // restarted. The stop goes on (`stop_grace`): the owner stops it, keeping its
+            // disk, and it stays stopped until a message wakes it.
+            if phase == "suspend_requested" {
+                tracing::warn!(%thread, generation, reason, "a delivery sandbox asked to stop stopped serving; it stays stopped");
+                super::stop_grace::quiesce(
+                    &mut tx,
+                    thread,
+                    generation,
+                    "running",
+                    Some(super::stop_grace::ENDED_BY_LOSS),
+                )
+                .await?;
+                tx.commit().await?;
+                return Ok(json!({"lost":false,"stopping":true,"threadId":thread,"generation":generation}));
             }
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
                 .bind(thread).execute(&mut *tx).await?;

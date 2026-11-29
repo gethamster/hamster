@@ -646,6 +646,10 @@ impl Placement for Scripted {
         if command == ["/bin/rm", "-rf", BOOT] {
             self.log(format!("clear boot {name}"));
         }
+        // `wind_down` runs `sh -c <script> coding-wind-down <generation>`.
+        if command.get(3).map(String::as_str) == Some("coding-wind-down") {
+            self.log(format!("wind down {name} {}", command[4]));
+        }
         // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
         if command.get(3).map(String::as_str) == Some("upload") {
             if *self.upload_denied.lock().unwrap() {
@@ -2238,6 +2242,26 @@ async fn a_stuck_sandbox_whose_deletion_is_refused_is_still_replaced() {
 }
 
 // Planned stops.
+
+#[tokio::test]
+async fn a_thread_asked_to_stop_is_asked_once_to_end_its_turn() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let asked = desired("run", "suspend_requested");
+    let _ = h.owner.converge(&asked).await;
+    let _ = h.owner.converge(&asked).await;
+    let wind_downs = |h: &Harness| {
+        h.placement
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("wind down"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(wind_downs(&h), [format!("wind down {NAME} 3")]);
+    // A serving thread nobody asked to stop is left alone.
+    let mut serving = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let _ = serving.owner.converge(&desired("run", "active")).await;
+    assert!(wind_downs(&serving).is_empty());
+}
 
 #[tokio::test]
 async fn a_quiesced_thread_is_stopped_after_acknowledging() {
