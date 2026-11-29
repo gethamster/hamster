@@ -39,6 +39,7 @@ pub(crate) mod sandbox_prices;
 mod sandbox_writes;
 pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
+mod stop_grace;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
 mod spend;
@@ -3167,6 +3168,10 @@ async fn reconcile_one_observed(state: &AppState) -> AppResult<bool> {
     // so the lifecycle owner can stop its environment.
     if let Err(error) = minion::reconcile_one(state).await {
         tracing::warn!(%error, "Thread minion quiescence pending");
+    }
+    // A sandbox asked to stop long ago that is still allocated is stopped now.
+    if let Err(error) = stop_grace::sweep(state).await {
+        tracing::warn!(%error, "Overdue delivery sandbox stops could not be swept");
     }
     // A sleeping thread environment is not contacted; its stored state is authoritative.
     let row = sqlx::query("SELECT thread_id,conversation_id,actor_id,grant_id,updated_at FROM team_work WHERE state='running' AND updated_at<now()-interval '5 seconds' AND NOT EXISTS(SELECT 1 FROM team_delivery_environments e WHERE e.thread_id=team_work.thread_id AND e.phase NOT IN ('active','suspend_requested')) ORDER BY updated_at LIMIT 1")

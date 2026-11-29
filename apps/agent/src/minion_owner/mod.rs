@@ -39,6 +39,7 @@ mod transfer_tests;
 mod tunnel;
 mod workspace_image;
 mod workspace_lifecycle;
+mod wind_down;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -168,6 +169,9 @@ struct Owner {
     /// part-way, by record key. The next pass boots the same generation again
     /// (`Owner::resume_refused_boot`).
     refused_boots: HashMap<String, RefusedBoot>,
+    /// The generation of each thread whose agent turn was asked to end before a stop
+    /// (`wind_down`), so it is asked once.
+    wound_down: HashMap<String, i64>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
     workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
@@ -592,6 +596,7 @@ impl Owner {
             backoff: backoff::Backoff::default(),
             booting: HashMap::new(),
             refused_boots: HashMap::new(),
+            wound_down: HashMap::new(),
             workspace_steps: HashMap::new(),
             promotions: HashMap::new(),
             replaced_stops: HashMap::new(),
@@ -1327,6 +1332,10 @@ impl Owner {
             }
             (Want::Run, _, _) => {
                 let generation = env["generation"].as_i64().context("generation")?;
+                // Studio asked it to stop: ask its agent turn to end first.
+                if !workspace && phase == "suspend_requested" {
+                    self.wind_down(&key, env).await;
+                }
                 if !self
                     .next_check
                     .get(&key)
