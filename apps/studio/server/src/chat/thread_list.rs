@@ -807,8 +807,8 @@ async fn show_in_list(
         image.url = for_slack(&public, &image.url);
     }
     let other = slack_member_urls(&public, &other);
-    // The image link is in the text as well as the block, so a preview Slack cannot
-    // fetch still leaves the reply and the link.
+    // The permanent Hamster media link stays in the text while the 24h preview URL
+    // goes only on Slack's inline image block.
     let line = reply_text(&line, &images, &other);
     let origin = sqlx::query(
         "SELECT origin_channel, origin_thread FROM intelligence_channel_threads \
@@ -919,12 +919,39 @@ fn channel_stop(channel: &Value) -> Option<&'static str> {
 
 const LIST_FEED_CLIENT: &str = "slack-thread-list";
 
-/// The reply under the parent: the words, each image's link, then videos and other files.
-/// Slack shows an image from its preview block. The link stays in the text when that block
-/// is refused.
+/// Extracts `<id>` from a member-scoped media URL (`/m/<id>/...`).
+fn media_id_from_member_url(url: &str) -> Option<&str> {
+    let after_scheme = url.find("://").map(|i| &url[i + 3..]).unwrap_or(url);
+    let path_start = after_scheme.find('/')?;
+    let rest = after_scheme[path_start..].strip_prefix("/m/")?;
+    let id = rest.split('/').next()?;
+    (!id.is_empty()).then_some(id)
+}
+
+fn has_studio_media_link(other: &str, member_url: &str) -> bool {
+    media_id_from_member_url(member_url)
+        .is_some_and(|id| other.contains(&format!("/api/v1/media/{id})")))
+}
+
+fn media_fallback_label(kind: &str) -> &'static str {
+    match kind {
+        "image" => "Image",
+        "video" => "Video",
+        _ => "File",
+    }
+}
+
+/// The reply under the parent: the words, permanent Hamster media links (or a fallback
+/// preview link when no `/api/v1/media/<id>` link is present), then videos and other files.
+/// Slack shows an image from its inline `image` block; the permanent link stays in the text
+/// so the reply still links to the full file even when the block is refused or the 24h
+/// preview expires.
 pub(crate) fn reply_text(line: &str, images: &[super::media::Image], other: &str) -> String {
     let mut text = line.to_owned();
     for image in images {
+        if has_studio_media_link(other, &image.url) {
+            continue;
+        }
         let label = if image.caption.trim().is_empty() {
             "Image"
         } else {
@@ -1016,6 +1043,11 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
             });
             continue;
         }
+        // Items with an id get their permanent `/api/v1/media/<id>` link in `activity_images`
+        // so videos and other files are not linked twice.
+        if item["id"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+            continue;
+        }
         let Some(url) = url.or(preview) else {
             continue;
         };
@@ -1029,28 +1061,27 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
     (images, other)
 }
 
-/// Inline images and other-file links for one timeline entry.
-async fn activity_images(
-    state: &AppState,
-    install: &super::Install,
+/// Inline images and permanent Hamster links collected directly from an activity payload's
+/// `media` array (before DB expansion of `unexpanded_media_ids`).
+fn activity_media_from_payload(
+    origin: &str,
     data: &Value,
-) -> (Vec<super::media::Image>, String) {
-    let (mut images, mut other) = timeline_media(data);
-    let origin = super::public_origin(state);
+) -> (Vec<super::media::Image>, String, Vec<String>) {
+    let (images, mut other) = timeline_media(data);
     let mut studio_ids = Vec::new();
     let mut push_studio = |other: &mut String, id: &str, label: &str| {
         if id.is_empty() || studio_ids.iter().any(|kept: &String| kept == id) {
             return;
         }
         studio_ids.push(id.to_owned());
-        other.push_str(&studio_media_line(&origin, id, label));
+        other.push_str(&studio_media_line(origin, id, label));
     };
     if let Some(items) = data["media"].as_array() {
         for item in items {
             if item["access"] == json!(false) {
                 continue;
             }
-            // An item with no link is expanded below, which adds the Studio line once.
+            // An item with no link is expanded below, which adds the permanent link once.
             let has_link = item["previewUrl"]
                 .as_str()
                 .is_some_and(|url| !url.is_empty())
@@ -1058,12 +1089,33 @@ async fn activity_images(
             if !has_link {
                 continue;
             }
-            if let Some(id) = item["id"].as_str() {
-                push_studio(&mut other, id, item["caption"].as_str().unwrap_or(""));
+            if let Some(id) = item["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+            {
+                let caption = item["caption"].as_str().unwrap_or("").trim();
+                let label = if caption.is_empty() {
+                    media_fallback_label(item["kind"].as_str().unwrap_or(""))
+                } else {
+                    caption
+                };
+                push_studio(&mut other, id, label);
             }
         }
     }
     drop(push_studio);
+    (images, other, studio_ids)
+}
+
+/// Inline images and other-file links for one timeline entry.
+async fn activity_images(
+    state: &AppState,
+    install: &super::Install,
+    data: &Value,
+) -> (Vec<super::media::Image>, String) {
+    let origin = super::public_origin(state);
+    let (mut images, mut other, mut studio_ids) = activity_media_from_payload(&origin, data);
     let ids: Vec<Uuid> = unexpanded_media_ids(data)
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
@@ -1104,27 +1156,28 @@ async fn activity_images(
             continue;
         };
         let caption = caption.trim();
-        if kind != "video" {
-            if let Some(url) = link.preview_url.clone().or_else(|| {
-                inline_types
-                    .contains(&media_type.as_str())
-                    .then(|| link.url.clone())
-            }) {
-                images.push(super::media::Image {
-                    url,
-                    caption: caption.to_owned(),
-                });
-                other.push_str(&studio_media_line(&origin, &id.to_string(), caption));
-                continue;
-            }
-        }
         let label = if caption.is_empty() {
-            if kind == "video" { "Video" } else { "File" }
+            media_fallback_label(&kind)
         } else {
             caption
         };
-        other.push_str(&format!("\n[{label}]({})", link.url));
-        other.push_str(&studio_media_line(&origin, &id.to_string(), caption));
+        if kind != "video"
+            && let Some(url) = link.preview_url.clone().or_else(|| {
+                inline_types
+                    .contains(&media_type.as_str())
+                    .then(|| link.url.clone())
+            })
+        {
+            images.push(super::media::Image {
+                url,
+                caption: caption.to_owned(),
+            });
+        }
+        let id_str = id.to_string();
+        if !studio_ids.iter().any(|kept| kept == &id_str) {
+            studio_ids.push(id_str.clone());
+            other.push_str(&studio_media_line(&origin, &id_str, label));
+        }
     }
     (images, other)
 }
@@ -2065,5 +2118,90 @@ mod tests {
         assert!(former_hidden("98932a6cbd02227c"));
         assert!(former_hidden("56d89bcf50ce2da1"));
         assert!(!former_hidden(&body_hash("Checkout")));
+    }
+
+    #[test]
+    fn image_and_video_replies_emit_one_permanent_link_and_keep_preview_on_block() {
+        let origin = "https://foundry.tryhamster.dev";
+        let image_id = "11111111-1111-1111-1111-111111111111";
+        let video_id = "22222222-2222-2222-2222-222222222222";
+        let preview_url = format!("http://localhost:31765/m/{image_id}/preview/999/sig");
+        let public_preview_url = format!("{origin}/m/{image_id}/preview/999/sig");
+        let data = json!({
+            "media": [
+                {
+                    "id": image_id,
+                    "kind": "image",
+                    "caption": "Before: held change stays held",
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{image_id}/original/999/sig"),
+                    "previewUrl": preview_url,
+                },
+                {
+                    "id": video_id,
+                    "kind": "video",
+                    "caption": "Walkthrough",
+                    "access": true,
+                    "url": format!("http://localhost:31765/m/{video_id}/original/999/sig"),
+                }
+            ]
+        });
+
+        let (mut images, other, _) = activity_media_from_payload(origin, &data);
+        for image in &mut images {
+            image.url = for_slack(origin, &image.url);
+        }
+        let other = slack_member_urls(origin, &other);
+        let text = reply_text("Max added an image to the thread:", &images, &other);
+
+        // Exactly one link for the image (permanent /api/v1/media/<id>) and one for the video.
+        let image_perm = format!("{origin}/api/v1/media/{image_id}");
+        let video_perm = format!("{origin}/api/v1/media/{video_id}");
+        assert_eq!(text.matches(&image_perm).count(), 1);
+        assert_eq!(text.matches(&video_perm).count(), 1);
+        assert!(
+            !text.contains("/m/"),
+            "expiring /m/ URLs must not duplicate permanent links in reply text: {text}"
+        );
+        assert_eq!(
+            text,
+            format!(
+                "Max added an image to the thread:\n[Before: held change stays held]({image_perm})\n[Walkthrough]({video_perm})"
+            )
+        );
+
+        // Inline image block still uses the 24h /m/<id>/preview/... URL.
+        let blocks = super::super::slack::transcript_image_blocks(&text, &images)
+            .expect("inline image blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(
+            blocks[0]["text"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .matches(&image_perm)
+                .count(),
+            1
+        );
+        assert!(
+            !blocks[0]["text"]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("/m/")
+        );
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["image_url"], public_preview_url);
+        assert_eq!(blocks[1]["alt_text"], "Before: held change stays held");
+
+        // Legacy/fallback image without an id still falls back to linking image.url in text.
+        let fallback_img = super::super::media::Image {
+            url: format!("{origin}/m/33333333-3333-3333-3333-333333333333/preview/999/sig"),
+            caption: "Legacy shot".into(),
+        };
+        let fallback_text = reply_text("Posted", &[fallback_img.clone()], "");
+        assert_eq!(
+            fallback_text,
+            format!("Posted\n[Legacy shot]({})", fallback_img.url)
+        );
     }
 }
