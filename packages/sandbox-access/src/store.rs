@@ -390,8 +390,12 @@ impl Store {
     }
 
     /// The host of this tenant's registered issuer, when it is an exact HTTPS origin
-    /// that no other live tenant's registration and not `platform_issuer` uses: the
-    /// tenant's own Studio host.
+    /// that no other operable tenant and not `platform_issuer` uses: the tenant's own
+    /// Studio host. A tenant is operable while it is not deleted and holds a binding
+    /// for that registration, since only then can its principals act here
+    /// ([`Store::caller`]). A replaced instance's tombstoned or never-bound
+    /// registration under the same issuer therefore takes nothing from the live one,
+    /// and two operable tenants under one issuer both get nothing.
     pub(crate) fn own_issuer_host(
         &self,
         tenant: &str,
@@ -403,10 +407,17 @@ impl Store {
             return Ok(None);
         };
         let issuer = own.principal.issuer();
-        let shared = issuer == platform_issuer
-            || principals.iter().any(|(other, registration)| {
-                other != tenant && !self.deleted(other) && registration.principal.issuer() == issuer
-            });
+        let mut shared = issuer == platform_issuer;
+        for (other, registration) in &principals {
+            if shared {
+                break;
+            }
+            shared = other != tenant
+                && registration.principal.issuer() == issuer
+                && self.binding(other)?.is_some_and(|binding| {
+                    binding.tenant_principal == registration.principal.gateway_subject()
+                });
+        }
         Ok((!shared)
             .then(|| crate::own_origin::issuer_host(issuer))
             .flatten())
@@ -1007,7 +1018,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tenant_owns_its_issuer_host_only_when_no_live_tenant_or_the_platform_shares_it() {
+    fn a_tenant_owns_its_issuer_host_only_when_no_operable_tenant_or_the_platform_shares_it() {
         let root = tempfile::tempdir().expect("private state");
         let store = Store::open(root.path()).expect("store");
         let own = |issuer: &str, subject: &str| Registration {
@@ -1016,9 +1027,15 @@ mod tests {
         };
         let a = "https://team-a.tryhamster.dev";
         let platform = "https://platform.tryhamster.dev";
+        let registration_a = own(a, "runtime-a");
         store
-            .register_identity("tenant-a", &own(a, "runtime-a"))
+            .register_identity("tenant-a", &registration_a)
             .expect("tenant a");
+        let binding_a = Binding {
+            tenant_principal: registration_a.principal.gateway_subject(),
+            ..store.prepare("tenant-a").expect("placement")
+        };
+        store.publish(binding_a).expect("binding a");
         assert_eq!(
             store
                 .own_issuer_host("tenant-a", platform)
@@ -1031,10 +1048,25 @@ mod tests {
             store.own_issuer_host("tenant-c", platform).expect("read"),
             None
         );
-        // A second live tenant under the same issuer: neither owns the host.
+        // A second registration under the same issuer that never got a binding (an
+        // abandoned or replaced enrollment) cannot act, so it takes nothing.
+        let registration_b = own(a, "runtime-b");
         store
-            .register_identity("tenant-b", &own(a, "runtime-b"))
+            .register_identity("tenant-b", &registration_b)
             .expect("tenant b");
+        assert_eq!(
+            store
+                .own_issuer_host("tenant-a", platform)
+                .expect("read")
+                .as_deref(),
+            Some("team-a.tryhamster.dev")
+        );
+        // Once it is bound, both are operable under one issuer: neither owns the host.
+        let binding_b = Binding {
+            tenant_principal: registration_b.principal.gateway_subject(),
+            ..store.prepare("tenant-b").expect("placement")
+        };
+        store.publish(binding_b).expect("binding b");
         assert_eq!(
             store.own_issuer_host("tenant-a", platform).expect("read"),
             None
@@ -1044,7 +1076,6 @@ mod tests {
             None
         );
         // Once tenant b is deleted, tenant a owns its host again.
-        store.prepare("tenant-b").expect("placement");
         store.remove("tenant-b").expect("removed");
         assert_eq!(
             store
