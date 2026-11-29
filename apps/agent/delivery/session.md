@@ -23,6 +23,31 @@ decisions and add nothing to the scope, but apply each one where it fits. Publis
 knowledge that the task does not name is context, not scope. Deliver the scope and
 nothing beside it.
 
+### Other knowledge, on demand
+
+When `/sandbox/knowledge/INDEX.md` exists, the sandbox started with only the thread's
+guidance in full and that index, which lists every other document by path, title, type,
+status and one line. Fetch any other document when you need it, at the same revision:
+
+```sh
+system-agent knowledge read decisions/example.md          # one document
+system-agent knowledge search 'team.get'                  # every line with this exact text
+system-agent knowledge search -i -w --path lessons/ retry # rg's -i and -w, under a folder
+system-agent knowledge search --regex 'ERR_[A-Z]+_LIMIT'  # a regular expression, as rg reads it
+system-agent knowledge search -l 'callee_unreached'       # only the paths
+system-agent knowledge search --words 'sandbox memory'    # documents ranked by these words
+```
+
+`knowledge search` finds what `rg` would find in a full copy, as `path:line:text`; use it
+instead of grep. A document you read once is kept, so reading it again is free. Every
+fetch is logged on the thread's record; fetch what you need, not everything.
+
+If a fetch fails because Hamster did not answer, the files already under
+`/sandbox/knowledge` are unchanged. Continue with them, try once more later, and name the
+document or search you could not get in the report's summary. Do not guess its content.
+When `INDEX.md` does not exist, the whole knowledge copy is in `/sandbox/knowledge`: search
+it with `rg`.
+
 ## The thread's media
 
 Images and short videos that members attached to the thread, and the evidence on

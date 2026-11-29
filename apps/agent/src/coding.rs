@@ -1539,6 +1539,13 @@ fn watch_captures(client: &StudioClient) {
                     }
                 };
                 let generation = supervisor.generation;
+                // The knowledge the session used, for the fetch log (`knowledge_use`).
+                // Logged under the thread's own runtime scope, which outlives any turn.
+                if let Ok(Some(scope)) = crate::minion::session()
+                    && let Ok(runtime) = StudioClient::from_minion_session(&scope)
+                {
+                    crate::knowledge_use::report(&runtime, &supervisor.root, generation).await;
+                }
                 let observed = watcher
                     .report(&supervisor, tokio::time::Instant::now(), |result| {
                         let client = &client;

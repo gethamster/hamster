@@ -323,6 +323,8 @@ async fn serve() -> anyhow::Result<()> {
     });
     // Media nobody attached, and the stored files of deleted media.
     let media_sweep = tokio::spawn(crate::media::run(state.clone()));
+    // Delivery knowledge fetches past their retention window.
+    let fetch_sweep = tokio::spawn(crate::team_work::knowledge_fetches::run(state.clone()));
     // MCP Events: deliver stored Discovery and delivery-thread changes to subscribers.
     let event_sweep = tokio::spawn(crate::system_mcp::events::run(state.clone()));
     // Merged changes Releases has published or deployed: told on their threads.
@@ -435,6 +437,7 @@ async fn serve() -> anyhow::Result<()> {
     event_sweep.abort();
     release_watch.abort();
     media_sweep.abort();
+    fetch_sweep.abort();
     github_rotation.abort();
     github_devices.abort();
     source_merges.abort();
