@@ -377,6 +377,17 @@
           }
         },
         {
+          "id": "D84",
+          "label": "A change already on main reads Merged",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-change-already-on-main-reads-merged"
+          }
+        },
+        {
           "id": "D54",
           "label": "Releases reads like the thread",
           "actor": "you",
