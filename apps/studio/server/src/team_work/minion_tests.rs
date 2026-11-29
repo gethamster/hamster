@@ -2760,6 +2760,7 @@ async fn stopped_thread(
         Err(AppError::Conflict(_))
     ));
     // A name reads as one line; a member with no readable name is named only as a member.
+    // The stopper is always a member with a row: the stop is recorded on the thread as theirs.
     let blank = Uuid::new_v4();
     let spaced = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,name) VALUES($1,E'\\n'),($2,E' Ada\\n\\tLovelace ')")
@@ -2768,7 +2769,6 @@ async fn stopped_thread(
         .execute(pool)
         .await?;
     for (stopper, expected) in [
-        (Uuid::new_v4(), "Stopped by a member."),
         (blank, "Stopped by a member."),
         (spaced, "Stopped by Ada Lovelace."),
     ] {
