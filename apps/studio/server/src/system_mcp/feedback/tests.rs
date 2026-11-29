@@ -1240,8 +1240,7 @@ async fn postgres_supabuild_feedback_is_its_own_report_with_its_own_limit() -> a
                 &state,
                 &sender,
                 None,
-                request_supabuild(&json!({"kind":"idea","body":"one more about Hamster"}))
-                    .unwrap(),
+                request_supabuild(&json!({"kind":"idea","body":"one more about Hamster"})).unwrap(),
             )
             .await?;
             assert!(still["feedbackId"].is_string());

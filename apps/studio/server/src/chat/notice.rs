@@ -305,7 +305,12 @@ fn buttons(change: &str, data: &Value) -> Vec<ActionsChild> {
         ));
     }
     if let Some(url) = words(&data["studioUrl"]) {
-        buttons.push(link("notice_open", url, super::surface::label("openInStudio"), None));
+        buttons.push(link(
+            "notice_open",
+            url,
+            super::surface::label("openInStudio"),
+            None,
+        ));
     }
     buttons
 }

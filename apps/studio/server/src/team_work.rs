@@ -430,8 +430,7 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    let mut status =
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    let mut status = json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
     // On a billed instance, what the thread's models and sandbox time cost so far.
     add_spend(state, thread, &mut status).await;
     Ok(status)
@@ -2373,16 +2372,34 @@ async fn delegate_thread(
                 .as_bytes()
         )
     );
-    // One thread per invocation: a retry, a reworded call or a second dispatch returns the
-    // thread the invocation already started, whatever it now says.
-    if let Some(thread) = delegated_by(&state.pool, grant.org_id, conversation)
+    // One thread per invocation: a retry, a reworded call or a second dispatch resumes the
+    // thread the invocation already created, whatever it now says. `started_by` also finds a
+    // thread whose create committed but whose start did not finish.
+    let existing = started_by(&state.pool, grant.org_id, conversation)
         .await?
         .first()
-    {
-        return receipt(state, *thread, true).await;
+        .copied();
+    if let Some(thread) = existing {
+        let delegated: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM team_delegations WHERE conversation_id=$1)",
+        )
+        .bind(conversation)
+        .fetch_one(&state.pool)
+        .await?;
+        let has_work = has_work(&state.pool, thread).await?;
+        if delegated || (!start_delivery && has_work) {
+            return receipt(state, thread, true).await;
+        }
+        if !start_delivery {
+            return record_origin(state, &grant, conversation, thread, true).await;
+        }
     }
     if !start_delivery {
-        return record_only(state, &grant, conversation, op, title).await;
+        let thread = match existing {
+            Some(thread) => thread,
+            None => create_or_existing(state, &grant, conversation, op, title).await?,
+        };
+        return record_origin(state, &grant, conversation, thread, existing.is_some()).await;
     }
     let (binding, work) = scoped_work(
         state,
@@ -2396,13 +2413,68 @@ async fn delegate_thread(
     )
     .await?;
     // A start refused after the thread exists leaves a thread with no work and no link to this
-    // conversation, and a retry under a new operationId makes another one.
+    // conversation: the retry finds it by the invocation's key and starts it (`started_by`).
     if work.len() > BUILT_START_MESSAGE_MAX {
         return Err(AppError::Invalid(format!(
             "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
             work.len()
         )));
     }
+    let thread = match existing {
+        Some(thread) => thread,
+        None => create_or_existing(state, &grant, conversation, op, title).await?,
+    };
+    // The thread row is locked by the start, so of two racing starts one writes the work and the
+    // other finds it. A start refused for another request's work is that race, not a failure.
+    if !has_work(&state.pool, thread).await? {
+        let started = start_built(
+            state,
+            &grant,
+            &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
+        )
+        .await;
+        match started {
+            Ok(_) => {}
+            Err(AppError::Conflict(_)) if has_work(&state.pool, thread).await? => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1 AND scope_binding IS NULL",
+    )
+    .bind(thread)
+    .bind(&binding)
+    .execute(&mut *tx)
+    .await?;
+    // The primary key (conversation_id, operation_id) is the last guard: the call that inserts it
+    // started the thread, any other call is a replay.
+    let recorded = sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
+        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?.rows_affected() == 1;
+    tx.commit().await?;
+    receipt(state, thread, !recorded || existing.is_some()).await
+}
+
+async fn has_work(pool: &sqlx::PgPool, thread: Uuid) -> AppResult<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM team_work WHERE thread_id=$1)")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?,
+    )
+}
+
+/// Creates the invocation's thread under its own key. `commands` is keyed by (organization,
+/// member, operation) and the create commits with the thread in one transaction, so of two
+/// racing calls the second waits on that key and then finds the first's thread; a different title
+/// then makes its claim a Conflict, which returns the thread that exists rather than an error.
+async fn create_or_existing(
+    state: &AppState,
+    grant: &agent_access::Grant,
+    conversation: Uuid,
+    op: &str,
+    title: &str,
+) -> AppResult<Uuid> {
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -2415,26 +2487,22 @@ async fn delegate_thread(
         },
         Some(grant.project_id),
     )
-    .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
-        AppError::Unavailable("Studio could not create the thread. Try again.".into())
-    })?;
-    start_built(
-        state,
-        &grant,
-        &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
-    )
-    .await?;
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("UPDATE team_work SET scope_binding=$2 WHERE thread_id=$1")
-        .bind(thread)
-        .bind(&binding)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("INSERT INTO team_delegations(conversation_id,operation_id,request_sha256,thread_id) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-        .bind(conversation).bind(op).bind(&fingerprint).bind(thread).execute(&mut *tx).await?;
-    tx.commit().await?;
-    receipt(state, thread, false).await
+    .await;
+    match created {
+        Ok(created) => serde_json::from_value(created["id"].clone()).map_err(|_| {
+            AppError::Unavailable("Studio could not create the thread. Try again.".into())
+        }),
+        Err(AppError::Conflict(message)) => {
+            match started_by(&state.pool, grant.org_id, conversation)
+                .await?
+                .first()
+            {
+                Some(thread) => Ok(*thread),
+                None => Err(AppError::Conflict(message)),
+            }
+        }
+        Err(error) => Err(error),
+    }
 }
 
 /// The operation identity of everything one Discovery invocation delegates. It is built from
@@ -2671,29 +2739,13 @@ pub(crate) async fn start_in_thread(
 /// there: the create operation `delegate-thread:<op>` makes a retry return the same thread.
 /// The Chief conversation it was opened from is kept as a `thread.origin` audit event, which
 /// the thread page's timeline starts from (`workspace/projection.rs` `origin`).
-async fn record_only(
+async fn record_origin(
     state: &AppState,
     grant: &agent_access::Grant,
     conversation: Uuid,
-    op: &str,
-    title: &str,
+    thread: Uuid,
+    replayed: bool,
 ) -> AppResult<Value> {
-    let created = crate::workspace::create_thread_in_context(
-        state,
-        grant.actor_id,
-        crate::workspace::CreateThread {
-            org_id: grant.org_id,
-            project_id: Some(grant.project_id),
-            idea: title.into(),
-            operation_id: format!("delegate-thread:{op}"),
-            attachment_ids: vec![],
-        },
-        Some(grant.project_id),
-    )
-    .await?;
-    let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
-        AppError::Unavailable("Studio could not create the thread. Try again.".into())
-    })?;
     // Once per thread: a retry returns the same thread and records nothing more.
     sqlx::query("INSERT INTO audit_events(org_id,actor_id,resource_id,action,data) SELECT $1,$2,$3,'thread.origin',$4 WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE org_id=$1 AND resource_id=$3 AND action='thread.origin')")
         .bind(grant.org_id)
@@ -2702,8 +2754,12 @@ async fn record_only(
         .bind(json!({"conversationId": conversation}))
         .execute(&state.pool)
         .await?;
-    receipt(state, thread, false).await
+    receipt(state, thread, replayed).await
 }
+
+/// What a replayed receipt tells Chief, so the person hears of it and a second, different request
+/// in the same ask is not dropped without a word.
+const REPLAY_NOTE: &str = "This ask already started this thread, so this call started nothing new. Tell the person this thread already covers their ask and give them its link; if this call carried a different request, say it was not started and that a different request needs its own ask.";
 
 /// A delegation receipt names the thread, its Studio link and its binding; the thread's
 /// progress is read separately with team.get and is not a source of this conversation.
@@ -2715,14 +2771,18 @@ async fn receipt(state: &AppState, thread: Uuid, replayed: bool) -> AppResult<Va
         .await?;
     let record_state = observed_state(&state.pool, thread).await?;
     let studio_url = crate::system_mcp::links::thread(state.config.origin(), &thread.to_string());
-    Ok(match row {
+    let mut receipt = match row {
         Some(row) => json!({"threadId":thread,"state":row.get::<String,_>("state"),
             "studioUrl":studio_url,"scopeBinding":row.get::<Option<Value>,_>("scope_binding"),
             "startDelivery":true,"replayed":replayed}),
         // A thread opened as a record only has no delivery work.
         None => json!({"threadId":thread,"state":record_state,"studioUrl":studio_url,
             "scopeBinding":null,"startDelivery":false,"replayed":replayed}),
-    })
+    };
+    if replayed {
+        receipt["note"] = json!(REPLAY_NOTE);
+    }
+    Ok(receipt)
 }
 
 /// Only System inserts this argument after verifying the binding header.
