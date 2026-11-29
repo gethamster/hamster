@@ -1494,15 +1494,17 @@ fn decision(title: &str, excerpt: &str) -> Value {
 }
 
 #[test]
-fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
+fn a_decision_card_has_a_full_title_once_why_buttons_and_a_reply_hint() {
     let long = format!("Grouped per sender: {}", "reasons go on and on ".repeat(10));
     let item = &items(&decision(
         &long,
         "Proposed by Max from local work on oss-system branch b. Quiet DMs matter.",
     ))[0];
     let card = &item.detail["card"];
+    assert_eq!(card["kind"], "decision");
     assert_eq!(card["context"], "Decision for you · proposed by Max");
-    assert!(card["title"].as_str().unwrap().chars().count() <= 90);
+    assert_eq!(card["title"], flat(&long));
+    assert!(card.get("body").is_none() || card["body"].is_null());
     assert_eq!(card["why"], "Quiet DMs matter.");
     assert_eq!(card["source"], "From local work on oss-system branch b");
     assert_eq!(card["hint"], "Or reply with a reason");
@@ -1513,16 +1515,27 @@ fn a_decision_card_has_a_short_title_why_buttons_and_a_reply_hint() {
         blocks[0]["type"], "divider",
         "a card stands apart from the one above"
     );
-    let actions = blocks
-        .iter()
-        .position(|block| block["type"] == "actions")
-        .expect("buttons");
     assert_eq!(
-        blocks[actions - 1]["text"]["text"],
-        format!("*{}*", card["title"].as_str().unwrap()),
-        "the decision's title sits on its buttons"
+        blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
     );
+    let statement_block = blocks[2]["text"]["text"].as_str().expect("statement block");
+    assert!(
+        statement_block.starts_with(&format!("*{}*\n>Why: Quiet DMs matter.", flat(&long))),
+        "{statement_block}"
+    );
+    assert_eq!(
+        blocks[3]["elements"][0]["text"],
+        "From local work on oss-system branch b"
+    );
+    assert_eq!(blocks[4]["type"], "actions");
+    // The full title appears exactly once in the card (not truncated and restated).
     let all = texts(&blocks);
+    assert_eq!(
+        all.matches("Grouped per sender:").count(),
+        1,
+        "title must not be repeated: {all}"
+    );
     for label in [
         "Accept",
         "Reject",
@@ -1549,11 +1562,32 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Use one queue")
+        all.contains("Decision for you · proposed by Max")
+            && all.contains("*Use one queue*")
             && all.contains(">Why: Quiet DMs matter.")
             && all.contains("From local work on oss-system branch b")
             && all.contains("*Accepted* by Edwin"),
         "{all}"
+    );
+    // Block order mirrors the open card: divider, context header, bold title + why, source, outcome.
+    assert_eq!(blocks[0]["type"], "divider");
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
+    );
+    assert_eq!(
+        blocks[2]["text"]["text"],
+        "*Use one queue*\n>Why: Quiet DMs matter."
+    );
+    assert_eq!(
+        blocks[3]["elements"][0]["text"],
+        "From local work on oss-system branch b"
+    );
+    assert!(
+        blocks[4]["elements"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("*Accepted* by Edwin")
     );
     assert!(text.contains("Why: Quiet DMs matter."), "{text}");
     assert!(!all.contains("\"actions\""), "{all}");
@@ -1564,7 +1598,8 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&detail), &detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("Use one queue")
+        all.contains("Decision for you · proposed by Max")
+            && all.contains("*Use one queue*")
             && all.contains(">Why: Quiet DMs matter.")
             && all.contains("*Rejected* by <@U1>")
             && all.contains("two queues are clearer"),
@@ -1578,11 +1613,13 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
         "change": "retired", "decidedBy": {"actor": "Edwin"}}}));
     let all = texts(&outcome_blocks(&lead(&detail), &detail).1);
     assert!(
-        all.contains(">Why: Quiet DMs matter.") && all.contains("*Retired* by Edwin"),
+        all.contains("Decision for you · proposed by Max")
+            && all.contains(">Why: Quiet DMs matter.")
+            && all.contains("*Retired* by Edwin"),
         "{all}"
     );
 
-    // Long title (> 90 chars) keeps both the full body and why, and escapes Slack tokens.
+    // Long title (> 90 chars) is shown once in full (not truncated + restated) and escapes Slack tokens.
     let long = format!(
         "Grouped per sender: {} <!channel> & <https://bad.example>",
         "reasons go on and on ".repeat(6)
@@ -1593,11 +1630,17 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
     let (text, blocks) = outcome_blocks(&lead(&long_detail), &long_detail);
     let all = texts(&blocks);
     assert!(
-        all.contains("reasons go on and on")
+        all.contains("Decision for you · proposed by Max")
+            && all.contains("reasons go on and on")
             && all.contains("&lt;!channel&gt;")
             && all.contains(">Why: Keep context visible after resolving.")
             && all.contains("*Accepted* by <@U2>"),
         "{all}"
+    );
+    assert_eq!(
+        all.matches("Grouped per sender:").count(),
+        1,
+        "resolved title must not be repeated: {all}"
     );
     assert!(!all.contains("<!channel>"), "must escape mrkdwn: {all}");
     assert!(
@@ -1605,21 +1648,44 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
             && text.contains("Why: Keep context visible after resolving."),
         "{text}"
     );
+    assert_eq!(
+        text.matches("Grouped per sender:").count(),
+        1,
+        "fallback text must not repeat title: {text}"
+    );
 
-    // Empty description: no empty section block, cleanly collapses to divider + title + outcome.
+    // Legacy stored row with truncated `title` + full `body`: shows full `body` once, no duplicate.
+    let mut legacy_detail = long_item.detail.clone();
+    legacy_detail["card"]["title"] = json!("Grouped per sender: reasons…");
+    legacy_detail["card"]["body"] = json!(flat(&long));
+    legacy_detail["outcome"] = json!({"answer": "Accept", "by": "U2", "at": 1_700_000_000});
+    let (_, legacy_blocks) = outcome_blocks(&lead(&legacy_detail), &legacy_detail);
+    let legacy_all = texts(&legacy_blocks);
+    assert_eq!(
+        legacy_all.matches("Grouped per sender:").count(),
+        1,
+        "legacy row must not repeat title: {legacy_all}"
+    );
+
+    // Empty description: no empty section block, keeps context header + title + outcome.
     let bare = &items(&decision("Use one queue", ""))[0];
     let mut bare_detail = bare.detail.clone();
     bare_detail["outcome"] =
         elsewhere(&json!({"name": "decision.requested", "data": {"change": "rejected"}}));
     let (text, blocks) = outcome_blocks(&lead(&bare_detail), &bare_detail);
-    assert_eq!(blocks.len(), 3, "{blocks:?}");
+    assert_eq!(blocks.len(), 4, "{blocks:?}");
+    assert_eq!(
+        blocks[1]["elements"][0]["text"],
+        "Decision for you · proposed by Max"
+    );
+    assert_eq!(blocks[2]["text"]["text"], "*Use one queue*");
     assert!(texts(&blocks).contains("Rejected"));
     assert!(text.starts_with("Use one queue\n"), "{text}");
 
-    // Oversized description is truncated within Slack's 3000-char section limit.
+    // Oversized title + why stays within Slack's 3000-char section limit with closing bold intact.
     let mut huge_detail = bare.detail.clone();
-    huge_detail["card"]["body"] = json!("x".repeat(4000));
-    huge_detail["card"]["why"] = json!("y".repeat(500));
+    huge_detail["card"]["title"] = json!("x".repeat(4000));
+    huge_detail["card"]["why"] = json!("y".repeat(600));
     huge_detail["outcome"] = json!({"answer": "Accept", "by": "U1", "at": 1_700_000_000});
     let (_, blocks) = outcome_blocks(&lead(&huge_detail), &huge_detail);
     let desc_text = blocks[2]["text"]["text"]
@@ -1630,6 +1696,7 @@ fn a_decided_card_keeps_its_description_and_shows_who_decided() {
         "len={}",
         desc_text.chars().count()
     );
+    assert!(desc_text.contains("…*\n>Why: "), "{desc_text}");
     assert!(desc_text.ends_with('…'));
 }
 

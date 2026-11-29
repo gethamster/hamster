@@ -282,12 +282,11 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
             match uuid(&data["documentId"]) {
                 Some(document) => {
                     let by = data["proposedBy"]["actor"].as_str().map(flat);
-                    let (title, body) = headline(data["title"].as_str().unwrap_or("A proposal"));
+                    let title = flat(data["title"].as_str().unwrap_or("A proposal"));
                     let (reason, source) =
                         why(data["excerpt"].as_str().unwrap_or_default(), by.as_deref());
                     // The excerpt is the title again when the proposal has no reason of its own.
-                    let whole = body.clone().unwrap_or_else(|| title.clone());
-                    let reason = reason.filter(|r| !whole.starts_with(r.trim_end_matches('…')));
+                    let reason = reason.filter(|r| !title.starts_with(r.trim_end_matches('…')));
                     let context = match &by {
                         Some(by) => format!("Decision for you · proposed by {by}"),
                         None => "Decision for you".to_owned(),
@@ -297,7 +296,7 @@ pub(crate) fn items(event: &Value) -> Vec<Item> {
                         target: document,
                         request: data["revision"].as_str().unwrap_or_default().to_owned(),
                         detail: json!({"text": summary, "link": link, "options": DECIDE_OPTIONS.clone(), "freeform": true, "decide": true,
-                            "card": {"context": context, "title": title, "body": body, "why": reason,
+                            "card": {"kind": "decision", "context": context, "title": title, "why": reason,
                                 "source": source, "hint": "Or reply with a reason"}}),
                     }]
                 }
