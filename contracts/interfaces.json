@@ -158,9 +158,9 @@
       "consumers": {}
     },
     "studio-owner-api": {
-      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens, reads dependency preparations and relays the sandbox agent's Studio calls. L2 resumeRequestedAt; L3 hostedCoding (desired environments); L4 hostedCoding (activation); L5 lifecycle thread_media(_part); L6 lost stepUp (size step-up said on the thread); L7 Settings > Delivery: desired sizes (the thread sizes the owner's host offers), desired delivery (each thread's Docker mode, size and largest size), activate sandbox (the size and Docker state it placed).",
+      "summary": "The thread owner reads desired state and reports lifecycle to Studio (/internal/team/minions/lifecycle), gets agent principal tokens, reads dependency preparations and relays the sandbox agent's Studio calls. L2 resumeRequestedAt; L3 hostedCoding (desired environments); L4 hostedCoding (activation); L5 lifecycle thread_media(_part); L6 lost stepUp (size step-up said on the thread); L7 Settings > Delivery: desired sizes (the thread sizes the owner's host offers), desired delivery (each thread's Docker mode, size and largest size), activate sandbox (the size and Docker state it placed); L8 thread_knowledge accepts=index (the thread's guidance, INDEX.md and .revision, unless the install sets SYSTEM_DELIVERY_KNOWLEDGE=full; without accepts, the whole tree).",
       "provider": "studio",
-      "serves": {"min": 1, "max": 7},
+      "serves": {"min": 1, "max": 8},
       "consumers": {
         "agent": {"speaks": 1}
       }

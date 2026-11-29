@@ -35,7 +35,7 @@ pub const RUNTIME_CAPABILITIES: &[&str] = &[
     "team.code_checkpoint",
     "team.suspend",
     "team.source.authorize_remote",
-    // The knowledge a delivery used, for the fetch log (`apps/agent/src/knowledge_use.rs`).
+    // The knowledge a delivery used, for the delivery fetch log (`apps/agent/src/knowledge_use.rs`).
     "team.knowledge.used",
     // Knowledge on demand from the sandbox's `knowledge` command, outside any turn
     // (`apps/agent/src/knowledge_fetch.rs`).
