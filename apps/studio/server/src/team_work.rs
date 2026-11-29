@@ -2524,7 +2524,12 @@ pub(crate) async fn started_by(
     org: Uuid,
     conversation: Uuid,
 ) -> AppResult<Vec<Uuid>> {
-    let mut threads = delegated_by(pool, org, conversation).await?;
+    let mut threads = Vec::new();
+    for thread in delegated_by(pool, org, conversation).await? {
+        if !threads.contains(&thread) {
+            threads.push(thread);
+        }
+    }
     let created: Vec<Uuid> = sqlx::query_scalar("SELECT (result->>'id')::uuid FROM commands WHERE org_id=$1 AND operation_id=$2 AND kind='thread_create' AND state='complete' AND result->>'id' IS NOT NULL")
         .bind(org)
         .bind(format!("delegate-thread:{}", invocation_operation(conversation)))
