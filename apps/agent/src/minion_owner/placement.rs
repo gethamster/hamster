@@ -66,6 +66,28 @@ pub fn oom_kill_count(events: &str) -> Option<u64> {
     })
 }
 
+/// The sandbox's own workspace helper answered and refused to export the workspace (for
+/// example an older image's helper that cannot carry an absolute link). Unlike a transport
+/// failure, asking again gets the same answer.
+#[derive(Debug)]
+pub struct HelperRefused {
+    pub exit_code: i32,
+    pub stderr: String,
+}
+
+impl std::fmt::Display for HelperRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "workspace preflight exited {}: {}",
+            self.exit_code,
+            self.stderr.trim()
+        )
+    }
+}
+
+impl std::error::Error for HelperRefused {}
+
 /// The operator-pinned workload template (image and resources) for each environment.
 pub const THREAD_TEMPLATE: &str = "thread-minion";
 pub const WORKSPACE_TEMPLATE: &str = "team-workspace";

@@ -414,6 +414,85 @@
       "falsifier": "Either change shows the thread's name as its title, the two read the same, or a description is missing where it was given"
     },
     {
+      "id": "changes-at-one-commit-keep-their-own-names",
+      "label": "Shared commit names",
+      "title": "Two changes at the same commit each show their own title, description and who merged it",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "change-list",
+          "data": {
+            "changes": [
+              {
+                "id": "submission:941bac2f-e37b-89b5-9f8e-317a9d504f1b",
+                "provider": "our_git",
+                "title": "Count items in a saved cart",
+                "threadTitle": "Saved cart count",
+                "description": "Count items in a saved cart.\nChecked by hand on a local stack.",
+                "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                "repository": "attention-demo",
+                "branch": "priya/cart-count",
+                "baseBranch": "main",
+                "headSha": "35c83cb62df1",
+                "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                "author": "Local founder",
+                "state": "merged",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              },
+              {
+                "id": "submission:8d131f3d-2f6d-8fc3-b04c-0e559557101f",
+                "provider": "our_git",
+                "title": "Count items in a saved cart (again)",
+                "threadTitle": "Saved cart count",
+                "description": "Count items in a saved cart (again).\nChecked by hand on a local stack.",
+                "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                "repository": "attention-demo",
+                "branch": "priya/cart-count-again",
+                "baseBranch": "main",
+                "headSha": "35c83cb62df1",
+                "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                "author": "Local founder",
+                "state": "merged",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              },
+              {
+                "id": "submission:cae1df87-8850-88c6-b796-60d3633ad857",
+                "provider": "our_git",
+                "title": "Change the saved cart wording",
+                "threadTitle": "Saved cart count",
+                "description": "Change the saved cart wording.\nChecked by hand on a local stack.",
+                "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                "repository": "attention-demo",
+                "branch": "priya/cart-wording",
+                "baseBranch": "main",
+                "headSha": "0039d99ce732",
+                "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                "author": "Local founder",
+                "state": "rejected",
+                "blockers": [],
+                "canReview": false,
+                "canApprove": false,
+                "canReject": false,
+                "checks": []
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya raised the same commit on the Saved carts thread twice, as two changes with their own titles; Lena approved the second, and the first was recorded merged by itself because its work was then on main",
+      "when": "Lena opens the thread and her bot reads it",
+      "then": "each change shows its own title and description on the thread page's side panel and timeline and over MCP; only the change Lena approved names her as its merger, and the one that merged by itself names nobody",
+      "falsifier": "Both changes show the same title or description, or the change that merged by itself names Lena as its merger"
+    },
+    {
       "id": "a-merge-shows-merged-at-once",
       "label": "Merged at once",
       "title": "Approve and merge shows the change Merged without a refresh",
@@ -627,6 +706,38 @@
       "when": "nobody acts on the first change",
       "then": "within about half a minute the first change reads Merged, offers no Approve and merge or Reject and no blocker, and leaves Needs attention and the open changes, in Releases and over MCP. An approved change whose work main already holds is recorded Merged, not held. A change whose work is not on main stays open",
       "falsifier": "The change stays Awaiting approval or held with \"The base branch moved after this change was accepted\"; it stays in Needs attention; rejecting it is refused as already merged while it still reads open; or a change whose work is not on main reads Merged"
+    },
+    {
+      "id": "a-thread-whose-changes-all-ended-stops-asking-for-review",
+      "label": "Changes ended",
+      "title": "A thread whose changes were all merged or rejected no longer says a change waits for review",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-table",
+          "data": {
+            "groups": [
+              {
+                "label": "",
+                "rows": [
+                  {
+                    "id": "t1",
+                    "title": "Saved cart count",
+                    "status": "In progress",
+                    "state": "Working",
+                    "creator": "Priya",
+                    "updatedAt": "2026-11-30T21:45:00Z"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Priya's thread has three changes: one merged, one rejected, and one whose exact work reached main through the merged one",
+      "when": "nobody acts on the third change",
+      "then": "that change reads Merged by itself, and the thread leaves Needs you: its attention no longer says \"A change waits for review\" in the thread list, on the thread page or over MCP. While any change is still pending, the thread keeps asking for a review",
+      "falsifier": "The thread stays Needs you with \"A change waits for review\" after every change is merged or rejected; or it stops asking while a change is still pending"
     },
     {
       "id": "releases-reads-like-the-thread-page",
@@ -4138,6 +4249,127 @@
           "at": "2026-11-25",
           "on": "test instance",
           "build": "oss-system b286b70b"
+        }
+      },
+      {
+        "step": "a-thread-whose-changes-all-ended-stops-asking-for-review",
+        "title": "Three changes on one thread: after one was rejected and one merged, the third read Merged 6 seconds later and the thread went from Needs you to In progress",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "thread-table",
+            "data": {
+              "groups": [
+                {
+                  "label": "",
+                  "rows": [
+                    {
+                      "id": "t1",
+                      "title": "Saved cart count",
+                      "status": "In progress",
+                      "state": "Working",
+                      "creator": "Priya",
+                      "updatedAt": "2026-11-30T21:45:00Z"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 5, no sandboxes) with a thread seeded in the slot database. The founder raised three pushed Our Git branches on it over MCP: two at the same commit (priya/cart-count, priya/cart-count-again) and one other (priya/cart-wording). The thread read Needs you, \"A change waits for review\", in the list and over MCP",
+        "when": "the founder rejected the wording change over MCP, then approved priya/cart-count-again over MCP and left priya/cart-count alone",
+        "then": "after the rejection the thread still read Needs you, because two changes were open. 6.3 seconds after the approval, read changes/<changeId> gave priya/cart-count merged with no blockers and no Approve or Reject. read threads/<threadId> then gave attention In progress with no waitingFor, and the thread list showed In progress with no \"A change waits for review\", in light, dark and at 390 px",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded in the slot database, not opened by Chief, so it has no delivery work and reads In progress rather than Done once nothing is open. The repository's connection was marked active and selected in the slot database, because its credential store needs sandboxes. The thread page lists the change that merged by itself under the title of the change that merged it",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system c5638768"
+        }
+      },
+      {
+        "step": "changes-at-one-commit-keep-their-own-names",
+        "title": "Two changes raised at the same commit each kept their own title on the thread page after one merged the other's work",
+        "who": "Lena",
+        "screens": [
+          {
+            "web": "change-list",
+            "data": {
+              "changes": [
+                {
+                  "id": "submission:941bac2f-e37b-89b5-9f8e-317a9d504f1b",
+                  "provider": "our_git",
+                  "title": "Count items in a saved cart",
+                  "threadTitle": "Saved cart count",
+                  "description": "Count items in a saved cart.\nChecked by hand on a local stack.",
+                  "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                  "repository": "attention-demo",
+                  "branch": "priya/cart-count",
+                  "baseBranch": "main",
+                  "headSha": "35c83cb62df1",
+                  "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                  "author": "Local founder",
+                  "state": "merged",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                },
+                {
+                  "id": "submission:8d131f3d-2f6d-8fc3-b04c-0e559557101f",
+                  "provider": "our_git",
+                  "title": "Count items in a saved cart (again)",
+                  "threadTitle": "Saved cart count",
+                  "description": "Count items in a saved cart (again).\nChecked by hand on a local stack.",
+                  "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                  "repository": "attention-demo",
+                  "branch": "priya/cart-count-again",
+                  "baseBranch": "main",
+                  "headSha": "35c83cb62df1",
+                  "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                  "author": "Local founder",
+                  "state": "merged",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                },
+                {
+                  "id": "submission:cae1df87-8850-88c6-b796-60d3633ad857",
+                  "provider": "our_git",
+                  "title": "Change the saved cart wording",
+                  "threadTitle": "Saved cart count",
+                  "description": "Change the saved cart wording.\nChecked by hand on a local stack.",
+                  "repositoryId": "d2b72d25-8bb0-8dd6-bf20-0061c03f7708",
+                  "repository": "attention-demo",
+                  "branch": "priya/cart-wording",
+                  "baseBranch": "main",
+                  "headSha": "0039d99ce732",
+                  "threadId": "fe66398c-1fd9-41f6-845b-522162e1447e",
+                  "author": "Local founder",
+                  "state": "rejected",
+                  "blockers": [],
+                  "canReview": false,
+                  "canApprove": false,
+                  "canReject": false,
+                  "checks": []
+                }
+              ]
+            }
+          }
+        ],
+        "given": "A local cargo dev stack (slot 5, no sandboxes) with a thread on which the founder had raised priya/cart-count and priya/cart-count-again at the same commit, and priya/cart-wording; the second was approved, the first was recorded merged by itself, and the third was rejected",
+        "when": "the founder opens the thread page and reads the thread over MCP",
+        "then": "the thread's side panel and timeline showed \"Count items in a saved cart\", \"Count items in a saved cart (again)\" and \"Change the saved cart wording\", each with its own description; the change that merged by itself read \"Merged\" with no one named, and the approved one \"Local founder merged\". read threads/<threadId> gave each change its own subject, and approvedBy only on the approved one. On the build before the fix, both merged rows read \"Count items in a saved cart (again)\" and both said \"Local founder merged\"",
+        "ranBy": "The seeded founder account standing in for Lena, through the live-eval MCP harness and Studio in a browser, on a local cargo dev stack",
+        "departs": "The thread was seeded in the slot database, not opened by Chief, and the changes were raised over MCP from branches pushed with the slot's Source token. The before case is the earlier run on the same thread at main before this fix. Screenshots: light, dark and 390 px of the thread page",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 80a8f895"
         }
       }
     ]

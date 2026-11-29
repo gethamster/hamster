@@ -28,6 +28,15 @@ pub(crate) use our_git::heads::{keep_branch_heads, unraised};
 mod rejection;
 pub(super) use rejection::reject;
 
+/// Record the open change `id` merged, as the Source worker does once its head is on its base.
+#[cfg(test)]
+pub(crate) async fn record_landed_for_test(pool: &sqlx::PgPool, id: Uuid) -> AppResult<bool> {
+    let mut tx = pool.begin().await?;
+    let moved = our_git::landed::record(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(moved)
+}
+
 /// One pass of the Source worker that brings settled delivery threads up to date with their
 /// base branch when they don't conflict.
 pub(super) async fn reconcile_threads(state: &AppState) -> AppResult<()> {

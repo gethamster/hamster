@@ -2,6 +2,7 @@
 //! restarted, and is handed to a person once restarts did not help.
 use super::*;
 use crate::team_work::stall::{self, Silence};
+use crate::team_work::stop_grace;
 
 /// A running thread whose generation 1 became active `minutes` ago.
 async fn running(
@@ -148,7 +149,8 @@ async fn silent_turns(
 
     // A thread hung for long has been asked to suspend, and every quiescence look
     // rewrites its environment row. That row then says nothing about work: the thread
-    // is silent by its other signs, and it is recovered all the same.
+    // is silent by its other signs. It was asked to stop, so it is not restarted: the
+    // stop goes on and keeps its disk (`stop_grace`).
     let (thread, conversation) = running(pool, ids, 300).await?;
     sqlx::query("UPDATE team_delivery_environments SET phase='suspend_requested',updated_at=now() WHERE thread_id=$1")
         .bind(thread).execute(pool).await?;
@@ -156,7 +158,7 @@ async fn silent_turns(
         stall::check(state, thread, conversation).await?,
         Silence::Recovering
     );
-    assert_eq!(phase(pool, thread).await?.0, "lost");
+    assert_eq!(phase(pool, thread).await?.0, "quiesced");
 
     // Silent again after every restart: a person is asked, and nothing is restarted.
     let (thread, conversation) = running(pool, ids, 46).await?;
@@ -406,6 +408,9 @@ async fn hung_turns(
             .fetch_one(pool)
             .await?;
         assert_eq!(work, "blocked", "the stop does not change the work");
+        let told: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND data ? 'stopCutOff'")
+            .bind(blocked).fetch_one(pool).await?;
+        assert_eq!(told, 1, "the thread says its hung turn was cut off");
 
         // Running work is not stopped however silent: it is restarted to continue.
         let running = asked_to_stop(pool, ids, "running", port).await?;
@@ -417,9 +422,105 @@ async fn hung_turns(
             looked_at(state, pool, running, true).await?,
             "suspend_requested"
         );
+        // ...but only within the stop's grace period. Its turn never finishes: just
+        // inside the grace period the stop still waits, then it cuts the turn off.
+        asked_minutes_ago(pool, running, stop_grace::GRACE_MINUTES - 1).await?;
+        assert_eq!(
+            looked_at(state, pool, running, false).await?,
+            "suspend_requested"
+        );
+        sqlx::query("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,turn,state,generation,member_id) SELECT $1,'cut-writing','claude',1,'running',1,actor_id FROM team_work WHERE thread_id=$1")
+            .bind(running).execute(pool).await?;
+        let ack = json!({"action":"acknowledge","threadId":running,"generation":1});
+        asked_minutes_ago(pool, running, stop_grace::GRACE_MINUTES).await?;
+        assert_eq!(looked_at(state, pool, running, false).await?, "quiesced");
+        cut_off_told(pool, running, "ready").await?;
+        // A coding session that still writes no longer holds the cut-off stop.
+        crate::team_work::minion::lifecycle_action(state, &ack).await?;
+        assert_eq!(phase(pool, running).await?.0, "suspending");
+        let revoked: String = sqlx::query_scalar("SELECT state FROM team_delivery_bindings WHERE thread_id=$1")
+            .bind(running).fetch_one(pool).await?;
+        assert_eq!(revoked, "revoked", "the allocation closes with the acknowledged stop");
+
+        // A stop asked long ago that still waits is swept, without waiting for a look.
+        let swept = asked_to_stop(pool, ids, "running", port).await?;
+        asked_minutes_ago(pool, swept, stop_grace::SWEEP_MINUTES + 1).await?;
+        assert_eq!(stop_grace::sweep_now(state).await?, 1);
+        assert_eq!(phase(pool, swept).await?.0, "quiesced");
+        cut_off_told(pool, swept, "ready").await?;
+        assert_eq!(stop_grace::sweep_now(state).await?, 0, "nothing is cut off twice");
+
+        // A sandbox stopped from outside while it was asked to stop (an operator's stop, an
+        // out-of-memory kill) is reported lost by the owner's recovery pass. It is not
+        // restarted: it stays stopped, keeping its disk, until a message wakes it.
+        let outside = asked_to_stop(pool, ids, "running", port).await?;
+        let lost = json!({"action":"lost","threadId":outside,"generation":1,"reason":"the sandbox stopped serving"});
+        let answer = crate::team_work::minion::lifecycle_action(state, &lost).await?;
+        assert_eq!(answer["stopping"], true);
+        assert_eq!(phase(pool, outside).await?.0, "quiesced");
+        assert_eq!(wanted(state, outside).await?, "stop");
+        let told: String = sqlx::query_scalar("SELECT body FROM thread_activity WHERE thread_id=$1 AND data ? 'stopCutOff'")
+            .bind(outside).fetch_one(pool).await?;
+        assert_eq!(told, stop_grace::ENDED_BY_LOSS);
+        let ack = json!({"action":"acknowledge","threadId":outside,"generation":1});
+        crate::team_work::minion::lifecycle_action(state, &ack).await?;
+        let stopped = json!({"action":"stopped","threadId":outside,"generation":1,"sandboxId":outside.to_string()});
+        crate::team_work::minion::lifecycle_action(state, &stopped).await?;
+        assert_eq!(phase(pool, outside).await?.0, "suspended");
+        // The next recovery pass finds it stopped as wanted, and a late loss report is refused.
+        assert_eq!(wanted(state, outside).await?, "stop");
+        assert!(matches!(
+            crate::team_work::minion::lifecycle_action(state, &lost).await,
+            Err(AppError::Conflict(_))
+        ));
+        assert_eq!(phase(pool, outside).await?.0, "suspended");
         Ok(())
     }
     .await;
     server.abort();
     result
+}
+
+/// What the lifecycle owner is told to do with `thread`'s environment.
+async fn wanted(state: &AppState, thread: Uuid) -> anyhow::Result<String> {
+    Ok(sqlx::query_scalar(&format!("SELECT {} FROM team_delivery_environments e JOIN team_work w ON w.thread_id=e.thread_id JOIN projects p ON p.id=w.project_id WHERE e.thread_id=$1", want()))
+        .bind(thread)
+        .fetch_one(&state.pool)
+        .await?)
+}
+
+/// Records that Studio asked `thread`'s environment to stop `minutes` ago.
+async fn asked_minutes_ago(pool: &PgPool, thread: Uuid, minutes: i64) -> anyhow::Result<()> {
+    sqlx::query("UPDATE team_delivery_environments SET stop_requested_at=now()-make_interval(mins=>$2::int) WHERE thread_id=$1")
+        .bind(thread)
+        .bind(i32::try_from(minutes)?)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// `thread`'s work is `work`, its progress and its conversation say once that the stop cut
+/// its turn off.
+async fn cut_off_told(pool: &PgPool, thread: Uuid, work: &str) -> anyhow::Result<()> {
+    let (state, progress): (String, String) =
+        sqlx::query_as("SELECT state,progress FROM team_work WHERE thread_id=$1")
+            .bind(thread)
+            .fetch_one(pool)
+            .await?;
+    assert_eq!(state, work);
+    assert!(progress.starts_with(stop_grace::CUT_OFF), "{progress}");
+    let told: Vec<(String, Value)> = sqlx::query_as(
+        "SELECT body,data FROM thread_activity WHERE thread_id=$1 AND kind='comment'",
+    )
+    .bind(thread)
+    .fetch_all(pool)
+    .await?;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert_eq!(told[0].0, stop_grace::CUT_OFF);
+    assert_eq!(told[0].1["agent"], "delivery-sandbox");
+    assert_eq!(
+        told[0].1["stopCutOff"]["graceMinutes"],
+        stop_grace::GRACE_MINUTES
+    );
+    Ok(())
 }

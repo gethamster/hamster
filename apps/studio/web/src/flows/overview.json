@@ -344,6 +344,17 @@
           }
         },
         {
+          "id": "D86",
+          "label": "Changes at one commit keep their own names",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "changes-at-one-commit-keep-their-own-names"
+          }
+        },
+        {
           "id": "D40",
           "label": "A merge shows Merged at once",
           "actor": "you",
@@ -385,6 +396,17 @@
           "link": {
             "file": "19-local-dev.json",
             "step": "a-change-already-on-main-reads-merged"
+          }
+        },
+        {
+          "id": "D87",
+          "label": "A thread with every change ended stops asking",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "a-thread-whose-changes-all-ended-stops-asking-for-review"
           }
         },
         {
@@ -973,6 +995,17 @@
           }
         },
         {
+          "id": "D84",
+          "label": "A sandbox asked to stop stops within 10 minutes, even mid-turn",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-stop-ends-billing-even-mid-turn"
+          }
+        },
+        {
           "id": "D79",
           "label": "A Standalone install never bills sandbox time",
           "actor": "system",
@@ -1025,6 +1058,17 @@
           "link": {
             "file": "28-sandbox-reports.json",
             "step": "a-docker-move-keeps-the-same-coding-agent"
+          }
+        },
+        {
+          "id": "D85",
+          "label": "A sandbox that cannot move or start again is replaced on Docker",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-docker-sandbox-that-cannot-move-or-start-is-replaced-on-docker"
           }
         },
         {

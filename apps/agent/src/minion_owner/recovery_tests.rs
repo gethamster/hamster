@@ -52,6 +52,11 @@ struct Scripted {
     admitted_payloads: Mutex<Vec<Value>>,
     fail_save_after_admission: Mutex<Option<PathBuf>>,
     preflight_fails: Mutex<bool>,
+    /// The sandbox's own helper refuses the export, as an older image's does.
+    preflight_refused: Mutex<bool>,
+    /// The provider refuses every start and the sandbox stays stopped, as a
+    /// Docker-capable sandbox past its 24-hour limit does.
+    start_refused: Mutex<bool>,
     preflight_requests: Mutex<Vec<(Authority, String, String)>>,
     /// Logical stage markers only; these do not model native guest files or process death.
     staged_targets: Mutex<std::collections::HashSet<String>>,
@@ -160,6 +165,13 @@ impl Placement for Scripted {
             !*self.preflight_fails.lock().unwrap(),
             "logical export exceeds transfer limit"
         );
+        if *self.preflight_refused.lock().unwrap() {
+            return Err(placement::HelperRefused {
+                exit_code: 1,
+                stderr: "kata-workspace: a path led outside of the filesystem\n".into(),
+            }
+            .into());
+        }
         Ok(())
     }
     async fn transfer_workspace(
@@ -476,6 +488,14 @@ impl Placement for Scripted {
                 ),
             ));
         }
+        if *self.start_refused.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::internal(
+                    "start sandbox failed: isolated guest operation failed; inspect adapter logs",
+                ),
+            ));
+        }
         if *self.start_fails.lock().unwrap() {
             self.set(name, id, Phase::Failed)?;
             if *self.start_fails_unanswered.lock().unwrap() {
@@ -645,6 +665,10 @@ impl Placement for Scripted {
         }
         if command == ["/bin/rm", "-rf", BOOT] {
             self.log(format!("clear boot {name}"));
+        }
+        // `wind_down` runs `sh -c <script> coding-wind-down <generation>`.
+        if command.get(3).map(String::as_str) == Some("coding-wind-down") {
+            self.log(format!("wind down {name} {}", command[4]));
         }
         // `upload` runs `sh -c <script> upload <remote>` with the bytes on stdin.
         if command.get(3).map(String::as_str) == Some("upload") {
@@ -2238,6 +2262,26 @@ async fn a_stuck_sandbox_whose_deletion_is_refused_is_still_replaced() {
 }
 
 // Planned stops.
+
+#[tokio::test]
+async fn a_thread_asked_to_stop_is_asked_once_to_end_its_turn() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let asked = desired("run", "suspend_requested");
+    let _ = h.owner.converge(&asked).await;
+    let _ = h.owner.converge(&asked).await;
+    let wind_downs = |h: &Harness| {
+        h.placement
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("wind down"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(wind_downs(&h), [format!("wind down {NAME} 3")]);
+    // A serving thread nobody asked to stop is left alone.
+    let mut serving = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let _ = serving.owner.converge(&desired("run", "active")).await;
+    assert!(wind_downs(&serving).is_empty());
+}
 
 #[tokio::test]
 async fn a_quiesced_thread_is_stopped_after_acknowledging() {
@@ -6596,6 +6640,9 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
 
 #[path = "promotion_retry_tests.rs"]
 mod promotion_retry_tests;
+
+#[path = "docker_recovery_tests.rs"]
+mod docker_recovery_tests;
 
 #[tokio::test]
 async fn capability_preflight_rejection_preserves_source_without_fencing() {
