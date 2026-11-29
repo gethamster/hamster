@@ -2242,11 +2242,12 @@ impl Owner {
         }
         steps.mark("previews");
         // A thread minion starts with its knowledge at its delegation's bound revision
-        // (ADR 0008): the thread's guidance and an index, or the whole published tree.
+        // (ADR 0008): the thread's guidance, an index of every other document and the
+        // revision. It fetches the rest on demand; there is no whole-tree copy.
         if let Some(thread) = binding.thread_id() {
             let bundle = self
-                // This agent has `system-agent knowledge`, so it can start from the thread's
-                // guidance and an index (decision 23d01bb1); Studio's install setting decides.
+                // `accepts` is for a Studio from before phase 4 of decision 23d01bb1, which
+                // otherwise sent the whole tree; a current Studio sends every owner this start.
                 .api(json!({"action": "thread_knowledge", "threadId": thread, "accepts": "index"}))
                 .await?;
             steps.mark("knowledge_fetch");

@@ -175,8 +175,8 @@ pub async fn run(state: AppState) {
     }
 }
 
-/// Largest document `team.knowledge.read` returns, under the sandbox relay's 2 MiB reply limit
-/// once escaped into its envelope.
+/// Most bytes of a document one `team.knowledge.read` reply carries, under the sandbox relay's
+/// 2 MiB reply limit once escaped into its envelope. A larger document comes in pages.
 const READ_BYTES: usize = 900 * 1024;
 
 /// Not `deny_unknown_fields`: Studio adds the verified `_minionBinding`.
@@ -184,6 +184,22 @@ const READ_BYTES: usize = 900 * 1024;
 struct Read {
     path: Option<String>,
     id: Option<Uuid>,
+    /// Paged read (studio-agent-api level 22): the byte offset of the page, 0 for the first.
+    /// Without it, a document larger than one page is refused, as for an older agent.
+    offset: Option<usize>,
+}
+
+/// The page of `content` that starts at byte `offset`: at most [`READ_BYTES`], ending on a
+/// character boundary, and the offset of the next page while any remains.
+fn page(content: &str, offset: usize) -> Option<(&str, Option<usize>)> {
+    if offset > content.len() || !content.is_char_boundary(offset) {
+        return None;
+    }
+    let mut end = (offset + READ_BYTES).min(content.len());
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    Some((&content[offset..end], (end < content.len()).then_some(end)))
 }
 
 async fn bound(state: &AppState, thread: Uuid) -> AppResult<Uuid> {
@@ -192,7 +208,7 @@ async fn bound(state: &AppState, thread: Uuid) -> AppResult<Uuid> {
     })
 }
 
-/// `team.knowledge.read` (studio-agent-api level 20): one document at the thread's bound
+/// `team.knowledge.read` (studio-agent-api level 20, pages at 22): one document at the thread's bound
 /// revision, under the thread's permissions and the document's read policy.
 pub(crate) async fn read(
     state: &AppState,
@@ -232,27 +248,38 @@ pub(crate) async fn read(
     };
     let document = &found["document"];
     let content = document["content"].as_str().unwrap_or("");
-    if content.len() > READ_BYTES {
-        let target = format!("read {what}: larger than {READ_BYTES} bytes");
+    if input.offset.is_none() && content.len() > READ_BYTES {
+        // An agent from before paged reads would print part of the document as if whole.
+        let target = format!("read {what}: larger than one page for an older agent");
         log(state, binding, Some(revision), &[failed(&target)]).await?;
         return Err(AppError::Conflict(format!(
-            "This document is larger than {READ_BYTES} bytes, which a sandbox read carries. Search it with knowledge search instead."
+            "This document is larger than {READ_BYTES} bytes, and this sandbox's agent cannot read it in pages. Search it with knowledge search, and say in your report that the delivery agent is out of date."
         )));
     }
+    let offset = input.offset.unwrap_or(0);
+    let Some((text, next)) = page(content, offset) else {
+        return Err(AppError::Invalid(format!(
+            "Give an offset from the previous page; this document has {} bytes.",
+            content.len()
+        )));
+    };
     let id = serde_json::from_value::<Uuid>(document["id"].clone()).ok();
     let path = document["path"].as_str().unwrap_or(&what);
-    log(
-        state,
-        binding,
-        Some(revision),
-        &[Fetch {
-            kind: "read",
-            target: path,
-            document: id,
-            results: Some(1),
-        }],
-    )
-    .await?;
+    // One read is one row, however many pages it takes.
+    if offset == 0 {
+        log(
+            state,
+            binding,
+            Some(revision),
+            &[Fetch {
+                kind: "read",
+                target: path,
+                document: id,
+                results: Some(1),
+            }],
+        )
+        .await?;
+    }
     Ok(json!({
         "revision": revision,
         "id": document["id"],
@@ -261,7 +288,11 @@ pub(crate) async fn read(
         "type": document["type"],
         "status": document["status"],
         "standing": document["standing"],
-        "content": content,
+        "content": text,
+        "offset": offset,
+        "size": content.len(),
+        "next": next,
+        "complete": next.is_none(),
     }))
 }
 
@@ -273,6 +304,10 @@ fn failed(target: &str) -> Fetch<'_> {
         results: None,
     }
 }
+
+/// How many documents a ranked word search lists: the most `knowledge.search` ranks. It is a
+/// ranking, not every match; the command says so, and the exact search lists every match.
+const WORDS_LIMIT: usize = 50;
 
 /// Not `deny_unknown_fields`: Studio adds the verified `_minionBinding`.
 #[derive(Deserialize)]
@@ -329,7 +364,7 @@ pub(crate) async fn search(
     let revision = bound(state, binding.thread).await?;
     let target = input.target();
     let result = if input.words {
-        let mut query = json!({"query": input.pattern, "revision": revision, "limit": 20});
+        let mut query = json!({"query": input.pattern, "revision": revision, "limit": WORDS_LIMIT});
         if let Some(path) = &input.path {
             query["path"] = json!(path);
         }
@@ -380,6 +415,29 @@ pub(crate) async fn search(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_large_document_is_read_whole_in_pages_on_character_boundaries() {
+        assert_eq!(page("short", 0), Some(("short", None)));
+        assert_eq!(page("", 0), Some(("", None)));
+        // Multi-byte characters straddle every page edge; the pages still join to the whole.
+        let content = format!("a{}", "é".repeat(READ_BYTES));
+        let (mut offset, mut joined, mut pages) = (0, String::new(), 0);
+        loop {
+            let (text, next) = page(&content, offset).unwrap();
+            assert!(text.len() <= READ_BYTES);
+            joined.push_str(text);
+            pages += 1;
+            match next {
+                Some(next) => offset = next,
+                None => break,
+            }
+        }
+        assert_eq!(joined, content);
+        assert_eq!(pages, 3);
+        assert_eq!(page(&content, 2), None, "inside a character");
+        assert_eq!(page(&content, content.len() + 1), None, "past the end");
+    }
+
     /// Live, 27 November 2026: every call was refused with 400 because Studio adds the
     /// verified binding to a thread call's arguments.
     #[test]
@@ -392,8 +450,10 @@ mod tests {
             .is_ok()
         );
         assert!(
-            serde_json::from_value::<Read>(json!({"path": "a.md", "_minionBinding": binding}))
-                .is_ok()
+            serde_json::from_value::<Read>(
+                json!({"path": "a.md", "offset": 0, "_minionBinding": binding})
+            )
+            .is_ok()
         );
         assert!(
             serde_json::from_value::<Search>(json!({"pattern": "a", "_minionBinding": binding}))
