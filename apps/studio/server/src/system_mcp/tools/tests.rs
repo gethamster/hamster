@@ -332,6 +332,7 @@ fn effect(operation: &str) -> Effect {
         | "vocabulary.glossary"
         | "vocabulary.term"
         | "vocabulary.status"
+        | "vocabulary.changes"
         | "memory.recall"
         | "memory.search"
         | "help.get"
@@ -1905,6 +1906,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "vocabulary.status",
             json!({}),
+        ),
+        (
+            Verb::Read,
+            "vocabulary/changes?limit=20".into(),
+            None,
+            "vocabulary.changes",
+            json!({"limit":20}),
         ),
         (
             Verb::Search,

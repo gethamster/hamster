@@ -526,6 +526,13 @@ fn schemas() -> Vec<(&'static str, Value)> {
         ),
         ("vocabulary.status", object(json!({}), &[])),
         (
+            "vocabulary.changes",
+            object(
+                json!({"limit":{"type":"integer","minimum":1,"maximum":200}}),
+                &[],
+            ),
+        ),
+        (
             "knowledge.context",
             object(
                 json!({"request":text(),"seeds":{"type":"array","maxItems":20,"items":uuid()},"terms":{"type":"array","maxItems":64,"items":text()},"revision":uuid()}),
@@ -2103,6 +2110,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         "vocabulary.term" => &["title", "term", "content", "links"],
         // Term names and their definitions' sources are learned from what people and code wrote.
         "vocabulary.status" => &["terms", "held", "runs", "inventories"],
+        "vocabulary.changes" => &["changes"],
         "knowledge.context" => &[
             "request",
             "applicableDecisions",

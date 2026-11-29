@@ -87,7 +87,23 @@ pub async fn read(state: &AppState, project: Uuid, graph: Option<&Graph>) -> App
     status["evidenceByWriter"] = evidence_by_writer(state, project).await?;
     status["held"] = held(&status["held"]);
     status["convergence"] = convergence(state, project, coverage).await?;
+    status["convergence"]["retired"] = super::feed::retired_30d(state, project).await?;
+    status["relations"] = relations(graph);
     Ok(status)
+}
+
+/// Relations between current terms by kind (never binding).
+fn relations(graph: Option<&Graph>) -> Value {
+    let mut by_kind: BTreeMap<&'static str, usize> = BTreeMap::new();
+    for entry in graph
+        .into_iter()
+        .flat_map(|g| g.vocabulary().entries.values())
+    {
+        for relation in &entry.spec.relations {
+            *by_kind.entry(relation.rel.as_str()).or_default() += 1;
+        }
+    }
+    json!({"byKind": by_kind, "total": by_kind.values().sum::<usize>()})
 }
 
 fn terms_complete(graph: Option<&Graph>) -> bool {
@@ -128,6 +144,8 @@ async fn terms(
             "standing": graph.standing(entry.id),
             "sources": sources,
             "changedBy": lineage.get(&entry.id).cloned().unwrap_or_default(),
+            "relations": graph.relations(&entry.spec),
+            "hasInstruction": entry.spec.instruction.is_some(),
         }));
     }
     let titles: Vec<String> = sqlx::query_scalar(

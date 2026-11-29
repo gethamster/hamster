@@ -348,7 +348,7 @@ pub(super) async fn prepare(
     let has_vocabulary = !graph.vocabulary().is_empty();
     if has_vocabulary {
         selection_report["relations"]["vocabulary"] = json!(
-            "A term names a concept in the project's words. has, part_of, ambiguous_with and same_as describe terms and are context; a term's constrained_by and depends_on links bind like any seed's."
+            "A term names a concept in the project's words. Its relations (kind_of, part_of, same_as_in another project) and has or ambiguous_with links describe terms and are context, never policy; a term's constrained_by and depends_on links bind like any seed's."
         );
         selection_report["vocabularyTruncated"] = json!(selected.vocabulary_truncated);
     }
