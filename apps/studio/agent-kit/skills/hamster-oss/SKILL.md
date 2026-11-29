@@ -261,7 +261,10 @@ lists documents in `published`, put each on the thread with
   the screenshots yourself; for a screen outside the app (Slack, email), use the
   developer's browser only with their explicit OK
   ([media](references/media.md#take-the-screenshots-yourself)).
-  A backend change attaches one cropped terminal screenshot per check, before on the base and after on the branch, and the exact command goes in the change description's how it was checked line.
+  Never screenshot test runner output (such as `cargo test` PNGs): keep test results as
+  text in the change description or a change comment (`changes/<changeId>/comments`), and
+  use screenshots only for visible UI changes or a visible downstream surface
+  ([media](references/media.md#evidence-on-the-change-at-close-out)).
 - **Reach your developer yourself, never through Chief.** To ask the developer something, get
   their feedback or show them where the work stands, ask them in this session, and put progress
   and screenshots on the thread as a comment. When a coordinator runs you (Orca, or Chief in
@@ -317,11 +320,28 @@ lists documents in `published`, put each on the thread with
    conflicting files, and that merge, with the conflicts resolved, is the next step.
    Record the change's link in the work file's `change:` line and give it to the
    developer; a person with Merge Git approves it.
-3. **Attach evidence to the change:** the final state, plus a before/after pair for a UI
-   change, with `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>`.
-   It reuses the items already on the thread and uploads nothing again
-   ([media](references/media.md#evidence-on-the-change-at-close-out)).
-   A backend change attaches one cropped terminal screenshot per check, before on the base and after on the branch, and the exact command goes in the change description's how it was checked line.
+3. **Validate and attach evidence to the change** ([media](references/media.md#evidence-on-the-change-at-close-out)):
+   - **Any visible UI change (including copy or labels):** attach a before/after
+     screenshot pair and the final state with
+     `create media/<mediaId>/attachments?key=<key>&target=change:<changeId>` (reusing
+     items already on the thread). Copy or static visual changes only need a lightweight
+     render (dev server, component harness, mocked state, or an already-running slot);
+     wired or interactive UI changes validate against the running stack.
+   - **Backend or non-UI changes:**
+     - *Pure logic, docs, comments, or internal refactors:* targeted unit or integration
+       tests are enough. Put the exact command and pass summary (plus a small
+       before→after snippet if an output or contract changed) in the change description
+       or a change comment (`create changes/<changeId>/comments?key=<key>`).
+     - *Crosses a runtime boundary* (DB/migrations, auth/permissions, HTTP/MCP routes,
+       Slack/webhooks, background jobs/sync): live-validate against the running local
+       stack and show the observed live effect — a downstream surface screenshot if
+       visible (web UI, Slack message, MCP client, Signals trace), otherwise the real
+       before→after response, DB state/query plan, or event payload in a change comment
+       (and a Result note on the thread for heavy runs).
+   - **Never screenshot test runner output.** Keep test output as text. If a live check
+     is blocked (missing credentials or an unavailable external service), state
+     explicitly what was not live-checked and why instead of substituting unit-test
+     screenshots.
    Run `npm run build` in apps/studio/web before you raise a change that touches that directory. `node --test` does not replace this build.
 4. **Save any lessons** still marked unsaved.
 5. **Flag stale guidance:** if a term or accepted decision no longer matches the code,
