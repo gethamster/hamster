@@ -94,6 +94,10 @@ async fn postgres_the_layout_holds_what_every_viewer_can_see_now() -> anyhow::Re
         assert_eq!(together.placed, 2);
         let scoped = layout::layout(&state, &[owner], org, project, &Scope::Targets(vec![TargetRef::Thread(private)]), BUDGET).await?;
         assert_eq!(scoped.placed, 2, "a delivery's scope holds its targets' items");
+        let scoped_both = scoped.files.iter().find(|file| file.path == format!("items/{}.json", both.id)).unwrap();
+        let scoped_both: serde_json::Value = serde_json::from_str(&scoped_both.content)?;
+        assert_eq!(scoped_both["targets"].as_array().unwrap().len(), 2, "a scoped item still lists where else it is attached");
+        assert!(!scoped.files.iter().any(|file| file.path == format!("items/{}.json", first.id)), "an item only on another thread is not read");
 
         // Parts reassemble the stored bytes, each after a live access check.
         assert_eq!(all_parts(&state, &[reader], first.id, Part::Original).await?, first_bytes);
