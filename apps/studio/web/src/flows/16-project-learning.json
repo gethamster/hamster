@@ -498,6 +498,176 @@
         "LEARN-07"
       ],
       "cast": "grok"
+    },
+    {
+      "id": "terms-relate-from-peoples-words",
+      "title": "Terms say what they are a kind of or part of",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Ana and her team write in thread comments that Sandbox Policy is part of Sandboxes, a Task is part of a Plan, and that their Brief is the same as the Website project's Spec; an agent-written note says Federation is part of Distribution",
+      "when": "Learning runs over those comments and the note",
+      "then": "Each term lists the relation a person stated; the Brief names the Website project's term; the relation only the agent's note states is held; nothing links terms on a shared name alone",
+      "falsifier": "A relation is learned from two names that never share a sentence, from a shared seed name alone, from agent text alone, or appears as a link that pulls rules into a delivery",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is Sandbox Policy part of, and is our Brief the same as anything elsewhere?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Sandbox Policy is part of Sandboxes. Brief is the same as Spec in the Website project. One more relation, Federation part of Distribution, waits because only an agent-written note says it.",
+                    "mcp": [
+                      "search vocabulary?q=Sandbox%20Policy%20Brief",
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "sandbox-policy",
+                "type": "term",
+                "title": "Sandbox Policy",
+                "standing": "accepted",
+                "revision": "fixture-related",
+                "path": "vocabulary/sandbox-policy.md",
+                "snippet": "Part of Sandboxes."
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "a-person-says-how-to-write-about-a-term",
+      "title": "A person says how to write about a term",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Ana wants every agent to name the thread a Delivery sandbox serves",
+      "when": "Ana types that to Chief in Studio and asks for it on the Delivery sandbox term",
+      "then": "The term shows it under When writing, as Ana's correction, and every agent reading the term sees it; the same request relayed by her own agent is queued as evidence, and a learning run can never write one",
+      "falsifier": "An instruction is applied without the person's own words, written by a learning run, or blocks a delivery",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-instruction",
+            "head": "fixture-instruction",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "delivery-sandbox",
+              "type": "term",
+              "title": "Delivery sandbox",
+              "standing": "accepted",
+              "revision": "fixture-instruction",
+              "path": "vocabulary/delivery-sandbox.md",
+              "term": {
+                "origin": "human",
+                "preferred": "Delivery sandbox",
+                "aliases": [
+                  "Thread sandboxes"
+                ],
+                "avoid": [],
+                "definition": "A sandbox watched and restarted by a thread owner for a delivery thread.",
+                "states": [],
+                "represents": [],
+                "relations": [],
+                "instruction": "When you write about a Delivery sandbox, always name the thread it serves."
+              },
+              "content": "---\ntype: term\ntitle: Delivery sandbox\n---\nA sandbox watched and restarted by a thread owner for a delivery thread.\n\nWhen writing about it: When you write about a Delivery sandbox, always name the thread it serves."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "How should we write about a Delivery sandbox?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Always name the thread it serves: Ana set that on the term in her own words.",
+                    "mcp": [
+                      "search vocabulary?q=Delivery%20sandbox"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
+    },
+    {
+      "id": "retired-terms-say-why",
+      "title": "A retired term says why",
+      "who": "Ben",
+      "cast": "grok",
+      "given": "Foundations has no code anchor and nobody mentioned or changed it for 90 days",
+      "when": "The daily review runs and Ben asks his client what changed in the vocabulary",
+      "then": "Foundations is retired, and the feed says it was retired because nobody used it in 90 days, as a fixed reason rather than the run's own words",
+      "falsifier": "An unused term stays current after review, or a retirement carries free text from the run instead of one of the fixed reasons",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What changed in our vocabulary lately?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Foundations was retired: nobody used it in 90 days and no code it names exists. Before that, Delivery sandbox got a person's correction, and four relations were learned from comments.",
+                    "mcp": [
+                      "read vocabulary/changes"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
     }
   ]
 }

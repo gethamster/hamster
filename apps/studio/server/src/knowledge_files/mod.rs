@@ -911,7 +911,8 @@ async fn execute_authorized(
         | "vocabulary.terms"
         | "vocabulary.term"
         | "vocabulary.coverage"
-        | "vocabulary.status" => {
+        | "vocabulary.status"
+        | "vocabulary.changes" => {
             vocabulary::read::execute(state, grant, operation, args, storage).await
         }
         "knowledge.read" => {

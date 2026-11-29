@@ -445,7 +445,8 @@ async fn execute_observed(
         | "vocabulary.glossary"
         | "vocabulary.terms"
         | "vocabulary.term"
-        | "vocabulary.status" => crate::knowledge_files::execute(state, grant, operation, args).await,
+        | "vocabulary.status"
+        | "vocabulary.changes" => crate::knowledge_files::execute(state, grant, operation, args).await,
         "teammates.list" | "messages.send" | "messages.list" | "messages.get"
         | "messages.respond" => crate::team_messages::execute(state, grant, operation, args).await,
         operation if crate::thread_conversation::operations::OPERATIONS.contains(&operation) => {

@@ -391,6 +391,8 @@ pub(super) mod read {
             "avoid": entry.spec.avoid.iter().map(|a| &a.name).collect::<Vec<_>>(),
             "definition": short(&entry.spec.definition, GLOSSARY_DEFINITION),
             "represents": entry.spec.represents,
+            "relations": graph.relations(&entry.spec),
+            "instruction": entry.spec.instruction,
         })
     }
 
@@ -410,6 +412,12 @@ pub(super) mod read {
             };
             return crate::vocabulary::status::read(state, authority.project_id, graph.as_deref())
                 .await;
+        }
+        if operation == "vocabulary.changes" {
+            authorize(state, authority, "read").await?;
+            let limit = args["limit"].as_i64().unwrap_or(50);
+            let changes = crate::vocabulary::feed::read(state, authority.project_id, limit).await?;
+            return Ok(json!({"changes": changes}));
         }
         if revision.is_none() && head(state, authority.project_id).await?.is_none() {
             authorize(state, authority, "read").await?;
@@ -488,6 +496,7 @@ pub(super) mod read {
                     crate::vocabulary::inventory::latest(state, authority.project_id).await?;
                 let mut value = graph.summary(input.id);
                 value["term"] = term_json(spec);
+                value["term"]["relations"] = graph.relations(spec);
                 value["links"] = graph.links(input.id);
                 value["anchors"] = json!(crate::vocabulary::inventory::resolve(
                     &inventories,
