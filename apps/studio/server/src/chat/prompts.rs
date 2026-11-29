@@ -5,13 +5,14 @@
 //!   (`system_mcp::events::chat`) and calls [`record`]. It keeps the items this member can
 //!   settle from a reply and inserts one `chat_prompts` row each: the unique key sends an item
 //!   once per app and chat user, also across a new link. The worker posts rows that have no
-//!   message yet ([`post_next`]), checking the app's setting and the member's opt-out again.
+//!   message yet ([`post_next`]), checking that prompts still reach that person.
 //! - **Back.** A reply in the thread under a prompt, or a click on its button, answers it
 //!   ([`reply`], [`click`]) through the operation an MCP client uses (`team.answer`,
 //!   `chief.update`, `messages.respond`), with the grant of the member who replied. Proposals
 //!   and approvals carry only their Studio link.
 //! - **Limits.** At most [`HOURLY`] prompts per member and hour; past that, one message says more
-//!   wait. `/hamster dm off` stops them, and the app's setting is off until an admin turns it on.
+//!   wait. `/hamster dm off` stores a Slack profile of `none` and stops them. A profile of
+//!   `none` sends nothing. The organization's direct-message switch does not.
 //!   An unlinked chat user gets nothing.
 use super::{Install, Message, install, worker};
 use crate::{
@@ -533,10 +534,10 @@ pub(crate) fn elsewhere(event: &Value) -> Value {
     outcome
 }
 
-/// When direct messages reach a linked member (`l` a link, `i` its install): they did not opt
-/// out, and the admin turned prompts on for everyone or the member chose Slack for their updates
-/// (`member_update_choices`), which is their own opt-in.
-pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL AND (i.dm_prompts_enabled OR EXISTS(SELECT 1 FROM member_update_choices u WHERE u.org_id=i.org_id AND u.member_id=l.actor_id AND u.choice='slack'))";
+/// When direct messages reach a linked member (`l` a link, `i` its install): the person left
+/// prompts on. A Slack profile of `none` is excluded in [`reached`]. The organization's
+/// `dm_prompts_enabled` switch is not a gate.
+pub(crate) const REACHES: &str = "l.dm_prompts AND i.revoked_at IS NULL";
 
 /// Slack profile `all` for this link: only an explicit saved row. No saved profile is Balanced,
 /// so choosing Slack as where updates go does not turn progress on.
@@ -2793,6 +2794,7 @@ pub(crate) async fn click(
         direct: install.provider.private_conversation(&click.conversation),
         mention: false,
         mentions_other: false,
+        files: Vec::new(),
     };
     let Some(prompt) = clicked(&state.pool, install.id, &click).await? else {
         worker::tell(

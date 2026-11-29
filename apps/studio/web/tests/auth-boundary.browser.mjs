@@ -12,7 +12,7 @@ const session = { user: { id: 'member', name: 'Member', email: 'member@example.t
 const config = { configured: true, identityMode: 'local', mode: 'off', loginToken: 'binding', setupAvailable: false, signupAvailable: false, providers: [] };
 const failures = [];
 
-async function fixture(reply, { authConfig = config, configReply, hash = '', signup, recovery, password } = {}) {
+async function fixture(reply, { authConfig = config, configReply, hash = '', signup, recovery, password, desktop } = {}) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.clock.install();
@@ -27,6 +27,7 @@ async function fixture(reply, { authConfig = config, configReply, hash = '', sig
     if (path === '/auth/recovery/finish' && recovery) return recovery(route);
     if (path === '/auth/signup' && signup) return signup(route);
     if (path === '/auth/password' && password) return password(route);
+    if (path === '/auth/desktop/authorize' && desktop) return desktop(route);
     if (path === '/auth/session/end') return route.fulfill({ json: {} });
     return route.fulfill({ status: 404, json: {} });
   });
@@ -38,6 +39,32 @@ async function fixture(reply, { authConfig = config, configReply, hash = '', sig
 }
 
 try {
+  const desktopBinding = 'ab'.repeat(32);
+  let desktopSignedIn = false;
+  const desktop = await fixture(route => desktopSignedIn
+    ? route.fulfill({ json: { ...session, desktopAuthorization: desktopBinding } })
+    : route.fulfill({ status: 401, json: {} }), {
+    hash: `?desktopSignIn=${desktopBinding}`,
+    desktop: route => route.fulfill({ body: 'Confirm desktop sign-in' }),
+  });
+  try {
+    const { page } = desktop;
+    await page.getByRole('button', { name: 'Sign in', exact: true }).waitFor();
+    desktopSignedIn = true;
+    // An existing sign-in callback can return without the initiating query string.
+    const callback = new URL(page.url());
+    callback.search = '';
+    await page.goto(callback.toString(), { waitUntil: 'domcontentloaded' });
+    await page.waitForURL('**/auth/desktop/authorize');
+    await page.getByText('Confirm desktop sign-in').waitFor();
+  } finally { await desktop.context.close(); }
+  const regularTab = await fixture(route => route.fulfill({ json: { ...session, desktopAuthorization: desktopBinding } }));
+  try {
+    await regularTab.page.getByRole('heading', { name: 'Workspace for Member' }).waitFor();
+    assert.equal(new URL(regularTab.page.url()).pathname, '/tests/auth-boundary.html');
+  } finally { await regularTab.context.close(); }
+  console.log('PASS a desktop authorization resumes after sign-in in its initiating tab');
+
   for (const status of ['network', 502, 503, 504]) {
     let recovering = false;
     const { context, page } = await fixture(route => recovering

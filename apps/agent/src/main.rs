@@ -55,6 +55,10 @@ fn main() {
             }
         }
         Some("system-relay") => std::process::exit(system_agent::system_relay::main()),
+        // A delivery's coding session reads and searches knowledge on demand.
+        Some("knowledge") => {
+            std::process::exit(system_agent::knowledge_fetch::main(&arguments[1..]))
+        }
         Some("code-restore") => {
             std::process::exit(system_agent::code_checkpoint::main(&arguments[1..]))
         }

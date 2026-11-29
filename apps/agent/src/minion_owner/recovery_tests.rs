@@ -40,6 +40,8 @@ struct Scripted {
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
+    /// The gateway refuses a replay of a request it admitted whose answer was lost.
+    create_uncertain: Mutex<bool>,
     lookup_denied: Mutex<bool>,
     /// A successful admission response is lost after allocation.
     ambiguous_create: Mutex<bool>,
@@ -356,6 +358,15 @@ impl Placement for Scripted {
             && !*self.ambiguous_create_allocates.lock().unwrap()
         {
             bail!("ambiguous create response");
+        }
+        if *self.create_uncertain.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(
+                    "request is admitted but has no confirmed replayable success; \
+                     reconcile effects before starting a new request",
+                ),
+            ));
         }
         if *self.create_refused.lock().unwrap() {
             return Err(crate::openshell::rpc::status_error(
@@ -3892,6 +3903,163 @@ async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_to
             .unwrap()
             .contains_key("tm-thread1-5"),
         "the move places its successor with today's policy"
+    );
+}
+
+/// Foundry hosted, 27 Nov 2026: a team workspace's saved create listed an OpenRouter
+/// connection that was later revoked. Studio refused every placement naming it, the
+/// owner parked the workspace and replayed the frozen create after each restart.
+/// A saved create whose providers are no longer selected is rebuilt from today's
+/// selection: the hosted default takes the removed provider's place, and a provider
+/// the member chose that is still selected stays. It never refuses or parks.
+#[tokio::test]
+async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
+    use crate::openshell::runtime::Runtime;
+    const REVOKED: &str = "system-provider-12e4a2560123456789abcdef01234567";
+    const CHOSEN: &str = "system-provider-0123456789abcdef0123456789abcdef";
+    const HOSTED: &str = "vertex-local";
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.config.model_provider = Some(HOSTED.into());
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let mut selected = desired("run", "lost");
+    selected["modelProviders"] = json!([REVOKED, CHOSEN]);
+    let create = h
+        .owner
+        .promotion_create(&source, &selected, false, "tm-thread1-4", false)
+        .unwrap();
+    assert!(create.providers.iter().any(|provider| provider == REVOKED));
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    // The connection is unselected: Studio's desired state no longer lists it.
+    let mut work = desired("run", "lost");
+    work["modelProviders"] = json!([CHOSEN]);
+    let renewed = h.owner.converge(&work).await;
+    assert!(
+        renewed.is_ok(),
+        "a stale create is renewed, not a failure: {renewed:?}"
+    );
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    let providers = &promotion.create.as_ref().unwrap().providers;
+    assert!(
+        !providers.iter().any(|provider| provider == REVOKED),
+        "{providers:?}"
+    );
+    assert!(
+        providers.iter().any(|provider| provider == HOSTED),
+        "the hosted default takes its place: {providers:?}"
+    );
+    assert!(
+        providers.iter().any(|provider| provider == CHOSEN),
+        "an explicit choice that is still selected stays: {providers:?}"
+    );
+    assert!(
+        h.placement.create_requests.lock().unwrap().is_empty(),
+        "the create naming the revoked provider is never sent"
+    );
+    let _ = h.owner.converge(&work).await;
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor with today's providers"
+    );
+}
+
+/// Foundry, 27 November: the gateway restarted mid-create, so the move's create was
+/// admitted and a sandbox stood under the target name, but every replay was refused
+/// ("admitted but has no confirmed replayable success"). The owner records that
+/// sandbox as its own orphan, deletes it and places the move under the next name.
+#[tokio::test]
+async fn a_refused_replay_with_a_sandbox_under_the_name_deletes_it_and_moves_on() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tm-thread1-4".into(), ("orphan-id".into(), Phase::Stopped));
+    let work = desired("run", "lost");
+    *h.placement.create_uncertain.lock().unwrap() = true;
+    assert!(h.owner.converge(&work).await.is_err());
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_id.as_deref(), Some("orphan-id"));
+    assert!(!promotion.create.as_ref().unwrap().reusable);
+    *h.placement.create_uncertain.lock().unwrap() = false;
+    for _ in 0..3 {
+        let _ = h.owner.converge(&work).await;
+    }
+    let sandboxes = h.placement.sandboxes.lock().unwrap().clone();
+    assert!(
+        !sandboxes.contains_key("tm-thread1-4"),
+        "the orphan is deleted: {sandboxes:?}"
+    );
+    assert!(
+        sandboxes.contains_key("tm-thread1-5"),
+        "the move continues under the next name: {sandboxes:?}"
     );
 }
 

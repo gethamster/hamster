@@ -341,7 +341,8 @@ async fn handle(
 }
 
 /// Whether the app acts on the event, so only those are stored: a channel message is kept only
-/// when it asks the app or replies in a thread that holds an ask.
+/// when it asks the app, replies in a thread that holds an ask, or replies under a thread-list
+/// parent.
 async fn acted_on(
     state: &AppState,
     provider: Provider,
@@ -362,13 +363,35 @@ async fn acted_on(
     {
         return Ok(true);
     }
+    follows_up(&state.pool, install, &message).await
+}
+
+/// Whether an unaddressed channel message continues something the app is in: a reply under a
+/// thread-list parent (it becomes a comment), or a reply in a thread that holds an ask.
+async fn follows_up(
+    pool: &sqlx::PgPool,
+    install: Uuid,
+    message: &super::Message,
+) -> AppResult<bool> {
+    if message.in_thread
+        && super::thread_list::resource_for_parent(
+            pool,
+            install,
+            &message.conversation,
+            &message.thread,
+        )
+        .await?
+        .is_some()
+    {
+        return Ok(true);
+    }
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM chat_asks WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3)",
     )
     .bind(install)
     .bind(&message.conversation)
     .bind(&message.thread)
-    .fetch_one(&state.pool)
+    .fetch_one(pool)
     .await?)
 }
 
@@ -437,6 +460,24 @@ async fn verification_secret(install: Uuid, reference: &str) -> AppResult<String
         .expect("cache lock")
         .insert(reference.to_owned(), (Instant::now(), secret.clone()));
     Ok(secret)
+}
+
+#[cfg(test)]
+pub(in crate::chat) async fn slack_thread_list_ingress_exercise(
+    pool: &sqlx::PgPool,
+) -> anyhow::Result<()> {
+    let (_, install) = super::worker::tests::install(pool).await?;
+    super::thread_list::upsert_row(pool, install, uuid::Uuid::new_v4(), "G9", "1.1", "h").await?;
+    let reply = |thread: &str| {
+        super::slack::message(
+            &serde_json::json!({"event": {"type": "message", "channel_type": "group", "user": "U1", "channel": "G9", "ts": "2.2", "thread_ts": thread, "text": "looks good"}}),
+            "UBOT",
+        )
+        .expect("a thread reply reads as a message")
+    };
+    assert!(follows_up(pool, install, &reply("1.1")).await?);
+    assert!(!follows_up(pool, install, &reply("3.3")).await?);
+    Ok(())
 }
 
 #[cfg(test)]

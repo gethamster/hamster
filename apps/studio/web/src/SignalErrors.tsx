@@ -29,7 +29,7 @@ export function SignalErrors({ items, selected, onOpen }: {
   return <Table surface="plain" className="signal-table" aria-label="Errors">
     <TableHeader><TableRow><TableHead>Error</TableHead><TableHead>Count</TableHead><TableHead>Last seen</TableHead></TableRow></TableHeader>
     <TableBody>{items.map(item => <TableRow key={item.event_id} data-state={item.event_id === selected ? 'selected' : undefined} onClick={() => onOpen(item)}>
-      <TableCell><SignalRowTitle title={item.message} detail={`${item.component} · ${item.environment}`}
+      <TableCell><SignalRowTitle title={item.message} detail={[item.component, item.environment].filter(Boolean).join(' · ')}
         selected={item.event_id === selected} onOpen={() => onOpen(item)} /></TableCell>
       <TableCell className="signal-number">{item.count}</TableCell>
       <TableCell><SignalTime value={item.last_seen} /></TableCell>
@@ -44,11 +44,12 @@ export function SignalErrorDetail({ item, project, onClose, onCreateAlert }: {
   onCreateAlert: (input: AlertInput) => void;
 }) {
   const canAlert = !!item.message && !!item.component && !!item.environment && ['product', 'system'].includes(item.scope);
+  const context = [item.component, item.environment].filter(Boolean).join(' · ');
   return <section className="signal-detail" aria-label="Error details">
     <PanelContentHeader title={item.message} actions={<PanelActions ariaLabel="Error actions" items={[
       { label: 'Close error', icon: X, onClick: onClose },
     ]} />} />
-    <p className="signal-context">{item.component} · {item.environment}</p>
+    {context && <p className="signal-context">{context}</p>}
     {canAlert && <Button variant="outline" size="sm" className="self-start" onClick={() => onCreateAlert({
       name: item.message.slice(0, 120), projectId: project, environment: item.environment, service: item.component,
       kind: 'log_count', message: item.message, threshold: 0, windowSeconds: 60, durationSeconds: 0, enabled: true,

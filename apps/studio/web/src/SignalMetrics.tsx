@@ -31,7 +31,7 @@ export function SignalMetrics({ items, selected, onOpen }: {
       return <TableRow key={key} data-state={key === selected ? "selected" : undefined} onClick={() => onOpen(metric)}>
         <TableCell><SignalRowTitle title={metric.name} detail={metric.description} selected={key === selected} onOpen={() => onOpen(metric)} /></TableCell>
         <TableCell>{types[metric.type]}</TableCell>
-        <TableCell>{metric.unit || "—"}</TableCell>
+        <TableCell className="wrap-anywhere">{metric.unit || "—"}</TableCell>
       </TableRow>;
     })}</TableBody>
   </Table>;

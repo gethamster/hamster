@@ -18,6 +18,7 @@ export function ChatLink({ token }: { token: string }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [linked, setLinked] = useState(false);
+  const [resumed, setResumed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -29,7 +30,11 @@ export function ChatLink({ token }: { token: string }) {
 
   async function confirm() {
     setBusy(true); setError('');
-    try { await confirmChatLink(token); setLinked(true); }
+    try {
+      const result = await confirmChatLink(token);
+      setResumed(result.resumed === true);
+      setLinked(true);
+    }
     catch (cause) { setError(userMessage(cause)); }
     finally { setBusy(false); }
   }
@@ -37,7 +42,15 @@ export function ChatLink({ token }: { token: string }) {
   const back = <Button variant="ghost" onClick={() => { window.location.hash = ''; }}>Back to workspace</Button>;
   return <div className="app-shell"><PageShell screenKey="chat-link"><PageContent spacing="responsive">
     <PanelContentHeader title={offer ? `Link your ${offer.provider} account` : 'Link a chat account'} actions={back} />
-    {linked ? <p role="status">Linked. Go back to {offer?.provider} and send your message again.</p>
+    {linked ? <div className="mx-auto grid w-full max-w-xl gap-4">
+      {resumed
+        ? <p role="status">Linked. Your message is being answered now.</p>
+        : <p role="status">Linked. Go back to {offer?.provider} and send your message again.</p>}
+      {offer && <p>{offer.provider} user <b>{offer.userName ?? offer.externalUserId}</b> in workspace <b>{offer.workspaceName ?? offer.workspaceId}</b> now asks your team's agent as you, <b>{session.user.email}</b>, in the project <b>{offer.projectName}</b>.</p>}
+      <p className="text-sm text-muted-foreground">{resumed
+        ? `Go back to ${offer?.provider ?? 'the chat'} to read the reply.`
+        : 'The message that opened this link was not started again.'}</p>
+    </div>
       : error ? <p role="alert" className="text-destructive">{error}</p>
       : !offer ? <LoadingPulse label="Loading the link…" />
       : <div className="mx-auto grid w-full max-w-xl gap-4">

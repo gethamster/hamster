@@ -70,10 +70,21 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     .await?;
     let install = row.map(|r| {
         let app_id = r.get::<Option<String>, _>("app_id");
+        let app_version = r.get::<Option<i64>, _>("app_version").unwrap_or(0);
+        let manifest_version = provider.app_version();
+        let update_available = app_version < manifest_version;
+        let update_notes = if update_available && matches!(provider, Provider::Slack) {
+            super::slack::update_notes(app_version, manifest_version)
+        } else {
+            Vec::new()
+        };
         json!({
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
             // Only an app Studio made can be updated by Studio.
-            "updateAvailable": r.get::<Option<i64>, _>("app_version").is_some_and(|v| v < provider.app_version()),
+            "updateAvailable": update_available,
+            "appVersion": app_version,
+            "manifestVersion": manifest_version,
+            "updateNotes": update_notes,
             "workspaceId": r.get::<Option<String>, _>("workspace_id"),
             "workspaceName": r.get::<Option<String>, _>("workspace_name"),
             "linkedPeople": r.get::<i64, _>("linked"),
@@ -226,8 +237,17 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(app.as_ref().map(|a| a.client_ref))
     .execute(&mut *tx)
     .await?;
-    // The same app's people, threads, channel settings and decision history move to the new
-    // install (an app update re-consents into one); another workspace's do not.
+    // A same-workspace app update keeps the thread list. Another workspace starts without one.
+    sqlx::query(
+        "UPDATE chat_installs AS fresh SET thread_list_channel=kept.thread_list_channel, thread_list_connection=kept.thread_list_connection, updated_at=now() FROM chat_installs AS kept WHERE fresh.id=$1 AND kept.id=ANY($2) AND kept.workspace_id=$3",
+    )
+    .bind(install)
+    .bind(&earlier)
+    .bind(&connected.workspace_id)
+    .execute(&mut *tx)
+    .await?;
+    // The same app's people, threads, channel settings, thread list and decision history move
+    // to the new install (an app update re-consents into one); another workspace's do not.
     for table in [
         "chat_links",
         "chat_asks",
@@ -237,6 +257,8 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
         "chat_ambient_messages",
         "chat_decisions",
         "chat_intros",
+        "slack_thread_list_rows",
+        "slack_thread_list_events",
     ] {
         sqlx::query(&format!(
             "UPDATE {table} SET install_id=$1 WHERE install_id IN (SELECT id FROM chat_installs WHERE id=ANY($2) AND workspace_id=$3)"
@@ -362,4 +384,170 @@ async fn choose_project(
         )));
     }
     view(&state, org, provider).await.map(Json)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chat::thread_list::{self, ParentPlace};
+    use crate::chat::{Connected, Provider};
+
+    struct Listed {
+        org: Uuid,
+        install: Uuid,
+        connection: Uuid,
+        resource: Uuid,
+    }
+
+    async fn listed(pool: &sqlx::PgPool, workspace: &str) -> anyhow::Result<Listed> {
+        let (org, install, actor, project, connection, resource) = (
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+        );
+        sqlx::query("INSERT INTO organizations(id,name,slug) VALUES($1,'Chat test',$2)")
+            .bind(org)
+            .bind(format!("chat-{org}"))
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO users(id,name) VALUES($1,'Ada')")
+            .bind(actor)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'P',$3)")
+            .bind(project)
+            .bind(org)
+            .bind(format!("p-{project}"))
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO agent_connections(id,actor_id,org_id,project_id,client_id,label,expires_at) VALUES($1,$2,$3,$4,'slack-thread-list','Slack two-way sync',now()+interval '1 day')")
+            .bind(connection)
+            .bind(actor)
+            .bind(org)
+            .bind(project)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,thread_list_channel,thread_list_connection) VALUES($1,$2,'slack',$3,'UBOT','token-ref',1,'C9',$4)")
+            .bind(install)
+            .bind(org)
+            .bind(workspace)
+            .bind(connection)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO slack_thread_list_rows(install_id,resource_id,channel_id,parent_ts,parent_body_hash) VALUES($1,$2,'C9','1.1','h1')")
+            .bind(install)
+            .bind(resource)
+            .execute(pool)
+            .await?;
+        sqlx::query("INSERT INTO slack_thread_list_events(install_id,resource_id,event_key) VALUES($1,$2,'e1')")
+            .bind(install)
+            .bind(resource)
+            .execute(pool)
+            .await?;
+        Ok(Listed {
+            org,
+            install,
+            connection,
+            resource,
+        })
+    }
+
+    async fn swap_workspace(
+        pool: &sqlx::PgPool,
+        org: Uuid,
+        workspace: &str,
+    ) -> anyhow::Result<Uuid> {
+        let install = Uuid::new_v4();
+        let connected = Connected {
+            workspace_id: workspace.into(),
+            workspace_name: "Acme".into(),
+            app_user_id: "UBOT".into(),
+        };
+        let mut tx = pool.begin().await?;
+        super::swap(
+            &mut tx,
+            Swap {
+                org,
+                provider: Provider::Slack,
+                install,
+                token_ref: "new-token".into(),
+                verification_ref: None,
+                connected: &connected,
+                app: None,
+                project: None,
+            },
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(install)
+    }
+
+    async fn held(
+        pool: &sqlx::PgPool,
+        install: Uuid,
+    ) -> anyhow::Result<(Option<String>, Option<Uuid>, i64, i64)> {
+        let row: (Option<String>, Option<Uuid>) = sqlx::query_as(
+            "SELECT thread_list_channel, thread_list_connection FROM chat_installs WHERE id=$1",
+        )
+        .bind(install)
+        .fetch_one(pool)
+        .await?;
+        let rows: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM slack_thread_list_rows WHERE install_id=$1")
+                .bind(install)
+                .fetch_one(pool)
+                .await?;
+        let events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM slack_thread_list_events WHERE install_id=$1")
+                .bind(install)
+                .fetch_one(pool)
+                .await?;
+        Ok((row.0, row.1, rows, events))
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_a_same_workspace_app_update_keeps_the_thread_list() -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_swap_thread_list", |pool| async move {
+            let same = listed(&pool, "T1").await?;
+            let fresh = swap_workspace(&pool, same.org, "T1").await?;
+            assert_eq!(
+                held(&pool, fresh).await?,
+                (Some("C9".into()), Some(same.connection), 1, 1)
+            );
+            assert_eq!(held(&pool, same.install).await?.2, 0);
+            assert_eq!(held(&pool, same.install).await?.3, 0);
+            assert_eq!(
+                thread_list::resource_for_parent(&pool, fresh, "C9", "1.1").await?,
+                Some(ParentPlace::Current(same.resource))
+            );
+            let revoked: bool =
+                sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM chat_installs WHERE id=$1")
+                    .bind(same.install)
+                    .fetch_one(&pool)
+                    .await?;
+            assert!(revoked);
+
+            let other = listed(&pool, "T-other").await?;
+            let elsewhere = swap_workspace(&pool, other.org, "T-new").await?;
+            assert_eq!(held(&pool, elsewhere).await?, (None, None, 0, 0));
+            assert_eq!(
+                held(&pool, other.install).await?,
+                (Some("C9".into()), Some(other.connection), 1, 1)
+            );
+            assert_eq!(
+                thread_list::resource_for_parent(&pool, elsewhere, "C9", "1.1").await?,
+                None
+            );
+            assert_eq!(
+                thread_list::resource_for_parent(&pool, other.install, "C9", "1.1").await?,
+                Some(ParentPlace::Current(other.resource))
+            );
+            Ok(())
+        })
+        .await
+    }
 }

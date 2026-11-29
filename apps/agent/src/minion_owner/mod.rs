@@ -749,6 +749,8 @@ impl Owner {
                             &subject,
                             env["resumeRequestedAt"].as_str().unwrap_or_default(),
                         );
+                        self.backoff
+                            .observe_providers(&subject, &env["providerRevision"].to_string());
                         self.backoff.resume_if_changed(&subject, &state);
                         if !pending
                             && (self.backoff.parked(&subject, &state)

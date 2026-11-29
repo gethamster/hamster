@@ -1174,12 +1174,15 @@ CREATE TABLE public.chat_installs (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     dm_prompts_enabled boolean DEFAULT false NOT NULL,
+    thread_list_channel text,
+    thread_list_connection uuid,
     CONSTRAINT chat_installs_app_id_check CHECK (((char_length(app_id) >= 1) AND (char_length(app_id) <= 256))),
     CONSTRAINT chat_installs_app_user_id_check CHECK (((char_length(app_user_id) >= 1) AND (char_length(app_user_id) <= 256))),
     CONSTRAINT chat_installs_app_version_check CHECK ((app_version >= 1)),
     CONSTRAINT chat_installs_client_id_check CHECK (((char_length(client_id) >= 1) AND (char_length(client_id) <= 256))),
     CONSTRAINT chat_installs_client_reference_check CHECK (((char_length(client_reference) >= 1) AND (char_length(client_reference) <= 256))),
     CONSTRAINT chat_installs_provider_check CHECK ((provider = 'slack'::text)),
+    CONSTRAINT chat_installs_thread_list_channel_check CHECK (((thread_list_channel IS NULL) OR ((char_length(thread_list_channel) >= 1) AND (char_length(thread_list_channel) <= 256)))),
     CONSTRAINT chat_installs_token_reference_check CHECK (((char_length(token_reference) >= 1) AND (char_length(token_reference) <= 256))),
     CONSTRAINT chat_installs_verification_reference_check CHECK (((char_length(verification_reference) >= 1) AND (char_length(verification_reference) <= 256))),
     CONSTRAINT chat_installs_workspace_id_check CHECK (((char_length(workspace_id) >= 1) AND (char_length(workspace_id) <= 256))),
@@ -1429,6 +1432,22 @@ CREATE TABLE public.dependency_preparation_runtimes (
     studio_started_at timestamp with time zone NOT NULL,
     seen_at timestamp with time zone NOT NULL,
     CONSTRAINT dependency_preparation_runtimes_singleton_check CHECK (singleton)
+);
+
+--
+-- Name: desktop_authorizations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.desktop_authorizations (
+    state text NOT NULL,
+    binding_hash text NOT NULL,
+    redirect_uri text NOT NULL,
+    code_challenge text NOT NULL,
+    expires_at timestamp with time zone NOT NULL,
+    code_hash text,
+    code_expires_at timestamp with time zone,
+    browser_session_id uuid,
+    used_at timestamp with time zone
 );
 
 --
@@ -3350,6 +3369,39 @@ CREATE TABLE public.signals_discovery_settings (
 );
 
 --
+-- Name: slack_thread_list_events; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_thread_list_events (
+    install_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    event_key text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_thread_list_events_event_key_check CHECK (((char_length(event_key) >= 1) AND (char_length(event_key) <= 256)))
+);
+
+--
+-- Name: slack_thread_list_rows; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_thread_list_rows (
+    install_id uuid NOT NULL,
+    resource_id uuid NOT NULL,
+    channel_id text NOT NULL,
+    parent_ts text NOT NULL,
+    parent_body_hash text NOT NULL,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    retired_channel text,
+    retired_parent_ts text,
+    CONSTRAINT slack_thread_list_rows_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT slack_thread_list_rows_parent_body_hash_check CHECK (((char_length(parent_body_hash) >= 1) AND (char_length(parent_body_hash) <= 128))),
+    CONSTRAINT slack_thread_list_rows_parent_ts_check CHECK (((char_length(parent_ts) >= 1) AND (char_length(parent_ts) <= 64))),
+    CONSTRAINT slack_thread_list_rows_retired_channel_check CHECK (((retired_channel IS NULL) OR ((char_length(retired_channel) >= 1) AND (char_length(retired_channel) <= 256)))),
+    CONSTRAINT slack_thread_list_rows_retired_parent_ts_check CHECK (((retired_parent_ts IS NULL) OR ((char_length(retired_parent_ts) >= 1) AND (char_length(retired_parent_ts) <= 64))))
+);
+
+--
 -- Name: source_change_landings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4044,6 +4096,26 @@ CREATE TABLE public.thread_idle_notices (
     thread_id uuid NOT NULL,
     recipient_id uuid NOT NULL,
     notified_at timestamp with time zone DEFAULT now() NOT NULL
+);
+
+--
+-- Name: thread_knowledge_fetches; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.thread_knowledge_fetches (
+    id uuid DEFAULT gen_random_uuid() NOT NULL,
+    thread_id uuid NOT NULL,
+    generation bigint NOT NULL,
+    kind text NOT NULL,
+    target text NOT NULL,
+    document_id uuid,
+    revision uuid,
+    results bigint,
+    at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT thread_knowledge_fetches_generation_check CHECK ((generation > 0)),
+    CONSTRAINT thread_knowledge_fetches_kind_check CHECK ((kind = ANY (ARRAY['opened'::text, 'searched'::text, 'read'::text, 'search'::text, 'words'::text, 'failed'::text]))),
+    CONSTRAINT thread_knowledge_fetches_results_check CHECK ((results >= 0)),
+    CONSTRAINT thread_knowledge_fetches_target_check CHECK (((char_length(target) >= 1) AND (char_length(target) <= 1000)))
 );
 
 --
@@ -4962,6 +5034,27 @@ ALTER TABLE ONLY public.dependency_preparation_runtimes
     ADD CONSTRAINT dependency_preparation_runtimes_pkey PRIMARY KEY (singleton);
 
 --
+-- Name: desktop_authorizations desktop_authorizations_binding_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_binding_hash_key UNIQUE (binding_hash);
+
+--
+-- Name: desktop_authorizations desktop_authorizations_code_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_code_hash_key UNIQUE (code_hash);
+
+--
+-- Name: desktop_authorizations desktop_authorizations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_pkey PRIMARY KEY (state);
+
+--
 -- Name: documents documents_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -5603,7 +5696,7 @@ ALTER TABLE public.mcp_event_subscriptions
 --
 
 ALTER TABLE public.mcp_event_subscriptions
-    ADD CONSTRAINT mcp_event_subscriptions_origin_check CHECK ((origin = ANY (ARRAY['client'::text, 'studio'::text, 'chat'::text]))) NOT VALID;
+    ADD CONSTRAINT mcp_event_subscriptions_origin_check CHECK ((origin = ANY (ARRAY['client'::text, 'studio'::text, 'chat'::text, 'chat-thread-list'::text]))) NOT VALID;
 
 --
 -- Name: mcp_event_subscriptions mcp_event_subscriptions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6191,6 +6284,20 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_pkey PRIMARY KEY (project_id);
 
 --
+-- Name: slack_thread_list_events slack_thread_list_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_events
+    ADD CONSTRAINT slack_thread_list_events_pkey PRIMARY KEY (install_id, resource_id, event_key);
+
+--
+-- Name: slack_thread_list_rows slack_thread_list_rows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_rows
+    ADD CONSTRAINT slack_thread_list_rows_pkey PRIMARY KEY (install_id, resource_id);
+
+--
 -- Name: source_change_landings source_change_landings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6590,6 +6697,13 @@ ALTER TABLE ONLY public.thread_idle_notices
     ADD CONSTRAINT thread_idle_notices_pkey PRIMARY KEY (thread_id);
 
 --
+-- Name: thread_knowledge_fetches thread_knowledge_fetches_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_knowledge_fetches
+    ADD CONSTRAINT thread_knowledge_fetches_pkey PRIMARY KEY (id);
+
+--
 -- Name: thread_nudges thread_nudges_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6972,6 +7086,18 @@ CREATE INDEX conversation_sessions_due ON public.conversation_sessions USING btr
 --
 
 CREATE UNIQUE INDEX conversation_sessions_one_active ON public.conversation_sessions USING btree (conversation_id) WHERE (state = 'active'::text);
+
+--
+-- Name: desktop_authorizations_browser_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX desktop_authorizations_browser_session ON public.desktop_authorizations USING btree (browser_session_id) WHERE (browser_session_id IS NOT NULL);
+
+--
+-- Name: desktop_authorizations_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX desktop_authorizations_expiry ON public.desktop_authorizations USING btree (expires_at);
 
 --
 -- Name: email_confirmations_actor; Type: INDEX; Schema: public; Owner: -
@@ -7464,6 +7590,18 @@ CREATE INDEX thread_activity_thread ON public.thread_activity USING btree (threa
 --
 
 CREATE INDEX thread_branch_heads_ahead ON public.thread_branch_heads USING btree (thread_id) WHERE ahead;
+
+--
+-- Name: thread_knowledge_fetches_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_knowledge_fetches_at ON public.thread_knowledge_fetches USING btree (at);
+
+--
+-- Name: thread_knowledge_fetches_thread_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX thread_knowledge_fetches_thread_at ON public.thread_knowledge_fetches USING btree (thread_id, at);
 
 --
 -- Name: thread_nudges_recent; Type: INDEX; Schema: public; Owner: -
@@ -8099,6 +8237,13 @@ ALTER TABLE ONLY public.chat_installs
     ADD CONSTRAINT chat_installs_project_id_fkey FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE SET NULL;
 
 --
+-- Name: chat_installs chat_installs_thread_list_connection_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chat_installs
+    ADD CONSTRAINT chat_installs_thread_list_connection_fkey FOREIGN KEY (thread_list_connection) REFERENCES public.agent_connections(id) ON DELETE SET NULL;
+
+--
 -- Name: chat_intros chat_intros_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8216,6 +8361,13 @@ ALTER TABLE ONLY public.conversation_question_endings
 
 ALTER TABLE ONLY public.conversation_sessions
     ADD CONSTRAINT conversation_sessions_conversation_id_fkey FOREIGN KEY (conversation_id) REFERENCES public.agent_conversations(id);
+
+--
+-- Name: desktop_authorizations desktop_authorizations_browser_session_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.desktop_authorizations
+    ADD CONSTRAINT desktop_authorizations_browser_session_id_fkey FOREIGN KEY (browser_session_id) REFERENCES public.browser_sessions(id) ON DELETE SET NULL;
 
 --
 -- Name: documents documents_document_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
@@ -9751,6 +9903,20 @@ ALTER TABLE ONLY public.signals_discovery_settings
     ADD CONSTRAINT signals_discovery_settings_updated_by_fkey FOREIGN KEY (updated_by) REFERENCES public.users(id);
 
 --
+-- Name: slack_thread_list_events slack_thread_list_events_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_events
+    ADD CONSTRAINT slack_thread_list_events_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_thread_list_rows slack_thread_list_rows_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_rows
+    ADD CONSTRAINT slack_thread_list_rows_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
 -- Name: source_change_landings source_change_landings_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10274,6 +10440,13 @@ ALTER TABLE ONLY public.thread_idle_notices
 
 ALTER TABLE ONLY public.thread_idle_notices
     ADD CONSTRAINT thread_idle_notices_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.resources(id) ON DELETE CASCADE;
+
+--
+-- Name: thread_knowledge_fetches thread_knowledge_fetches_thread_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.thread_knowledge_fetches
+    ADD CONSTRAINT thread_knowledge_fetches_thread_id_fkey FOREIGN KEY (thread_id) REFERENCES public.team_work(thread_id) ON DELETE CASCADE;
 
 --
 -- Name: thread_nudges thread_nudges_recipient_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

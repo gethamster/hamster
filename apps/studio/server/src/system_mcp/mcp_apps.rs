@@ -13,7 +13,11 @@
 //! schema requires, and its widget-only `_meta["supabuild/card"]` names the kind and the tool's
 //! title. A refusal is `isError` with `{error}`, as for the path tools.
 use super::{links, tools, tools::Verb};
-use crate::{AppState, agent_access, agent_access::Grant, knowledge_files::acceptance::Decide};
+use crate::{
+    AppState, agent_access,
+    agent_access::Grant,
+    knowledge_files::{self, acceptance::Decide},
+};
 use axum::{
     Router,
     http::{HeaderValue, header},
@@ -1078,13 +1082,17 @@ impl Card {
                 concat!(
                     "Returns one decision record in full: its title, standing, rationale, what it supersedes or is constrained by, and a ",
                     studio_core::product_name!(),
-                    " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and ",
+                    " link. Use this when the person explicitly asks to open one decision or proposed scope. A notification alone is not a request to open a card: summarize its text and use read knowledge/<documentId> if you need current state. Its document_id comes from find_decisions, open_decisions, a decision.requested event's documentId, or Chief's answer to a Discovery ask that names a proposed document. Card hosts show it as a card, where the person can accept or reject a proposal themselves when the host supports it. If your host does not render MCP Apps, give the text and label the link Open in ",
                     studio_core::product_name!(),
-                    " link without claiming a card was displayed."
+                    ", without claiming a card was displayed."
                 )
             }
             Card::Capture => {
-                "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, Studio shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
+                concat!(
+                    "Saves a decision or intent from this conversation to your team's knowledge: Chief, your team's agent, writes it as the person, under their own edit permission, and checks it against accepted decisions, and the result tracks its progress. Once Chief saved a document, ",
+                    studio_core::product_name!(),
+                    " shows where it stands, including whether it still needs a decision; do not capture it again. Use this when the person asks to save, record or capture a decision, goal or scope that Chief should draft or check. One they dictate whole is not captured: publish it with create knowledge/<document path>, then accept it if they say so and hold approve permission. Without edit permission, do not capture: say they cannot edit knowledge here; in an active project a Contributor or an Admin can. Card hosts show its progress as a card."
+                )
             }
             Card::ShowThread => {
                 "Returns a thread's status: what it is waiting for, its open questions, its latest deliveries and the pull request it opened; without thread_id, it lists the project's threads. Use this when the person asks about their threads, how one stands, or a pull request one opened. Card hosts show it as a card."
@@ -1496,6 +1504,62 @@ impl CaptureInput {
             statement = self.statement,
         )
     }
+
+    /// The ask when a proposed or accepted decision already has this title. Chief asks
+    /// Replace it or Keep both before publishing, so capture does not save a second copy.
+    fn message_for_match(&self, existing: &knowledge_files::SameDecision) -> String {
+        let (kind, label) = match self.kind {
+            Record::Decision => ("decision", "Decision"),
+            Record::Intent => ("intent", "Intent"),
+        };
+        let rationale = self.rationale.as_deref().unwrap_or("Not stated.");
+        let context = self.context.as_deref().unwrap_or("None given.");
+        format!(
+            concat!(
+                "Record this {kind} from this conversation as proposed knowledge. ",
+                people_decide!(),
+                ".\n\nTitle: {title}\n{label}: {statement}\nWhy: {rationale}\nContext from the conversation:\n{context}\n\n",
+                "An existing {standing} decision already matches this title: \"{existing_title}\" ({path}, document {existing_id}). Do not publish a second copy until the person answers.\n\n",
+                "Ask one question before you publish. The prompt is: Should this replace \"{existing_title}\" or sit beside it?\n",
+                "The options are replace, labelled Replace it, and beside, labelled Keep both.\n\n",
+                "On Replace it: when that decision is proposed, revise document {existing_id} in place. When it is accepted, publish one proposed decision that supersedes {existing_id}.\n",
+                "On Keep both: publish this as a new proposed decision and add a references link to {existing_id}.\n",
+                "Do not start delivery. Reply with the document's title and path."
+            ),
+            kind = kind,
+            label = label,
+            rationale = rationale,
+            context = context,
+            title = self.title,
+            statement = self.statement,
+            standing = existing.standing,
+            existing_title = existing.title,
+            path = existing.path,
+            existing_id = existing.id,
+        )
+    }
+}
+
+/// The decision title a capture would publish, when the capture is a decision.
+pub(crate) fn capture_decision_title(arguments: &Value) -> Option<String> {
+    let input: CaptureInput = serde_json::from_value(arguments.clone()).ok()?;
+    (input.kind == Record::Decision).then_some(input.title)
+}
+
+/// The discovery arguments that ask Replace it or Keep both instead of publishing at once.
+pub(crate) fn rewrite_capture_for_match(
+    arguments: &Value,
+    existing: &knowledge_files::SameDecision,
+) -> Option<Value> {
+    let input: CaptureInput = serde_json::from_value(arguments.clone()).ok()?;
+    if input.kind != Record::Decision {
+        return None;
+    }
+    let message = input.message_for_match(existing);
+    Some(json!({
+        "path": format!("discovery?key={}", input.key(&message)),
+        "body": message,
+    }))
 }
 
 /// The view resource's `_meta`, the same on the resource and on its contents. The view loads

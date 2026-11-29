@@ -910,8 +910,8 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     assert_eq!(fake.count("steer:"), 1, "{:?}", fake.calls());
     assert_eq!(fake.count("checkout:"), 1, "{:?}", fake.calls());
 
-    // A repository that could not be looked in is not a question for a member: the same
-    // call looks again.
+    // A repository that could not be looked in ends as a question for the owner, not as a
+    // failure the same call retries (Foundry, 28 November 2026).
     let fake = Fake {
         refused: vec!["infra"],
         ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
@@ -921,20 +921,16 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
         .await
         .unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["state"], "blocked", "{result}");
     assert!(
-        result["what"]
+        result["context"]
             .as_str()
             .unwrap()
             .contains("tessera/infra could not be checked out"),
         "{result}"
     );
-    assert!(
-        result["next"]
-            .as_str()
-            .unwrap()
-            .contains("same operationId")
-    );
+    assert!(result["question"].as_str().unwrap().chars().count() <= 140);
+    assert_eq!(result["options"].as_array().unwrap().len(), 3);
 
     // What is not a commit never reaches Git.
     let unusable = Report::parse(
@@ -3708,4 +3704,18 @@ async fn an_exit_125_without_a_docker_move_still_counts_as_a_failure() {
         "{calls:?}"
     );
     assert_eq!(fake.count("say:Moving"), 0, "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_first_checkout_that_cannot_be_reached_is_a_question_not_a_failed_call() {
+    let fake = Fake {
+        offered: one_repository(),
+        refused: vec!["oss-system"],
+        ..Fake::default()
+    };
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("start"), 0, "{:?}", fake.calls());
 }

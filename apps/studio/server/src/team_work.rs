@@ -564,7 +564,10 @@ fn mark_named_reviewer(
             change["forReviewer"] = json!(true);
         }
     };
-    if let Some(change) = status.get_mut("sourceChange").filter(|change| change.is_object()) {
+    if let Some(change) = status
+        .get_mut("sourceChange")
+        .filter(|change| change.is_object())
+    {
         mark(change);
     }
     if let Some(changes) = status
@@ -1631,6 +1634,9 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.media"
                     | "team.comment"
                     | "team.knowledge"
+                    | "team.knowledge.used"
+                    | "team.knowledge.read"
+                    | "team.knowledge.search"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1681,6 +1687,9 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.pickup"
                 | "team.comment"
                 | "team.knowledge"
+                | "team.knowledge.used"
+                | "team.knowledge.read"
+                | "team.knowledge.search"
                 | "terminology.check"
         )
     });
@@ -1754,6 +1763,19 @@ pub(crate) async fn native(
     if operation == "team.comment" {
         binding.as_ref().ok_or(AppError::Forbidden)?;
         return sandbox_writes::comment(state, &current, thread, &args).await;
+    }
+    if operation == "team.knowledge.used" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::used(state, binding, &args).await;
+    }
+    // Knowledge on demand, at the thread's bound revision under its permissions.
+    if operation == "team.knowledge.read" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::read(state, &current, binding, &args).await;
+    }
+    if operation == "team.knowledge.search" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::search(state, &current, binding, &args).await;
     }
     if operation == "team.knowledge" {
         binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -3685,7 +3707,7 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
         // Only the code itself: text around it is the agent's and reads as a failed call.
@@ -3799,6 +3821,7 @@ mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;
+pub mod knowledge_fetches;
 #[cfg(test)]
 mod merge_race_tests;
 pub mod minion;

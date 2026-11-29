@@ -1,9 +1,10 @@
 //! The Slack adapter: Slack's conventions for each stage the chat core runs (see `chat`).
 //! Each organization uses its own internal Slack app, made from the manifest below.
 pub mod api;
+pub mod files;
 pub mod verify;
 
-use super::{AppAddress, Connected, Created, Credentials, Inbound, Message};
+use super::{AppAddress, Connected, Created, Credentials, Inbound, Message, SharedFile};
 use crate::error::{AppError, AppResult};
 use axum::http::HeaderMap;
 use serde::Deserialize;
@@ -12,12 +13,15 @@ use studio_core::PRODUCT_NAME;
 
 /// The manifest's version. Raise it with every change to `manifest`, so apps Studio made are
 /// offered the update (`chat::update`).
-pub(crate) const MANIFEST_VERSION: i64 = 7;
+pub(crate) const MANIFEST_VERSION: i64 = 8;
+/// The first manifest that can read a file shared in a channel (`files:read`).
+/// An older app is told to add the file on the thread in Studio.
+pub(crate) const MANIFEST_VERSION_FILES: i64 = 8;
 /// The first manifest version with interactivity: an app made from an older one gets prompts
 /// as text, without buttons, until an admin takes the update.
 pub(crate) const MANIFEST_VERSION_ACTIONS: i64 = 5;
 
-const BOT_SCOPES: [&str; 13] = [
+const BOT_SCOPES: [&str; 14] = [
     "app_mentions:read",
     "chat:write",
     "im:history",
@@ -33,7 +37,36 @@ const BOT_SCOPES: [&str; 13] = [
     "channels:read",
     "groups:read",
     "mpim:read",
+    // Since version 8: read a file shared under a thread-list parent and add it
+    // to the thread. An older app is refused `files.info` and keeps the private note.
+    "files:read",
 ];
+
+/// Whether this install's app was made from a manifest that includes `files:read`.
+pub(crate) fn reads_files(app_version: i64) -> bool {
+    app_version >= MANIFEST_VERSION_FILES
+}
+
+/// What an admin sees before updating a Studio-made Slack app (`chat::setup` → Settings).
+pub(crate) fn update_notes(installed: i64, latest: i64) -> Vec<&'static str> {
+    if installed >= latest {
+        return vec![];
+    }
+    let mut notes = Vec::new();
+    if installed < MANIFEST_VERSION_ACTIONS && latest >= MANIFEST_VERSION_ACTIONS {
+        notes.push("Question cards in Slack can include action buttons.");
+    }
+    if installed < 6 && latest >= 6 {
+        notes.push("Channel and group membership for inline media in Slack.");
+    }
+    if installed < MANIFEST_VERSION_FILES && latest >= MANIFEST_VERSION_FILES {
+        notes.push("Image and file replies under a thread list parent become Hamster comments.");
+    }
+    if notes.is_empty() {
+        notes.push("Slack scopes and event settings stay in sync with Hamster.");
+    }
+    notes
+}
 
 /// Connect by hand: what the admin pastes into Slack ("Create an app" → "From a manifest").
 pub(crate) fn setup(app: &AppAddress) -> Value {
@@ -298,6 +331,63 @@ pub(crate) async fn private_members(
     }
 }
 
+/// Private channels the app is already in. Public channels, direct messages, group direct
+/// messages, archived channels, and channels shared outside this workspace are left out.
+pub(crate) async fn private_channels(token: &str) -> AppResult<Vec<(String, String)>> {
+    let mut found = Vec::new();
+    let mut cursor = String::new();
+    for _ in 0..5 {
+        let mut body = json!({
+            "types": "private_channel",
+            "exclude_archived": true,
+            "limit": 200
+        });
+        if !cursor.is_empty() {
+            body["cursor"] = json!(cursor);
+        }
+        let page = api::call(token, "conversations.list", body).await?;
+        for channel in page["channels"].as_array().into_iter().flatten() {
+            if !private_list_channel(channel) {
+                continue;
+            }
+            let Some(id) = channel["id"].as_str() else {
+                continue;
+            };
+            let name = channel["name"].as_str().unwrap_or(id);
+            found.push((id.to_owned(), name.to_owned()));
+        }
+        cursor = page["response_metadata"]["next_cursor"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if cursor.is_empty() {
+            break;
+        }
+    }
+    found.sort_by(|left, right| left.1.cmp(&right.1));
+    Ok(found)
+}
+
+/// A private channel in this workspace that the thread list can offer.
+pub(crate) fn private_list_channel(channel: &Value) -> bool {
+    channel["is_private"] == json!(true)
+        && channel["is_mpim"] != json!(true)
+        && channel["is_archived"] != json!(true)
+        && channel["is_member"] != json!(false)
+        && in_this_workspace(channel)
+}
+
+/// Not a direct message, a group direct message, or a channel shared outside this workspace.
+pub(crate) fn in_this_workspace(channel: &Value) -> bool {
+    let flag = |name: &str| channel[name] == json!(true);
+    !flag("is_im")
+        && !flag("is_mpim")
+        && !flag("is_shared")
+        && !flag("is_ext_shared")
+        && !flag("is_org_shared")
+        && !flag("is_pending_ext_shared")
+}
+
 /// Whether only the conversation's members can read it: a private channel or a group DM,
 /// not shared with another organization.
 fn closed_audience(channel: &Value) -> bool {
@@ -317,15 +407,59 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
     if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
         return None;
     }
-    let caption = |text: &str| text.chars().take(2000).collect::<String>();
+    let label = |text: &str| text.chars().take(2000).collect::<String>();
     let mut blocks = vec![json!({"type": "markdown", "text": text})];
     blocks.extend(images.iter().map(|image| {
-        json!({
+        let caption = label(image.caption.trim());
+        // Slack rejects an image block whose alt text or title text is empty.
+        let alt_text = if caption.is_empty() {
+            "Image".to_owned()
+        } else {
+            caption.clone()
+        };
+        let mut block = json!({
             "type": "image",
             "image_url": image.url,
-            "alt_text": caption(&image.caption),
-            "title": {"type": "plain_text", "text": caption(&image.caption)},
-        })
+            "alt_text": alt_text,
+        });
+        if !caption.is_empty() {
+            block["title"] = json!({"type": "plain_text", "text": caption});
+        }
+        block
+    }));
+    Some(blocks)
+}
+
+/// Like [`image_blocks`], but the text is a section `mrkdwn` block so `>` lines quote correctly.
+pub(crate) fn transcript_image_blocks(
+    text: &str,
+    images: &[super::media::Image],
+) -> Option<Vec<Value>> {
+    if images.is_empty() || adam_channel_slack::limits::js_length(text) > api::MARKDOWN_TEXT_MAX {
+        return None;
+    }
+    let label = |text: &str| text.chars().take(2000).collect::<String>();
+    let body = api::bounded_section(text);
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": body},
+    })];
+    blocks.extend(images.iter().map(|image| {
+        let caption = label(image.caption.trim());
+        let alt_text = if caption.is_empty() {
+            "Image".to_owned()
+        } else {
+            caption.clone()
+        };
+        let mut block = json!({
+            "type": "image",
+            "image_url": image.url,
+            "alt_text": alt_text,
+        });
+        if !caption.is_empty() {
+            block["title"] = json!({"type": "plain_text", "text": caption});
+        }
+        block
     }));
     Some(blocks)
 }
@@ -335,7 +469,7 @@ pub(crate) fn image_blocks(text: &str, images: &[super::media::Image]) -> Option
 /// posted, so the same text can go without them.
 pub(crate) fn refused_blocks(error: &AppError) -> bool {
     let error = error.to_string();
-    error.contains("invalid_blocks")
+    error.contains("invalid_blocks") || error.contains("downloading image failed")
 }
 
 /// Whether `user` is an app or bot user (`users:read`). Slackbot counts as a bot.
@@ -956,12 +1090,16 @@ pub(crate) fn command(body: &[u8]) -> Option<super::CommandCall> {
 /// Asks: the message in a Slack event, or `None` for events the app ignores: its own and other
 /// bots' messages, edits and other subtypes, and channel messages that are not a mention or a
 /// thread reply (a thread reply that mentions the app also comes as `app_mention`, the one
-/// acted on).
+/// acted on). An edit or a deletion is a subtype, so it is ignored: a comment already on the
+/// thread stays as it was.
 pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
     let e = &envelope["event"];
     let kind = e["type"].as_str()?;
+    // An edit or a deletion stays ignored. A file with no words is `file_share`. The list
+    // still answers it: with `files:read` the file is added to the thread.
+    let subtype = e["subtype"].as_str();
     if e.get("bot_id").is_some_and(|v| !v.is_null())
-        || e.get("subtype").is_some_and(|v| !v.is_null())
+        || subtype.is_some_and(|subtype| subtype != "file_share")
     {
         return None;
     }
@@ -989,7 +1127,41 @@ pub(crate) fn message(envelope: &Value, bot_user: &str) -> Option<Message> {
         text: unescape(&raw.replace(&mention_tag, "")).trim().to_owned(),
         direct,
         mention,
+        files: shared_files(e),
     })
+}
+
+/// File ids on a Slack event. At most ten, in order, with empty and repeated ids left out.
+fn shared_files(event: &Value) -> Vec<SharedFile> {
+    let Some(files) = event["files"].as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for file in files {
+        let Some(id) = file["id"].as_str().filter(|id| {
+            (1..=32).contains(&id.len()) && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        }) else {
+            continue;
+        };
+        if out.iter().any(|kept: &SharedFile| kept.id == id) {
+            continue;
+        }
+        let name: String = file["name"]
+            .as_str()
+            .unwrap_or("File")
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(200)
+            .collect();
+        out.push(SharedFile {
+            id: id.to_owned(),
+            name,
+        });
+        if out.len() == 10 {
+            break;
+        }
+    }
+    out
 }
 
 /// Ambient: a person's channel message that does not address the app, with its own `ts`, or
@@ -1023,6 +1195,7 @@ pub(crate) fn ambient_message(envelope: &Value, bot_user: &str) -> Option<(Messa
             direct: false,
             mention: false,
             mentions_other: raw.contains("<@"),
+            files: Vec::new(),
         },
         ts.to_owned(),
     ))
@@ -1044,6 +1217,24 @@ fn unescape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_image_without_a_caption_still_has_alt_text() {
+        let images = [super::super::media::Image {
+            url: "https://studio.example/m/preview".into(),
+            caption: "  ".into(),
+        }];
+        let blocks = image_blocks("Edwin added an image", &images).unwrap();
+        assert_eq!(blocks[1]["alt_text"], "Image");
+        assert!(blocks[1].get("title").is_none());
+        let captioned = [super::super::media::Image {
+            url: "https://studio.example/m/preview".into(),
+            caption: "The minutes field".into(),
+        }];
+        let blocks = image_blocks("Edwin commented", &captioned).unwrap();
+        assert_eq!(blocks[1]["alt_text"], "The minutes field");
+        assert_eq!(blocks[1]["title"]["text"], "The minutes field");
+    }
+
     #[test]
     fn an_apps_sent_using_footer_is_not_a_hand_off() {
         assert_eq!(
@@ -1084,6 +1275,26 @@ mod tests {
     }
 
     #[test]
+    fn a_file_without_words_is_still_a_thread_reply() {
+        let file = read(json!({
+            "type":"message","subtype":"file_share","channel_type":"group","user":"U1",
+            "channel":"C1","ts":"3.3","thread_ts":"2.2","text":"",
+            "files":[
+                {"id":"F123","name":"crop.png"},
+                {"id":"","name":"skip"},
+                {"id":"F123","name":"again"},
+                {"id":"not a file","name":"no"},
+            ]
+        }))
+        .unwrap();
+        assert!(file.in_thread && file.text.is_empty());
+        assert_eq!(file.files.len(), 1);
+        assert_eq!(file.files[0].id, "F123");
+        assert_eq!(file.files[0].name, "crop.png");
+        assert!(read(json!({"type":"message","subtype":"message_deleted","channel_type":"group","user":"U1","channel":"C1","ts":"3.4","thread_ts":"2.2"})).is_none());
+    }
+
+    #[test]
     fn ambient_reads_only_unaddressed_channel_messages() {
         let read = |event: Value| ambient_message(&json!({ "event": event }), "UBOT");
         let (top, ts) = read(json!({"type":"message","channel_type":"channel","user":"U1","channel":"C1","ts":"4.4","text":"a &amp; b"})).unwrap();
@@ -1116,6 +1327,35 @@ mod tests {
         );
         assert!(!closed_audience(
             &json!({"is_private": true, "is_shared": true})
+        ));
+    }
+
+    #[test]
+    fn the_thread_list_lists_private_channels_only() {
+        let public = json!({"is_channel": true, "is_private": false, "is_member": true});
+        let private = json!({"is_channel": true, "is_private": true, "is_member": true});
+        assert!(private_list_channel(&private));
+        assert!(
+            !private_list_channel(&public),
+            "a public channel is not offered"
+        );
+        assert!(!private_list_channel(
+            &json!({"is_im": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_mpim": true, "is_private": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_ext_shared": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_org_shared": true, "is_member": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_member": true, "is_archived": true})
+        ));
+        assert!(!private_list_channel(
+            &json!({"is_private": true, "is_member": false})
         ));
     }
 
@@ -1258,8 +1498,20 @@ mod tests {
             m["settings"]["interactivity"]["request_url"],
             "https://team.example.dev/api/v1/chat/slack/actions/x"
         );
-        // Version 6 reads who is in a channel, for inline media, and posts nothing new.
-        assert_eq!(BOT_SCOPES.len(), 13);
+        // Version 8 reads a file shared in a channel. Version 6 still reads who is in it.
+        assert_eq!(BOT_SCOPES.len(), 14);
+        assert!(
+            m["oauth_config"]["scopes"]["bot"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("files:read"))
+        );
+        assert!(reads_files(MANIFEST_VERSION));
+        assert!(!reads_files(MANIFEST_VERSION_FILES - 1));
+        assert!(!reads_files(0));
+        let v7_to_v8 = super::update_notes(7, MANIFEST_VERSION);
+        assert!(v7_to_v8.iter().any(|n| n.contains("thread list")));
+        assert!(super::update_notes(MANIFEST_VERSION, MANIFEST_VERSION).is_empty());
         // The `/hamster` command goes to its own route and needs the `commands` scope.
         assert_eq!(m["features"]["slash_commands"][0]["command"], "/hamster");
         assert_eq!(
