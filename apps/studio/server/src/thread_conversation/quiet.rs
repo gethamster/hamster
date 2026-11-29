@@ -12,14 +12,6 @@ use std::collections::HashMap;
 /// The shortest run of system entries that folds.
 pub const FOLD_AT: usize = 4;
 
-/// Entry kinds that are system activity.
-const SYSTEM: [&str; 4] = [
-    "joined",
-    "participant_added",
-    "participant_removed",
-    "change",
-];
-
 /// The conversation, oldest first, made quieter. `results` maps a change id to the result notes
 /// about it (see [`results_by_change`]).
 pub fn quieter(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) -> Vec<Value> {
@@ -161,7 +153,9 @@ fn joins_into_first_action(entries: Vec<Value>) -> Vec<Value> {
 }
 
 fn with_level(mut entry: Value) -> Value {
-    let system = entry["kind"].as_str().is_some_and(|k| SYSTEM.contains(&k));
+    let kind = entry["kind"].as_str().unwrap_or_default();
+    let system = kind == "change"
+        || super::entry_visibility(kind, &entry["data"]) == super::Visibility::Quiet;
     entry["level"] = json!(if system { "system" } else { "full" });
     entry
 }

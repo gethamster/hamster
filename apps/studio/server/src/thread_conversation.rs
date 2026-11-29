@@ -784,10 +784,231 @@ pub async fn changed(
         .fetch_all(pool).await?)
 }
 
-/// Kinds kept out of the Slack thread-list mirror (DMs, knowledge proposals, agent pickup).
-pub const MIRROR_SKIP_KINDS: &[&str] = &["message", "proposal", "decision", "picked_up"];
+/// Every `thread_activity.kind` recorded in the database and emitted on `thread.activity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActivityKind {
+    Joined,
+    ParticipantAdded,
+    ParticipantRemoved,
+    Message,
+    Comment,
+    Revision,
+    ReviewRequested,
+    ReviewWithdrawn,
+    Shared,
+    Proposal,
+    Decision,
+    Change,
+    Outcome,
+    Media,
+    PickedUp,
+    Nudge,
+    Idle,
+}
 
-/// Org timeline activity for the thread-list channel: same settle rules as [`changed`], without
+/// All known `thread_activity` kinds, in canonical order.
+pub const KINDS: [&str; 17] = [
+    "joined",
+    "participant_added",
+    "participant_removed",
+    "message",
+    "comment",
+    "revision",
+    "review_requested",
+    "review_withdrawn",
+    "shared",
+    "proposal",
+    "decision",
+    "change",
+    "outcome",
+    "media",
+    "picked_up",
+    "nudge",
+    "idle",
+];
+
+/// User-facing `outcome` states that are primary timeline items and mirrored to Slack two-way sync.
+pub const MIRROR_OUTCOME_STATES: [&str; 7] = [
+    "closed",
+    "reopened",
+    "finished",
+    "more_coming",
+    "completed",
+    "failed",
+    "stopped",
+];
+
+/// Visibility tier of a conversation entry across the web thread timeline and Slack two-way sync.
+///
+/// - `Primary`: full timeline item on the web and mirrored to Slack two-way sync.
+/// - `Quiet`: foldable system line on the web; not mirrored to Slack two-way sync.
+/// - `Hidden`: not mirrored to Slack two-way sync and not shown as a generic timeline line on the
+///   web (`message`, `proposal`, and `decision` keep their dedicated web rendering).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Primary,
+    Quiet,
+    Hidden,
+}
+
+impl Visibility {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Quiet => "quiet",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub const fn mirrored_to_slack(self) -> bool {
+        matches!(self, Self::Primary)
+    }
+}
+
+impl ActivityKind {
+    pub const ALL: [Self; 17] = [
+        Self::Joined,
+        Self::ParticipantAdded,
+        Self::ParticipantRemoved,
+        Self::Message,
+        Self::Comment,
+        Self::Revision,
+        Self::ReviewRequested,
+        Self::ReviewWithdrawn,
+        Self::Shared,
+        Self::Proposal,
+        Self::Decision,
+        Self::Change,
+        Self::Outcome,
+        Self::Media,
+        Self::PickedUp,
+        Self::Nudge,
+        Self::Idle,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Joined => "joined",
+            Self::ParticipantAdded => "participant_added",
+            Self::ParticipantRemoved => "participant_removed",
+            Self::Message => "message",
+            Self::Comment => "comment",
+            Self::Revision => "revision",
+            Self::ReviewRequested => "review_requested",
+            Self::ReviewWithdrawn => "review_withdrawn",
+            Self::Shared => "shared",
+            Self::Proposal => "proposal",
+            Self::Decision => "decision",
+            Self::Change => "change",
+            Self::Outcome => "outcome",
+            Self::Media => "media",
+            Self::PickedUp => "picked_up",
+            Self::Nudge => "nudge",
+            Self::Idle => "idle",
+        }
+    }
+
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "joined" => Some(Self::Joined),
+            "participant_added" => Some(Self::ParticipantAdded),
+            "participant_removed" => Some(Self::ParticipantRemoved),
+            "message" => Some(Self::Message),
+            "comment" => Some(Self::Comment),
+            "revision" => Some(Self::Revision),
+            "review_requested" => Some(Self::ReviewRequested),
+            "review_withdrawn" => Some(Self::ReviewWithdrawn),
+            "shared" => Some(Self::Shared),
+            "proposal" => Some(Self::Proposal),
+            "decision" => Some(Self::Decision),
+            "change" => Some(Self::Change),
+            "outcome" => Some(Self::Outcome),
+            "media" => Some(Self::Media),
+            "picked_up" => Some(Self::PickedUp),
+            "nudge" => Some(Self::Nudge),
+            "idle" => Some(Self::Idle),
+            _ => None,
+        }
+    }
+
+    /// Classifies this kind (and its payload, for `outcome`) into one visibility tier.
+    pub fn visibility(self, data: &Value) -> Visibility {
+        match self {
+            Self::Comment
+            | Self::Media
+            | Self::Change
+            | Self::Revision
+            | Self::ReviewRequested
+            | Self::Shared => Visibility::Primary,
+            Self::Outcome => match data["state"].as_str() {
+                Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
+                _ => Visibility::Hidden,
+            },
+            Self::Joined | Self::ParticipantAdded | Self::ParticipantRemoved | Self::Nudge => {
+                Visibility::Quiet
+            }
+            Self::Idle
+            | Self::ReviewWithdrawn
+            | Self::PickedUp
+            | Self::Message
+            | Self::Proposal
+            | Self::Decision => Visibility::Hidden,
+        }
+    }
+
+    /// Whether entries of this kind can ever be mirrored to Slack two-way sync.
+    pub const fn can_mirror(self) -> bool {
+        match self {
+            Self::Comment
+            | Self::Media
+            | Self::Change
+            | Self::Revision
+            | Self::ReviewRequested
+            | Self::Shared
+            | Self::Outcome => true,
+            Self::Joined
+            | Self::ParticipantAdded
+            | Self::ParticipantRemoved
+            | Self::Nudge
+            | Self::Idle
+            | Self::ReviewWithdrawn
+            | Self::PickedUp
+            | Self::Message
+            | Self::Proposal
+            | Self::Decision => false,
+        }
+    }
+}
+
+/// Visibility tier for an arbitrary `kind` + `data`. Unknown kinds default to [`Visibility::Hidden`].
+pub fn entry_visibility(kind: &str, data: &Value) -> Visibility {
+    ActivityKind::parse(kind)
+        .map(|kind| kind.visibility(data))
+        .unwrap_or(Visibility::Hidden)
+}
+
+/// Allowlist of `thread_activity` kinds that Slack two-way sync may mirror, derived from
+/// [`ActivityKind`]. New kinds default to not mirrored unless explicitly classified as primary.
+pub fn mirror_kinds() -> Vec<&'static str> {
+    ActivityKind::ALL
+        .into_iter()
+        .filter(|kind| kind.can_mirror())
+        .map(ActivityKind::as_str)
+        .collect()
+}
+
+/// Whether `kind` is in the Slack two-way sync allowlist.
+pub fn mirrors_kind(kind: &str) -> bool {
+    ActivityKind::parse(kind).is_some_and(ActivityKind::can_mirror)
+}
+
+/// Whether a `thread_activity` entry (`kind` + `data`) is mirrored to Slack two-way sync.
+pub fn mirrors_entry(kind: &str, data: &Value) -> bool {
+    entry_visibility(kind, data).mirrored_to_slack()
+}
+
+/// Org timeline activity for the thread-list channel: only allowlisted primary kinds (and
+/// user-facing outcome states), with the same change settle rules as [`changed`] and without
 /// follower or DM filters.
 pub async fn changed_for_mirror(
     pool: &sqlx::PgPool,
@@ -797,21 +1018,33 @@ pub async fn changed_for_mirror(
     since: DateTime<Utc>,
     limit: i64,
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
-    let skip: Vec<String> = MIRROR_SKIP_KINDS.iter().map(|s| (*s).to_owned()).collect();
+    let allowed: Vec<String> = mirror_kinds().into_iter().map(str::to_owned).collect();
+    let outcome_states: Vec<String> = MIRROR_OUTCOME_STATES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($2) AND NOT (e.kind = ANY($5)) \
-        AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
-            THEN e.created_at>$3-make_interval(secs=>$6*2) AND e.created_at<=now()-make_interval(secs=>$6) \
+        WHERE e.org_id=$1 AND e.project_id=ANY($2) \
+        AND e.kind = ANY($5) \
+        AND (e.kind <> 'outcome' OR e.data->>'state' = ANY($6)) \
+        AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
+            THEN e.created_at>$3-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$3 END) \
         AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
             AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
-        AND NOT (e.kind='joined' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.thread_id=e.thread_id AND o.actor_id=e.actor_id AND o.kind<>'joined' \
-            AND o.created_at>e.created_at AND o.created_at<=e.created_at+make_interval(secs=>$6))) \
         AND ($4::uuid IS NULL OR t.thread=$4) \
-        ORDER BY e.created_at,e.id LIMIT $7")
-        .bind(org).bind(projects).bind(since).bind(only).bind(&skip).bind(SETTLE_SECONDS as f64).bind(limit)
-        .fetch_all(pool).await?)
+        ORDER BY e.created_at,e.id LIMIT $8")
+        .bind(org)
+        .bind(projects)
+        .bind(since)
+        .bind(only)
+        .bind(&allowed)
+        .bind(&outcome_states)
+        .bind(SETTLE_SECONDS as f64)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// Entries as their readers see them: who, what, about what, for whom, and in plain words.
@@ -871,9 +1104,11 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
         if let (Some(about), Some(title)) = (about.as_mut(), data["title"].as_str()) {
             about["title"] = json!(title);
         }
+        let visibility = entry_visibility(&kind, &data);
         let mut entry = json!({
             "entryId": id,
             "kind": kind,
+            "visibility": visibility.as_str(),
             "at": row.get::<DateTime<Utc>, _>("created_at"),
             "by": by,
             "to": to,
@@ -1381,6 +1616,116 @@ mod tests {
                 json!({})
             ),
             "Edwin brought the proposal “T” to the thread, waiting on Ana"
+        );
+    }
+
+    #[test]
+    fn every_activity_kind_is_explicitly_classified_and_allowlisted() {
+        use super::{ActivityKind, KINDS, MIRROR_OUTCOME_STATES, Visibility};
+
+        // `KINDS` and `ActivityKind::ALL` stay in 1:1 lockstep.
+        let from_enum: Vec<&str> = ActivityKind::ALL
+            .into_iter()
+            .map(ActivityKind::as_str)
+            .collect();
+        assert_eq!(from_enum, KINDS);
+        for kind in KINDS {
+            let parsed = ActivityKind::parse(kind)
+                .unwrap_or_else(|| panic!("unrecognized kind in KINDS: {kind}"));
+            assert_eq!(parsed.as_str(), kind);
+        }
+
+        // Primary kinds (non-outcome).
+        for kind in [
+            "comment",
+            "media",
+            "change",
+            "revision",
+            "review_requested",
+            "shared",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Primary,
+                "{kind} must be primary"
+            );
+            assert!(super::mirrors_kind(kind));
+            assert!(super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Outcome: only user-facing states are primary and mirrored; unknown/missing states are hidden.
+        assert!(super::mirrors_kind("outcome"));
+        for state in MIRROR_OUTCOME_STATES {
+            let data = json!({"state": state});
+            assert_eq!(
+                super::entry_visibility("outcome", &data),
+                Visibility::Primary,
+                "outcome state {state} must be primary"
+            );
+            assert!(super::mirrors_entry("outcome", &data));
+        }
+        for hidden_state in [json!({}), json!({"state": "unknown_future_state"})] {
+            assert_eq!(
+                super::entry_visibility("outcome", &hidden_state),
+                Visibility::Hidden
+            );
+            assert!(!super::mirrors_entry("outcome", &hidden_state));
+        }
+
+        // Quiet kinds: foldable on web, never mirrored to Slack.
+        for kind in [
+            "joined",
+            "participant_added",
+            "participant_removed",
+            "nudge",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Quiet,
+                "{kind} must be quiet"
+            );
+            assert!(!super::mirrors_kind(kind));
+            assert!(!super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Hidden kinds: never mirrored to Slack.
+        for kind in [
+            "idle",
+            "review_withdrawn",
+            "picked_up",
+            "message",
+            "proposal",
+            "decision",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Hidden,
+                "{kind} must be hidden"
+            );
+            assert!(!super::mirrors_kind(kind));
+            assert!(!super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Unknown future kinds default to hidden and are never mirrored.
+        assert_eq!(
+            super::entry_visibility("brand_new_internal_kind", &json!({})),
+            Visibility::Hidden
+        );
+        assert!(!super::mirrors_kind("brand_new_internal_kind"));
+        assert!(!super::mirrors_entry("brand_new_internal_kind", &json!({})));
+
+        // Allowlist contains only the 7 primary kinds.
+        assert_eq!(
+            super::mirror_kinds(),
+            vec![
+                "comment",
+                "revision",
+                "review_requested",
+                "shared",
+                "change",
+                "outcome",
+                "media",
+            ]
         );
     }
 }
