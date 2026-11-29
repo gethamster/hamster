@@ -144,6 +144,117 @@
       "when": "she opens Settings > Delivery or a thread",
       "then": "Settings > Delivery says sandbox time is not billed, it lists no prices, and threads show no cost",
       "falsifier": "A Standalone install shows a price, a cost or a charge"
+    },
+    {
+      "id": "a-waiting-sandbox-stops-and-wakes-on-the-answer",
+      "label": "Stops while waiting",
+      "title": "Lena's sandbox stops a few minutes after it asks her a question and wakes when she answers",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e71",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": "waiting",
+              "progress": null,
+              "attention": {
+                "stage": "Question for you",
+                "state": "Needs you",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": {
+                "phase": "suspended",
+                "generation": 1,
+                "draftCheckpoint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "observedAt": "2026-11-30T09:24:30Z"
+              },
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Lena's delivery asked her a question and waits for her answer, with nothing running and nothing queued",
+      "when": "three minutes pass, then she answers from her bot or the thread",
+      "then": "Studio stops the sandbox three minutes after the question, keeping its disk and draft, even when the sandbox's own stop failed; her answer wakes the same sandbox within seconds and the delivery carries on",
+      "falsifier": "The sandbox stays up for an hour waiting for her, an answer is lost, the work starts again from scratch, or the wake takes minutes"
+    },
+    {
+      "id": "a-finished-sandbox-stops-within-minutes",
+      "label": "Stops when done",
+      "title": "Lena's sandbox stops two minutes after its work ends",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-artifacts",
+          "data": {
+            "id": "5d2e8f14-7a3b-4c6d-9e0f-1a2b3c4d5e72",
+            "projectId": "tessera",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "knowledgeProposals": [],
+            "teamWork": {
+              "state": "completed",
+              "progress": null,
+              "attention": {
+                "stage": "Execution complete",
+                "state": "Done",
+                "waitingFor": null
+              },
+              "sourceChanges": [],
+              "workspace": {
+                "phase": "suspended",
+                "generation": 1,
+                "draftCheckpoint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "observedAt": "2026-11-30T09:24:30Z"
+              },
+              "previews": []
+            }
+          }
+        }
+      ],
+      "given": "Lena's delivery completed, failed or was blocked, and nobody has its preview open",
+      "when": "two minutes pass",
+      "then": "Studio stops the sandbox two minutes after the work ended, whether or not the sandbox asked to stop; a thread still running keeps its sandbox",
+      "falsifier": "A finished sandbox stays up for an hour, or a sandbox still running a long build is stopped"
+    },
+    {
+      "id": "a-preview-holds-the-sandbox-only-while-open",
+      "label": "Preview holds",
+      "title": "A preview keeps Lena's sandbox up only while a tab has it open",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The preview tab renews its lease every 20 seconds; the thread shows its sandbox up while the tab is open and paused a few minutes after it closes."
+        }
+      ],
+      "given": "Lena opened her finished thread's preview",
+      "when": "she keeps the tab open, then closes it",
+      "then": "the sandbox stays up while the tab is open (at most an hour per preview session) and stops about two minutes after the tab closes",
+      "falsifier": "The sandbox stops under an open preview, or stays up ten minutes or more after the tab closed"
     }
   ],
   "observed": {
@@ -305,6 +416,69 @@
           "at": "2026-11-27",
           "on": "test instance",
           "build": "oss-system 131c0376"
+        }
+      },
+      {
+        "step": "a-waiting-sandbox-stops-and-wakes-on-the-answer",
+        "title": "Studio stopped a sandbox 3 minutes after its question when its own stop failed, and the answer woke it in about 6 seconds",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 8) on this branch with a small repository and a Codex subscription. The sandbox's own stop was refused as busy (the environment was held for 30 seconds right after the question), a failure also seen on hosted.",
+        "when": "A real delivery from a Discovery ask asked its question; the harness answered it over MCP after the stop",
+        "then": "Before the change the same case left the sandbox up and idle (70-minute timer). After it: question at 22:21:21, Studio asked to stop at 22:24:27 and the sandbox stopped at 22:24:30; answered at 22:24:44.6, running again by 22:24:50; the delivery finished and raised its change. When the sandbox stops itself, nothing changes: paused about 10 seconds after the question, woken about 8 seconds after the answer.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Add clap(name) function in greeter",
+              "elements": [
+                "The delivery sandbox asked a question · Local founder answered: Bravo",
+                "Delivery finished: Add a Bravo message for a named person",
+                "Delivery sandbox: Finished · paused, draft saved"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Light, dark and 390 px screenshots, before and after, are on the thread.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance"
+        }
+      },
+      {
+        "step": "a-finished-sandbox-stops-within-minutes",
+        "title": "Studio stopped a finished sandbox 2 minutes after its work completed",
+        "who": "Lena",
+        "given": "The same stack; a real delivery whose own stop after completing was refused as busy.",
+        "when": "The delivery completed and nobody had its preview open",
+        "then": "Completed at 22:26:58; Studio asked to stop at 22:29:00 and the sandbox stopped at 22:29:04, then retired.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio thread",
+              "by": "Studio",
+              "title": "Delivery finished",
+              "elements": [
+                "Delivery finished",
+                "Delivery sandbox paused"
+              ],
+              "actions": [
+                "Leave a comment"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Measured from Studio's environment records every 5 seconds.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance"
         }
       }
     ]

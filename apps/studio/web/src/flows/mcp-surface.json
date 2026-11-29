@@ -3822,6 +3822,66 @@
         "findings": [],
         "otherPaths": []
       },
+      "D85": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio stops a delivery sandbox three minutes after it asks a question that waits for an answer, keeping its disk and draft, and the answer wakes the same sandbox.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "a-waiting-sandbox-stops-and-wakes-on-the-answer"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D86": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio stops a delivery sandbox two minutes after its work completes, fails or is blocked, unless a preview is open or a message is queued.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "a-finished-sandbox-stops-within-minutes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D87": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A preview holds its sandbox while it was used in the last two minutes; an open tab renews every 20 seconds, for at most an hour.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "a-preview-holds-the-sandbox-only-while-open"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D79": {
         "moves": [
           {

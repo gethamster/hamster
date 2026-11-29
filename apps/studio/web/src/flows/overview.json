@@ -984,6 +984,39 @@
           }
         },
         {
+          "id": "D85",
+          "label": "A sandbox stops while it waits for your answer, and wakes when you answer",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-waiting-sandbox-stops-and-wakes-on-the-answer"
+          }
+        },
+        {
+          "id": "D86",
+          "label": "A sandbox stops two minutes after its work ends",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-finished-sandbox-stops-within-minutes"
+          }
+        },
+        {
+          "id": "D87",
+          "label": "A preview keeps its sandbox up only while it is open",
+          "actor": "system",
+          "built": true,
+          "proof": "unproven",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-preview-holds-the-sandbox-only-while-open"
+          }
+        },
+        {
           "id": "D66",
           "label": "The delivery raises its own change",
           "actor": "system",

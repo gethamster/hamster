@@ -562,11 +562,21 @@ const BACKSTOP: &str = "backstop:";
 /// NULL when there is neither.
 pub(super) const RECORDED_CHECKPOINT: &str = "COALESCE(CASE WHEN (w.workspace_observation->>'generation')::bigint=e.generation THEN w.workspace_observation->>'draftCheckpoint' END,(SELECT s.draft_checkpoint FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation<e.generation AND s.stopped_at IS NOT NULL ORDER BY s.generation DESC LIMIT 1))";
 
-/// A preview used within this defers its thread's suspension.
-const USE_WINDOW: &str = "10 minutes";
+/// A preview used within this defers its thread's suspension. An open preview tab
+/// renews its lease every 20 seconds, and each renewal is a use, so this holds the
+/// sandbox while a tab has the preview open and lets it go soon after the tab closes.
+const USE_WINDOW: &str = "2 minutes";
 /// The longest preview use defers a thread's suspension, from when the deferral (or a
-/// hold the backstop started) began.
+/// hold the backstop started) began: one preview session's lifetime.
 const HOLD_CEILING: &str = "60 minutes";
+/// How long the backstop waits for a thread still observed as running: its turn may run
+/// a long build or test with no code change, and a hung one is the stall check's.
+const RUNNING_BACKSTOP: &str = "70 minutes";
+/// How long the backstop waits for a thread that waits for a person's answer.
+const WAITING_BACKSTOP: &str = "3 minutes";
+/// How long the backstop waits for a thread whose work ended, or whose session sits
+/// ready for a message.
+const ENDED_BACKSTOP: &str = "2 minutes";
 /// A suspension asked for thread environment `e`'s generation. Only an `active`
 /// environment's ask is still deferred; promotion changes the phase.
 const ASKED: &str = "SELECT 1 FROM team_delivery_suspensions s WHERE s.thread_id=e.thread_id AND s.generation=e.generation";
@@ -581,10 +591,25 @@ fn in_use() -> String {
 pub(super) fn preview_held() -> String {
     format!("(e.phase='active' AND EXISTS({ASKED}) AND {})", in_use())
 }
-/// How long the backstop waits for a thread with no preview use: past any hold, which
-/// is `USE_WINDOW` of use held at most `HOLD_CEILING`. A SQL interval.
+/// How long the backstop waits for a running thread, and how long coding counts as
+/// still writing (`writing`). A SQL interval.
 fn backstop_period() -> String {
-    format!("(interval '{USE_WINDOW}'+interval '{HOLD_CEILING}')")
+    format!("interval '{RUNNING_BACKSTOP}'")
+}
+/// Environment `e`'s thread is parked: its work `w` waits for a person's answer
+/// (`waiting`) or is over (`ready`, `completed`, `failed`, `blocked`), and no delivery is
+/// queued. Nothing runs in it until a person acts.
+fn parked() -> &'static str {
+    "(w.state IN ('waiting','ready','completed','failed','blocked') AND NOT EXISTS(SELECT 1 FROM team_deliveries d WHERE d.thread_id=e.thread_id AND d.state='queued'))"
+}
+/// How long the backstop waits for environment `e`'s thread: minutes for a `parked` one
+/// (longer while it waits for an answer), else `backstop_period`. A SQL interval.
+fn parked_period() -> String {
+    format!(
+        "(CASE WHEN NOT {parked} THEN {long} WHEN w.state='waiting' THEN interval '{WAITING_BACKSTOP}' ELSE interval '{ENDED_BACKSTOP}' END)",
+        parked = parked(),
+        long = backstop_period()
+    )
 }
 /// When environment `e`'s generation last changed its checkpointed code. This protects
 /// recent saved work independently of the supervisor's coding observations. An
@@ -592,13 +617,17 @@ fn backstop_period() -> String {
 const CODE_CHANGED_AT: &str = "(SELECT max(c.progressed_at) FROM team_code_checkpoints c WHERE c.thread_id=e.thread_id AND c.generation=e.generation)";
 /// Environment `e` (with its work `w`) its backstop may suspend: no code change
 /// (`CODE_CHANGED_AT`), preview use (`last_preview_at`), completion or delivery within
-/// a `backstop_period`, or a hold that reached `HOLD_CEILING`. A
-/// delivery stamps the environment's `updated_at` (`delivered`), as does its activation.
+/// its `parked_period`, or a hold that reached `HOLD_CEILING`. A delivery stamps the
+/// environment's `updated_at` (`delivered`), as does its activation. A parked thread
+/// also waits that long from its work's last change (`w.updated_at`: the question, or
+/// the observed end of its turn); a running one does not, as a history read that
+/// fails stamps it again on every pass.
 fn past_hold() -> String {
     format!(
-        "(COALESCE({CODE_CHANGED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
+        "(COALESCE({CODE_CHANGED_AT}<now()-{period},true) AND (GREATEST({},e.updated_at,CASE WHEN {} THEN w.updated_at END)<now()-{period} OR e.preview_hold_started_at<now()-interval '{HOLD_CEILING}'))",
         super::preview::RETAINED_FROM,
-        period = backstop_period()
+        parked(),
+        period = parked_period()
     )
 }
 /// Current-generation coding that progressed or changed its code within the backstop
