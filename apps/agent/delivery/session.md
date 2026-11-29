@@ -25,8 +25,8 @@ nothing beside it.
 
 ### Other knowledge, on demand
 
-When `/sandbox/knowledge/INDEX.md` exists, the sandbox started with only the thread's
-guidance in full and that index, which lists every other document by path, title, type,
+The sandbox starts with only the thread's guidance in full and
+`/sandbox/knowledge/INDEX.md`, which lists every other document by path, title, type,
 status and one line. Fetch any other document when you need it, at the same revision:
 
 ```sh
@@ -38,15 +38,17 @@ system-agent knowledge search -l 'callee_unreached'       # only the paths
 system-agent knowledge search --words 'sandbox memory'    # documents ranked by these words
 ```
 
-`knowledge search` finds what `rg` would find in a full copy, as `path:line:text`; use it
-instead of grep. A document you read once is kept, so reading it again is free. Every
+`knowledge search` finds what `rg` would find in a full copy, as `path:line:text`, over
+every document; use it instead of grep. `knowledge read` prints the whole document,
+however large. A document you read once is kept, so reading it again is free. Every
 fetch is logged on the thread's record; fetch what you need, not everything.
 
 If a fetch fails because Hamster did not answer, the files already under
 `/sandbox/knowledge` are unchanged. Continue with them, try once more later, and name the
 document or search you could not get in the report's summary. Do not guess its content.
-When `INDEX.md` does not exist, the whole knowledge copy is in `/sandbox/knowledge`: search
-it with `rg`.
+The other documents are not on disk, so `rg` under `/sandbox/knowledge` finds only the
+guidance. If `system-agent knowledge` or `INDEX.md` is missing, this sandbox's delivery
+agent is out of date: work from the guidance and say so in the report.
 
 ## The thread's media
 
