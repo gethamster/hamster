@@ -120,14 +120,14 @@ async fn tell(
     else {
         return Ok(());
     };
-    if crate::workspace::lifecycle::closed_as(&mut **tx, thread)
+    if crate::workspace::lifecycle::closed_as(tx, thread)
         .await?
         .is_some()
     {
         return Ok(());
     }
     crate::thread_conversation::record(
-        &mut **tx,
+        tx,
         crate::thread_conversation::Entry {
             org: work.get("org_id"),
             project: work.get("project_id"),
