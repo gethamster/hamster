@@ -141,6 +141,25 @@ fn environment_name(rest: &str, id: Uuid) -> bool {
     })
 }
 
+/// Refuses an owner placement and logs which check refused it. The 403 itself
+/// carries no reason, so this line is the only record of why a sandbox stays down.
+/// Provider names are not secrets; they name which connection is not selected.
+fn placement_refused(
+    input: &AuthorizationRequest,
+    reason: &str,
+    providers: &[&String],
+) -> AppError {
+    tracing::warn!(
+        target: "studio::sandbox_access",
+        sandbox = %input.sandbox_ref,
+        action = %input.action,
+        reason,
+        providers = ?providers,
+        "owner placement refused"
+    );
+    AppError::Forbidden
+}
+
 /// The lifecycle owner places, runs and deletes exactly the environments System
 /// recorded: a thread's `tm-` sandbox for its starter's conversation, or a
 /// project's `tw-` team workspace under System's own placement actor.
@@ -156,14 +175,18 @@ async fn authorize_placement(
             "create" | "read" | "execute" | "delete" | "attach_provider" | "detach_provider"
         )
     {
-        return Err(AppError::Forbidden);
+        return Err(placement_refused(&input, "tenant, grant or action", &[]));
     }
     if let Some(rest) = input.sandbox_ref.strip_prefix("tm-") {
         let thread: Option<(Uuid, String, Uuid)> = sqlx::query_as("SELECT thread_id,state,project_id FROM team_work WHERE conversation_id=$1 AND org_id=$2 AND actor_id=$3")
             .bind(input.conversation_id).bind(input.organization_id).bind(input.actor_id)
             .fetch_optional(pool).await?;
         let Some((thread, state, project)) = thread else {
-            return Err(AppError::Forbidden);
+            return Err(placement_refused(
+                &input,
+                "no thread for this conversation and actor",
+                &[],
+            ));
         };
         // A member's subscription is attached only to threads that member started.
         let models = crate::providers::selected(pool, input.organization_id, Some(input.actor_id))
@@ -171,15 +194,31 @@ async fn authorize_placement(
             .into_values()
             .collect::<Vec<_>>();
         let github = crate::source::providers_in(pool, thread, input.actor_id).await?;
-        if !environment_name(rest, thread)
-            || (input.action == "create" && matches!(state.as_str(), "completed" | "stopped"))
-            || (input.action != "detach_provider"
-                && input
-                    .providers
-                    .iter()
-                    .any(|provider| !models.contains(provider) && !github.contains(provider)))
-        {
-            return Err(AppError::Forbidden);
+        if !environment_name(rest, thread) {
+            return Err(placement_refused(
+                &input,
+                "sandbox name is not this thread's",
+                &[],
+            ));
+        }
+        if input.action == "create" && matches!(state.as_str(), "completed" | "stopped") {
+            return Err(placement_refused(
+                &input,
+                "thread is completed or stopped",
+                &[],
+            ));
+        }
+        let unselected = input
+            .providers
+            .iter()
+            .filter(|provider| !models.contains(provider) && !github.contains(provider))
+            .collect::<Vec<_>>();
+        if input.action != "detach_provider" && !unselected.is_empty() {
+            return Err(placement_refused(
+                &input,
+                "provider not selected",
+                &unselected,
+            ));
         }
         let github_repository = system_github_authority::repo_provider(project);
         let github_member = system_github_authority::user_provider(input.actor_id);
@@ -201,7 +240,11 @@ async fn authorize_placement(
             )
             .await?
         {
-            return Err(AppError::Forbidden);
+            return Err(placement_refused(
+                &input,
+                "provider may not be detached",
+                &[],
+            ));
         }
         return Ok(json!({"authorized":true,"thread_id":thread}));
     }
@@ -219,26 +262,49 @@ async fn authorize_placement(
             .await?
             .into_values()
             .collect::<Vec<_>>();
-        if input.actor_id != SYSTEM_PLACEMENT_ACTOR
-            || !replacement
-            || !exists
-            || (input.action != "detach_provider"
-                && input
-                    .providers
-                    .iter()
-                    .any(|provider| !models.contains(provider)))
-        {
-            return Err(AppError::Forbidden);
+        if input.actor_id != SYSTEM_PLACEMENT_ACTOR {
+            return Err(placement_refused(
+                &input,
+                "actor is not System's placement actor",
+                &[],
+            ));
+        }
+        if !replacement || !exists {
+            return Err(placement_refused(
+                &input,
+                "no team workspace for this sandbox name",
+                &[],
+            ));
+        }
+        let unselected = input
+            .providers
+            .iter()
+            .filter(|provider| !models.contains(provider))
+            .collect::<Vec<_>>();
+        if input.action != "detach_provider" && !unselected.is_empty() {
+            return Err(placement_refused(
+                &input,
+                "provider not selected",
+                &unselected,
+            ));
         }
         if input.action == "detach_provider"
             && !crate::providers::can_detach(pool, input.organization_id, None, &input.providers)
                 .await?
         {
-            return Err(AppError::Forbidden);
+            return Err(placement_refused(
+                &input,
+                "provider may not be detached",
+                &[],
+            ));
         }
         return Ok(json!({"authorized":true,"project_id":project}));
     }
-    Err(AppError::Forbidden)
+    Err(placement_refused(
+        &input,
+        "not a thread or team workspace sandbox",
+        &[],
+    ))
 }
 
 /// Studio writes only an active member's own subscription provider.
