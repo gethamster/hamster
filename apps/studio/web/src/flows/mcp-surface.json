@@ -11842,6 +11842,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D84": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "An open change whose exact work already reached main another way, through a second change or a merge outside Hamster, reads Merged within about half a minute and leaves Needs attention and the open changes; an approved one is recorded Merged, not held.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "a-change-already-on-main-reads-merged"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D54": {
         "moves": [
           {

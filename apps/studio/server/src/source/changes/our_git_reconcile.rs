@@ -221,8 +221,8 @@ pub(crate) async fn pass(state: &AppState) -> AppResult<()> {
     if let Err(error) = settle_raised(state).await {
         tracing::warn!(%error, "Raised changes could not be settled against their base");
     }
-    if let Err(error) = settle_landed_threads(state).await {
-        tracing::warn!(%error, "Thread changes the base already contains could not be settled");
+    if let Err(error) = super::landed::pass(state).await {
+        tracing::warn!(%error, "Open changes already on their base could not be recorded merged");
     }
     // A change held for longer is left to its reader, whose read still moves it on: a pass
     // starts no thread again for a change nobody has touched in two weeks.
@@ -383,10 +383,6 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
             ("held", Landing::Tree(_)) => {
                 submissions::release_raised(state, org, project, id).await?;
             }
-            // The base already contains the branch: nothing is left to review.
-            (_, Landing::Merged) => {
-                submissions::settle_landed(&state.pool, id).await?;
-            }
             _ => {}
         }
         if let Ok(mut settled) = SETTLED_RAISED.lock() {
@@ -394,36 +390,6 @@ async fn settle_raised(state: &AppState) -> AppResult<()> {
                 settled.clear();
             }
             settled.insert(id, at);
-        }
-    }
-    Ok(())
-}
-
-/// End each open change of a thread's own branch once that branch is in its base. A thread
-/// branch brought up to date with a base that already holds its work (or whose commits landed
-/// through other submissions) leaves its earlier submission pending with nothing to review, and
-/// the thread kept reading "A change waits for review". A change nobody touched in two weeks is
-/// left to its reader.
-async fn settle_landed_threads(state: &AppState) -> AppResult<()> {
-    let open: Vec<(Uuid, Uuid, Uuid, Uuid, Uuid)> = sqlx::query_as(
-        "SELECT s.id,p.org_id,s.project_id,s.thread_id,s.repository_id FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE s.state IN ('pending','held') AND s.source_branch IS NULL AND p.archived_at IS NULL AND s.updated_at>now()-interval '14 days'",
-    )
-    .fetch_all(&state.pool)
-    .await?;
-    for (id, org, project, thread, repository) in open {
-        let Ok(binding) =
-            submissions::repository(state, org, project, thread, Some(repository)).await
-        else {
-            continue;
-        };
-        let Ok(branches) = metadata::branches(&state.pool, &binding, &[thread]).await else {
-            continue;
-        };
-        if branches
-            .get(&thread)
-            .is_some_and(|branch| matches!(branch.state, metadata::State::Merged))
-        {
-            submissions::settle_landed(&state.pool, id).await?;
         }
     }
     Ok(())

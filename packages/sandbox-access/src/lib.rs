@@ -11,6 +11,7 @@ pub mod identity;
 pub mod image_registry;
 pub mod limits;
 pub mod network_profile;
+mod own_origin;
 mod owner_workloads;
 pub mod policy;
 mod power;
