@@ -45,12 +45,20 @@ impl Owner {
             .placement
             .exec(&authority, &record.name, sandbox, command, Vec::new());
         match tokio::time::timeout(BOUND, asked).await {
-            Ok(Ok(())) => tracing::info!(thread = key, generation,
-                "asked the thread's agent turn to end before its stop"),
-            Ok(Err(error)) => tracing::warn!(thread = key, generation, error = %format!("{error:#}"),
-                "the thread's agent turn could not be asked to end; its stop still ends it after the grace period"),
-            Err(_) => tracing::warn!(thread = key, generation,
-                "asking the thread's agent turn to end timed out; its stop still ends it after the grace period"),
+            Ok(Ok(())) => tracing::info!(
+                thread = key,
+                generation,
+                "asked the thread's agent turn to end before its stop"
+            ),
+            Ok(Err(error)) => {
+                tracing::warn!(thread = key, generation, error = %format!("{error:#}"),
+                "the thread's agent turn could not be asked to end; its stop still ends it after the grace period")
+            }
+            Err(_) => tracing::warn!(
+                thread = key,
+                generation,
+                "asking the thread's agent turn to end timed out; its stop still ends it after the grace period"
+            ),
         }
     }
 }

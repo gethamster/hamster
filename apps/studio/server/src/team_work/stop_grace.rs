@@ -222,8 +222,16 @@ mod tests {
     #[test]
     fn a_finished_turn_stops_without_a_notice() {
         for lifecycle in ["ready", "completed", "failed", "blocked"] {
-            assert_eq!(step(Some(lifecycle), false, 0), Step::Quiesce, "{lifecycle}");
-            assert_eq!(step(Some(lifecycle), false, GRACE), Step::Quiesce, "{lifecycle}");
+            assert_eq!(
+                step(Some(lifecycle), false, 0),
+                Step::Quiesce,
+                "{lifecycle}"
+            );
+            assert_eq!(
+                step(Some(lifecycle), false, GRACE),
+                Step::Quiesce,
+                "{lifecycle}"
+            );
         }
     }
 

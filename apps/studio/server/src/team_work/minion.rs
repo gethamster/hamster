@@ -1222,7 +1222,9 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
                 )
                 .await?;
                 tx.commit().await?;
-                return Ok(json!({"lost":false,"stopping":true,"threadId":thread,"generation":generation}));
+                return Ok(
+                    json!({"lost":false,"stopping":true,"threadId":thread,"generation":generation}),
+                );
             }
             sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='provider_lost' WHERE thread_id=$1 AND state='active'")
                 .bind(thread).execute(&mut *tx).await?;

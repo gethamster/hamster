@@ -518,6 +518,9 @@ async fn cut_off_told(pool: &PgPool, thread: Uuid, work: &str) -> anyhow::Result
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].0, stop_grace::CUT_OFF);
     assert_eq!(told[0].1["agent"], "delivery-sandbox");
-    assert_eq!(told[0].1["stopCutOff"]["graceMinutes"], stop_grace::GRACE_MINUTES);
+    assert_eq!(
+        told[0].1["stopCutOff"]["graceMinutes"],
+        stop_grace::GRACE_MINUTES
+    );
     Ok(())
 }

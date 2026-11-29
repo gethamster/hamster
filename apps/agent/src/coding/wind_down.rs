@@ -71,7 +71,11 @@ mod tests {
             .args(["-c", "sleep 600 >/dev/null 2>&1 & echo $!"])
             .output()
             .unwrap();
-        String::from_utf8(out.stdout).unwrap().trim().parse().unwrap()
+        String::from_utf8(out.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap()
     }
 
     fn alive(pid: u32) -> bool {
