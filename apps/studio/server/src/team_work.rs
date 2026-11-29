@@ -612,6 +612,8 @@ fn show_changes(
 /// One review request on a thread's branch: its head commit, who asked for the review and
 /// who approved it.
 struct Submitter {
+    /// The submission, which a change names as `submission:<id>`.
+    id: Uuid,
     head: String,
     requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
@@ -629,13 +631,14 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.id,s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
     Ok(rows
         .into_iter()
         .map(|row| Submitter {
+            id: row.get("id"),
             head: row.get("head_sha"),
             requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
@@ -662,10 +665,18 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
 /// "no edits" beside a merged change and cannot tell where the merge came from.
 fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
     for change in changes {
-        let Some(submission) = change["headSha"]
+        // A frozen change is its own submission; two changes can share a commit. The thread's
+        // live branch names none, and reads as its newest submission of that head.
+        let own = change["id"]
             .as_str()
-            .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
-        else {
+            .and_then(|id| id.strip_prefix("submission:"))
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .and_then(|id| submissions.iter().find(|s| s.id == id));
+        let Some(submission) = own.or_else(|| {
+            change["headSha"]
+                .as_str()
+                .and_then(|head| submissions.iter().rev().find(|s| s.head == head))
+        }) else {
             continue;
         };
         if let Some(id) = submission.requested_by_id {
@@ -3420,6 +3431,7 @@ mod tests {
             .with_timezone(&chrono::Utc);
         let submissions = [
             Submitter {
+                id: Uuid::nil(),
                 head: "542a63f8".into(),
                 requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
@@ -3433,6 +3445,7 @@ mod tests {
                 rejected_by: None,
             },
             Submitter {
+                id: Uuid::nil(),
                 head: "6f795290".into(),
                 requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
@@ -3461,6 +3474,44 @@ mod tests {
         assert_eq!(changes[0]["description"], "Names who merged.");
         // A branch nobody asked to have reviewed carries no names.
         assert!(changes[1].get("requestedBy").is_none() && changes[1].get("approvedBy").is_none());
+    }
+    /// Local run, 30 November 2026: two changes raised on one thread at the same commit, one
+    /// approved and the other recorded merged by itself, both read as the newer one on the
+    /// thread page: its title, description and approver. Each change reads as its own submission.
+    #[test]
+    fn two_changes_at_one_commit_keep_their_own_names() {
+        let at = chrono::DateTime::parse_from_rfc3339("2026-11-30T09:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let submitter = |id: Uuid, subject: &str, approved_by: Option<&str>| Submitter {
+            id,
+            head: "35c83cb6".into(),
+            requested_by_id: None,
+            requested_by: Some("Priya".into()),
+            approved_by: approved_by.map(str::to_owned),
+            approved_at: approved_by.map(|_| at),
+            subject: Some(subject.into()),
+            description: Some(format!("{subject}.")),
+            raised_at: at,
+            updated_at: at,
+            rejected_at: None,
+            rejected_by: None,
+        };
+        let (first, again) = (Uuid::new_v4(), Uuid::new_v4());
+        let submissions = [
+            submitter(first, "Count items in a saved cart", None),
+            submitter(again, "Count items in a saved cart (again)", Some("Lena")),
+        ];
+        let mut changes = vec![
+            json!({"id":format!("submission:{first}"),"headSha":"35c83cb6","state":"merged"}),
+            json!({"id":format!("submission:{again}"),"headSha":"35c83cb6","state":"merged"}),
+        ];
+        attribute(&mut changes, &submissions);
+        assert_eq!(changes[0]["subject"], "Count items in a saved cart");
+        assert_eq!(changes[0]["description"], "Count items in a saved cart.");
+        assert!(changes[0].get("approvedBy").is_none(), "{}", changes[0]);
+        assert_eq!(changes[1]["subject"], "Count items in a saved cart (again)");
+        assert_eq!(changes[1]["approvedBy"], "Lena");
     }
     /// Grok Run, 13 November 2026: a thread's delivery opened pull request #109 and never
     /// completed, so no summary linked it. For fifteen minutes the thread's `pullRequest` was

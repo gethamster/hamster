@@ -344,6 +344,17 @@
           }
         },
         {
+          "id": "D86",
+          "label": "Changes at one commit keep their own names",
+          "actor": "you",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "changes-at-one-commit-keep-their-own-names"
+          }
+        },
+        {
           "id": "D40",
           "label": "A merge shows Merged at once",
           "actor": "you",
@@ -388,7 +399,7 @@
           }
         },
         {
-          "id": "D85",
+          "id": "D87",
           "label": "A thread with every change ended stops asking",
           "actor": "you",
           "built": true,

@@ -11262,6 +11262,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D86": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "Two changes raised at the same commit each read as their own submission on the thread page and over MCP: their own title, description and merger, even when one merged the other's work.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "changes-at-one-commit-keep-their-own-names"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D12": {
         "moves": [
           {
@@ -11882,7 +11902,7 @@
         "findings": [],
         "otherPaths": []
       },
-      "D85": {
+      "D87": {
         "moves": [
           {
             "kind": "system",
