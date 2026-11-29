@@ -366,17 +366,25 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     reworded["operationId"] = json!("readme-section-2");
     reworded["title"] = json!("Add a README paragraph about the project");
     reworded["message"] = json!("Something else entirely.");
+    let thread_count = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resources WHERE kind='thread'")
+            .fetch_one(&pool)
+            .await
+    };
+    let threads_before = thread_count(pool.clone()).await?;
     let again = delegate_as(&state, &approver, reworded).await?;
     assert_eq!(again["threadId"], json!(thread), "{again}");
     assert_eq!(again["studioUrl"], started["studioUrl"], "{again}");
     assert_eq!(again["replayed"], json!(true));
-    let works = |pool: PgPool, conversation: Uuid| async move {
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_work WHERE conversation_id=$1")
+    // Delivery work keeps the thread's own conversation, not Chief's: count the threads
+    // and the delegations the invocation recorded instead.
+    assert_eq!(thread_count(pool.clone()).await?, threads_before);
+    let delegations: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM team_delegations WHERE conversation_id=$1")
             .bind(conversation)
             .fetch_one(&pool)
-            .await
-    };
-    assert_eq!(works(pool.clone(), conversation).await?, 1);
+            .await?;
+    assert_eq!(delegations, 1);
     let after = knowledge_files::load_unchecked(&state, project, None, &storage).await?;
     assert_eq!(after.revision, snapshot.revision);
     // The invocation's receipt lists what it started, with its link and observed state.
