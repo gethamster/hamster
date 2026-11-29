@@ -3822,6 +3822,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "D84": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A stop asks the running coding session to end, waits at most 10 minutes for the agent's turn, then stops the sandbox with its files kept and says on the thread that the turn was cut off; a sandbox still allocated 30 minutes after the ask is swept.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "a-stop-ends-billing-even-mid-turn"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "D79": {
         "moves": [
           {

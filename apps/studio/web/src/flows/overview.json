@@ -962,6 +962,17 @@
           }
         },
         {
+          "id": "D84",
+          "label": "A sandbox asked to stop stops within 10 minutes, even mid-turn",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "29-sandbox-billing.json",
+            "step": "a-stop-ends-billing-even-mid-turn"
+          }
+        },
+        {
           "id": "D79",
           "label": "A Standalone install never bills sandbox time",
           "actor": "system",

@@ -131,6 +131,71 @@
       "falsifier": "Time from before the switch is charged, a with-Docker sandbox is charged without Docker, or a missing price charges nothing instead of failing"
     },
     {
+      "id": "a-stop-ends-billing-even-mid-turn",
+      "label": "Stops on time",
+      "title": "A sandbox asked to stop stops within 10 minutes, even when its agent's turn never finishes",
+      "who": "Lena",
+      "screens": [
+        {
+          "web": "thread-timeline",
+          "data": {
+            "id": "9b4d2c61-5e7f-4a80-b1c2-3d4e5f607182",
+            "projectId": "tessera",
+            "title": "Rebuild the search index",
+            "viewerId": "lena",
+            "members": [
+              {
+                "id": "lena",
+                "name": "Lena",
+                "role": "owner"
+              }
+            ],
+            "messages": [
+              {
+                "id": "m0",
+                "author": "Lena",
+                "authorId": "lena",
+                "text": "Rebuild the search index and run its tests.",
+                "at": "2026-11-27T09:00:00Z"
+              }
+            ],
+            "localSessions": [],
+            "records": {
+              "artifacts": []
+            },
+            "teamWork": null,
+            "knowledgeProposals": [],
+            "conversation": [
+              {
+                "entryId": "s1",
+                "kind": "comment",
+                "at": "2026-11-27T10:12:00Z",
+                "summary": "Lena's delivery sandbox commented on the thread",
+                "body": "This sandbox stopped after waiting 10 minutes for the delivery agent to finish its turn, so the stop cut that turn off. The sandbox's files are kept. Send a message to continue the work.",
+                "by": {
+                  "memberId": "lena",
+                  "name": "Lena"
+                },
+                "to": [],
+                "data": {
+                  "agent": "delivery-sandbox",
+                  "mediaIds": [],
+                  "stopCutOff": {
+                    "generation": 1,
+                    "graceMinutes": 10
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "given": "Lena's delivery sandbox is asked to stop (it went idle, its work ended, or its project was archived) while its agent's turn is stuck and never reports finished",
+      "when": "the stop waits for the turn",
+      "then": "Hamster asks the running coding session to end, waits at most 10 minutes, then stops the sandbox with its files kept, so its allocation and its cost end; the thread says in plain words that the stop cut the turn off, and a message continues the work; a sandbox that stops serving during a stop stays stopped, and one still allocated 30 minutes after the ask is swept",
+      "falsifier": "A sandbox stays allocated more than 10 minutes after a stop because its turn never ends, a sandbox that stopped during a stop is restarted, its files are lost, or the thread does not say the turn was cut off"
+    },
+    {
       "id": "standalone-is-never-billed",
       "label": "Not billed",
       "title": "A Standalone install shows no sandbox prices and no cost",
