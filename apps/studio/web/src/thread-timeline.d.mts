@@ -27,7 +27,7 @@ export type Pickup = { entryId: string; agent: string; as: string; at: string; b
 export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null; artifactId?: string | null };
 export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[] };
 
-export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
+export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title' | 'viewerId'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
 export function exchangeMessages(thread: { viewerId?: string; conversation?: ConversationEntry[] } | null | undefined): ExchangeMessage[];
 /** The side panel id that opens a revision line on its changes, and back. */
 export function revisionRecordId(entryId: string): string;

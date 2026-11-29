@@ -7,8 +7,16 @@ learned, checked, served and undone.
 ## What people see
 
 - **Knowledge → Vocabulary filter** lists the project's terms. A term's page shows what
-  to call it, other names, names never to use, its definition, and its code anchors with
+  to call it, other names, names never to use, its definition, what it is a kind of or part
+  of (or the same as in another project), how to write about it, and its code anchors with
   whether each still exists at the latest scan.
+- **Relations** (`supabuild.term.relations`: `kind_of`, `part_of` a term of this project,
+  `same_as_in` a term of another project of the organization) are context, never rules: they
+  are not OKF links, so selection, closure and delivery binding never follow them. At most 10
+  per term, never a loop.
+- **Instruction** (`supabuild.term.instruction`, at most 300 characters): how to write about
+  the concept, shown as "When writing about it". Only a person writes it (Correct, or Chief
+  when their latest message states it); learning never does.
 - **Knowledge → Vocabulary changed** (history icon) is the feed: every learned, seeded,
   corrected or undone change, newest first, with who or what made it and how many pieces
   of evidence it rests on. People who can edit knowledge can **Undo** a change, mark a
@@ -24,7 +32,8 @@ learned, checked, served and undone.
   documents, change descriptions, delivery sandbox comments and reports), or the code.
 - **Chief** uses preferred names, asks about ambiguous or new words, and records a
   correction in the same turn ("we call these pitches, not briefs").
-- **Delivery** gets a vocabulary block in its delegation, runs `terminology_check`
+- **Delivery** gets a vocabulary block in its delegation (counted inside the start limit:
+  instructions go first, then relations, then the last terms), runs `terminology_check`
   before completing, and lists names the vocabulary lacks as `newTerms` in its result,
   whether it made them up or took them from neighbouring code.
 
@@ -54,6 +63,12 @@ vocabulary**; evidence only dropped operations cited returns to the queue (three
 A batch is rejected whole only when its shape is wrong or nothing sound is left. A later
 run over the same evidence sees what was refused. While a full batch still waits, the
 project stays due (at most 24 runs a day).
+
+A run may relate two existing terms with `relateTerms` when one sentence of its cited
+evidence names both as separate words; `same_as_in` names a term from the snapshot's
+`otherProjects` (other projects' accepted terms the evidence names, by id and names only). A
+shared name alone never relates terms. A relation only agent-written or private text states is
+held like a name; an undone relation is not learned again, while the names it joined still are.
 
 A brand-new name that only private or agent-written evidence uses is held until the code,
 a person's own shared words or an accepted document uses it; when a person later writes a
@@ -93,7 +108,8 @@ learns from what changed; `GET` lists the newest scan of each repository.
 | Pause learning for a project | `PATCH /api/v1/projects/<project>/vocabulary/settings` `{"paused":true}` (approve permission). Capture continues; nothing is claimed |
 | Stop capturing messages | `{"capture":false}`; existing evidence still expires |
 | Drive a run now (test stacks) | `UPDATE vocabulary_settings SET next_due_at=now() WHERE project_id='<project>'` |
-| Undo, Not a term, Correct | The feed, or `POST …/vocabulary/changes/<id>/undo`, `POST …/vocabulary/terms/<id>/not-a-term`, `POST …/vocabulary/terms/<id>/correct` with `{preferred, aliases, avoid:[{name,reason}], definition}` |
+| The feed over MCP | `read vocabulary/changes[?limit=]`: each change with a plain `says` line; a retirement carries `retired.why` as one fixed kind (`unused_90_days`, `withdrawn`, `merged` with `mergedInto`, `person`). `read vocabulary/status` adds `convergence.retired` (30 days, by kind) and `relations.byKind` |
+| Undo, Not a term, Correct | The feed, or `POST …/vocabulary/changes/<id>/undo`, `POST …/vocabulary/terms/<id>/not-a-term`, `POST …/vocabulary/terms/<id>/correct` with `{preferred, aliases, avoid:[{name,reason}], definition, instruction?, relations?:[{rel,term,project?}]}` (omit `instruction` or `relations` to keep them; empty clears) |
 
 Evidence is kept 30 days unprocessed, at most 500 pending per project; excerpts are
 cleared when settled. Forgetting a private memory (ADR 0011) does not delete a term that

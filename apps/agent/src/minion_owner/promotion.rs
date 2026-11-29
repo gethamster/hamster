@@ -121,6 +121,14 @@ pub(super) fn definitions_snapshot(operation: &str) -> String {
     format!("/sandbox/.system-import-definitions-{operation}")
 }
 
+/// OpenShell's `REQUEST_OUTCOME_UNCERTAIN`: it admitted this request identity earlier
+/// and never confirmed its result, and it refuses every replay of it.
+fn admitted_without_outcome(error: &anyhow::Error) -> bool {
+    super::refused_replay(error)
+        && format!("{error:#}")
+            .contains("request is admitted but has no confirmed replayable success")
+}
+
 pub(super) fn creation_operation(source_id: &str, target_name: &str) -> String {
     let digest = Sha256::digest(format!("{source_id}/{target_name}").as_bytes());
     let mut operation = [0u8; 16];
@@ -425,6 +433,33 @@ impl Owner {
         Ok(())
     }
 
+    /// The gateway refused to replay the move's create, yet a sandbox stands under
+    /// the target name: the create was admitted and its answer was lost, as when the
+    /// gateway restarted mid-create (Foundry, 27 November). The original request can
+    /// never resolve it, so it would loop forever. Only this move creates sandboxes under
+    /// its own target name, so the sandbox is recorded as the move's target, marked not
+    /// reusable, and the next attempt deletes it and takes the next name.
+    fn adopt_orphaned_target(
+        &mut self,
+        key: &str,
+        mut intent: Promotion,
+        sandbox_id: &str,
+    ) -> Result<()> {
+        intent.target_id = Some(sandbox_id.to_owned());
+        if let Some(create) = intent.create.as_mut() {
+            create.reusable = false;
+        }
+        let name = intent.target_name.clone();
+        self.store.update(key, |r| Record {
+            promotion: Some(intent),
+            ..r
+        })?;
+        self.store
+            .record(json!({"event":"promotion_target_orphaned","subject":key,
+            "sandboxName":name,"sandboxId":sandbox_id}));
+        Ok(())
+    }
+
     /// Whether the memory limit killed a process in this sandbox. A failed read is
     /// logged and counts as no: the next pass reads again.
     async fn ran_out_of_memory(
@@ -585,15 +620,22 @@ impl Owner {
                 policy.encode_to_vec() == create.policy,
                 "promotion policy bytes changed during decoding"
             );
-            // A release can change the operator's placement policy while a move waits.
-            // Access then denies the saved create ("placement differs from the
-            // operator-pinned template and policy") on every attempt. Nothing is placed
-            // under its name, so the move takes the next name with today's policy.
+            // A saved create can go stale while a move waits, and access then denies it
+            // on every attempt: a release changed the operator's placement policy
+            // ("placement differs from the operator-pinned template and policy"), or a
+            // provider it lists was revoked or unselected (Studio's placement check
+            // refuses any provider that is not selected). Nothing is placed under its
+            // name, so the move takes the next name with today's policy and providers.
             let current = self
                 .config
                 .placement_policy(create.authority.runtime, workspace)?
                 .encode_to_vec();
-            if observed.is_none() && create.policy != current {
+            let providers = self.environment_providers(work, workspace, &create.authority.actor);
+            let same_providers = providers.len() == create.providers.len()
+                && providers
+                    .iter()
+                    .all(|provider| create.providers.contains(provider));
+            if observed.is_none() && (create.policy != current || !same_providers) {
                 return self.renew_refused_promotion(&key, &source, work, intent, target_authority);
             }
             let command = create
@@ -617,8 +659,23 @@ impl Owner {
                 .await;
             let admitted = match admitted {
                 Ok(admitted) => admitted,
-                Err(error) if super::refused_replay(&error) && observed.is_none() => {
-                    self.renew_refused_promotion(&key, &source, work, intent, target_authority)?;
+                Err(error) if super::refused_replay(&error) => {
+                    match observed.as_ref() {
+                        None => self.renew_refused_promotion(
+                            &key,
+                            &source,
+                            work,
+                            intent,
+                            target_authority,
+                        )?,
+                        // Only a refusal that says this very request was admitted proves
+                        // the sandbox under its name is the move's own; any other refusal
+                        // (no capacity, a rejected policy) leaves an unproven sandbox alone.
+                        Some(found) if admitted_without_outcome(&error) => {
+                            self.adopt_orphaned_target(&key, intent, &found.id)?
+                        }
+                        Some(_) => {}
+                    }
                     return Err(error);
                 }
                 Err(error) => return Err(error),

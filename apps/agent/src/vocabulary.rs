@@ -51,6 +51,38 @@ pub struct Correction {
     /// The person's own words for what it means; may be empty when only names change.
     #[serde(default)]
     pub definition: String,
+    /// How to write about the concept, in the person's own words (at most 300 characters):
+    /// set only when they state it. An empty string clears it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
+    /// The term's relations, replacing the ones it has (omit to keep them): each names a term
+    /// the person's message names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relations: Option<Vec<Relation>>,
+}
+
+/// What a relation says about two terms. Never a rule.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationKind {
+    /// This term is a kind of the other term in this project.
+    KindOf,
+    /// This term is part of the other term in this project.
+    PartOf,
+    /// This term is the same concept as a term in another project of the organization.
+    SameAsIn,
+}
+
+/// One relation from a term to another term.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Relation {
+    pub rel: RelationKind,
+    /// The other term's ID.
+    pub term: String,
+    /// The other term's project, for same_as_in only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -119,6 +151,18 @@ pub enum Operation {
         keep: String,
         other: String,
         phrase: String,
+        evidence: Vec<String>,
+    },
+    /// One sentence of the cited evidence says this term is a kind of, or part of, another
+    /// term, or the same concept as a term listed in otherProjects (same_as_in, with project).
+    #[serde(rename_all = "camelCase")]
+    RelateTerms {
+        term: String,
+        expected_sha: String,
+        rel: RelationKind,
+        target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
         evidence: Vec<String>,
     },
     #[serde(rename_all = "camelCase")]

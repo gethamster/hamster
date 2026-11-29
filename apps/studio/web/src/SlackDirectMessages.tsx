@@ -42,7 +42,7 @@ export function SlackDirectMessages({ orgId, levels, projectName, onChanged }: {
   const project = askProjectText(askProject);
   const description = <>
     {meaning && <span className="block">{meaning}</span>}
-    {project && <span className="block min-w-0 truncate" title={project}>Asks run in {askProject}. An admin changes that project in <a className="underline underline-offset-2" href="#settings/organization-agents">Organization → Agents</a>.</span>}
+    {project && <span className="block">Asks run in {askProject}. An admin changes that project in <a className="underline underline-offset-2" href="#settings/organization-agents">Organization → Agents</a>.</span>}
   </>;
   return <DividedList card>
     <SettingsRow label="Slack direct messages" description={description} htmlFor={`slack-direct-messages-${orgId}`}

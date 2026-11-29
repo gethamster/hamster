@@ -1,8 +1,8 @@
 {
   "failures": {
     "model_call_not_started": {
-      "reason": "Studio could not start the model call, so the model was not asked.",
-      "next": "Ask the people who run this Studio installation to check Studio, then send your message again."
+      "reason": "Hamster could not start the model call, so the model was not asked.",
+      "next": "Ask the people who run this Hamster installation to check Hamster, then send your message again."
     },
     "model_call_unavailable": {
       "reason": "The model did not answer.",
@@ -34,15 +34,15 @@
     },
     "model_configuration_invalid": {
       "reason": "The model settings on this installation are not valid.",
-      "next": "Ask the people who run this Studio installation to check the model settings."
+      "next": "Ask the people who run this Hamster installation to check the model settings."
     },
     "model_access_refused": {
-      "reason": "Studio did not permit the model call.",
+      "reason": "Hamster did not permit the model call.",
       "next": "Check the model access and its allowance, then send a message to continue."
     },
     "credential_unavailable": {
       "reason": "This installation’s model access was unavailable, so the work stopped.",
-      "next": "Send a message to try again. If it fails again, ask the people who run this Studio installation."
+      "next": "Send a message to try again. If it fails again, ask the people who run this Hamster installation."
     },
     "tool_execution_failed": {
       "reason": "A tool that Chief ran failed and stopped the turn.",

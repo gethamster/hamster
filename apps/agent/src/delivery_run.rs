@@ -764,7 +764,15 @@ async fn places<E: Effects>(
         };
         let mut new = Vec::with_capacity(added.len());
         for repository in added {
-            new.push(effects.checkout(&repository.repository_id).await?);
+            match effects.checkout(&repository.repository_id).await {
+                Ok(path) => new.push(path),
+                Err(error) => {
+                    return Ok(Err(checkout_blocked(
+                        &repository.full_name,
+                        &format!("{error:#}"),
+                    )));
+                }
+            }
         }
         existing.extend(new.iter().cloned());
         return Ok(Ok((existing, lines, new)));
@@ -792,7 +800,15 @@ async fn places<E: Effects>(
     };
     let mut paths = Vec::with_capacity(chosen.len());
     for repository in chosen {
-        paths.push(effects.checkout(&repository.repository_id).await?);
+        match effects.checkout(&repository.repository_id).await {
+            Ok(path) => paths.push(path),
+            Err(error) => {
+                return Ok(Err(checkout_blocked(
+                    &repository.full_name,
+                    &format!("{error:#}"),
+                )));
+            }
+        }
     }
     Ok(Ok((paths, lines, Vec::new())))
 }
@@ -1598,16 +1614,11 @@ async fn dependency<E: Effects>(
                  without it. Then write the report."
             )));
         }
-        // The report stays, so the same call looks again.
+        // A checkout that cannot be reached will not be reached by looking again: ask.
         Err(unread) => {
-            return Some(Step::Done(failed(
-                format!(
-                    "The coding session needs the repository with commit {commit}, which the \
-                     code depends on, and not every repository of the project could be looked \
-                     in. {unread}"
-                ),
-                "Call delivery_run again with the same operationId and no message. If it fails \
-                 the same way again, record it with team_progress and ask with team_question.",
+            return Some(Step::Done(checkout_blocked(
+                &format!("The repository with commit {commit}, which the code depends on"),
+                &unread,
             )));
         }
     };
@@ -1646,6 +1657,23 @@ fn blocked(report: Report) -> Value {
         result["links"] = json!(report.links);
     }
     result
+}
+
+/// The blocked result for a repository checkout that failed: the thread asks its owner
+/// instead of staying marked running with no session. Foundry, 28 November 2026: the sandbox
+/// egress proxy refused Our Git's host for a recovered sandbox, the checkout error left the
+/// tool call as a plain failure, and the thread showed running with no session and no question.
+fn checkout_blocked(what: &str, error: &str) -> Value {
+    let mut context = format!(
+        "{what} could not be checked out in this sandbox: {error} The sandbox's repository access is \
+         prepared by Studio; if the host is refused, an administrator has to admit it for sandboxes."
+    );
+    context.truncate(context.floor_char_boundary(600));
+    let report = json!({"status":"blocked",
+        "blocked":"A repository this work needs cannot be reached from the sandbox. How should it go on?",
+        "options":["Continue without that repository","Retry after access is fixed","Stop this thread"],
+        "context":context});
+    blocked(Report::parse(&report.to_string()).expect("a blocked report always parses"))
 }
 
 /// The raised change's description: the session's summary, then a "Not checked here" line when

@@ -1115,5 +1115,7 @@ async fn withdraw_review(state: &AppState, grant: &Grant, input: AskReview) -> A
     }
     let reviewers = reviewers(&mut tx, grant.org_id, &input.change_id).await?;
     tx.commit().await?;
-    Ok(json!({"changeId": input.change_id, "threadId": thread, "removed": named, "reviewers": reviewers}))
+    Ok(
+        json!({"changeId": input.change_id, "threadId": thread, "removed": named, "reviewers": reviewers}),
+    )
 }

@@ -727,14 +727,14 @@ fn native_tool_definitions(
         "vocabulary_dream_propose",
         "vocabulary.dream_propose",
         Orientation,
-        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
     );
     tool!(
         crate::vocabulary::Correction,
         "vocabulary_correct",
         "vocabulary.correct",
         Artifacts,
-        "Record a person's correction of the project's vocabulary in the same turn they make it: the preferred name, other names, names never to use, and their definition. System applies it as theirs when their latest message states it, with no review step, and shows it in the Vocabulary changed feed where anyone can undo it; otherwise their message is learned from by the next vocabulary run. Pass termId to correct an existing term. Use a stable operationId."
+        "Record a person's correction of the project's vocabulary in the same turn they make it: the preferred name, other names, names never to use, their definition, and when they say it, how to write about it (instruction) or what it is a kind of or part of (relations). System applies it as theirs when their latest message states it, with no review step, and shows it in the Vocabulary changed feed where anyone can undo it; otherwise their message is learned from by the next vocabulary run. Pass termId to correct an existing term. Use a stable operationId."
     );
     tool!(
         Empty,

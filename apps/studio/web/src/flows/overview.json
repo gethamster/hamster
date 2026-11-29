@@ -1607,6 +1607,17 @@
           }
         },
         {
+          "id": "E48",
+          "label": "Your vocabulary relates terms, keeps your writing notes and says why a term left",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "16-project-learning.json",
+            "step": "terms-relate-from-peoples-words"
+          }
+        },
+        {
           "id": "E45",
           "label": "Chief keeps every knowledge file at any size",
           "actor": "system",

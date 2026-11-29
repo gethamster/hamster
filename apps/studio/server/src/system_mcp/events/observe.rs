@@ -1422,7 +1422,7 @@ fn delivered_change(data: &Value) -> String {
         return " It has a pull request.".into();
     }
     if data[crate::team_work::CHANGE_UNAVAILABLE] == true {
-        return " Studio could not read its change just now.".into();
+        return " Hamster could not read its change just now.".into();
     }
     let change = &data["sourceChange"];
     let live = change["id"]
@@ -1448,7 +1448,7 @@ fn delivered_change(data: &Value) -> String {
         Some("held") if live && conflicted(data) => {
             " Its change conflicts with its base branch.".into()
         }
-        Some("held") if live => " Its change is not ready to submit yet: Studio is bringing it up to date with its base branch.".into(),
+        Some("held") if live => " Its change is not ready to submit yet: Hamster is bringing it up to date with its base branch.".into(),
         _ => String::new(),
     }
 }
@@ -1466,14 +1466,14 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
         )
     } else if finished(data) {
         format!(
-            "conflicts with {base}. Submit it for review, and Studio starts its thread again to merge {base} and resolve the conflicts"
+            "conflicts with {base}. Submit it for review, and Hamster starts its thread again to merge {base} and resolve the conflicts"
         )
     } else {
         format!("conflicts with {base}. Ask the thread to merge {base} and resolve the conflicts")
     };
     let asked = data["sourceChange"]["heldReason"] == "resolving";
     let resolving = format!(
-        "conflicts with {base}. Studio asked its thread to merge {base} and resolve the conflicts"
+        "conflicts with {base}. Hamster asked its thread to merge {base} and resolve the conflicts"
     );
     let (fallback, body) = match change {
         "available" if data["sourceChange"]["canReview"] == true => (
@@ -1502,7 +1502,7 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
             resolve.as_str(),
         ),
         "held" if conflict && finished(data) => (
-            "A thread's change conflicts with its base branch. Submit it for review, and Studio starts its thread again to resolve the conflicts.",
+            "A thread's change conflicts with its base branch. Submit it for review, and Hamster starts its thread again to resolve the conflicts.",
             resolve.as_str(),
         ),
         "held" if conflict => (
@@ -1510,7 +1510,7 @@ fn change_notice(change: &str, data: &Value, feature: Option<&str>) -> (String, 
             resolve.as_str(),
         ),
         "held" if asked => (
-            "A thread's change conflicts with its base branch. Studio asked the thread to resolve the conflicts.",
+            "A thread's change conflicts with its base branch. Hamster asked the thread to resolve the conflicts.",
             resolving.as_str(),
         ),
         "held" => (
@@ -2544,7 +2544,7 @@ mod tests {
         conflict["sourceChange"]["baseBranch"] = json!("main");
         assert_eq!(
             said("held", &conflict),
-            "On “Saved carts”, “Fix login” conflicts with main. Submit it for review, and Studio starts its thread again to merge main and resolve the conflicts."
+            "On “Saved carts”, “Fix login” conflicts with main. Submit it for review, and Hamster starts its thread again to merge main and resolve the conflicts."
         );
         conflict["state"] = json!("stopped");
         assert_eq!(
@@ -2556,7 +2556,7 @@ mod tests {
         resolving["sourceChange"]["heldReason"] = json!("resolving");
         assert_eq!(
             said("held", &resolving),
-            "On “Saved carts”, “Fix login” conflicts with main. Studio asked its thread to merge main and resolve the conflicts."
+            "On “Saved carts”, “Fix login” conflicts with main. Hamster asked its thread to merge main and resolve the conflicts."
         );
         assert_eq!(
             said("completed", &conflict),
@@ -2573,14 +2573,14 @@ mod tests {
         // A change Studio has yet to bring up to date, or could not read, is said so.
         assert_eq!(
             said("completed", &live("held", false, Some("unavailable"))),
-            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Studio is bringing it up to date with its base branch."
+            "“Saved carts” finished, including “Delivery result”. Its change is not ready to submit yet: Hamster is bringing it up to date with its base branch."
         );
         let mut unread = delivered(None);
         unread["title"] = json!("Saved carts");
         unread[crate::team_work::CHANGE_UNAVAILABLE] = json!(true);
         assert_eq!(
             said("completed", &unread),
-            "“Saved carts” finished, including “Delivery result”. Studio could not read its change just now."
+            "“Saved carts” finished, including “Delivery result”. Hamster could not read its change just now."
         );
     }
 

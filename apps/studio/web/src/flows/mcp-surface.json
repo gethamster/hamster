@@ -2832,12 +2832,34 @@
         {
           "flow": "project-learning",
           "step": "a-bad-definition-keeps-its-batch"
+        },
+        {
+          "flow": "project-learning",
+          "step": "terms-relate-from-peoples-words"
         }
       ],
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
       "path": "vocabulary/status",
+      "availability": []
+    },
+    {
+      "server": "instance",
+      "name": "read vocabulary/changes[?limit=1-200]",
+      "description": "The Vocabulary changed feed, newest first: each learned, corrected, related, merged, retired or undone change in a plain line, who or what made it, and for a retired term why as one fixed kind (unused for 90 days, withdrawn evidence, merged into a term, or a person). Current project read permission is required.",
+      "kind": "read",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant access as knowledge reads, not approve, edit or admin authority.",
+      "journeySteps": [
+        {
+          "flow": "project-learning",
+          "step": "retired-terms-say-why"
+        }
+      ],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "read",
+      "path": "vocabulary/changes[?limit=1-200]",
       "availability": []
     },
     {
@@ -3428,6 +3450,7 @@
         "instance:create knowledge/<document path>?key=<key>",
         "instance:read vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]",
         "instance:read vocabulary/status",
+        "instance:read vocabulary/changes[?limit=1-200]",
         "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
         "instance:read vocabulary/<termId>[?revision=<revision>]",
         "instance:read memory[?limit=1-50]",
@@ -12588,6 +12611,26 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E48": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Hamster learns which terms are a kind of or part of others, or the same as a term in another project, from sentences people write; keeps a person's note on how to write about a term; and says in the feed why each retired term left.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "16-project-learning.json",
+                "step": "terms-relate-from-peoples-words"
               }
             ]
           }
