@@ -111,10 +111,14 @@ async fn a_move_the_sandbox_helper_keeps_refusing_is_made_by_a_replacement_on_do
     assert_eq!(lost.len(), 1);
     let reason = lost[0]["reason"].as_str().unwrap();
     assert!(
-        reason.contains("could not copy its workspace")
+        reason.contains("cannot copy its workspace")
             && reason.contains("a path led outside of the filesystem")
             && reason.contains("replaced on Docker"),
         "{reason}"
+    );
+    assert!(
+        reason.len() <= 200,
+        "Studio refuses a longer reason: {reason}"
     );
     assert!(h.owner.store.records[THREAD].docker_wanted);
     assert!(h.owner.store.records[THREAD].promotion.is_none());
@@ -206,4 +210,11 @@ async fn a_sandbox_the_provider_keeps_refusing_to_start_is_replaced_and_stays_on
             .iter()
             .any(|event| event["event"] == "replacing_unstartable")
     );
+}
+
+#[test]
+fn a_replacement_reason_always_fits_studios_bound() {
+    let long = "é".repeat(300);
+    let reason = promotion::replacement_reason(&long);
+    assert!(reason.len() <= 200 && reason.starts_with("Docker requested"));
 }
