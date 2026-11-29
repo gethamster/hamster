@@ -6,25 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// The kinds an entry has; each is the event's `change`.
-pub const KINDS: [&str; 17] = [
-    "joined",
-    "participant_added",
-    "participant_removed",
-    "message",
-    "comment",
-    "revision",
-    "review_requested",
-    "review_withdrawn",
-    "shared",
-    "proposal",
-    "decision",
-    "change",
-    "outcome",
-    "media",
-    "picked_up",
-    "nudge",
-    "idle",
-];
+pub use crate::thread_conversation::KINDS;
 
 /// How much of a comment or message the summary quotes; the payload carries the whole body.
 const QUOTE_CHARS: usize = 280;

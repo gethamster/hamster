@@ -13,9 +13,12 @@ export type TimelineEvent =
 /** A result note shown on its change's line. */
 export type ChangeResult = { key: string; title: string; artifactId: string | null; href: string | null; at: string };
 
+/** Visibility tier of a conversation entry, matching `thread_conversation.rs`. */
+export type EntryVisibility = 'primary' | 'quiet' | 'hidden';
+
 /** One entry of a thread's conversation (`thread_conversation.rs`). */
 export type ConversationEntry = {
-  entryId: string; kind: string; at: string; summary: string; body?: string | null;
+  entryId: string; kind: string; visibility?: EntryVisibility; at: string; summary: string; body?: string | null;
   by?: { memberId: string; name?: string | null } | null; to?: { memberId: string; name?: string | null }[];
   about?: { kind: string; id: string; title?: string; name?: string } | null; data?: Record<string, any>;
   /** On a comment or message: each agent that said it acted on it, oldest first (`pickups.rs`). */
@@ -27,6 +30,7 @@ export type Pickup = { entryId: string; agent: string; as: string; at: string; b
 export type MessageAbout = { kind: 'change' | 'document' | 'message'; text: string; href: string | null; targetId: string | null; artifactId?: string | null };
 export type ExchangeMessage = { id: string; author: string; authorId?: string; text: string; at: string; metadata: string | null; exchange: true; outgoing: boolean; mediaIds?: string[]; about?: MessageAbout; pickedUp?: Pickup[] };
 
+export function entryVisibility(entry: Pick<ConversationEntry, 'kind' | 'visibility' | 'data'> | null | undefined): EntryVisibility;
 export function timelineEvents(thread: (Pick<ThreadDetail, 'teamWork' | 'members' | 'records' | 'projectId' | 'title' | 'viewerId'> & { knowledgeProposals?: ThreadDetail['knowledgeProposals'] } & { origin?: ThreadDetail['origin']; localSessions?: unknown; conversation?: ConversationEntry[] }) | null | undefined): TimelineEvent[];
 export function exchangeMessages(thread: { viewerId?: string; conversation?: ConversationEntry[] } | null | undefined): ExchangeMessage[];
 /** The side panel id that opens a revision line on its changes, and back. */
