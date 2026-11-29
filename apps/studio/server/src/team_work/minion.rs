@@ -850,7 +850,10 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
         return super::workspace::lifecycle(state, action, input).await;
     }
     if action == "thread_knowledge" {
-        return super::knowledge_bundle::bundle(state, id(input, "threadId")?).await;
+        // An owner that can place the guidance and an index says so; an older one gets the
+        // whole tree, which its sandbox's agent can search.
+        let accepts_index = input["accepts"].as_str() == Some("index");
+        return super::knowledge_bundle::bundle(state, id(input, "threadId")?, accepts_index).await;
     }
     // The thread's media for /sandbox/media, placed when a generation boots.
     if action == "thread_media" {

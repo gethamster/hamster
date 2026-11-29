@@ -498,6 +498,66 @@
       "when": "Claude runs a docker command and the sandbox moves to one that can run Docker",
       "then": "the thread says once that the sandbox is moving and the work continues there, then that Claude continues the work; the same Claude session goes on in the new sandbox and is told its docker command was stopped and not run again",
       "falsifier": "The thread says Claude could not run, delivery starts Codex or the built-in session, or the docker command runs again without the session deciding to"
+    },
+    {
+      "id": "the-sandbox-starts-with-guidance-and-an-index",
+      "label": "Guidance plus index",
+      "title": "A delivery sandbox starts with the thread's guidance and an index of everything else",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The delivery sandbox's knowledge folder holds the documents the thread's binding names, in full, INDEX.md with one line for every other document, and the bound revision."
+        }
+      ],
+      "given": "Lena's team has published many hundreds of documents",
+      "when": "Chief hands her request to a thread and its delivery sandbox starts",
+      "then": "the sandbox's knowledge folder holds the scope, decisions, method, lessons and references the thread follows in full, INDEX.md with path, title, type, status and one line for every other document, and the bound revision; its size does not grow with the corpus beyond one index line per document",
+      "falsifier": "The sandbox gets a copy of every document, a document the thread follows is missing, the index leaves a document out, or the start fails because the knowledge is large"
+    },
+    {
+      "id": "the-session-fetches-knowledge-on-demand",
+      "label": "Fetch on demand",
+      "title": "The coding session reads and searches other knowledge on demand, and every fetch is logged",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The coding session runs system-agent knowledge read and search; the thread's fetch log lists each one."
+        }
+      ],
+      "given": "Lena's delivery needs documents its guidance does not include",
+      "when": "the coding session reads a document by path or searches every document",
+      "then": "each read and search answers at the thread's bound revision under the thread's permissions, a document read once is kept for the delivery, and each fetch is one row in the fetch log with its kind, target, revision and result count",
+      "falsifier": "A fetch reads another revision or a document the thread may not read, a fetch is missing from the log, or the session guesses a document's content"
+    },
+    {
+      "id": "knowledge-search-finds-what-rg-finds",
+      "label": "Search like rg",
+      "title": "Knowledge search finds the same documents rg finds in a full copy",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "For each query, the documents knowledge search lists equal those rg lists over a full copy of the same revision."
+        }
+      ],
+      "given": "Lena's delivery searches for an exact symbol, file path, error string, phrase or regular expression",
+      "when": "the coding session runs knowledge search, with -i, -w or --regex as it would with rg",
+      "then": "it lists exactly the documents rg finds over the full copy of the same revision, in path order and in pages, each under the relay's reply limit",
+      "falsifier": "A search misses a document rg finds, finds one rg does not, or a search that matches many documents is refused"
+    },
+    {
+      "id": "a-fetch-fails-clearly-when-hamster-is-down",
+      "label": "Hamster down",
+      "title": "When Studio or the relay is down mid-delivery, a fetch fails clearly and the work goes on",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "A fetch fails within 20 seconds with a plain message; the guidance, the index and documents read before still work."
+        }
+      ],
+      "given": "Lena's delivery is running and Studio or the sandbox relay stops answering",
+      "when": "the coding session fetches a document it has not read yet",
+      "then": "the fetch fails within 20 seconds, says Hamster did not answer, that the knowledge in the sandbox is unchanged and to name what it could not get in its report; the guidance, the index and documents read before keep working; the failure is logged once Hamster is back",
+      "falsifier": "The fetch stalls, the session guesses the document's content, or the failure never reaches the log"
     }
   ],
   "observed": {
@@ -765,6 +825,138 @@
           "on": "test instance",
           "build": "oss-system a9c27004"
         }
+      },
+      {
+        "step": "the-sandbox-starts-with-guidance-and-an-index",
+        "title": "A sandbox at 1,406 documents started with its scope, the index and the revision: 340 KB instead of 2.4 MB",
+        "who": "Lena",
+        "given": "A project with 1,406 published documents (2.4 MB) and eight accepted decisions; the request bound one scope and no other guidance",
+        "when": "the harness asked Chief for a delivery and its sandbox started with the default start",
+        "then": "/sandbox/knowledge held 3 files: the scope, INDEX.md with 1,405 lines (path, title, type, status, one line) and .revision; the owner fetched them in 0.8 s. With SYSTEM_DELIVERY_KNOWLEDGE=full the same project's sandbox never started: placing the whole tree one file per sandbox command hit the sandbox service's rate limit (HTTP 429) 31 times",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Delivery sandbox",
+              "by": "live-eval harness",
+              "title": "/sandbox/knowledge at start",
+              "elements": [
+                "/sandbox/knowledge: .revision, INDEX.md (338,717 bytes), scopes/add-knowledge-notes-md-….md",
+                "INDEX.md: 1,405 lines · path | title | type | status | one line",
+                "full start at the same size: OpenShell 429 rate_limited, 31 retries"
+              ],
+              "actions": [
+                "Read the log"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,400 documents seeded from the repository's own record (2.4 MB)",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system adacff62"
+        },
+        "note": "The thread bound only its scope; a thread that binds decisions and lessons places those files too."
+      },
+      {
+        "step": "the-session-fetches-knowledge-on-demand",
+        "title": "A Codex session searched and read 17 documents on demand and finished; every fetch was logged",
+        "who": "Lena",
+        "given": "A delivery asked to list every document containing an exact text, from the guidance-and-index start",
+        "when": "the coding session followed the guide and used system-agent knowledge search and read",
+        "then": "it ran 7 searches (86 documents found) and 17 reads, wrote its notes and finished; the fetch log held each with its kind, target, revision and result count, plus the 2 files it opened in the copy and 3 commands over it. Earlier runs found two faults, now fixed: the new thread operations were refused, and the session said so plainly and did not guess",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio database",
+              "by": "live-eval harness",
+              "title": "thread_knowledge_fetches for one delivery",
+              "elements": [
+                "read 17 · search 7 (86 documents) · failed 4 · opened 2 · searched 3",
+                "20:18:33 search 2 MiB → 16",
+                "20:18:41 read decisions/a-hosted-reservation-takes-its-call-s-own-bytes.md → 1"
+              ],
+              "actions": [
+                "Read the log"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,400 documents seeded from the repository's own record (2.4 MB)",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system adacff62"
+        },
+        "note": "The counts include the outage test's own fetches on the same thread."
+      },
+      {
+        "step": "knowledge-search-finds-what-rg-finds",
+        "title": "197 of 197 queries found the same documents with knowledge search as with rg over the full copy",
+        "who": "Lena",
+        "given": "197 queries taken from the corpus: 50 symbols, 40 file paths, 30 error strings, 30 phrases, 12 regular expressions, and -w, -i and --regex -i -w variants",
+        "when": "the harness ran each with rg -l over a full copy of the sandbox's own revision and with system-agent knowledge search -l, inside the same delivery sandbox",
+        "then": "all 197 listed exactly the same documents; a whole search took 0.14 s at the median, 0.37 s at p99 and 0.71 s at most. A first run found one fault, now fixed: a search matching 778 documents was refused by Studio's 250-source limit, so pages now carry at most 200 documents",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Delivery sandbox",
+              "by": "live-eval harness",
+              "title": "rg vs knowledge search",
+              "elements": [
+                "symbol 50/50 · path 40/40 · error string 30/30 · phrase 30/30",
+                "regex 12/12 · symbol -w 14/14 · phrase -i 15/15 · regex -i -w 6/6",
+                "median 0.14 s · p99 0.37 s · slowest 0.71 s"
+              ],
+              "actions": [
+                "Read the log"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,400 documents seeded from the repository's own record (2.4 MB)",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system adacff62"
+        },
+        "note": "The two sides read the same revision: the harness exported the sandbox's bound revision from Studio as the full copy."
+      },
+      {
+        "step": "a-fetch-fails-clearly-when-hamster-is-down",
+        "title": "With Studio or the owner stopped, a new fetch failed in 20.0 s with a plain message; local knowledge kept working",
+        "who": "Lena",
+        "given": "A running delivery sandbox that had read one document on demand",
+        "when": "the harness froze Studio, then the thread owner that relays the sandbox's calls, and fetched from inside the sandbox",
+        "then": "a new read and a search each failed after 20.0 s with “Hamster did not answer. The knowledge already in /sandbox/knowledge is unchanged…”; the document read before (4 ms), the scope (2 ms) and the index (2 ms) still worked; with both back the read took 0.2 s, and the 4 failures were logged as failed",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Delivery sandbox",
+              "by": "live-eval harness",
+              "title": "Fetches while Hamster is down",
+              "elements": [
+                "Studio stopped: read → exit 2 after 20,006 ms · search → exit 2 after 20,007 ms",
+                "owner stopped: read → exit 2 after 20,008 ms · cached read 6 ms · scope 1 ms",
+                "both back: read → exit 0 after 218 ms"
+              ],
+              "actions": [
+                "Read the log"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The seeded founder standing in for Lena, through a scripted MCP client (the repository's live-eval harness), on a local cargo dev stack with a Vertex model and Max's Codex sign-in; 1,400 documents seeded from the repository's own record (2.4 MB)",
+        "departs": null,
+        "recorded": {
+          "at": "2026-11-27",
+          "on": "test instance",
+          "build": "oss-system adacff62"
+        },
+        "note": "20 s is half the relay's 40 s callback window, and about 28 times the slowest whole search measured."
       }
     ]
   }

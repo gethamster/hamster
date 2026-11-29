@@ -1015,6 +1015,50 @@
             "file": "28-sandbox-reports.json",
             "step": "a-docker-move-keeps-the-same-coding-agent"
           }
+        },
+        {
+          "id": "D80",
+          "label": "A delivery sandbox starts with its guidance and an index",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-sandbox-starts-with-guidance-and-an-index"
+          }
+        },
+        {
+          "id": "D81",
+          "label": "A delivery fetches other knowledge on demand, every fetch logged",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "the-session-fetches-knowledge-on-demand"
+          }
+        },
+        {
+          "id": "D82",
+          "label": "Knowledge search finds what rg finds",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "knowledge-search-finds-what-rg-finds"
+          }
+        },
+        {
+          "id": "D83",
+          "label": "A fetch fails clearly when Hamster is down",
+          "actor": "system",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "28-sandbox-reports.json",
+            "step": "a-fetch-fails-clearly-when-hamster-is-down"
+          }
         }
       ]
     },
