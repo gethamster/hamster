@@ -1,0 +1,26 @@
+#!/bin/sh
+# `docker` and `docker-compose` in a delivery sandbox, in front of the real CLI (or, in
+# the normal-runtime image, the Kata layer's request wrapper). The lifecycle owner
+# writes what the project's Settings > Delivery allows here at each start
+# (apps/agent/src/minion_owner/size.rs `docker_gate`):
+#   off      Docker is off for the project: say so plainly and fail, so the work carries
+#            on without it. Help and version still answer.
+#   on       this sandbox runs Docker: the real CLI.
+#   request  (or nothing written) ask to move to the Docker-capable sandbox, where the
+#            image has a request wrapper; otherwise the real CLI.
+# The message is for the session; the owner never moves a Docker-off sandbox either way.
+tool=$(basename "$0")
+real=/usr/libexec/openshell/$tool
+request=/usr/libexec/openshell/$tool-request
+gate=$(cat /sandbox/.system-minion/docker 2>/dev/null || true)
+if [ "$gate" = off ]; then
+  case "${1:-}" in
+    ""|-h|--help|-v|--version|help|version) exec "$real" "$@" ;;
+  esac
+  echo "Docker is off for this project. A project admin can turn it on in Settings > Delivery." >&2
+  exit 1
+fi
+if [ "$gate" != on ] && [ -x "$request" ]; then
+  exec "$request" "$@"
+fi
+exec "$real" "$@"

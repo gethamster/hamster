@@ -22,7 +22,7 @@ try {
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/api/v1/projects/*/knowledge/documents/*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false, document: { id: 'artifact-1', revision: 'rev-1', path: artifact.path, title, type: 'decision', standing: 'reference', content: artifact.content }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) }));
+  await page.route('**/api/v1/projects/*/knowledge/documents/*', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false, document: { id: 'artifact-1', revision: 'rev-1', path: artifact.path, title, type: 'decision', standing: 'reference', content: artifact.content }, proposedBy: { actor: 'Owner', actorId: 'owner', at: artifact.at }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) }));
   const capture = name => evidenceThemes(page, `thread-work-${name}`, { fullPage: false });
   const chat = page.locator('[data-panel-id="chat"]');
   const work = page.locator('[data-panel-id="page"]');
@@ -72,8 +72,9 @@ try {
   await toolbar.getByRole('button', { name: 'Document', exact: true }).click();
   assert.equal(await work.getByRole('button', { name: 'Back', exact: true }).count(), 0);
   assert.equal(await work.getByRole('button', { name: 'More document actions', exact: true }).count(), 0);
-  const insets = await work.locator('.knowledge-document').evaluate(element => { const badge = element.querySelector('[data-testid=document-byline] [data-slot=badge]'); return { title: element.querySelector('.inline-document-title').getBoundingClientRect().x, badge: badge.getBoundingClientRect().x + parseFloat(getComputedStyle(badge).paddingLeft), body: element.querySelector('.inline-document-body').getBoundingClientRect().x }; });
-  assert.ok(Math.abs(insets.title - insets.badge) < 1 && Math.abs(insets.body - insets.badge) < 1, `Shared document title/badge/body align: ${JSON.stringify(insets)}`);
+  const insets = await work.locator('.knowledge-document').evaluate(element => { const byline = element.querySelector('[data-testid=document-byline]'); return { title: element.querySelector('.inline-document-title').getBoundingClientRect().x, byline: byline.getBoundingClientRect().x + parseFloat(getComputedStyle(byline).paddingLeft), body: element.querySelector('.inline-document-body').getBoundingClientRect().x }; });
+  assert.ok(Math.abs(insets.title - insets.byline) < 1 && Math.abs(insets.body - insets.byline) < 1, `Shared document title/byline/body align: ${JSON.stringify(insets)}`);
+  assert.match(await work.getByTestId('document-byline').textContent(), /Proposed by you/, 'The byline names the viewer as you');
   await capture('desktop-document');
   await work.getByRole('button', { name: 'Close knowledge', exact: true }).click();
   await work.getByRole('tab', { name: 'People', exact: true }).click();

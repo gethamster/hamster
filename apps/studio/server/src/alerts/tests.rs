@@ -75,7 +75,7 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         http::{Request, StatusCode},
         routing::post,
     };
-    use chrono::Timelike;
+    use chrono::{TimeDelta, Timelike};
     use std::sync::{Arc, Mutex};
     use tower::ServiceExt;
     let config = crate::config::Config {
@@ -173,18 +173,39 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let http = tokio::spawn(async move { axum::serve(socket, receiver).await.unwrap() });
     let destination = Uuid::new_v4();
     sqlx::query("INSERT INTO alert_destinations(id,actor_id,name,url,headers,signing_secret,request_hash) VALUES($1,$2,'Test bot',$3,'{}',$4,'fixture')").bind(destination).bind(actor).bind(url).bind(format!("whsec_{}",base64::Engine::encode(&base64::engine::general_purpose::STANDARD,[5u8;32]))).execute(&pool).await?;
+    #[derive(Clone, Copy)]
+    enum Evaluation {
+        Unavailable,
+        Empty,
+        Observed(f64),
+    }
+    let evaluation = Arc::new(Mutex::new(Evaluation::Unavailable));
     let queries = Arc::new(Mutex::new(Vec::<Value>::new()));
     let evaluator = Router::new().route(
         "/v1/telemetry/alerts/evaluate",
         post({
             let queries = queries.clone();
+            let evaluation = evaluation.clone();
             move |axum::Json(body): axum::Json<Value>| {
                 let queries = queries.clone();
+                let evaluation = evaluation.clone();
                 async move {
                     queries.lock().unwrap().push(body.clone());
-                    axum::Json(
-                        json!({"value":1,"observed":true,"start":body["start"],"end":body["end"]}),
-                    )
+                    let mode = *evaluation.lock().unwrap();
+                    match mode {
+                        Evaluation::Unavailable => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(json!({"error":"Alert evaluation is temporarily unavailable."})),
+                        ),
+                        Evaluation::Empty => (
+                            StatusCode::OK,
+                            axum::Json(json!({"value":0,"observed":false,"start":body["start"],"end":body["end"]})),
+                        ),
+                        Evaluation::Observed(value) => (
+                            StatusCode::OK,
+                            axum::Json(json!({"value":value,"observed":true,"start":body["start"],"end":body["end"]})),
+                        ),
+                    }
                 }
             }
         }),
@@ -225,19 +246,67 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(again.status(), StatusCode::OK);
     assert!(authorize(&state, Uuid::new_v4(), &input).await.is_err());
     let id = input.operation_id.unwrap();
-    worker::evaluate(
-        &state,
-        id,
-        chrono::Utc::now()
-            .with_second(0)
-            .unwrap()
-            .with_nanosecond(0)
-            .unwrap(),
-    )
-    .await?;
-    assert_eq!(queries.lock().unwrap().len(), 1);
-    assert_eq!(queries.lock().unwrap()[0]["scope"], "product");
-    assert_eq!(queries.lock().unwrap()[0]["project_id"], "backend");
+    let latest = chrono::Utc::now()
+        .with_second(0)
+        .unwrap()
+        .with_nanosecond(0)
+        .unwrap();
+    let delivery_error = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT last_delivery_error FROM telemetry_alerts WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+    };
+    // Failed and empty evaluations remain visible until an observed window succeeds.
+    assert!(worker::evaluate(&state, id, latest).await.is_err());
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some("Studio could not evaluate this alert. It will retry.")
+    );
+    *evaluation.lock().unwrap() = Evaluation::Observed(0.0);
+    worker::evaluate(&state, id, latest).await?;
+    assert_eq!(delivery_error().await?, None);
+    *evaluation.lock().unwrap() = Evaluation::Empty;
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(1)).await?;
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some("Telemetry has no observations for this alert window.")
+    );
+    *evaluation.lock().unwrap() = Evaluation::Observed(0.0);
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(2)).await?;
+    assert_eq!(delivery_error().await?, None);
+    let deliveries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM telemetry_alert_deliveries WHERE alert_id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        deliveries, 0,
+        "Healthy evidence does not need a notification to clear evaluation warnings"
+    );
+    // A retention-gap warning also ends at the next complete observed window.
+    sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$2 WHERE id=$1")
+        .bind(id)
+        .bind(latest - TimeDelta::days(30))
+        .execute(&pool)
+        .await?;
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(3)).await?;
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some("Evaluation resumed after a gap beyond telemetry retention.")
+    );
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(3)).await?;
+    assert_eq!(delivery_error().await?, None);
+    *evaluation.lock().unwrap() = Evaluation::Observed(1.0);
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(4)).await?;
+    {
+        let queries = queries.lock().unwrap();
+        assert_eq!(queries.len(), 6);
+        assert!(queries.iter().all(|query| query["scope"] == "product"));
+        assert!(queries.iter().all(|query| query["project_id"] == "backend"));
+    }
     let lease = Uuid::new_v4();
     sqlx::query("UPDATE telemetry_alerts SET lease_id=$2 WHERE id=$1")
         .bind(id)
@@ -248,7 +317,15 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         .bind(id)
         .fetch_one(&pool)
         .await?;
-    worker::commit(&state, &row, &input, lease, chrono::Utc::now(), 1.0).await?;
+    worker::commit(
+        &state,
+        &row,
+        &input,
+        lease,
+        latest + TimeDelta::minutes(4),
+        1.0,
+    )
+    .await?;
     let delivery: Uuid =
         sqlx::query_scalar("SELECT id FROM telemetry_alert_deliveries WHERE alert_id=$1")
             .bind(id)
@@ -264,6 +341,43 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(pending, "pending");
+    let failed_delivery = delivery_error()
+        .await?
+        .expect("The failed webhook delivery needs a warning");
+    // Evaluation cannot overwrite a real delivery failure, even when evaluation also
+    // fails, sees no observations, resumes after a gap, or subsequently recovers.
+    *evaluation.lock().unwrap() = Evaluation::Unavailable;
+    assert!(
+        worker::evaluate(&state, id, latest + TimeDelta::minutes(5))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some(failed_delivery.as_str())
+    );
+    *evaluation.lock().unwrap() = Evaluation::Empty;
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(5)).await?;
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some(failed_delivery.as_str())
+    );
+    sqlx::query("UPDATE telemetry_alerts SET last_evaluated_at=$2 WHERE id=$1")
+        .bind(id)
+        .bind(latest - TimeDelta::days(30))
+        .execute(&pool)
+        .await?;
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(6)).await?;
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some(failed_delivery.as_str())
+    );
+    *evaluation.lock().unwrap() = Evaluation::Observed(1.0);
+    worker::evaluate(&state, id, latest + TimeDelta::minutes(6)).await?;
+    assert_eq!(
+        delivery_error().await?.as_deref(),
+        Some(failed_delivery.as_str())
+    );
     sqlx::query("UPDATE telemetry_alert_deliveries SET next_attempt_at=now()-interval '1 minute' WHERE id=$1").bind(delivery).execute(&pool).await?;
     worker::deliver(&state, delivery, &crate::webhooks::Sender::loopback()).await?;
     assert_eq!(seen.lock().unwrap().len(), 5);
@@ -279,6 +393,11 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
             .fetch_one(&pool)
             .await?;
     assert_eq!(outcome, "delivered");
+    assert_eq!(
+        delivery_error().await?,
+        None,
+        "A successful delivery clears its own warning"
+    );
     // A saved edit cancels an old, pending revision before it can send.
     let old = Uuid::new_v4();
     sqlx::query(

@@ -5,7 +5,7 @@ fn event(change: &str) -> Value {
     json!({
         "change": change,
         "title": "Add export to CSV",
-        "summary": "A change was submitted. Open in Supabuild: https://s/#releases",
+        "summary": "A change was submitted. Open in Hamster: https://s/#releases",
         "studioUrl": "https://s/#thread=1",
         "sourceChange": {
             "title": "Stream CSV rows",

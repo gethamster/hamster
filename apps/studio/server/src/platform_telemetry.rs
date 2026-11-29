@@ -192,14 +192,42 @@ pub(crate) fn result<T>(
             Some(&trace),
         );
     }
-    let end = Utc::now().timestamp_nanos_opt().unwrap_or_default().max(0) as u128;
-    let span = uuid::Uuid::new_v4().simple().to_string();
-    let parent = inherited.map(|context| context.1);
+    let span = operation_span(
+        trace,
+        inherited.map(|context| context.1),
+        operation,
+        duration,
+        outcome,
+        code,
+        result.is_ok(),
+    );
     let body = serde_json::json!({"resourceSpans":[{"resource":{"attributes":[
-        {"key":"service.name","value":{"stringValue":component}}]},"scopeSpans":[{"scope":{"name":"system.operations"},"spans":[{
-        "traceId":trace,"spanId":&span[..16],"parentSpanId":parent,"name":operation,"startTimeUnixNano":end.saturating_sub(duration.as_nanos()).to_string(),"endTimeUnixNano":end.to_string(),
-        "attributes":[{"key":"operation.outcome","value":{"stringValue":outcome}},{"key":"error.type","value":{"stringValue":code}}],"status":{"code":if result.is_ok(){1}else{2}}}]}]}]});
+        {"key":"service.name","value":{"stringValue":component}}]},"scopeSpans":[{"scope":{"name":"system.operations"},"spans":[span]}]}]});
     crate::telemetry_http::export_system(body);
+}
+
+fn operation_span(
+    trace: String,
+    parent: Option<String>,
+    operation: &str,
+    duration: Duration,
+    outcome: &str,
+    code: &str,
+    succeeded: bool,
+) -> serde_json::Value {
+    let end = Utc::now().timestamp_nanos_opt().unwrap_or_default().max(0) as u128;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let mut span = serde_json::json!({
+        "traceId":trace,"spanId":&id[..16],"name":operation,
+        "startTimeUnixNano":end.saturating_sub(duration.as_nanos()).to_string(),"endTimeUnixNano":end.to_string(),
+        "attributes":[{"key":"operation.outcome","value":{"stringValue":outcome}},{"key":"error.type","value":{"stringValue":code}}],
+        "status":{"code":if succeeded {1} else {2}}
+    });
+    // OTLP JSON IDs must be strings; a root span has no parent field, not null.
+    if let Some(parent) = parent {
+        span["parentSpanId"] = serde_json::json!(parent);
+    }
+    span
 }
 
 pub(crate) fn request(status: StatusCode, duration: Duration) {

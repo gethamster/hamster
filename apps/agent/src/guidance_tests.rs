@@ -162,6 +162,22 @@ fn chief_checks_conflicts_asks_real_questions_and_speaks_plainly() {
 }
 
 #[test]
+fn chief_asks_one_short_line_and_does_not_relay_a_session_to_its_own_member() {
+    // Foundry, 24 to 25 November 2026: local sessions asked Chief to "ask Max for his
+    // feedback", and Chief put several-hundred-word reports to Max as questions that piled up
+    // as "Needs you".
+    let chief = flat("agent/instructions.md");
+    for needle in [
+        "its prompt names the one choice in at most 140 characters",
+        "Never paste a report, a list of screenshots or an agent's message into a question",
+        "its only purpose is to put a question, a request for feedback or a report to that same member, do not call ask_question",
+        "ask the member in its own session, share progress and screenshots as a comment on the thread",
+    ] {
+        assert!(chief.contains(needle), "{needle}");
+    }
+}
+
+#[test]
 fn chief_knows_who_pushes_and_that_a_delivered_message_is_not_delivered_work() {
     // 19 November 2026: two threads on a repository the starter's GitHub account could only
     // read did the work, then GitHub refused the push. Chief explained it with a server-side
@@ -203,11 +219,16 @@ fn captured_screenshots_go_to_the_thread_with_or_without_a_pull_request() {
         "whether or not the repository has pull requests",
         "Never leave a screenshot you captured out of the report because there is no pull request",
         "\"side\": \"before\"",
-        "A caption is one line of plain text of at most 200 characters",
         "List at most 8",
     ] {
         assert!(session.contains(needle), "{needle}");
     }
+    // How a caption reads is the shared thread-writing rule the guide carries.
+    let guide = system_agent::delivery_run::GUIDE
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(guide.contains("A caption is one line of plain text of at most 200 characters"));
     for skip in ["not attached", "skip the screenshots", "only on GitHub"] {
         assert!(!session.contains(skip), "{skip}");
     }
@@ -255,10 +276,18 @@ fn the_minion_delivers_through_delivery_run_and_the_session_gets_the_rules_of_th
     ] {
         assert!(guide.contains(needle), "{needle}");
     }
-    assert_eq!(
-        source("delivery/session.md"),
-        system_agent::delivery_run::GUIDE,
-        "the session reads the guide this binary carries"
+    // The session reads the guide this binary carries: its own part, then the agent kit's
+    // thread-writing rules, which local sessions follow too. One file, never a copy.
+    let guide = system_agent::delivery_run::GUIDE;
+    assert!(guide.starts_with(&source("delivery/session.md")));
+    let kit = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio/agent-kit/skills/hamster-oss/references/thread-writing.md"),
+    )
+    .unwrap();
+    assert!(
+        guide.ends_with(&kit),
+        "the kit's thread-writing rules close the guide"
     );
     // The model cannot run a check or write evidence itself: delivery_run runs the checks
     // the session names, in code. Foundry, 12 November 2026: a minion validated its work
@@ -326,4 +355,57 @@ fn an_install_that_cannot_reach_its_index_is_reported_blocked() {
         "If an install cannot reach its index after two tries, report that as blocked with the exact error."
     ));
     assert!(!guide.contains("Package indexes are reachable read-only."));
+}
+
+#[test]
+fn a_delivery_sandbox_writes_on_its_thread_under_the_kits_rules() {
+    // Accepted decision "A delivery sandbox reports on its thread first-hand": the coding
+    // session writes comments, lessons and proposals itself through its outbox, under the same
+    // rules as a local session, and names what it did not check.
+    let guide = system_agent::delivery_run::GUIDE
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for needle in [
+        "/sandbox/.coding/outbox/",
+        "\"kind\": \"comment\"",
+        "\"kind\": \"proposal\"",
+        "carry on with your recommended option",
+        "`notChecked`",
+        "# Writing on a thread",
+        "One line of at most 140 characters that names the choice.",
+        "More coming, because X",
+        "No filler such as \"still working\"",
+    ] {
+        assert!(guide.contains(needle), "{needle}");
+    }
+    // Rules the shared reference holds are not written twice in the sandbox's own part.
+    let session = flat("delivery/session.md");
+    for twice in [
+        "in at most 80 characters",
+        "two to four short lines a teammate can read",
+    ] {
+        assert!(!session.contains(twice), "{twice}");
+    }
+    // The kit's skill links to the same file and stays off inside a sandbox.
+    let skill = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../studio/agent-kit/skills/hamster-oss/SKILL.md"),
+    )
+    .unwrap();
+    assert!(skill.contains("(references/thread-writing.md)"));
+    assert!(skill.contains("IS_SANDBOX=1"));
+}
+
+#[test]
+fn chief_lists_knowledge_alone_before_reading_it_from_bash() {
+    // Foundry, 27 November 2026: in a new conversation Chief ran `ls ~/knowledge/published`
+    // in the same step as knowledge_files list. The shell answered in 20 ms, before the
+    // list had created the folder, so Chief reported that no knowledge existed.
+    let chief = flat("agent/instructions.md");
+    let skill = flat("agent/skills/knowledge-authoring/SKILL.md");
+    for text in [&chief, &skill] {
+        assert!(text.contains("action list alone"), "{text}");
+        assert!(text.contains("~/knowledge"), "{text}");
+    }
 }

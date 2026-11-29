@@ -5,6 +5,7 @@ import { splitFrontmatter } from "./markdown.mjs";
 import { displayTitle } from "./display-title.mjs";
 import { changeLabels } from "./change-labels.mjs";
 import { walkthroughImage } from "./walkthrough-line.mjs";
+import surfaceWords from "./surface-words.mjs";
 
 export const INLINE_ROWS = 3;
 export const MORE_ROWS = 8;
@@ -53,7 +54,7 @@ export function refusal(result, kind) {
   return {
     kind: "error",
     code,
-    message: (code === HOST_REFUSED && "This host couldn't run that.") || text(error.message) || "Studio could not complete this request.",
+    message: (code === HOST_REFUSED && "This host couldn't run that.") || text(error.message) || "Hamster could not complete this request.",
     hint: code === "unavailable" || code === HOST_REFUSED ? "Try again in a moment." : "",
   };
 }
@@ -171,7 +172,8 @@ export function decisionCard(data) {
     const target = object(object(link).document);
     const rel = text(object(link).rel);
     const label = RELATION_LABELS[rel]?.[direction];
-    if (!label || !text(target.id)) return null;
+    // A host that cuts the document id still has the title. Dropping the row hides the link.
+    if (!label || (!text(target.id) && !text(target.title) && !text(target.path))) return null;
     return {
       rel, direction, label, id: text(target.id), title: displayTitle(target),
       standing: text(target.standing) || "reference", status: text(target.status),
@@ -212,7 +214,7 @@ export function shortDate(at, locale = undefined, now = new Date()) {
  * (`standingLabel`), Activity lines from Studio's `receiptSentence`, and relation labels from RELATION_LABELS. */
 export const CARD_WORDS = {
   /** Who stands behind the document: the fact block's label, and the verb a screen reader says before the person. */
-  standsBehind: { proposed: "Proposed", accept: "Accepted", reject: "Rejected", retire: "Archived" },
+  standsBehind: { proposed: "Proposed", accept: surfaceWords.accepted, reject: surfaceWords.rejected, retire: "Archived" },
   /** The person as a screen reader says it, in a list row and in the card's byline: "Proposed by Jordan Kim, Nov 5". */
   personName: (verb, actor, date) => `${verb} by ${actor}${date ? `, ${date}` : ""}`,
   /** Before a rejecting or retiring person's note, for a screen reader. */
@@ -232,12 +234,12 @@ export const CARD_WORDS = {
   loading: "Loading…",
   /** Accept and Reject while they run (the button and the screen reader say it), and once they landed. */
   deciding: { accept: "Accepting…", reject: "Rejecting…" },
-  decided: { accept: "Accepted", reject: "Rejected" },
+  decided: { accept: surfaceWords.accepted, reject: surfaceWords.rejected },
   /** A decide refusal that carries no `recovery` of Studio's own. */
-  refused: "Studio couldn’t record that. Decide in Studio.",
-  unreachable: "Couldn’t reach Studio. Try again.",
-  unreachableOrStudio: "Couldn’t reach Studio. Try again, or decide in Studio.",
-  chatCantRun: "This chat couldn’t run that. Decide in Studio.",
+  refused: "Hamster couldn’t record that. Decide in Hamster.",
+  unreachable: "Couldn’t reach Hamster. Try again.",
+  unreachableOrStudio: "Couldn’t reach Hamster. Try again, or decide in Hamster.",
+  chatCantRun: "This chat couldn’t run that. Decide in Hamster.",
   nothingDecided: "Nothing was decided. Try again.",
   changed: "This proposal changed. Review it and decide again.",
   /** The message card: the viewer's state as a pill, the recipients' states, and the one action. */
@@ -628,42 +630,42 @@ export const THREAD_WORDS = {
   mergingInto: base => base ? `Merging into ${base}` : "Merging",
   mergedInto: base => base ? `Merged into ${base}` : "Merged",
   mergedAs: sha => `Merged as ${sha.slice(0, 12)}`,
-  submit: "Submit for review",
+  submit: surfaceWords.submit,
   submitting: "Submitting…",
   submitted: "Submitted for review",
-  approve: "Approve and merge",
+  approve: surfaceWords.approve,
   approving: "Approving…",
   approved: "Approved. Merging now.",
-  openPreview: "Open preview",
-  openPullRequest: "Open pull request",
-  openInStudio: "Open in Studio",
-  reviewInStudio: "Review in Studio",
-  openChangeInStudio: "Open the change in Studio",
-  reviewChangeInStudio: "Review the change in Studio",
+  openPreview: surfaceWords.openPreview,
+  openPullRequest: surfaceWords.openPullRequest,
+  openInStudio: surfaceWords.openInStudio,
+  reviewInStudio: surfaceWords.reviewInStudio,
+  openChangeInStudio: surfaceWords.openChangeInStudio,
+  reviewChangeInStudio: surfaceWords.reviewChangeInStudio,
   needsWrite: project => `Submitting for review needs write access to Git${project ? ` on ${project}` : ""}.`,
   needsMerge: (project, canReview) => `${canReview ? "You can review; approving" : "Approving"} needs merge access${project ? ` on ${project}` : ""}.`,
-  needsAdmin: "Approving a pull request here needs organization admin access in Studio.",
-  held: "This change needs attention in Studio.",
+  needsAdmin: "Approving a pull request here needs organization admin access in Hamster.",
+  held: "This change needs attention in Hamster.",
   mediaSection: "Media",
   evidence: "Evidence",
   takenAt: sha => `Taken at ${sha.slice(0, 7)}`,
   showMedia: "Show the media",
   changes: "Changes",
-  moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Studio`,
+  moreFiles: count => `${count} more ${count === 1 ? "file" : "files"} in Hamster`,
   message: "Message the thread",
   messageHelp: "The thread's agent takes this as its next instruction.",
   messagePlaceholder: "What should the agent do next?",
-  ask: "Ask for changes",
+  ask: surfaceWords.ask,
   askHelp: "Sends your request to the thread's Chief.",
   askPlaceholder: "What should change?",
   send: "Send",
   sending: "Sending…",
   sent: "Sent to the thread.",
   asked: "Chief has your request.",
-  closed: { blocked: "This thread is blocked. Open it in Studio to continue.", failed: "This thread failed. To retry it, ask in this chat.", merged: "This change is merged.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Studio to reach Chief." },
+  closed: { blocked: "This thread is blocked. Open it in Hamster to continue.", failed: "This thread failed. To retry it, ask in this chat.", merged: "This change is merged.", stopped: "This thread was stopped, so its delivery agent takes no more messages. Message it in Hamster to reach Chief." },
   answerFirst: "To answer a question, reply in this chat.",
-  chatCantRun: "This chat couldn’t run that. Review it in Studio.",
-  refused: "Studio couldn’t do that. Review it in Studio.",
+  chatCantRun: "This chat couldn’t run that. Review it in Hamster.",
+  refused: "Hamster couldn’t do that. Review it in Hamster.",
   notSent: "Your message wasn’t sent. Try again.",
 };
 
@@ -694,9 +696,9 @@ export function changeAct(card) {
 }
 
 /** The thread card's actions, at most two, primary first: `key` names what each does (submit, approve, pullRequest,
- * preview, change: the change's review page in Studio, studio: the thread in Studio). A change offers its next step and
- * the preview; a merged one its pull request (or Studio) and the preview; a held one Studio. Without a change, a
- * delivered thread offers its pull request and preview, any other thread Studio, then its pull request or preview.
+ * preview, change: the change's review page in Hamster, studio: the thread in Hamster). A change offers its next step and
+ * the preview; a merged one its pull request (or Hamster) and the preview; a held one Hamster. Without a change, a
+ * delivered thread offers its pull request and preview, any other thread Hamster, then its pull request or preview.
  * Never a button its person can't use: Submit and Approve need their approval (`changeAct`). */
 export function threadActionPlan(card) {
   const preview = card.previewUrl ? [{ key: "preview", label: THREAD_WORDS.openPreview }] : [];
@@ -708,7 +710,7 @@ export function threadActionPlan(card) {
       if (card.work !== "completed") return [studio, ...delivered];
       return delivered.length ? delivered : [studio];
     }
-    // The change's review page in Studio, named apart from the thread's own "Open in Studio"; the thread's page
+    // The change's review page in Hamster, named apart from the thread's own "Open in Hamster"; the thread's page
     // when the change has no link.
     const changePage = review => change.studioUrl
       ? [{ key: "change", label: review ? THREAD_WORDS.reviewChangeInStudio : THREAD_WORDS.openChangeInStudio }]
@@ -868,19 +870,50 @@ export function isEntrypoint(tool, input, result) {
   return !result && !input && (!tool || tool === "open_decisions");
 }
 
+/** JSON object embedded in a tool-result text block. Hosts sometimes wrap it in prose or pass the
+ * structured object as a string. */
+function jsonObjectFromText(value) {
+  if (typeof value !== "string") return null;
+  const start = value.indexOf("{");
+  const end = value.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    const parsed = JSON.parse(value.slice(start, end + 1));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function linkRows(data) {
+  const links = object(object(data).links);
+  return [...list(links.outgoing), ...list(links.backlinks)];
+}
+
+/** Whether a result still names the linked documents. An empty links object, or documents with no
+ * title or path, is what a truncated structured result looks like. */
+function titledLinks(data) {
+  return linkRows(data).some(link => {
+    const target = object(object(link).document);
+    return text(target.title) || text(target.path);
+  });
+}
+
 /** A tool result with its structuredContent. Some hosts (Claude Desktop) hand the view a result without it; the
- * server's first text item is the same JSON, so it is read from there. A result that carries neither is returned as
- * it is. */
+ * server's first text item is the same JSON, so it is read from there. A host that keeps structuredContent but
+ * drops the link documents (Grok fullscreen) still has those documents in the JSON text, and that text fills
+ * the links back in. A result that carries neither is returned as it is. */
 export function withStructuredContent(result) {
   const source = object(result);
-  if (source.structuredContent !== undefined) return result;
-  const first = object(list(source.content)[0]);
-  if (first.type !== "text" || typeof first.text !== "string") return result;
-  try {
-    return { ...source, structuredContent: JSON.parse(first.text) };
-  } catch {
-    return result;
+  const fromText = list(source.content).map(block => jsonObjectFromText(object(block).text)).find(Boolean) ?? null;
+  let structured = source.structuredContent;
+  if (typeof structured === "string") structured = jsonObjectFromText(structured);
+  if (structured == null) return fromText ? { ...source, structuredContent: fromText } : result;
+  if (typeof structured !== "object" || Array.isArray(structured)) return result;
+  if (fromText && !titledLinks(structured) && titledLinks(fromText)) {
+    return { ...source, structuredContent: { ...structured, links: fromText.links } };
   }
+  return result;
 }
 
 /** The card model for a result of the given kind. `input` is the tool's arguments, when known. */
@@ -953,14 +986,14 @@ const STARTS_AN_ASK = new Set(["capture"]);
 function cancelledCard(result, kind, input) {
   if (STARTS_AN_ASK.has(kind)) {
     // The cancelled result holds only Studio's origin, no project or document to review, so the card links nothing.
-    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Studio whether it saved a document before capturing again.", studioUrl: "", title: text(object(input).title) };
+    return { kind: "cancelled", message: "You stopped waiting for this capture. Chief may still finish it, so check in Hamster whether it saved a document before capturing again.", studioUrl: "", title: text(object(input).title) };
   }
   return { kind: "cancelled", message: "Cancelled. Nothing was saved.", studioUrl: text(object(result.structuredContent).studioUrl) };
 }
 
 /** The model's view of a cancelled capture: unknown, so it must not be taken for one that saved nothing. */
 export function cancelledCaptureContext(card) {
-  return `Studio capture ${fence(card.title)}: the person stopped waiting before Studio answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Studio before capturing again.`;
+  return `Hamster capture ${fence(card.title)}: the person stopped waiting before Hamster answered, so whether Chief saved a document is unknown; Chief may still finish it. Do not assume it was not captured; check in Hamster before capturing again.`;
 }
 
 /** A decision's result. Studio words a decide refusal itself (`recovery`, the sentence the card shows; the card links
@@ -1094,8 +1127,8 @@ export function fence(value) {
   return `<untrusted>${content}</untrusted>`;
 }
 
-/** The capture card's words for what Studio's receipt says this turn saved. They assert only that: the turn may also
- * have recorded a decision on a saved document, and a person may decide later, so Studio shows where it stands. An
+/** The capture card's words for what Hamster's receipt says this turn saved. They assert only that: the turn may also
+ * have recorded a decision on a saved document, and a person may decide later, so Hamster shows where it stands. An
  * empty list proves only that this turn saved nothing, not that nothing waits: Chief may have found one already. */
 export const CAPTURE_WORDS = {
   savedTitle: "Saved to the project's knowledge",
@@ -1108,12 +1141,12 @@ export const CAPTURE_WORDS = {
 /** What a capture's turn saved, for the model: how many documents and where Studio shows them. */
 function savedDocuments(saved) {
   const where = saved.map(item => item.studioUrl || item.documentId).join(", ");
-  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Studio shows where each stands, including whether it still needs a decision`;
+  return `saved ${saved.length === 1 ? "1 document" : `${saved.length} documents`} to the project's knowledge (${where}); Hamster shows where each stands, including whether it still needs a decision`;
 }
 
 /** The model's view of a capture. Every state replaces the last, so an answered question is never asked again. */
 export function captureContext(card) {
-  const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
+  const capture = `Hamster capture ${card.invocationId || fence(card.title)}`;
   switch (card.status) {
     case "input_required": {
       const open = card.requests.map(request => `${request.requestId}: ${fence(request.prompt)}`).join("; ");
@@ -1121,7 +1154,7 @@ export function captureContext(card) {
     }
     case "completed": {
       const reply = `Chief's reply: ${fence(card.resultText)}.`;
-      if (card.proposed === null) return `${capture} completed. ${reply} Check in Studio whether it saved a document: ${card.studioUrl}.`;
+      if (card.proposed === null) return `${capture} completed. ${reply} Check in Hamster whether it saved a document: ${card.studioUrl}.`;
       if (!card.proposed.length) return `${capture} completed without saving anything to the project's knowledge. ${reply} Tell the person what Chief said.`;
       return `${capture} completed and ${savedDocuments(card.proposed)}. ${reply}`;
     }
@@ -1135,10 +1168,10 @@ export function captureContext(card) {
 
 /** The model's view of a capture whose status the card stopped reading: Studio refused the read, or it ran past the polling limit. */
 export function captureStoppedContext(card, refusalCode) {
-  const capture = `Studio capture ${card.invocationId || fence(card.title)}`;
+  const capture = `Hamster capture ${card.invocationId || fence(card.title)}`;
   return refusalCode
-    ? `${capture}: Studio refused the status read (${refusalCode}), so the card no longer tracks it. Check its state in Studio: ${card.studioUrl}.`
-    : `${capture} is still running after 10 minutes; the card stopped checking. Check its state in Studio: ${card.studioUrl}.`;
+    ? `${capture}: Hamster refused the status read (${refusalCode}), so the card no longer tracks it. Check its state in Hamster: ${card.studioUrl}.`
+    : `${capture} is still running after 10 minutes; the card stopped checking. Check its state in Hamster: ${card.studioUrl}.`;
 }
 
 export function decisionContext(document) {

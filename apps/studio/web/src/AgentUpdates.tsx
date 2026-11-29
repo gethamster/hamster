@@ -5,42 +5,65 @@ import { DividedList } from './components/DividedList';
 import { DetailRow } from './components/DetailRow';
 import { StatusRegion } from './components/StatusRegion';
 import { loadUpdates, sendUpdatesTest, type UpdatesState } from './agent-connections';
-import { testable, testOutcome, updatesLast, updatesWhere } from './updates-status.mjs';
-import { userMessage } from './api-errors.mjs';
+import { testable, testOutcome, updatesLast, updatesSummary } from './updates-status.mjs';
+import { reloadWarning } from './admin/AdminControls';
+import { toast } from './components/ui/sonner';
+import { failedReadOutcome, userMessage } from './api-errors.mjs';
 
-/** One row: where the member's Supabuild updates go, when the last one arrived, and Send test. */
-export function AgentUpdates({ orgId }: { orgId: string }) {
+/** Personal notification destinations, their delivery state, and Send test. */
+export function AgentUpdates({ orgId, change }: { orgId: string; change?: { orgId: string; state?: UpdatesState } }) {
   const [state, setState] = useState<UpdatesState | null>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const generation = useRef(0);
+  const shown = useRef(false);
+  const shownOrg = useRef(orgId);
+  shown.current = state !== null;
   const [outcome, setOutcome] = useState<{ ok: boolean; text: string } | null>(null);
   const mounted = useRef(false);
 
   useEffect(() => {
     mounted.current = true;
+    const current = ++generation.current;
     const controller = new AbortController();
-    loadUpdates(orgId, controller.signal).then(next => { if (mounted.current) setState(next); }).catch(() => undefined);
+    setOutcome(null); setBusy(false); setError('');
+    const hasState = shownOrg.current === orgId && shown.current;
+    if (shownOrg.current !== orgId) { setState(null); shownOrg.current = orgId; }
+    if (change?.orgId === orgId && change.state) { setState(change.state); toast.dismiss('agents:updates-reload'); }
+    else {
+      loadUpdates(orgId, controller.signal).then(next => {
+        if (mounted.current && !controller.signal.aborted && current === generation.current) { setState(next); toast.dismiss('agents:updates-reload'); }
+      }).catch(failure => {
+        if (!mounted.current || controller.signal.aborted || current !== generation.current) return;
+        const outcome = failedReadOutcome(failure, { shown: hasState, started: change?.orgId === orgId });
+        if (outcome === 'toast') reloadWarning('notification status', 'agents:updates-reload', failure);
+        else if (outcome !== 'silent') { setState(null); setError(userMessage(failure)); }
+      });
+    }
     return () => { mounted.current = false; controller.abort(); };
-  }, [orgId]);
+  }, [orgId, change]);
 
   async function test() {
+    const current = generation.current;
     setBusy(true); setOutcome(null);
     try {
       const result = await sendUpdatesTest(orgId);
-      if (!mounted.current) return;
+      if (!mounted.current || current !== generation.current) return;
       setOutcome(testOutcome(result));
-      setState(await loadUpdates(orgId));
+      const next = await loadUpdates(orgId);
+      if (mounted.current && current === generation.current) setState(next);
     } catch (failure) {
-      if (mounted.current) setOutcome({ ok: false, text: userMessage(failure) });
-    } finally { if (mounted.current) setBusy(false); }
+      if (mounted.current && current === generation.current) setOutcome({ ok: false, text: userMessage(failure) });
+    } finally { if (mounted.current && current === generation.current) setBusy(false); }
   }
 
-  if (!state) return null;
+  if (!state) return error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null;
   const last = updatesLast(state);
   return <DividedList card>
-    <DetailRow icon={<Bell size={16} />} title={`Updates go to ${updatesWhere(state)}`}
-      meta={last || 'Teammates’ messages, questions, decisions, progress and results.'}
+    <DetailRow icon={<Bell size={16} />} title={updatesSummary(state)}
+      meta={last || (!state.declined && !state.destinations?.length ? 'Ask your agent to set up notifications.' : undefined)}
       actions={testable(state) && <Button variant="secondary" size="sm" disabled={busy} onClick={() => void test()}>{busy ? 'Sending…' : 'Send test'}</Button>}>
-      <StatusRegion className={outcome ? (outcome.ok ? 'text-muted-foreground' : 'text-destructive') : 'sr-only'}>{outcome?.text ?? ''}</StatusRegion>
+      {outcome && <StatusRegion className={outcome.ok ? 'text-muted-foreground' : 'text-destructive'}>{outcome.text}</StatusRegion>}
     </DetailRow>
   </DividedList>;
 }

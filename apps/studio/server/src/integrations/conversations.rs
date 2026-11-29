@@ -344,6 +344,8 @@ async fn list(
             waiting: query.waiting == Some(true),
             limit: 100,
         };
+        crate::intelligence::presentation::end_stale_questions(&state, user.user_id, query.org_id)
+            .await;
         let items = summary::list(
             &state.pool,
             query.org_id,
@@ -745,6 +747,9 @@ enum MessageOrigin {
     Ordinary(&'static str),
     Team,
 }
+/// The longest message a conversation takes, from a person, an agent or a thread start Studio
+/// built.
+pub(crate) const MESSAGE_MAX: usize = 32_000;
 
 async fn send_scoped(
     state: &AppState,
@@ -769,12 +774,14 @@ async fn send_scoped(
             ));
         }
     }
-    if (text.trim().is_empty() && files.is_empty()) || text.len() > 32_000 {
+    if (text.trim().is_empty() && files.is_empty()) || text.len() > MESSAGE_MAX {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
     }
     let wait = agent_wait(&origin);
+    // A person's words, typed or relayed by their own agent over MCP: vocabulary evidence.
+    let personal = matches!(origin, MessageOrigin::Ordinary("human" | "external_agent"));
     let source_kind = match origin {
         MessageOrigin::Ordinary(kind) => kind,
         MessageOrigin::Team => "external_agent",
@@ -869,24 +876,25 @@ async fn send_scoped(
     } else {
         operations::finish(state, conversation.org, actor, operation, &lease, &result).await?;
     }
-    if result.is_ok() && source_kind == "human" && provenance.is_none() {
+    if result.is_ok() && provenance.is_none() {
+        let org = conversation.org;
         tokio::join!(
-            crate::intelligence::memory::evidence::capture_message(
-                state,
-                conversation.org,
-                actor,
-                id,
-                operation,
-                text,
-            ),
-            crate::vocabulary::evidence::capture_message(
-                state,
-                conversation.org,
-                actor,
-                id,
-                operation,
-                text,
-            ),
+            async {
+                if source_kind == "human" {
+                    crate::intelligence::memory::evidence::capture_message(
+                        state, org, actor, id, operation, text,
+                    )
+                    .await;
+                }
+            },
+            async {
+                if personal {
+                    crate::vocabulary::evidence::capture_message(
+                        state, org, actor, id, operation, text,
+                    )
+                    .await;
+                }
+            },
         );
     }
     result

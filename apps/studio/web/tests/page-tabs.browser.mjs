@@ -13,13 +13,16 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const project = '11111111-1111-4111-8111-111111111111';
 const reply = (route, json) => route.fulfill({ json });
+let reader = false;
 await page.route('**/auth/session', route => reply(route, {
-  user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true,
-  organizations: [{ id: 'org', name: 'System', canManageOrganization: true }],
+  user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: !reader,
+  organizations: [{ id: 'org', name: 'System', canManageOrganization: !reader }],
   projects: [{ id: project, name: 'System', orgId: 'org', canReadGit: true }],
 }));
 await page.route('**/api/**', route => {
   const path = new URL(route.request().url()).pathname;
+  if (path === '/api/v1/provider-library') return reply(route, { providers: [], canManageInstance: true });
+  if (path === '/api/v1/providers') return reply(route, { connections: [], canManageInstance: true });
   if (path === '/api/v1/alerts') return reply(route, { projects: [{ id: project, name: 'System' }], destinations: [], agents: [], items: [] });
   if (path.endsWith('/releases/changes')) return reply(route, { changes: [] });
   if (path.includes('/telemetry')) return reply(route, { items: [] });
@@ -42,7 +45,8 @@ await page.route('**/api/**', route => {
 const cases = [
   { title: 'Releases', label: 'Release views', hash: `#releases?project=${project}` },
   { title: 'Signals', label: 'Signals views', hash: `#signals&project=${project}` },
-  { title: 'Models', label: 'Model settings scope', hash: '#settings/models' },
+  { title: 'Inference', label: 'Inference sections', hash: '#settings/personal-inference' },
+  { title: 'Provider library', label: 'Inference sections', hash: '#settings/personal-inference', openLibrary: true },
   { title: 'People', label: 'People sections', hash: '#settings/people' },
   { title: 'Security', label: 'Security sections', hash: '#settings/security' },
 ];
@@ -54,20 +58,32 @@ try {
     await page.setViewportSize({ width, height: 900 });
     await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}${item.hash}`);
     await page.locator('html').evaluate((el, dark) => el.classList.toggle('dark', dark), dark);
+    if (item.openLibrary) {
+      await page.getByRole('button', { name: 'Add provider', exact: true }).click();
+      await page.getByRole('heading', { name: item.title, exact: true }).waitFor();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    }
     const list = page.getByRole('tablist', { name: item.label, exact: true });
     await list.waitFor();
     await page.waitForFunction(() => document.getAnimations().every(animation =>
       animation.playState !== 'running' || animation.effect?.getComputedTiming().iterations === Infinity));
     const geometry = await list.evaluate(list => {
       const header = list.closest('header'), title = header.querySelector('h1,h2').getBoundingClientRect(), strip = list.getBoundingClientRect();
-      return { titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
+      return { headerWidth: header.clientWidth, panelHeader: header.classList.contains('panel-content-header'), titleRight: title.right, titleMiddle: title.y + title.height / 2, stripLeft: strip.left, stripMiddle: strip.y + strip.height / 2 };
     });
+    if (!geometry.panelHeader || geometry.headerWidth > 512) {
     assert.ok(geometry.stripLeft - geometry.titleRight >= 24, `${item.title}: title and tabs have the shared doubled gap ${JSON.stringify(geometry)}`);
+    if (geometry.panelHeader) assert.ok(geometry.stripLeft - geometry.titleRight <= 25, `${item.title}: the title does not expand into the tab gap ${JSON.stringify(geometry)}`);
     assert.ok(Math.abs(geometry.titleMiddle - geometry.stripMiddle) < 1, `${item.title}: title and tabs share one row`);
+    } else assert.ok(geometry.stripMiddle > geometry.titleMiddle, `${item.title}: narrow tabs use their own row`);
     await list.getByRole('tab').first().focus();
     await page.keyboard.press('End');
     const last = list.getByRole('tab').last();
-    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-selected') === 'true');
+    await page.waitForFunction(label => {
+      const list = [...document.querySelectorAll('[role="tablist"]')].find(el => el.getAttribute('aria-label') === label);
+      const tabs = list?.querySelectorAll('[role="tab"]');
+      return tabs?.length && tabs[tabs.length - 1] === document.activeElement && document.activeElement.getAttribute('aria-selected') === 'true';
+    }, item.label);
     assert.equal(await last.evaluate(el => el === document.activeElement), true, `${item.title}: keyboard reaches the last tab`);
     await page.waitForFunction(() => {
       const el = document.activeElement, strip = el?.closest('[role=tablist]');
@@ -88,8 +104,23 @@ try {
       await page.screenshot({ path: `${process.env.PAGE_TABS_SCREENSHOTS}/${item.title.toLowerCase()}-${width}-${dark ? 'dark' : 'light'}.png`, animations: 'disabled' });
     }
   }
+  reader = true;
+  for (const view of ['', '&view=builds']) {
+    current = { title: 'Releases with one view', view };
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`${server.resolvedUrls.local[0]}tests/thread-list.html?tabs=${++navigation}#releases?project=${project}${view}`);
+    await page.getByRole('heading', { name: 'Releases', exact: true }).waitFor();
+    if (!view) await page.locator('.list-panel-items').waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const shape = await page.evaluate(() => ({
+      tabs: document.querySelectorAll('[role="tablist"], [role="tab"], [role="tabpanel"]').length,
+      dangling: [...document.querySelectorAll('[aria-labelledby]')].filter(el => el.getAttribute('aria-labelledby').split(' ').some(id => !document.getElementById(id))).length,
+      panels: [...document.querySelectorAll('.list-panel-items[data-scroll-region]')].length,
+    }));
+    assert.deepEqual(shape, { tabs: 0, dangling: 0, panels: view ? 0 : 1 }, `Releases with one view shows no tab control${view ? ' and a link to a view it cannot see stays empty' : ''}`);
+  }
   assert.deepEqual(errors, []);
-  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Models, People and Security.');
+  console.log('Page tabs: shared title row, narrow scrolling, keyboard selection and panel ownership passed for Releases, Signals, Inference, Provider library, People and Security; a page with one view shows no tab control.');
 } catch (error) {
   console.error(current, await page.evaluate(() => {
     const el = document.activeElement, list = el?.closest('[role=tablist]');

@@ -494,7 +494,7 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
         use events::tests::{member, state_for};
         let state = state_for(pool.clone()).await?;
         for (name, letter, redirect, client, asked) in [
-            ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Supabuild for you?"),
+            ("ChatGPT", "c", agent_access::CHATGPT_REDIRECT_URI, "openai", "Do you want me to watch Hamster for you?"),
             ("Grok", "g", "https://grok.com/oauth/callback", "grok", "Where should updates reach you?"),
             ("Codex", "x", "http://127.0.0.1/callback", "codex", "Codex cannot receive updates by itself."),
             // Grok Bot desktop registers as Cursor.
@@ -551,7 +551,7 @@ async fn postgres_finished_setup_offers_updates_for_what_the_client_is() -> anyh
 
 /// How ChatGPT's offer opens; `watch_suggestion` is unchanged from `main`, so the question
 /// still carries how each event is told, which the person approves with their yes.
-const CHATGPT_ASK_OPENS: &str = "Updates already work in this ChatGPT chat, with nothing for you to set up. Do you want me to watch Supabuild for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. When a proposal is waiting for you, I tell you here in text:";
+const CHATGPT_ASK_OPENS: &str = "Updates already work in this ChatGPT chat, with nothing for you to set up. Do you want me to watch Hamster for you? Once delivery is set up, I can tell you when teammates message you. I can also tell you when a proposal needs your decision, or work needs your answer, progresses, completes or fails. When a proposal is waiting for you, I tell you here in text:";
 
 /// What ChatGPT's step says about the offer in the same result's `suggestion`.
 const CHATGPT_DETAIL: &str = "Follow suggestion.howToAsk to ask suggestion.ask, once. After a yes, follow suggestion.onYes; after a no, follow suggestion.onNo.";
@@ -1830,7 +1830,7 @@ async fn postgres_agent_invites_an_existing_account_by_email() -> anyhow::Result
         assert_eq!(link_token.len(), 43, "{linked}");
         assert_ne!(link_token, token, "a new link");
         let guidance = result["guidance"].as_str().unwrap_or_default();
-        assert!(guidance.starts_with("Supabuild sent no email."), "{linked}");
+        assert!(guidance.starts_with("Hamster sent no email."), "{linked}");
         assert!(guidance.contains("Give the person joinUrl."), "{linked}");
         let logged = calls().await?;
         let mailed = logged[before..]
@@ -2233,7 +2233,7 @@ async fn postgres_assistant_follows_the_page() -> anyhow::Result<()> {
     studio_db::test_util::isolated("mcp_follows_page", |pool| async move {
         let tenant = MailingTenant::new(pool).await?;
         let disabled = crate::auth::identity::PRIVATE_PASSWORD_INVITATIONS_DISABLED;
-        let private_link = "Supabuild returns a private invitation link.";
+        let private_link = "Hamster returns a private invitation link.";
         let read = json!({"path":"invitations"});
 
         tenant.identity("none", true).await?;
@@ -3367,7 +3367,7 @@ async fn postgres_a_bot_reads_why_a_delivery_lost_its_model_access() -> anyhow::
             {"type":"session.waiting"}
         ]}))
         .expect("a failed turn has a failure line");
-        let sentence = "This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation.";
+        let sentence = "This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation.";
         assert_eq!(progress, format!("Delivery execution failed: {sentence}"));
         sqlx::query("UPDATE team_work SET state='failed',progress=$2 WHERE thread_id=$1")
             .bind(thread).bind(&progress).execute(&pool).await?;
@@ -3752,7 +3752,7 @@ async fn feedback_reports(pool: sqlx::PgPool) -> anyhow::Result<()> {
         }
     };
 
-    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Supabuild could not complete this request."});
+    let text = json!({"kind":"broken","tool":"read threads","body":"read threads returned 500.","expected":"The thread list.","error":"Hamster could not complete this request."});
     let first = send(text.clone()).await?;
     assert_eq!(first["isError"], false, "{first}");
     let id: uuid::Uuid = serde_json::from_value(first["structuredContent"]["feedbackId"].clone())?;
@@ -4400,7 +4400,7 @@ async fn crud_paths(pool: sqlx::PgPool) -> anyhow::Result<()> {
     let code = cancel["structuredContent"]["error"]["code"].as_str();
     assert!(
         !matches!(code, Some("invalid_input" | "method_not_allowed")),
-        "routed to Supabuild: {cancel}"
+        "routed to Hamster: {cancel}"
     );
     let cancels: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM audit_events WHERE action='agent.operation' AND data->>'operation'='chief.cancel' AND data->>'grantId'=$1",
@@ -5023,7 +5023,7 @@ async fn postgres_admitted_teammates_use_real_day_one_handlers() -> anyhow::Resu
         }
         let overview = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}"), Some(&cookie), Value::Null).await?;
         assert_eq!(overview.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
-            "{case}: authz/admin_overview.rs:20 gates People, Groups and Roles");
+            "{case}: authz/admin_overview.rs:22 gates People, Groups and Roles");
         let access = admission_http(&state, "GET", &format!("/api/v1/admin/organizations/{org}/resources/{project}/access"), Some(&cookie), Value::Null).await?;
         assert_eq!(access.status(), if administrator { StatusCode::OK } else { StatusCode::FORBIDDEN },
             "{case}: Access settings on this project");

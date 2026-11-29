@@ -11,7 +11,7 @@ import { memberName } from './member-name.mjs';
 import { startImageLine } from './start-image.mjs';
 import { displayTitle } from './display-title.mjs';
 import { splitFrontmatter } from './markdown.mjs';
-import { knowledgeHash } from './knowledge.mjs';
+import { knowledgeHash, waitingOnNames } from './knowledge.mjs';
 import { kindLabel, kindWithArticle, knowledgeKind } from './knowledge-kind.mjs';
 import { revisionRuns } from './revision-runs.mjs';
 
@@ -125,7 +125,7 @@ function changes(thread) {
     const raisedBy = changeOrigin(change).raisedBy ?? change.requestedBy ?? null;
     const [actor, verb, at, status] = change.state === 'merged' ? [change.approvedBy, 'merged', change.approvedAt ?? change.updatedAt, shipped(change.id)]
       : change.state === 'rejected' ? [change.rejectedBy, 'dropped', change.rejectedAt ?? change.updatedAt, null]
-        : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · it conflicts with its base branch']
+        : change.state === 'held' ? [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review · conflicts with its base']
           : [raisedBy, null, change.updatedAt ?? change.raisedAt, 'Awaiting review'];
     if (!valid(at)) return [];
     const text = verb ? (actor ? `${actor} ${verb}` : kindLabel(verb)) : (actor ?? 'A change');
@@ -205,7 +205,7 @@ function knowledge(thread) {
     const line = (suffix, at, text) => valid(at) ? [{ key: `knowledge:${artifact.id}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: artifact.id, href: null }] : [];
     const verb = type === 'decision' || proposal ? 'proposed' : 'published';
     const by = artifact.publishedAt ? artifact.publishedBy : artifact.attachedBy;
-    const waiting = verb === 'proposed' && !artifact.acceptedAt && !proposal?.acceptedAt ? waitingOn(proposalEntry(thread, artifact.fileId)) : null;
+    const waiting = verb === 'proposed' && !artifact.acceptedAt && !proposal?.acceptedAt ? waitingOn(proposalEntry(thread, artifact.fileId), thread.viewerId) : null;
     return [
       // Dated by the document's own first publication; a document put on the thread later also
       // says so, quietly, at that time.
@@ -229,7 +229,7 @@ function knowledge(thread) {
     const entry = proposalEntry(thread, proposal.fileId);
     const line = (suffix, at, text, detail = null) => valid(at) ? [{ key: `proposal:${proposal.fileId}:${proposal.revision}:${suffix}`, kind: 'knowledge', at, text, change: title, artifactId: null, href, detail }] : [];
     return [
-      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry))
+      ...line('proposed', proposal.proposedAt, said(entry?.by?.name ?? null, 'proposed', kindWithArticle(type)), waitingOn(entry, thread.viewerId))
         .map(event => ({ ...event, actor: entry?.by?.name ?? null })),
       ...line('accepted', proposal.acceptedAt, accepted(proposal.acceptedBy, type)).map(event => ({ ...event, actor: proposal.acceptedBy ?? null })),
     ];
@@ -242,48 +242,85 @@ function proposalEntry(thread, fileId) {
   return (thread.conversation ?? []).find(entry => entry?.kind === 'proposal' && entry.about?.id === fileId) ?? null;
 }
 
-/** "Waiting on Ana and Ben": the deciders a proposal names. Naming them routes it; any approver may decide. */
-function waitingOn(entry) {
-  const names = (entry?.to ?? []).map(member => member?.name).filter(Boolean);
-  if (!names.length) return null;
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
-  return `Waiting on ${list}`;
+/** "Waiting on you and Ben": the deciders a proposal names. Naming them routes it; any approver may decide. */
+function waitingOn(entry, viewerId) {
+  const list = waitingOnNames(entry?.to, viewerId);
+  return list ? `Waiting on ${list}` : null;
+}
+
+const PRIMARY_OUTCOME_STATES = new Set(['closed', 'reopened', 'finished', 'more_coming', 'completed', 'failed', 'stopped']);
+
+/**
+ * Visibility tier of a conversation entry (`thread_conversation.rs`): 'primary', 'quiet', or
+ * 'hidden'. Uses the server-classified `entry.visibility` when present and falls back to the
+ * identical classification for older payloads or test fixtures.
+ */
+export function entryVisibility(entry) {
+  if (entry?.visibility === 'primary' || entry?.visibility === 'quiet' || entry?.visibility === 'hidden') {
+    return entry.visibility;
+  }
+  switch (entry?.kind) {
+    case 'comment':
+    case 'media':
+    case 'change':
+    case 'revision':
+    case 'review_requested':
+    case 'shared':
+      return 'primary';
+    case 'outcome':
+      return PRIMARY_OUTCOME_STATES.has(entry.data?.state) ? 'primary' : 'hidden';
+    case 'joined':
+    case 'participant_added':
+    case 'participant_removed':
+    case 'nudge':
+      return 'quiet';
+    default:
+      return 'hidden';
+  }
 }
 
 /**
- * What people did around the thread that no other line shows, attributed: someone added or
- * removed, a comment on a proposal or a change, a proposal's revision (v1 → v2, with what changed
- * and the exchange it answers), a review request, a document shared, and a proposal rejected or retired. Joins,
- * changes, acceptances and outcomes have their own lines above; messages are bubbles. Back-to-back
- * revisions of one document by one person are one line (`revisionRuns`).
+ * What people did around the thread that no other line shows, attributed. Joins, changes,
+ * acceptances and outcomes have their own lines; messages and comments are bubbles; back-to-back
+ * revisions are one line (`revisionRuns`). Visibility follows the server's classification.
  */
 function conversation(thread) {
   return revisionRuns((thread.conversation ?? []).filter(entry => entry && valid(entry.at))).flatMap(entry => {
     const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
-    switch (entry.kind) {
-      case 'participant_added':
-      case 'participant_removed':
+    const visibility = entryVisibility(entry);
+    if (visibility === 'hidden') {
+      // Rejected and retired proposals keep their dedicated web timeline line even though
+      // decisions are excluded from Slack two-way sync.
+      return entry.kind === 'decision' && ['reject', 'retire'].includes(entry.data?.action)
+        ? [{ ...base, quote: entry.body ?? null }]
+        : [];
+    }
+    if (visibility === 'quiet') {
+      if (entry.kind === 'joined') return [];
+      if (entry.kind === 'participant_added' || entry.kind === 'participant_removed') {
         return [{ ...base, kind: 'person', system: true }];
-      // A comment, on the thread or on one of its changes or proposals, is a person's words: a
-      // bubble (`exchangeMessages`), with what it is about above it.
+      }
+      return [{ ...base, system: true }];
+    }
+    switch (entry.kind) {
+      // Comments are bubbles (`exchangeMessages`); media and changes have dedicated renderers.
       case 'comment':
+      case 'media':
+      case 'change':
         return [];
-      case 'review_requested':
-      case 'shared':
-        return [{ ...base, quote: entry.body ?? null }];
       case 'revision': {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
         // A line that carries its two versions opens on its changes in the side panel.
         const artifactId = thread.projectId && revisionVersions(entry) ? revisionRecordId(entry.entryId) : null;
-        return [{ ...base, artifactId, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
+        // Its change note, the writer's reason, is quoted under the line.
+        return [{ ...base, artifactId, quote: entry.body ?? null, detail: [entry.data?.changed, answered].filter(Boolean).join(' · ') || null }];
       }
-      case 'decision':
-        return ['reject', 'retire'].includes(entry.data?.action) ? [{ ...base, quote: entry.body ?? null }] : [];
       // Close and Reopen (decision 3b0dca1d): "<name> closed the thread as finished: <note>".
+      // Delivery endings and results are rendered by `ending` and `results`.
       case 'outcome':
         return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
       default:
-        return [];
+        return [{ ...base, quote: entry.body ?? null }];
     }
   });
 }
@@ -353,10 +390,16 @@ export function exchangeMessages(thread) {
     const marked = [...String(entry.body ?? '').matchAll(MEDIA_MARK)].map(match => match[1]);
     const mediaIds = [...new Set([...(entry.data?.mediaIds ?? []), ...marked])];
     const about = aboutOf(thread, entry);
+    // A delivery sandbox writes as the member it works for: its bubble says whose sandbox it is,
+    // and it is never the viewer's own words.
+    const sandbox = entry.kind === 'comment' && entry.data?.agent === 'delivery-sandbox';
+    const author = sandbox
+      ? `Delivery sandbox · for ${entry.by?.name ?? 'a teammate'}`
+      : entry.by?.name ?? 'A teammate';
     return {
-      id: `entry:${entry.entryId}`, author: entry.by?.name ?? 'A teammate', authorId: entry.by?.memberId ?? undefined,
+      id: `entry:${entry.entryId}`, author, authorId: sandbox ? undefined : entry.by?.memberId ?? undefined,
       text: String(entry.body ?? '').replace(MEDIA_MARK, '').replace(/[ \t]+\n/g, '\n').trim(), at: entry.at,
-      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(viewer && entry.by?.memberId === viewer),
+      metadata: entry.kind === 'message' && to.length ? `${verb} ${to.join(', ')}` : null, exchange: true, outgoing: Boolean(!sandbox && viewer && entry.by?.memberId === viewer),
       ...(mediaIds.length ? { mediaIds } : {}), ...(about ? { about } : {}),
       // Which agents acted on it, under the bubble (`pickups.rs`).
       ...(entry.pickedUp?.length ? { pickedUp: entry.pickedUp.filter(pickup => pickup?.as && valid(pickup.at)) } : {}),

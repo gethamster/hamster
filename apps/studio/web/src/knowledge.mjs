@@ -95,9 +95,12 @@ export function knowledgeTypeLabel(type) {
   return type.charAt(0).toUpperCase() + type.slice(1);
 }
 
-/** A document's kind and standing as one small badge reads them, for example "Decision · Proposed". */
-export function kindAndStanding(type, standing) {
-  return `${knowledgeTypeLabel(type)} · ${standingLabel(standing)}`;
+/** "you and Ben Okafor": the people a proposal waits on, the viewer as "you" and first; null for nobody. */
+export function waitingOnNames(members, viewerId) {
+  const names = (members ?? []).map(member => viewerId && member?.memberId === viewerId ? "you" : member?.name).filter(Boolean)
+    .sort((a, b) => Number(b === "you") - Number(a === "you"));
+  if (!names.length) return null;
+  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
 
 /** What Share says on a document: a proposal asks the person to review or decide it; anything
@@ -158,4 +161,36 @@ export function listedDocuments(items, groupByType) {
     groups.set(label, [...(groups.get(label) ?? []), item]);
   }
   return [...groups].sort(([a], [b]) => a.localeCompare(b)).map(([label, grouped]) => ({ label, items: grouped }));
+}
+
+/**
+ * What a pending version changes, as short lines for the "Changes proposed" panel: the title as
+ * before → after, then the changed sections, then lines added and removed. `changes` is the
+ * server's comparison (`what_changed`): `titleBefore`/`titleAfter` only when the title changed.
+ */
+export function pendingChangeLines(changes) {
+  if (!changes) return [];
+  const lines = [];
+  if (changes.titleAfter != null && changes.titleBefore !== changes.titleAfter) {
+    lines.push(`Title: “${changes.titleBefore ?? ""}” → “${changes.titleAfter}”`);
+  }
+  const sections = (changes.sections ?? []).filter(section => section !== "title");
+  if (sections.length) lines.push(`Sections changed: ${sections.join(", ")}`);
+  const added = changes.linesAdded ?? 0, removed = changes.linesRemoved ?? 0;
+  if (added || removed) lines.push(`${added} ${added === 1 ? "line" : "lines"} added, ${removed} removed`);
+  return lines;
+}
+
+/**
+ * A reason split into the amendments an older rationale ran together ("Amended: …" paragraphs),
+ * so each shows as its own item. A paragraph that starts no amendment belongs to the one before.
+ */
+export function reasonItems(reason) {
+  const items = [];
+  for (const paragraph of String(reason ?? "").split(/\n{2,}/).map(part => part.trim()).filter(Boolean)) {
+    const amended = paragraph.match(/^Amended:\s*([\s\S]*)$/);
+    if (amended || !items.length) items.push(amended ? amended[1].trim() : paragraph);
+    else items[items.length - 1] += `\n\n${paragraph}`;
+  }
+  return items;
 }

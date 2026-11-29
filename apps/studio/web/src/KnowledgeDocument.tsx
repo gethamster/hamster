@@ -4,7 +4,7 @@ import { KnowledgeVersions, VersionDiff } from "./KnowledgeVersions";
 import { KnowledgeStanding } from "./KnowledgeList";
 import { MarkdownView } from "./MarkdownView";
 import { documentBody, splitFrontmatter } from "./markdown.mjs";
-import { receiptSentence } from "./knowledge.mjs";
+import { pendingChangeLines, reasonItems, receiptSentence } from "./knowledge.mjs";
 import { PageTabs } from "./components/PageTabs";
 import { DocumentByline } from "./components/DocumentByline";
 import { DocumentShareAction } from "./components/DocumentShareAction";
@@ -30,8 +30,9 @@ import { changeNotice, decidedElsewhere, settledLine } from "./decision-freshnes
 type View = "document" | "activity" | "people" | "links" | "versions";
 /** Small muted text under the document: notes, rationales, the empty Links line. */
 const meta = "text-xs text-muted-foreground wrap-anywhere";
-export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true }: {
+export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onShared, onClose, onSaved, rationale, setRationale, decisionError, pending: busy, open, decide, version = null, pinned = false, active = true, closable = true }: {
   view: DocumentView; projectId: string; active?: boolean; onClose: () => void; onSaved: (view: DocumentView) => void;
+  /** Whether the pane draws its own close; a phone's Back to knowledge closes it instead. */ closable?: boolean;
   /** Who may be shared with (the organization's people), and who is sharing. */ orgId: string; currentUserId: string; onShared: () => void;
   rationale: string; setRationale: (value: string) => void; decisionError: string; pending: boolean;
   /** A version link's revision: the history opens at it. */ version?: string | null;
@@ -62,7 +63,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
   const unsaved = draft.title !== (view.document.title || "") || draft.content !== splitFrontmatter(view.document.content).body;
   const contributors = view.contributors ?? [...new Map(view.history.filter(entry => entry.actorId).map(entry => [entry.actorId!, { id: entry.actorId!, name: entry.actor }])).values()];
   const activity = [
-    ...view.history.map(entry => ({ id: `version:${entry.revision}`, at: entry.at, actor: entry.actor, detail: "Updated document", rationale: "", icon: <History aria-hidden="true" /> })),
+    ...view.history.map(entry => ({ id: `version:${entry.revision}`, at: entry.at, actor: entry.actor, detail: "Updated document", rationale: entry.reason ?? "", icon: <History aria-hidden="true" /> })),
     ...view.receipts.map(receipt => ({ id: `receipt:${receipt.id}`, at: receipt.at, actor: receipt.actor, detail: receiptSentence(receipt), rationale: receipt.rationale, icon: <FileCheck2 aria-hidden="true" /> })),
   ].sort((left, right) => Date.parse(right.at) - Date.parse(left.at));
   const reasonId = useId();
@@ -81,25 +82,20 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       ]} />} actions={<>
         <DocumentShareAction projectId={projectId} documentId={view.document.id} orgId={orgId} standing={view.document.standing}
           currentUserId={currentUserId} sharedWith={view.sharedWith ?? []} onShared={onShared} />
-        <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>
+        {closable && <Button variant="ghost" size="icon-sm" aria-label="Close knowledge" onClick={onClose}><X size={16} /></Button>}
       </>} />
-    <div className="knowledge-document-body min-h-0 flex-1 overflow-y-auto overscroll-contain">
+    <div className="knowledge-document-body relative -me-(--pane-content-inset) min-h-0 flex-1 overflow-y-auto overscroll-contain pe-(--pane-content-inset)">
     {pinned && <p className={`${meta} mb-4`} role="status">This link named an earlier version. This is the current version; earlier ones are in the version history.</p>}
     {section === "versions" && <KnowledgeVersions view={view} projectId={projectId} initial={version} />}
     {section === "document" && <>
       <div className="px-2"><PanelContentHeader title={<InlineDocumentField title value={draft.title} onChange={draft.setTitle} onCommit={() => void draft.save()}
         label="Document title" placeholder="Untitled" readOnly={draft.locked} />} /></div>
-      <DocumentByline type={view.document.type} standing={view.document.standing} showStanding={false} proposedBy={view.proposedBy} waitingOn={view.waitingOn} />
+      <DocumentByline type={view.document.type} standing={view.document.standing} proposedBy={view.proposedBy} waitingOn={view.waitingOn} viewerId={currentUserId} />
       {view.document.term && <TermFacts term={view.document.term} />}
       {view.document.term && view.document.term.represents.length > 0 && <TermAnchors active={active} projectId={projectId} termId={view.document.id} />}
       <div className="px-2"><InlineDocumentField value={draft.content} onChange={draft.setContent} onCommit={() => void draft.save()} label="Document content" placeholder="Start writing"
         readOnly={draft.locked} renderValue={content => <MarkdownView content={documentBody(splitFrontmatter(content).body).body} frontmatter={false} />} /></div>
-      {pending && <Card size="sm" className="my-4 bg-muted px-4" role="region" aria-label="Changes proposed">
-        <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><strong className="font-medium">Changes proposed</strong><span className={meta}>The accepted text stays current until a person accepts them.</span>
-          <Button variant="ghost" size="sm" className="ml-auto" aria-expanded={showPending} onClick={() => setShowPending(value => !value)}>{showPending ? "Hide diff" : "View diff"}</Button></div>
-        {pending.rationale && <p className={meta}>{pending.rationale}</p>}
-        {showPending && <VersionDiff before={splitFrontmatter(view.document.content).body} after={splitFrontmatter(pending.content).body} />}
-      </Card>}
+      {pending && <PendingChanges pending={pending} current={view.document} showDiff={showPending} onToggleDiff={() => setShowPending(value => !value)} />}
     </>}
     {draft.error && <div className="my-4 flex flex-wrap items-center gap-2 text-sm text-destructive" role="alert"><p className="basis-full">{draft.error}</p><Button size="sm" variant="secondary" onClick={() => void draft.save()}>Retry</Button><Button size="sm" variant="ghost" onClick={() => void draft.discard()}>Discard my changes</Button></div>}
     {section === "people" && (contributors.length ? <PeopleList people={contributors} /> : <Empty className="min-h-full"><EmptyDescription className="text-base">No contributors yet.</EmptyDescription></Empty>)}
@@ -108,7 +104,7 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       <TimelineRun dates role="list" aria-label="Document activity" className="document-activity px-2">
         {activity.map(event => <TimelineRow key={event.id} role="listitem" icon={event.icon}
           date={<time dateTime={event.at}>{formatHistoryDate(event.at)}</time>}>
-          <strong className="font-medium">{event.actor}</strong>
+          <strong className="font-medium wrap-anywhere">{event.actor}</strong>
           <p className="m-0 text-xs text-muted-foreground">{event.detail}</p>
           {event.rationale && <p className="m-0 wrap-anywhere">{event.rationale}</p>}
         </TimelineRow>)}
@@ -138,4 +134,31 @@ export function KnowledgeDocument({ view, projectId, orgId, currentUserId, onSha
       disabled={busy || unsaved} pending={busy} reason={reasonField} error={decisionError}
       onDecide={action => void decide(action, pending?.id)} />}
   </section>;
+}
+
+/**
+ * A pending version of accepted guidance: what it changes (title, sections, lines), who proposed
+ * it and why, and the full diff on request. The accepted text stays current until it is accepted.
+ */
+function PendingChanges({ pending, current, showDiff, onToggleDiff }: {
+  pending: NonNullable<DocumentView["pending"]>; current: DocumentView["document"]; showDiff: boolean; onToggleDiff: () => void;
+}) {
+  const changes = pendingChangeLines(pending.changes);
+  const reasons = reasonItems(pending.reason);
+  const by = pending.proposedBy;
+  const titleBefore = pending.changes?.titleAfter != null ? `# ${pending.changes.titleBefore ?? ""}\n\n` : "";
+  const titleAfter = pending.changes?.titleAfter != null ? `# ${pending.changes.titleAfter}\n\n` : "";
+  return <Card size="sm" className="my-4 gap-2 bg-muted px-4" role="region" aria-label="Changes proposed">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><strong className="font-medium">Changes proposed</strong><span className={meta}>The accepted text stays current until a person accepts them.</span>
+      <Button variant="ghost" size="sm" className="ml-auto" aria-expanded={showDiff} onClick={onToggleDiff}>{showDiff ? "Hide diff" : "View diff"}</Button></div>
+    {changes.length > 0 && <ul className="m-0 flex list-none flex-col gap-1 p-0 text-sm" aria-label="What changes">
+      {changes.map(line => <li key={line} className="wrap-anywhere">{line}</li>)}
+    </ul>}
+    {by && <p className={meta}>Proposed by {by.actor}{by.at ? <> · <time dateTime={by.at}>{formatHistoryDate(by.at)}</time></> : null}</p>}
+    {reasons.length === 1 && <p className="m-0 text-sm wrap-anywhere">{reasons[0]}</p>}
+    {reasons.length > 1 && <ul className="m-0 flex list-disc flex-col gap-1 pl-5 text-sm" aria-label="Reasons">
+      {reasons.map((reason, index) => <li key={index} className="wrap-anywhere">{reason}</li>)}
+    </ul>}
+    {showDiff && <VersionDiff before={titleBefore + splitFrontmatter(current.content).body} after={titleAfter + splitFrontmatter(pending.content).body} />}
+  </Card>;
 }

@@ -2808,6 +2808,62 @@
     },
     {
       "server": "instance",
+      "name": "read vocabulary/status",
+      "description": "How vocabulary learning is going in the project: each term with its origin, standing, sources in plain words and the runs and agent builds that changed it, names held until a person or the code uses them (private-only names counted, not named), evidence by source, by who wrote it and by state, recent runs, code scans and convergence gauges over 30 days. A private source names no conversation. Current project read permission is required.",
+      "kind": "read",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant and per-document read access as knowledge reads, not approve, edit or admin authority.",
+      "journeySteps": [
+        {
+          "flow": "project-learning",
+          "step": "vocabulary-grows-from-the-teams-code"
+        },
+        {
+          "flow": "project-learning",
+          "step": "read-how-learning-is-going"
+        },
+        {
+          "flow": "project-learning",
+          "step": "vocabulary-learns-from-the-shared-record"
+        },
+        {
+          "flow": "project-learning",
+          "step": "names-only-agents-use-wait"
+        },
+        {
+          "flow": "project-learning",
+          "step": "a-bad-definition-keeps-its-batch"
+        },
+        {
+          "flow": "project-learning",
+          "step": "terms-relate-from-peoples-words"
+        }
+      ],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "read",
+      "path": "vocabulary/status",
+      "availability": []
+    },
+    {
+      "server": "instance",
+      "name": "read vocabulary/changes[?limit=1-200]",
+      "description": "The Vocabulary changed feed, newest first: each learned, corrected, related, merged, retired or undone change in a plain line, who or what made it, and for a retired term why as one fixed kind (unused for 90 days, withdrawn evidence, merged into a term, or a person). Current project read permission is required.",
+      "kind": "read",
+      "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires the same live-grant access as knowledge reads, not approve, edit or admin authority.",
+      "journeySteps": [
+        {
+          "flow": "project-learning",
+          "step": "retired-terms-say-why"
+        }
+      ],
+      "surface": "path",
+      "cardOnly": false,
+      "verb": "read",
+      "path": "vocabulary/changes[?limit=1-200]",
+      "availability": []
+    },
+    {
+      "server": "instance",
       "name": "search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
       "description": "Finds accepted vocabulary terms mentioned in text, including matches through aliases. Terms come only from documents you can currently read, and a term outside the visible graph returns NotFound. Searching only accepted terms reflects their standing, not an additional permission grant. The instance bearer token must be valid, unexpired and unrevoked. Current project read permission is required even for an empty corpus.",
       "kind": "read",
@@ -3011,7 +3067,7 @@
     },
     {
       "server": "instance",
-      "name": "read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
+      "name": "read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&q=<words>][&limit=1-100][&offset=<offset>]",
       "description": "Lists your sent or received messages, defaulting to the inbox. The instance bearer token must be valid, unexpired and unrevoked.",
       "kind": "read",
       "caller": "Requires an active instance connection, active user and membership in this instance, and read access to the home and connection-covered selected projects. Requires project read permission and visibility as the sender or a recipient.",
@@ -3019,7 +3075,7 @@
       "surface": "path",
       "cardOnly": false,
       "verb": "read",
-      "path": "messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
+      "path": "messages[?box=inbox|sent][&state=pending|replied|acknowledged][&q=<words>][&limit=1-100][&offset=<offset>]",
       "availability": []
     },
     {
@@ -3393,6 +3449,8 @@
         "instance:update knowledge/<documentId>/decision?key=<key>&revision=<revision>",
         "instance:create knowledge/<document path>?key=<key>",
         "instance:read vocabulary[?standing=<standing>][&limit=1-500][&revision=<revision>]",
+        "instance:read vocabulary/status",
+        "instance:read vocabulary/changes[?limit=1-200]",
         "instance:search vocabulary?q=<text>[&limit=1-64][&revision=<revision>]",
         "instance:read vocabulary/<termId>[?revision=<revision>]",
         "instance:read memory[?limit=1-50]",
@@ -3414,7 +3472,7 @@
         "instance:read teammates",
         "instance:message teammates/<memberId>?key=<key>",
         "instance:message teammates?key=<key>&to=<memberId>,<memberId>",
-        "instance:read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&limit=1-100][&offset=<offset>]",
+        "instance:read messages[?box=inbox|sent][&state=pending|replied|acknowledged][&q=<words>][&limit=1-100][&offset=<offset>]",
         "instance:read messages/<messageId>",
         "instance:update messages/<messageId>?key=<key>"
       ]
@@ -3504,6 +3562,446 @@
   ],
   "flowMap": {
     "actions": {
+      "D62": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery sandbox reads its coding session's outbox while it works and posts each short comment on the thread, as the delivery sandbox's for its member, as thread.activity.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-session-posts-its-own-progress"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D63": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A comment naming a commit, a path, an id or a test count goes back to the coding session with the reason, and only the rewritten one reaches the thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-comment-that-breaks-the-rules-goes-back"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D64": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery publishes the session's design choice on the thread as proposed and tells the member who asked, while the work carries on.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-design-choice-goes-up-and-the-work-carries-on"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D65": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The delivery publishes the session's lesson on the thread, or revises the lesson that already says it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-lesson-is-saved-as-it-happens"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D70": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A delivery sandbox the memory limit ended a process in moves up one size, to Large at most, carries on there, and says so once on the thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-sandbox-that-runs-out-of-memory-moves-up"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D71": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "An admin's bot reads the project's delivery settings and saves Docker, the default size and the largest size among the sizes the installation offers; Settings > Delivery shows and changes the same settings.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "an-admin-sets-docker-and-sizes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D72": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "With the project's Docker off, docker in the delivery sandbox says so in one plain line and fails; the owner never moves the sandbox to Docker, and the session carries on.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "docker-off-says-so-and-the-work-carries-on"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D73": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Studio records each sandbox's size and Docker state when it starts; the thread and its read show them in plain words.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-thread-shows-the-sandboxs-size-and-docker"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D74": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A sandbox that runs out of memory moves up one size at a time, never above the project's largest size.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-step-up-stops-at-the-largest-size"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D75": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Settings > Delivery and the bot's delivery read show each offered sandbox size's hourly price without and with Docker, from the account site's current prices, and say when sandbox time is not charged yet.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "see-what-each-sandbox-size-costs"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D76": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The thread prices its sandbox time at each sandbox's recorded size and Docker state, and leaves it off the bill while charging is off.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "the-thread-shows-its-sandbox-cost"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D77": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The account site records each sandbox allocation the drivers report, with its Docker state, and charges, reserves and refuses nothing while sandbox charging is off.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "nothing-is-charged-until-charging-is-on"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D78": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "With sandbox charging on, the account site takes each minute after the switch from the organization's credits at the current price version's rate for the sandbox's size, with or without Docker.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "charging-takes-each-minute-from-credits"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D79": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A Standalone install shows no sandbox prices or costs, and says sandbox time is not billed.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "29-sandbox-billing.json",
+                "step": "standalone-is-never-billed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D66": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "At completion the delivery raises the thread's change with the report's title, description and screenshots.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-sandbox-raises-its-own-change"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D67": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Checks the session could not run go in the change's description and a handoff comment, and the thread closes out as More coming.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "unchecked-work-keeps-the-thread-open"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D80": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When a thread's delivery sandbox starts, the owner places the documents the thread follows in full, an index of every other document and the bound revision; the install setting SYSTEM_DELIVERY_KNOWLEDGE=full places the whole tree instead.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-sandbox-starts-with-guidance-and-an-index"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D81": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "The coding session reads a document or searches every document with system-agent knowledge, through the sandbox relay under the thread's grant; Studio answers at the bound revision and logs each fetch.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "the-session-fetches-knowledge-on-demand"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D82": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Knowledge search matches lines as rg does, with the same regex engine, -i, -w and --regex, in pages of at most 200 documents.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "knowledge-search-finds-what-rg-finds"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D83": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A knowledge fetch nobody answers fails within 20 seconds with a plain message; the sandbox records it and the fetch log gets it once Hamster is back.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-fetch-fails-clearly-when-hamster-is-down"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D69": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A coding session stopped by a move to the Docker-capable sandbox waits for the move and continues there; the thread hears of it once.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-docker-move-keeps-the-same-coding-agent"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D68": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A blocked delivery asks one line of at most 140 characters with two to four options, as the session wrote it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "28-sandbox-reports.json",
+                "step": "a-blocked-question-is-one-short-line"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
         "B15": {
           "moves": [
             {
@@ -11504,6 +12002,46 @@
         "findings": [],
         "otherPaths": []
       },
+      "E40": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A title or wording amendment that keeps the meaning, from someone who may approve, applies to accepted guidance at once; the version keeps its reason and the thread shows the change to its followers.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "a-title-fix-applies-at-once"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E41": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "A pending version of accepted guidance shows what it changes (title, sections, lines), who proposed it and their reason, with the full diff on request.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "4-decide.json",
+                "step": "changes-proposed-says-what-changes"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E36": {
         "moves": [
           {
@@ -11517,6 +12055,66 @@
                 "kind": "journey",
                 "file": "24-thread-conversation.json",
                 "step": "a-burst-is-one-call"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E37": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief asks one line of at most 140 characters with two to four options; the tool refuses a longer question and Chief asks again. Search and the conversation show the line, its links and its options as buttons, with no Details.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-question-is-one-line-with-options"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E38": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Before anything counts what waits for the person, a question whose thread moved on (a change raised or merged, the thread closed out or stopped) or whose subject is gone ends with its reason; answering returns gone.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-stale-question-ends-itself"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E39": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "An ask from the person's own agent that only relays a question, a feedback request or a report to them gets no question: Chief says to ask in the session, comment on the thread and report to the coordinator.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-session-asks-its-own-person"
               }
             ]
           }
@@ -11980,6 +12578,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E43": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "studio",
+            "text": "View changes on a revision line opens the changes in the side panel or the phone drawer under its tabs, Current version and close; only the content below them scrolls, with its scrollbar at the panel's edge, and the page and the chat stay where they are.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "24-thread-conversation.json",
+                "step": "the-docked-changes-scroll"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E33": {
         "moves": [
           {
@@ -11993,6 +12611,126 @@
                 "kind": "journey",
                 "file": "25-chief.json",
                 "step": "a-failed-ask-says-what-failed"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E48": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Hamster learns which terms are a kind of or part of others, or the same as a term in another project, from sentences people write; keeps a person's note on how to write about a term; and says in the feed why each retired term left.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "16-project-learning.json",
+                "step": "terms-relate-from-peoples-words"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E47": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Hamster reads the team's new comments, thread titles, change descriptions and published documents, learns names people and the code use, holds names only agents use, and keeps the sound part of a batch when one definition is refused.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "16-project-learning.json",
+                "step": "vocabulary-learns-from-the-shared-record"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E44": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Hamster checks the project's Our Git repositories for a new commit on the base branch, scans it, and learns the vocabulary one code area at a time while deliveries keep running; each learned term names the code it came from.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "16-project-learning.json",
+                "step": "vocabulary-grows-from-the-teams-code"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E45": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Chief lists, reads and saves every knowledge document in pages, so nothing past a fixed number is dropped, and a publication removes only documents that were really deleted.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "chief-keeps-every-knowledge-file-at-any-size"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E46": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "Once the team workspace's agent has made no call for five minutes, the workspace moves to the newly installed agent between Chief's turns, even while people read its conversations in Studio.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-busy-workspace-takes-the-new-agent-between-turns"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "E42": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "When knowledge search or the live lists are too slow, Chief refreshes its copy of the team's knowledge and reads the files itself, at the paths its file tools use or, in a shell command, at the same path without the workspace prefix.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "chief-reads-knowledge-files-when-search-is-slow"
               }
             ]
           }

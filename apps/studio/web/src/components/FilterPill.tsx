@@ -38,7 +38,7 @@ export function FilterPill({ values, options, onChange, singularLabel, pluralLab
         <Select.List>
           {items.map(item => <Select.Item key={item.value} value={item.value} className="overlay-item filter-pill-option">
             <span className="overlay-item-check"><Select.ItemIndicator><Check size={14} /></Select.ItemIndicator></span>
-            <Select.ItemText>{label(item.value)}</Select.ItemText>
+            <Select.ItemText className="overlay-item-label">{label(item.value)}</Select.ItemText>
           </Select.Item>)}
         </Select.List>
       </Select.Popup>

@@ -33,14 +33,18 @@ use uuid::Uuid;
 const DEFAULT_MUTE: Duration = Duration::days(1);
 const LONGEST_MUTE: Duration = Duration::days(365);
 
-pub(crate) const USAGE: &str = concat!("Commands:\n\
+pub(crate) const USAGE: &str = concat!(
+    "Commands:\n\
     • `/hamster ambient off|shadow|on` sets how this channel takes part without being asked (organization admins).\n\
     • `/hamster mute [channel|thread <message link>] [for 1d|forever]` stops unasked posts. The default is one day.\n\
     • `/hamster unmute [channel|thread <message link>]` ends a mute.\n\
-    • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.
+    • `/hamster quiet on|off` keeps your own messages out of my unasked notes. Mentions and direct messages still work.\n\
     • `/hamster dm off|on` stops or restarts questions I send you in a direct message.\n\
     • `/hamster pending` shows what waits for you.\n\
-    • `/hamster updates` sends all your ", studio_core::product_name!(), " updates to you here, in direct messages.");
+    • `/hamster updates` sends all your ",
+    studio_core::product_name!(),
+    " updates to you here, in direct messages."
+);
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -189,6 +193,11 @@ pub(crate) async fn run(
 ) -> AppResult<String> {
     let command = match parse(text, conversation) {
         Ok(command) => command,
+        // `/hamster ambient` with no mode is how a person asks what this channel does now.
+        Err(_) if ambient_query(text) && !provider.private_conversation(conversation) => {
+            let mode = channels::mode(&state.pool, install, conversation).await?;
+            return Ok(ambient_status(mode));
+        }
         Err(sentence) => return Ok(sentence),
     };
     if let Command::Dm(on) = command {
@@ -299,10 +308,14 @@ async fn pending(
     let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
         return Ok(LINK_FIRST.into());
     };
-    let (text, total) = super::prompts::waiting(state, install, user, &grant).await?;
-    let origin = state.config.origin().trim_end_matches('/');
-    let open = if total > 0 && !origin.is_empty() {
-        format!("\n{}", super::prompts::in_supabuild("Open them", origin))
+    let super::prompts::Waiting {
+        text,
+        total,
+        messages,
+    } = super::prompts::waiting(state, install, user, &grant).await?;
+    let open_at = super::prompts::summary_open(state.config.origin(), &messages);
+    let open = if total > 0 && !open_at.is_empty() {
+        format!("\n{}", super::prompts::in_supabuild("Open them", &open_at))
     } else {
         String::new()
     };
@@ -383,6 +396,35 @@ pub(crate) const UPDATES_ON: &str = concat!(
     studio_core::product_name!(),
     " updates now come to you here, in direct messages: questions, decisions and teammates' messages, plus a short line when work progresses, finishes or fails. Reply under one to answer it. Run `/hamster dm off` to stop."
 );
+
+/// `/hamster ambient` and nothing else: the person wants the channel's current mode.
+fn ambient_query(text: &str) -> bool {
+    let mut words = text.split_whitespace();
+    matches!(
+        (
+            words
+                .next()
+                .map(|word| word.eq_ignore_ascii_case("ambient")),
+            words.next(),
+        ),
+        (Some(true), None)
+    )
+}
+
+fn ambient_status(mode: Mode) -> String {
+    let now = match mode {
+        Mode::On => {
+            "Ambient engagement is on in this channel. I may add a short note or a reaction when something relevant comes up."
+        }
+        Mode::Shadow => {
+            "Ambient engagement is in shadow mode in this channel. I judge messages and record each decision, but I post nothing."
+        }
+        Mode::Off => {
+            "Ambient engagement is off in this channel. I answer mentions and direct messages only."
+        }
+    };
+    format!("{now} An organization admin changes it with `/hamster ambient off`, `shadow` or `on`.")
+}
 
 fn dm_on_reply(install_enabled: bool) -> &'static str {
     if install_enabled {

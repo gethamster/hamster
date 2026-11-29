@@ -40,6 +40,8 @@ struct Scripted {
     /// A create leaves its sandbox failed, as when the workload never serves.
     create_fails: Mutex<bool>,
     create_refused: Mutex<bool>,
+    /// The gateway refuses a replay of a request it admitted whose answer was lost.
+    create_uncertain: Mutex<bool>,
     lookup_denied: Mutex<bool>,
     /// A successful admission response is lost after allocation.
     ambiguous_create: Mutex<bool>,
@@ -71,6 +73,8 @@ struct Scripted {
     /// Files written into sandboxes: (guest path, bytes).
     uploads: Mutex<Vec<(String, Vec<u8>)>>,
     docker_requests: Mutex<Vec<String>>,
+    /// The `oom_kill` count the sandbox's memory cgroup reports; None: unreadable.
+    oom_kills: Mutex<Option<u64>>,
     /// Commands in the sandbox are refused, as when a gateway restart invalidated
     /// its supervisor's token.
     exec_unauthenticated: Mutex<bool>,
@@ -214,6 +218,10 @@ impl Placement for Scripted {
         _: &str,
         command: Vec<String>,
     ) -> Result<Vec<u8>> {
+        if command.get(1).map(String::as_str) == Some("/sys/fs/cgroup/memory.events") {
+            let kills = (*self.oom_kills.lock().unwrap()).context("no memory cgroup")?;
+            return Ok(format!("low 0\nhigh 0\nmax 3\noom 1\noom_kill {kills}\n").into_bytes());
+        }
         if command.get(1).map(String::as_str) == Some(SERVED_BINDING) {
             let serving = self.serving.lock().unwrap().clone();
             return Ok(serde_json::to_vec(&serving.context("no current boot")?)?);
@@ -350,6 +358,15 @@ impl Placement for Scripted {
             && !*self.ambiguous_create_allocates.lock().unwrap()
         {
             bail!("ambiguous create response");
+        }
+        if *self.create_uncertain.lock().unwrap() {
+            return Err(crate::openshell::rpc::status_error(
+                "OpenShell access returned",
+                &tonic::Status::failed_precondition(
+                    "request is admitted but has no confirmed replayable success; \
+                     reconcile effects before starting a new request",
+                ),
+            ));
         }
         if *self.create_refused.lock().unwrap() {
             return Err(crate::openshell::rpc::status_error(
@@ -795,6 +812,8 @@ fn config(root: &Path, system: &str, identity: &Path) -> Config {
         workspace_image_revision: None,
         sandbox_agent: None,
         retain_replaced_workspaces: false,
+        step_up_runtimes: Vec::new(),
+        thread_sizes: vec![super::size::Size::Standard, super::size::Size::Large],
         root: root.to_owned(),
         sandbox_access: "http://127.0.0.1:1".into(),
         sandbox_workspace: "eval".into(),
@@ -3458,6 +3477,155 @@ async fn docker_request_is_seen_even_after_the_minion_process_exits() {
 }
 
 #[tokio::test]
+async fn a_sandbox_that_ran_out_of_memory_steps_up_to_large_and_stops_there() {
+    use super::size::Size;
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    *h.placement.start_image.lock().unwrap() = Some(stale_base_report());
+    *h.placement.oom_kills.lock().unwrap() = Some(1);
+    // Only a runtime whose operator declared the sizes steps up.
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert!(h.sent("lost").await.is_empty());
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard];
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.next_check.clear();
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    let lost = h.sent("lost").await;
+    assert_eq!(lost.len(), 1);
+    assert_eq!(
+        lost[0]["stepUp"],
+        json!({"from":"standard","to":"large","because":"out_of_memory"})
+    );
+    assert!(
+        lost[0]["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("The sandbox ran out of memory and moved up to Large")
+    );
+    let intent = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert!(intent.step_up && intent.requests.is_empty());
+    assert_eq!(intent.size, Some(Size::Large));
+    let create = intent.create.unwrap();
+    assert_eq!(create.template, "thread-minion-large");
+    assert_eq!(
+        (create.authority.runtime, create.authority.size),
+        (Runtime::Standard, Size::Large)
+    );
+    // The journaled transfer places the Large sandbox and switches over to it.
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = converge_complete(&mut h, &work).await;
+    assert!(
+        h.placement
+            .created_templates
+            .lock()
+            .unwrap()
+            .contains(&("tm-thread1-4".to_owned(), "thread-minion-large".to_owned())),
+        "{:?}",
+        h.placement.created_templates.lock().unwrap()
+    );
+    let moved = h.owner.store.get(THREAD).unwrap().clone();
+    assert_eq!(moved.name, "tm-thread1-4");
+    assert!(moved.promotion.is_none());
+    let authority = moved.authority.unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Standard, Size::Large)
+    );
+    let activate = h.sent("activate").await;
+    assert_eq!(activate[0]["sandboxId"], "tm-thread1-4-id");
+    // A step-up keeps its runtime: its start never reads as a move to Docker.
+    assert_eq!(activate[0]["startImage"]["promoted"], false);
+    // Large is the ceiling for now: running out of memory again moves nothing.
+    h.placement.sandboxes.lock().unwrap().insert(
+        "tm-thread1-4".into(),
+        ("tm-thread1-4-id".into(), Phase::Ready),
+    );
+    let mut ready = desired("run", "ready");
+    ready["generation"] = 4.into();
+    h.owner.next_check.clear();
+    let _ = h.owner.converge(&ready).await;
+    assert_eq!(h.sent("lost").await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_step_up_keeps_its_runtime_and_needs_no_docker_daemon() {
+    use super::size::Size;
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner.config.step_up_runtimes = vec![Runtime::Docker];
+    *h.placement.oom_kills.lock().unwrap() = Some(2);
+    // A local Docker-runtime sandbox has no Docker daemon of its own.
+    *h.placement.docker_cli_missing.lock().unwrap() = true;
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    assert_eq!(h.sent("lost").await.len(), 1);
+    let mut work = desired("run", "lost");
+    work["projectId"] = "8aa4ead3-395c-4c4c-b8cc-c7e132df1dcf".into();
+    let _ = converge_complete(&mut h, &work).await;
+    let moved = h.owner.store.get(THREAD).unwrap().clone();
+    assert!(moved.promotion.is_none(), "{:?}", moved.promotion);
+    let authority = moved.authority.unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Docker, Size::Large)
+    );
+}
+
+#[tokio::test]
+async fn a_thread_that_ends_before_its_step_up_starts_drops_the_move() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(
+        Some(Phase::Ready),
+        vec![lifecycle("lost", 200), lifecycle("retired", 200)],
+    )
+    .await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard];
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    *h.placement.oom_kills.lock().unwrap() = Some(1);
+    h.owner.converge(&desired("run", "ready")).await.unwrap();
+    let intent = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(intent.admission_started, Some(false));
+    // The work finished before the move began: the thread retires, nothing is moved.
+    let mut retire = desired("retire", "lost");
+    retire["sandboxId"] = SANDBOX.into();
+    h.owner.converge(&retire).await.unwrap();
+    assert!(h.owner.store.records.get(THREAD).is_none());
+    assert_eq!(h.sent("retired").await.len(), 1);
+    assert!(h.placement.created_templates.lock().unwrap().is_empty());
+    assert!(h.placement.calls().contains(&format!("delete {NAME}")));
+}
+
+#[tokio::test]
 async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_target() {
     use crate::openshell::runtime::Runtime;
     let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
@@ -3484,6 +3652,9 @@ async fn failed_docker_transfer_keeps_the_source_and_discards_the_uncommitted_ta
                 requests: vec![uuid::Uuid::new_v4().to_string()],
                 workspace_image_revision: None,
                 create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -3572,6 +3743,9 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
                     requests: vec![uuid::Uuid::new_v4().to_string()],
                     workspace_image_revision: None,
                     create: Some(create),
+                    size: None,
+                    step_up: false,
+                    admission_started: None,
                 });
                 record
             })
@@ -3589,6 +3763,304 @@ async fn promotion_places_the_docker_successor_from_the_standard_template() {
             h.placement.created_templates.lock().unwrap()
         );
     }
+}
+
+/// Foundry, 27 November: the gateway refused the Docker successor's policy, then
+/// refused every replay of that request ("admitted but has no confirmed replayable
+/// success"). The thread stayed lost for hours. A refused create takes the next name.
+#[tokio::test]
+async fn a_refused_promotion_create_retries_under_the_next_name_with_a_fresh_request() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
+            });
+            record
+        })
+        .unwrap();
+    let work = desired("run", "lost");
+    *h.placement.create_refused.lock().unwrap() = true;
+    assert!(h.owner.converge(&work).await.is_err());
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    assert!(promotion.target_id.is_none(), "nothing was placed");
+    let renewed = promotion.create.as_ref().unwrap();
+    assert_eq!(renewed.target_name, "tm-thread1-5");
+    *h.placement.create_refused.lock().unwrap() = false;
+    let _ = h.owner.converge(&work).await;
+    let requests = h.placement.create_requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_ne!(
+        requests[0], requests[1],
+        "the refused request is not replayed"
+    );
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor under the next name"
+    );
+}
+
+/// Foundry, 27 November: a release changed the Docker policy while a move waited, and
+/// access denied the saved create on every attempt ("placement differs from the
+/// operator-pinned template and policy"). The move takes the next name with today's policy.
+#[tokio::test]
+async fn a_waiting_move_whose_policy_changed_retries_under_the_next_name_with_todays_policy() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let mut create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    let current = create.policy.clone();
+    create.policy = system_sandbox_placement_policy::SandboxPolicy::parse(
+        "version: 1\nnetwork_policies:\n  model:\n    name: model\n    binaries:\n      - {path: /**}\n    endpoints:\n      - {host: openrouter.ai, port: 443, tls: skip}\n",
+    )
+    .unwrap()
+    .encode_to_vec();
+    assert_ne!(create.policy, current);
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    let work = desired("run", "lost");
+    let _ = h.owner.converge(&work).await;
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    assert_eq!(promotion.create.as_ref().unwrap().policy, current);
+    assert!(
+        h.placement.create_requests.lock().unwrap().is_empty(),
+        "the stale create is never sent"
+    );
+    let _ = h.owner.converge(&work).await;
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor with today's policy"
+    );
+}
+
+/// Foundry hosted, 27 Nov 2026: a team workspace's saved create listed an OpenRouter
+/// connection that was later revoked. Studio refused every placement naming it, the
+/// owner parked the workspace and replayed the frozen create after each restart.
+/// A saved create whose providers are no longer selected is rebuilt from today's
+/// selection: the hosted default takes the removed provider's place, and a provider
+/// the member chose that is still selected stays. It never refuses or parks.
+#[tokio::test]
+async fn a_waiting_move_drops_a_provider_that_is_no_longer_selected() {
+    use crate::openshell::runtime::Runtime;
+    const REVOKED: &str = "system-provider-12e4a2560123456789abcdef01234567";
+    const CHOSEN: &str = "system-provider-0123456789abcdef0123456789abcdef";
+    const HOSTED: &str = "vertex-local";
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    h.owner.config.model_provider = Some(HOSTED.into());
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let mut selected = desired("run", "lost");
+    selected["modelProviders"] = json!([REVOKED, CHOSEN]);
+    let create = h
+        .owner
+        .promotion_create(&source, &selected, false, "tm-thread1-4", false)
+        .unwrap();
+    assert!(create.providers.iter().any(|provider| provider == REVOKED));
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    // The connection is unselected: Studio's desired state no longer lists it.
+    let mut work = desired("run", "lost");
+    work["modelProviders"] = json!([CHOSEN]);
+    let renewed = h.owner.converge(&work).await;
+    assert!(
+        renewed.is_ok(),
+        "a stale create is renewed, not a failure: {renewed:?}"
+    );
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_name, "tm-thread1-5");
+    let providers = &promotion.create.as_ref().unwrap().providers;
+    assert!(
+        !providers.iter().any(|provider| provider == REVOKED),
+        "{providers:?}"
+    );
+    assert!(
+        providers.iter().any(|provider| provider == HOSTED),
+        "the hosted default takes its place: {providers:?}"
+    );
+    assert!(
+        providers.iter().any(|provider| provider == CHOSEN),
+        "an explicit choice that is still selected stays: {providers:?}"
+    );
+    assert!(
+        h.placement.create_requests.lock().unwrap().is_empty(),
+        "the create naming the revoked provider is never sent"
+    );
+    let _ = h.owner.converge(&work).await;
+    assert!(
+        h.placement
+            .sandboxes
+            .lock()
+            .unwrap()
+            .contains_key("tm-thread1-5"),
+        "the move places its successor with today's providers"
+    );
+}
+
+/// Foundry, 27 November: the gateway restarted mid-create, so the move's create was
+/// admitted and a sandbox stood under the target name, but every replay was refused
+/// ("admitted but has no confirmed replayable success"). The owner records that
+/// sandbox as its own orphan, deletes it and places the move under the next name.
+#[tokio::test]
+async fn a_refused_replay_with_a_sandbox_under_the_name_deletes_it_and_moves_on() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![]).await;
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(
+            &source,
+            &desired("run", "lost"),
+            false,
+            "tm-thread1-4",
+            false,
+        )
+        .unwrap();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: "tm-thread1-4".into(),
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: Some(true),
+            });
+            record
+        })
+        .unwrap();
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert("tm-thread1-4".into(), ("orphan-id".into(), Phase::Stopped));
+    let work = desired("run", "lost");
+    *h.placement.create_uncertain.lock().unwrap() = true;
+    assert!(h.owner.converge(&work).await.is_err());
+    let promotion = h
+        .owner
+        .store
+        .get(THREAD)
+        .unwrap()
+        .promotion
+        .clone()
+        .unwrap();
+    assert_eq!(promotion.target_id.as_deref(), Some("orphan-id"));
+    assert!(!promotion.create.as_ref().unwrap().reusable);
+    *h.placement.create_uncertain.lock().unwrap() = false;
+    for _ in 0..3 {
+        let _ = h.owner.converge(&work).await;
+    }
+    let sandboxes = h.placement.sandboxes.lock().unwrap().clone();
+    assert!(
+        !sandboxes.contains_key("tm-thread1-4"),
+        "the orphan is deleted: {sandboxes:?}"
+    );
+    assert!(
+        sandboxes.contains_key("tm-thread1-5"),
+        "the move continues under the next name: {sandboxes:?}"
+    );
 }
 
 fn stale_base_report() -> Value {
@@ -3672,6 +4144,9 @@ async fn a_docker_promotion_activates_with_the_successors_start_image() {
                 requests: vec![uuid::Uuid::new_v4().to_string()],
                 workspace_image_revision: None,
                 create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -3707,6 +4182,9 @@ fn promotion_target(h: &mut Harness) -> (String, String) {
                 requests: vec!["interrupted-command".into()],
                 workspace_image_revision: None,
                 create: None,
+                size: None,
+                step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -5791,6 +6269,9 @@ async fn workspace_predecessor_stop_reconciles_while_successor_is_parked() {
                 requests: vec![],
                 workspace_image_revision: Some("new-image".into()),
                 create: None,
+                size: None,
+                step_up: false,
+                admission_started: None,
             }),
             ..record
         })
@@ -5964,6 +6445,7 @@ async fn retained_workspace_cleanup_adopts_legacy_authority_before_provider_call
             organization: "retained-org".into(),
             conversation: "retained-conversation".into(),
             runtime: crate::openshell::runtime::Runtime::Standard,
+            size: Default::default(),
         };
         h.owner
             .store
@@ -6084,6 +6566,9 @@ async fn changed_authoritative_source_cannot_reuse_a_retained_stop_confirmation(
                 requests: vec![],
                 workspace_image_revision: Some("next-image".into()),
                 create: None,
+                size: None,
+                step_up: false,
+                admission_started: None,
             }),
             ..record
         })
@@ -6308,6 +6793,9 @@ async fn capability_non_ready_sources_reach_lifecycle_recovery_before_preflight(
                     requests: vec!["request-docker".into()],
                     workspace_image_revision: None,
                     create: Some(create),
+                    size: None,
+                    step_up: false,
+                    admission_started: None,
                 });
             }
             h.owner.store.put(THREAD, source.clone()).unwrap();
@@ -6404,6 +6892,9 @@ async fn migration_preflight_refusal_keeps_ready_agent_health_recovery() {
                             requests: vec!["request-docker".into()],
                             workspace_image_revision: None,
                             create: Some(create),
+                            size: None,
+                            step_up: false,
+                            admission_started: None,
                         });
                         record
                     })
@@ -6568,3 +7059,83 @@ async fn fallback_start_rejects_changed_identity_and_preserves_stop_errors() {
 
 #[path = "workspace_image_tests.rs"]
 mod workspace_image_tests;
+
+/// The docker gate in the sandbox only words the refusal; something in the sandbox can call
+/// the request wrapper past it. That request must not move the sandbox either.
+#[tokio::test]
+async fn a_project_with_docker_off_never_moves_to_docker_even_past_the_gate() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record
+        })
+        .unwrap();
+    h.placement
+        .docker_requests
+        .lock()
+        .unwrap()
+        .push(uuid::Uuid::new_v4().to_string());
+    let mut work = desired("run", "ready");
+    work["delivery"] = json!({"docker":"off","size":"standard","largestSize":"large"});
+    h.owner.converge(&work).await.unwrap();
+    assert!(h.sent("lost").await.is_empty());
+    assert!(h.owner.store.get(THREAD).unwrap().promotion.is_none());
+}
+
+#[tokio::test]
+async fn a_step_up_stops_at_the_projects_largest_size() {
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("lost", 200)]).await;
+    h.owner.config.step_up_runtimes = vec![Runtime::Docker];
+    h.owner.config.thread_sizes = vec![super::size::Size::Standard, super::size::Size::Large];
+    *h.placement.oom_kills.lock().unwrap() = Some(1);
+    let mut work = desired("run", "ready");
+    work["delivery"] = json!({"docker":"automatic","size":"standard","largestSize":"standard"});
+    h.owner.converge(&work).await.unwrap();
+    assert!(
+        h.sent("lost").await.is_empty(),
+        "Standard is this project's largest size"
+    );
+    // A largest size the host does not offer does not move it either.
+    h.owner.config.thread_sizes = vec![super::size::Size::Standard];
+    work["delivery"]["largestSize"] = "large".into();
+    h.owner.next_check.clear();
+    h.owner.converge(&work).await.unwrap();
+    assert!(
+        h.sent("lost").await.is_empty(),
+        "this host offers only Standard"
+    );
+}
+
+#[tokio::test]
+async fn a_new_sandbox_starts_at_the_projects_size_and_with_docker_when_always_on() {
+    use super::size::Size;
+    use crate::openshell::runtime::Runtime;
+    let mut h = Harness::thread(None, vec![]).await;
+    let mut work = desired("run", "requested");
+    work["delivery"] = json!({"docker":"always","size":"large","largestSize":"large"});
+    // Without declared sizes and a standard runtime, the base placement stays.
+    let authority = h.owner.new_thread_authority(&work).unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Docker, Size::Standard)
+    );
+    h.owner.config.standard_policy = Some(h.owner.config.policy.clone());
+    h.owner.config.standard_workspace_policy = Some(h.owner.config.workspace_policy.clone());
+    h.owner.config.step_up_runtimes = vec![Runtime::Standard, Runtime::Docker];
+    h.owner.config.thread_sizes = vec![Size::Standard, Size::Large];
+    let authority = h.owner.new_thread_authority(&work).unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Docker, Size::Large)
+    );
+    work["delivery"]["docker"] = "automatic".into();
+    let authority = h.owner.new_thread_authority(&work).unwrap();
+    assert_eq!(
+        (authority.runtime, authority.size),
+        (Runtime::Standard, Size::Large)
+    );
+}

@@ -72,3 +72,10 @@ export function documentBody(body) {
     return !fenced && /^#{1,5}[ \t]/.test(line) ? `#${line}` : line;
   }).join("\n") };
 }
+
+/** The body with the frontmatter title as a first heading, so comparing two versions shows a title change. */
+export function titledBody(content) {
+  const { meta, body } = splitFrontmatter(content);
+  const title = meta.find(([key]) => key === "title")?.[1];
+  return title ? `# ${title}\n\n${body}` : body;
+}

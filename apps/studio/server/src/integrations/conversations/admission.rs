@@ -60,7 +60,7 @@ pub(super) async fn accept(
     id: Uuid,
     input: &Message,
 ) -> AppResult<Response> {
-    if input.text.trim().is_empty() || input.text.len() > 32_000 {
+    if input.text.trim().is_empty() || input.text.len() > MESSAGE_MAX {
         return Err(AppError::Invalid(
             "Enter a message of at most 32,000 bytes.".into(),
         ));
@@ -396,11 +396,19 @@ pub async fn dispatch_one(state: &AppState) -> AppResult<bool> {
                 Some(receipt),
             )
             .await?;
-            if !legacy && source == "human" {
+            // An ask the person's own agent relayed over MCP is their words too, for
+            // vocabulary; memory takes only what they typed.
+            let personal = matches!(source.as_str(), "human" | "external_agent");
+            if !legacy && personal {
                 tokio::join!(
-                    crate::intelligence::memory::evidence::capture_message(
-                        state, org, actor, id, &operation, text
-                    ),
+                    async {
+                        if source == "human" {
+                            crate::intelligence::memory::evidence::capture_message(
+                                state, org, actor, id, &operation, text,
+                            )
+                            .await;
+                        }
+                    },
                     crate::vocabulary::evidence::capture_message(
                         state, org, actor, id, &operation, text
                     ),

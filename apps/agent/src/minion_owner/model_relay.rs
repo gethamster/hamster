@@ -37,6 +37,8 @@ pub(super) struct Relay<'a> {
     /// Sandbox access, which carries every response and is told of each call in progress.
     pub access: &'a dyn ModelCalls,
     pub drain: &'a Drain,
+    /// When the agent last called through the owner (`super::agent_activity`).
+    pub activity: &'a std::sync::Arc<super::agent_activity::Activity>,
 }
 
 pub(super) async fn run(relay: Relay<'_>) {
@@ -118,6 +120,7 @@ async fn worker(relay: &Relay<'_>, http: &reqwest::Client, uploads: &reqwest::Cl
         };
         retry_seconds = 1;
         let id = request.id;
+        let call = relay.activity.call();
         let (held, result) = match authorize(
             http,
             relay.system_url,
@@ -136,6 +139,7 @@ async fn worker(relay: &Relay<'_>, http: &reqwest::Client, uploads: &reqwest::Cl
         }
         // The sandbox has the response or the failure: the call is no longer in progress.
         drop(held);
+        drop(call);
     }
 }
 
@@ -687,6 +691,7 @@ mod tests {
                         generation: 1,
                         access: &Access::default(),
                         drain: &Drain::default(),
+                        activity: &super::super::agent_activity::Activity::new(),
                     };
                     worker(&relay, &http, &http).await;
                 }
@@ -990,6 +995,7 @@ mod tests {
                     generation: 1,
                     access: &Access::default(),
                     drain: &drain,
+                    activity: &super::super::agent_activity::Activity::new(),
                 })
                 .await;
             }

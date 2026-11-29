@@ -5,11 +5,11 @@
     "status": "failed",
     "error": {
       "code": -32000,
-      "message": "Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. (Error err_7c1)",
+      "message": "Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. (Error err_7c1)",
       "failure": {
         "code": "model_call_not_started",
-        "reason": "Studio could not start the model call, so the model was not asked.",
-        "next": "Ask the people who run this Studio installation to check Studio, then send your message again.",
+        "reason": "Hamster could not start the model call, so the model was not asked.",
+        "next": "Ask the people who run this Hamster installation to check Hamster, then send your message again.",
         "retryable": false,
         "errorId": "err_7c1"
       }

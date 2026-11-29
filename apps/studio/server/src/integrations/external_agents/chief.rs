@@ -544,22 +544,29 @@ fn stopped(turn: &[Value], origin: &str) -> (Value, Vec<Value>) {
 
 /// Delivery threads a turn started, from the results of its `create_thread` calls. The IDs
 /// and states are Studio's own, not agent-written text, and each link is built here from
-/// Studio's origin: Chief is never left to compose one.
+/// Studio's origin: Chief is never left to compose one. A retry that returned a thread the
+/// turn already started is the same thread, listed once with its latest state.
 fn started_threads(turn: &[Value], origin: &str) -> Vec<Value> {
-    turn.iter()
+    let mut threads: Vec<Value> = Vec::new();
+    for result in turn
+        .iter()
         .filter(|e| e["type"] == "action.result")
-        .filter_map(|e| {
-            let result = &e["data"]["result"];
-            let thread = result["output"]["threadId"].as_str()?;
-            (result["toolName"] == "create_thread").then(|| {
-                let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
-                if let Ok(id) = Uuid::parse_str(thread) {
-                    started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
-                }
-                started
-            })
-        })
-        .collect()
+        .map(|e| &e["data"]["result"])
+        .filter(|result| result["toolName"] == "create_thread")
+    {
+        let Some(thread) = result["output"]["threadId"].as_str() else {
+            continue;
+        };
+        let mut started = json!({"threadId": thread, "state": result["output"]["state"]});
+        if let Ok(id) = Uuid::parse_str(thread) {
+            started["studioUrl"] = json!(links::thread(origin, &id.to_string()));
+        }
+        match threads.iter_mut().find(|t| t["threadId"] == thread) {
+            Some(earlier) => *earlier = started,
+            None => threads.push(started),
+        }
+    }
+    threads
 }
 
 /// Every thread the invocation started, each with its Studio link and the state Studio
@@ -777,6 +784,25 @@ pub(crate) async fn invocation(
     // Questions from a session that ended: no longer answerable, listed until dismissed.
     let ended =
         super::super::conversations::questions::ended(&state.pool, id, grant.actor_id).await?;
+    // The turn stopped on a question that has since ended: nothing runs and nothing waits, so
+    // the ask is finished; its reason says why and what to do, instead of reading as working.
+    let parked_on_ended = requests.is_empty()
+        && ended.iter().any(|q| {
+            q["ending"] != "session_ended"
+                && events.iter().any(|e| {
+                    e["type"] == "input.requested"
+                        && e["data"]["requests"]
+                            .as_array()
+                            .is_some_and(|r| r.iter().any(|r| r["requestId"] == q["requestId"]))
+                })
+        });
+    let ended_reason = ended.first().map(|q| {
+        format!(
+            "{} {}",
+            q["reason"].as_str().unwrap_or_default(),
+            q["step"].as_str().unwrap_or_default()
+        )
+    });
     if !ended.is_empty() {
         value["endedQuestions"] = json!(
             ended
@@ -790,6 +816,11 @@ pub(crate) async fn invocation(
         );
     }
     match status(events, &requests) {
+        _ if parked_on_ended => {
+            value["status"] = json!("completed");
+            value["result"] = json!({"text": format!("Chief asked a question that ended before it was answered. {}", ended_reason.unwrap_or_default().replace("Reply below to carry on", "Send a follow-up to carry on"))});
+            value["published"] = json!(published(events));
+        }
         ("failed", error) => {
             for (field, content) in failure(events, state.config.origin(), error) {
                 value[field] = content;
@@ -1139,6 +1170,12 @@ pub(super) async fn execute(
                 waiting: args["waiting"] == "true",
                 limit: args["limit"].as_i64().unwrap_or(25),
             };
+            crate::intelligence::presentation::end_stale_questions(
+                state,
+                grant.actor_id,
+                grant.org_id,
+            )
+            .await;
             let conversations = super::super::conversations::summary::list(
                 &state.pool,
                 grant.org_id,
@@ -1343,6 +1380,18 @@ mod tests {
             assert_eq!(started[0]["studioUrl"], format!("{origin}/#thread={id}"));
             assert!(started[1].get("studioUrl").is_none());
         }
+    }
+
+    /// A create_thread retry that returned the thread the turn already started counts once,
+    /// at its latest state.
+    #[test]
+    fn a_retried_thread_start_counts_once() {
+        let id = "13bd2396-7067-497c-9191-b55055d70eae";
+        let result = |state: &str| json!({"type":"action.result","data":{"result":{"toolName":"create_thread","output":{"threadId":id,"state":state}}}});
+        let turn = [result("queued"), result("queued"), result("running")];
+        let started = started_threads(&turn, "https://acme.example");
+        assert_eq!(started.len(), 1);
+        assert_eq!(started[0]["state"], "running");
     }
 
     /// A reply's Studio link on the wrong host leaves on Studio's origin; the rest of the
@@ -1595,7 +1644,7 @@ mod tests {
         );
         assert_eq!(error["failure"]["code"], "model_call_failed");
         assert_eq!(error["failure"]["errorId"], "01JDXV");
-        // Foundry, 25 November 2026: Studio could not admit the call. The ask says Studio
+        // Foundry, 25 November 2026: admission did not start the call. The ask says Hamster
         // failed, that sending it again will not help, and carries the error id.
         let (_, error) = failed(json!({"code":"MODEL_CALL_FAILED",
             "message":"Hosted model broker is unavailable.",
@@ -1606,7 +1655,7 @@ mod tests {
             error["message"]
                 .as_str()
                 .unwrap()
-                .starts_with("Studio could not start the model call, so the model was not asked.")
+                .starts_with("Hamster could not start the model call, so the model was not asked.")
         );
         assert_eq!(error["failure"]["retryable"], false);
         let refused = crate::error::ModelRefusal::ConversationModelBudgetUsed;

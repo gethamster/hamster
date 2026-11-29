@@ -1,7 +1,9 @@
 version: 1
 filesystem_policy:
   include_workdir: false
-  read_only: [/bin, /usr, /lib, /proc, /dev/urandom, /etc]
+  # /sys/fs/cgroup: the sandbox's own memory.events, read by the coding session to say a
+  # process ran out of memory and by the lifecycle owner to step the sandbox up a size.
+  read_only: [/bin, /usr, /lib, /proc, /sys/fs/cgroup, /dev/urandom, /etc]
   read_write: [/tmp, /dev/null, /sandbox]
 landlock:
   compatibility: hard_requirement
@@ -290,6 +292,37 @@ network_policies:
         access: read-only
         enforcement: enforce
       - host: objects.githubusercontent.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+  # Docker Hub, for the Docker daemon of a Docker-capable delivery sandbox: image
+  # pulls take a token from auth.docker.io, the manifest from registry-1.docker.io
+  # and layers from its blob CDNs. Only dockerd pulls, and it exists only in the
+  # Docker-capable (Kata) sandbox, so a normal sandbox gains nothing. The release
+  # already admits these hosts for builds (oss-sre RELEASE_BUILD_EGRESS).
+  docker_hub:
+    name: docker_hub
+    binaries:
+      - path: /usr/sbin/dockerd
+      - path: /usr/bin/dockerd
+    endpoints:
+      - host: auth.docker.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: registry-1.docker.io
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: production.cloudflare.docker.com
+        port: 443
+        protocol: rest
+        access: read-only
+        enforcement: enforce
+      - host: production.cloudfront.docker.com
         port: 443
         protocol: rest
         access: read-only

@@ -521,14 +521,14 @@ fn native_tool_definitions(
         "team_question",
         "team.question",
         Collaboration,
-        "Record a durable question for a permitted teammate using their returned member ID. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
+        "Record a durable question for a permitted teammate using their returned member ID, in the shape people read in their list: prompt is one line of at most 140 characters naming the choice, options are two to four short answers, context (at most 600 characters) is background for agents, and links (up to three) are what the person opens to decide. A blocked delivery_run result gives these fields: pass them as written. Default waitForAnswer true for required clarification; false only when authorized delivery can proceed under an explicit provisional assumption while human judgment remains open. For false, continue independent work in this turn and retain the unresolved choice through completion. Each answer during active work continues this same session; a late answer after completion is recorded without reopening the delivered artifact. An answer is not formal knowledge acceptance."
     );
     tool!(
         crate::knowledge_files::Input,
         "knowledge_files",
         "knowledge.read",
         Artifacts,
-        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List and reconcile return file metadata, not document contents. Read reconciled files from the working tree. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links, plus supabuild.deciders (teammate user IDs) when the member names who should decide; replace accepted guidance with a document whose supabuild.supersedes names it. If the requesting member explicitly chose the replacement, use decision_record after publication to record that existing decision instead of requesting approval again. Cite exact base revisions; on conflict reconcile explicitly."
+        "Read the session's scoped OKF filesystem working copy, edit one concept, or checkpoint the full snapshot through System. List and reconcile return file metadata, not document contents; list returns one page of files in path order with total, folders and next: call it again with after=next (or a narrower prefix) until next is null. Read reconciled files from the working tree. List or search first, then read only the files you need by path or ID; a read without paths returns every file's content. Untouched files are retained. Checkpoint publishes, never accepts, and returns each changed document's studioUrl. Author decisions with supabuild.status proposed, rationale, applies_to and typed supabuild.links, plus supabuild.deciders (teammate user IDs) when the member names who should decide; change accepted guidance by editing its file, which publishes as its pending version for a person to accept, with why in supabuild.change_note (never appended to rationale); use a new document whose supabuild.supersedes names it only for a genuinely different decision. If the requesting member explicitly chose the replacement, use decision_record after publication to record that existing decision instead of requesting approval again. Cite exact base revisions; on conflict reconcile explicitly."
     );
     // Chief's workspace only; a delivery sandbox gets its media placed read-only.
     if !crate::minion::thread_minion() {
@@ -631,6 +631,13 @@ fn native_tool_definitions(
         );
     }
     tool!(
+        crate::knowledge_files::CommentPickup,
+        "pickup_comment",
+        "team.pickup",
+        Collaboration,
+        "Mark a teammate's comment or thread message that you acted on: it then shows \"Picked up by\" you (Chief, or the delivery sandbox) for the member you act for, under the comment, and only its author is told, once. Use it whenever you act on one: fold it into a revision or a message to the delivery sandbox, change the work for it, answer it, or decide not to act on it. Pass the entryId of the comment from the thread's conversation and, outside a thread's own session, its threadId. It carries no note: say what you did in your progress or reply when people need to know. Marking it again returns the first mark. It starts no work and decides nothing."
+    );
+    tool!(
         crate::channels::outreach::Prepare,
         "teammate_prepare",
         "outreach.prepare",
@@ -720,14 +727,14 @@ fn native_tool_definitions(
         "vocabulary_dream_propose",
         "vocabulary.dream_propose",
         Orientation,
-        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
+        "Submit one proposal for the current vocabulary run: noChange with a reason, or operations (createTerm, reviseTerm, mergeTerms, dropAnchor, retireTerm, resolveClash, relateTerms, reviewed) citing evidence IDs. System verifies the whole batch and applies it automatically, or rejects it with reasons."
     );
     tool!(
         crate::vocabulary::Correction,
         "vocabulary_correct",
         "vocabulary.correct",
         Artifacts,
-        "Record a person's correction of the project's vocabulary in the same turn they make it: the preferred name, other names, names never to use, and their definition. System applies it as theirs when their latest message states it, with no review step, and shows it in the Vocabulary changed feed where anyone can undo it; otherwise their message is learned from by the next vocabulary run. Pass termId to correct an existing term. Use a stable operationId."
+        "Record a person's correction of the project's vocabulary in the same turn they make it: the preferred name, other names, names never to use, their definition, and when they say it, how to write about it (instruction) or what it is a kind of or part of (relations). System applies it as theirs when their latest message states it, with no review step, and shows it in the Vocabulary changed feed where anyone can undo it; otherwise their message is learned from by the next vocabulary run. Pass termId to correct an existing term. Use a stable operationId."
     );
     tool!(
         Empty,

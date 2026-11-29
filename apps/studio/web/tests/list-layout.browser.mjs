@@ -156,7 +156,7 @@ try {
   if(!dark)paneGeometry.push({state:'knowledge-document-frame',width:viewport.width,top:documentTop});
   await shot(`pane-knowledge-open-${viewport.width}-${dark?'dark':'light'}`);
   if(viewport.width>700)await dockedGutters('document','Move Knowledge document pane','knowledge',dark);
-  await page.getByRole('button',{name:'Close knowledge',exact:true}).click();if(viewport.width<700){await documentSurface.waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Alpha document',exact:true}).evaluate(el=>el===document.activeElement),true,'Closing Knowledge returns focus to its list row');}await anchored('knowledge-returned');
+  await page.getByRole('button',{name:viewport.width<700?'Back to knowledge':'Close knowledge',exact:true}).click();if(viewport.width<700){await documentSurface.waitFor({state:'hidden'});assert.equal(await page.getByRole('button',{name:'Alpha document',exact:true}).evaluate(el=>el===document.activeElement),true,'Closing Knowledge returns focus to its list row');}await anchored('knowledge-returned');
   if(viewport.width<700){
    await page.getByRole('button',{name:'Add knowledge',exact:true}).click();
    const editorDrawer=page.getByRole('dialog',{name:'New knowledge',exact:true});await editorDrawer.waitFor();

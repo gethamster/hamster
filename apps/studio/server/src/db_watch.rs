@@ -5,7 +5,8 @@
 //! reads `pg_stat_activity` over its own connection, so it still answers when the pool is
 //! full, and logs every Studio transaction open longer than [`LONG_TRANSACTION`] with its
 //! last statement and wait: the holder a full pool waits behind, and those waiting on its
-//! locks.
+//! locks. A waiter also names the sessions that block it, Studio's or not (a migration, a
+//! person's `psql`), with their last statement.
 use sqlx::{ConnectOptions, Connection, postgres::PgConnectOptions};
 use std::{str::FromStr, time::Duration};
 
@@ -112,6 +113,7 @@ async fn watch_once(
             wait = held.wait.as_deref().unwrap_or(""),
             open_secs = held.open_secs,
             statement = held.statement.as_deref().unwrap_or(""),
+            blocked_by = held.blocked_by.as_deref().unwrap_or(""),
             "A Studio transaction is held"
         );
     }
@@ -126,22 +128,27 @@ pub struct Held {
     pub wait: Option<String>,
     pub open_secs: f64,
     pub statement: Option<String>,
+    /// The sessions this one waits behind: pid, application, state and last statement.
+    pub blocked_by: Option<String>,
 }
 
 /// Studio's transactions open longer than `older_than`, longest first: the last statement
 /// each ran (a holder idle in its transaction shows the statement that took its lock) and
-/// what it waits on now.
+/// what it waits on now, and who it waits behind. The blockers are read from every session,
+/// not only Studio's: the holder is often outside the pool.
 pub async fn long_transactions(
     conn: &mut sqlx::PgConnection,
     application: &str,
     older_than: Duration,
 ) -> Result<Vec<Held>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT pid,state,concat_ws(':',wait_event_type,wait_event) AS wait,\
-         extract(epoch FROM now()-xact_start)::float8 AS open_secs,left(query,300) AS statement \
-         FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1 \
-         AND pid<>pg_backend_pid() AND xact_start<now()-make_interval(secs=>$2) \
-         ORDER BY xact_start LIMIT 20",
+        "SELECT a.pid,a.state,concat_ws(':',a.wait_event_type,a.wait_event) AS wait,\
+         extract(epoch FROM now()-a.xact_start)::float8 AS open_secs,left(a.query,300) AS statement,\
+         (SELECT string_agg(format('pid %s (%s, %s): %s',b.pid,b.application_name,b.state,left(b.query,300)),'; ') \
+          FROM pg_stat_activity b WHERE b.pid=ANY(pg_blocking_pids(a.pid))) AS blocked_by \
+         FROM pg_stat_activity a WHERE a.datname=current_database() AND a.application_name=$1 \
+         AND a.pid<>pg_backend_pid() AND a.xact_start<now()-make_interval(secs=>$2) \
+         ORDER BY a.xact_start LIMIT 20",
     )
     .bind(application)
     .bind(older_than.as_secs_f64())
@@ -242,6 +249,57 @@ mod tests {
                     .await?
                     .is_empty()
             );
+            Ok(())
+        })
+        .await
+    }
+
+    /// A Studio transaction waiting on a lock names who holds it, also a session outside
+    /// Studio's pool (local stack, 2026-11-26: a `psql` lock on `model_call_permits` showed
+    /// only as Studio's waiters).
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; isolated migrated schema only"]
+    async fn postgres_the_watcher_names_who_a_waiting_transaction_waits_behind()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("db_watch_blocker", |pool| async move {
+            let mut holder = pool.acquire().await?;
+            holder
+                .execute("SET application_name='outside-holder'")
+                .await?;
+            let holder_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+                .fetch_one(&mut *holder)
+                .await?;
+            let mut held = holder.begin().await?;
+            sqlx::query("LOCK TABLE organizations IN ACCESS EXCLUSIVE MODE /* holder */")
+                .execute(&mut *held)
+                .await?;
+            let mut waiter = pool.acquire().await?;
+            waiter
+                .execute("SET application_name='studio-watch-test'")
+                .await?;
+            let waiting = tokio::spawn(async move {
+                let mut tx = waiter.begin().await?;
+                sqlx::query("SELECT count(*) FROM organizations /* waiter */")
+                    .execute(&mut *tx)
+                    .await?;
+                tx.rollback().await?;
+                anyhow::Ok(())
+            });
+            let mut watcher = pool.acquire().await?;
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let found =
+                super::long_transactions(&mut watcher, "studio-watch-test", Duration::from_secs(1))
+                    .await?;
+            assert_eq!(found.len(), 1, "only Studio's waiter is listed: {found:?}");
+            assert_eq!(found[0].wait.as_deref(), Some("Lock:relation"));
+            let blocked_by = found[0].blocked_by.as_deref().unwrap_or("");
+            assert!(
+                blocked_by.contains(&format!("pid {holder_pid} (outside-holder"))
+                    && blocked_by.contains("/* holder */"),
+                "{blocked_by}"
+            );
+            held.rollback().await?;
+            waiting.await??;
             Ok(())
         })
         .await

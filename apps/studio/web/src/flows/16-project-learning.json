@@ -48,6 +48,196 @@
       ]
     },
     {
+      "id": "vocabulary-grows-from-the-teams-code",
+      "title": "The vocabulary grows from the team's code in Our Git",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "The project's code is kept in Our Git and a delivery on the project is unfinished",
+      "when": "Ana's repository is connected and Hamster checks it for new commits",
+      "then": "Learning scans the base branch, runs one code area at a time and adds learned terms, each showing the code it came from",
+      "falsifier": "The vocabulary stays at the starter terms, or learning waits for the delivery to finish",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Has our vocabulary learned anything from the code yet?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Yes. It scanned oss-system in Our Git and now holds 21 terms: 18 learned from the code, such as Dependency preparation and Signals, and 3 starter terms. Each learned term names the code area it came from.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "read-how-learning-is-going",
+      "title": "Read how vocabulary learning is going",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Learning has read code and Ana's own asks, and one new name appears only in her private asks",
+      "when": "Ana asks her client how the vocabulary is learning",
+      "then": "The client reports terms by origin with their sources, the name held until shared material uses it, evidence waiting by source, and whether the vocabulary is settling",
+      "falsifier": "The status shows a held private name as a published term or by name, or names the private conversation it came from",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "How is our vocabulary learning going?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "21 terms (18 learned, 3 starter), all 17 code areas read. “Sandbox recycle” is held: only your private asks use it, so it waits until shared work does. 8 definitions were refused in the last 30 days because the evidence did not back them; nothing was undone.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "vocabulary-learns-from-the-shared-record",
+      "title": "The vocabulary learns from the team's shared record",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "The project has its code in Our Git, a few hundred published documents and the team's thread comments",
+      "when": "Hamster's sweep reads new comments, thread titles and briefs, change descriptions and published documents, and learning runs over them",
+      "then": "New terms come from people's comments and documents, each listing the comments, documents or code it came from and the runs and agent build that changed it",
+      "falsifier": "Learning reads only messages to Chief, a term shows no trail to its sources, or the same text is counted twice",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Where did our vocabulary learn Release lane and Foundry from?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Release lane comes from two thread comments and was added by one learning run. Foundry rests on two thread comments, a document and a private message, and was created by one run and revised by another, both on the same agent build.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "names-only-agents-use-wait",
+      "title": "Names only agents use wait for a person or the code",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Delivery sandbox comments and unaccepted documents use names no person or code uses, and one of them, Release lane, a person also writes in a comment",
+      "when": "Learning runs over that evidence",
+      "then": "Release lane is learned; Standby slot and the other agent-only names are held and listed with why; names only a private conversation uses are counted, never named",
+      "falsifier": "An agent-only name is published, a held private name is shown by name, or an acceptance an agent recorded on request counts as a person's words",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Which names is the vocabulary still waiting on?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Eleven names only agents use are waiting for a person or the code, for example Standby slot and Area digest. Two more appear only in private conversations; they are counted but not named.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "a-bad-definition-keeps-its-batch",
+      "title": "One bad definition no longer sinks its batch",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "A learning run proposes several terms and one of them has a definition its evidence does not back, or names only a code folder",
+      "when": "Hamster checks the run's proposal",
+      "then": "That operation is dropped with its reason and the rest of the batch applies; the status counts dropped operations and folder names by reason",
+      "falsifier": "One refused operation rejects the whole batch, or a term that only names a code folder is learned",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "Did any learning run lose good terms because of one bad one?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "No. Nine operations were dropped on their own (three unbacked definitions, three citing evidence the run did not hold, two names not in their evidence, one folder name) and their batches still applied. Only one run was refused whole: its one operation was a folder name.",
+                    "mcp": [
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
       "id": "read-learned-term",
       "title": "Read the learned term from a client",
       "who": "Ben",
@@ -308,6 +498,176 @@
         "LEARN-07"
       ],
       "cast": "grok"
+    },
+    {
+      "id": "terms-relate-from-peoples-words",
+      "title": "Terms say what they are a kind of or part of",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Ana and her team write in thread comments that Sandbox Policy is part of Sandboxes, a Task is part of a Plan, and that their Brief is the same as the Website project's Spec; an agent-written note says Federation is part of Distribution",
+      "when": "Learning runs over those comments and the note",
+      "then": "Each term lists the relation a person stated; the Brief names the Website project's term; the relation only the agent's note states is held; nothing links terms on a shared name alone",
+      "falsifier": "A relation is learned from two names that never share a sentence, from a shared seed name alone, from agent text alone, or appears as a link that pulls rules into a delivery",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What is Sandbox Policy part of, and is our Brief the same as anything elsewhere?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Sandbox Policy is part of Sandboxes. Brief is the same as Spec in the Website project. One more relation, Federation part of Distribution, waits because only an agent-written note says it.",
+                    "mcp": [
+                      "search vocabulary?q=Sandbox%20Policy%20Brief",
+                      "read vocabulary/status"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "web": "knowledge-list",
+          "data": {
+            "layout": "table",
+            "items": [
+              {
+                "id": "sandbox-policy",
+                "type": "term",
+                "title": "Sandbox Policy",
+                "standing": "accepted",
+                "revision": "fixture-related",
+                "path": "vocabulary/sandbox-policy.md",
+                "snippet": "Part of Sandboxes."
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-06"
+      ]
+    },
+    {
+      "id": "a-person-says-how-to-write-about-a-term",
+      "title": "A person says how to write about a term",
+      "who": "Ana",
+      "cast": "claude",
+      "given": "Ana wants every agent to name the thread a Delivery sandbox serves",
+      "when": "Ana types that to Chief in Studio and asks for it on the Delivery sandbox term",
+      "then": "The term shows it under When writing, as Ana's correction, and every agent reading the term sees it; the same request relayed by her own agent is queued as evidence, and a learning run can never write one",
+      "falsifier": "An instruction is applied without the person's own words, written by a learning run, or blocks a delivery",
+      "screens": [
+        {
+          "web": "knowledge-document",
+          "data": {
+            "revision": "fixture-instruction",
+            "head": "fixture-instruction",
+            "canDecide": false,
+            "canEdit": false,
+            "document": {
+              "id": "delivery-sandbox",
+              "type": "term",
+              "title": "Delivery sandbox",
+              "standing": "accepted",
+              "revision": "fixture-instruction",
+              "path": "vocabulary/delivery-sandbox.md",
+              "term": {
+                "origin": "human",
+                "preferred": "Delivery sandbox",
+                "aliases": [
+                  "Thread sandboxes"
+                ],
+                "avoid": [],
+                "definition": "A sandbox watched and restarted by a thread owner for a delivery thread.",
+                "states": [],
+                "represents": [],
+                "relations": [],
+                "instruction": "When you write about a Delivery sandbox, always name the thread it serves."
+              },
+              "content": "---\ntype: term\ntitle: Delivery sandbox\n---\nA sandbox watched and restarted by a thread owner for a delivery thread.\n\nWhen writing about it: When you write about a Delivery sandbox, always name the thread it serves."
+            },
+            "links": {
+              "outgoing": [],
+              "backlinks": [],
+              "unresolved": []
+            },
+            "history": [],
+            "receipts": []
+          }
+        },
+        {
+          "conversation": {
+            "who": "Ana",
+            "bot": "Claude",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "How should we write about a Delivery sandbox?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Always name the thread it serves: Ana set that on the term in her own words.",
+                    "mcp": [
+                      "search vocabulary?q=Delivery%20sandbox"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
+    },
+    {
+      "id": "retired-terms-say-why",
+      "title": "A retired term says why",
+      "who": "Ben",
+      "cast": "grok",
+      "given": "Foundations has no code anchor and nobody mentioned or changed it for 90 days",
+      "when": "The daily review runs and Ben asks his client what changed in the vocabulary",
+      "then": "Foundations is retired, and the feed says it was retired because nobody used it in 90 days, as a fixed reason rather than the run's own words",
+      "falsifier": "An unused term stays current after review, or a retirement carries free text from the run instead of one of the fixed reasons",
+      "screens": [
+        {
+          "conversation": {
+            "who": "Ben",
+            "bot": "Grok Bot",
+            "screens": [
+              {
+                "chat": [
+                  {
+                    "from": "person",
+                    "text": "What changed in our vocabulary lately?"
+                  },
+                  {
+                    "from": "bot",
+                    "text": "Foundations was retired: nobody used it in 90 days and no code it names exists. Before that, Delivery sandbox got a person's correction, and four relations were learned from comments.",
+                    "mcp": [
+                      "read vocabulary/changes"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "evals": [
+        "LEARN-07"
+      ]
     }
   ]
 }

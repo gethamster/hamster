@@ -1015,7 +1015,7 @@ async fn postgres_a_sign_in_complaint_reaches_whoever_this_installation_has() ->
             }
         };
         let tell = " Tell the person where it went, and that a report gets no reply.";
-        let help = "Also tell them: \"For help, contact the people who run this Supabuild installation.\"";
+        let help = "Also tell them: \"For help, contact the people who run this Hamster installation.\"";
         let kept_here = format!("This report is saved on this installation only. Nobody else has it. {help}");
         let listed = |sender: &'static str| {
             let state = state.clone();
@@ -1048,7 +1048,7 @@ async fn postgres_a_sign_in_complaint_reaches_whoever_this_installation_has() ->
         let local = member(&state, "Local").await?;
         let kept = TEST_MAINTENANCE_PROJECT.scope(Some(maintainer.project_id), record(local)).await?;
         assert_eq!((&kept["destination"], &kept["status"]), (&json!("maintenance"), &json!("available")));
-        assert_eq!(kept["message"], format!("The people who run this Supabuild installation have this report in their maintenance project. They decide whether to start work.{tell}"));
+        assert_eq!(kept["message"], format!("The people who run this Hamster installation have this report in their maintenance project. They decide whether to start work.{tell}"));
         listed("This installation").await?;
 
         // Hosted: queued for the account site's relay, then accepted by the receiver API as
@@ -1056,7 +1056,7 @@ async fn postgres_a_sign_in_complaint_reaches_whoever_this_installation_has() ->
         let hosted = member(&state, "Hosted").await?;
         let queued = with_test_bindings(TEST_MAINTENANCE_PROJECT.scope(None, record(hosted))).await?;
         assert_eq!((&queued["destination"], &queued["status"]), (&json!("hosted_operators"), &json!("queued")));
-        assert_eq!(queued["message"], format!("This report is waiting to be sent to the people who run this Supabuild installation. Delivery is not confirmed.{tell} Read feedback/<feedbackId> in the same project for its status."));
+        assert_eq!(queued["message"], format!("This report is waiting to be sent to the people who run this Hamster installation. Delivery is not confirmed.{tell} Read feedback/<feedbackId> in the same project for its status."));
         let mut delivery: Value = sqlx::query_scalar("SELECT payload FROM intelligence_events WHERE producer=$1")
             .bind(OUTBOX_PRODUCER)
             .fetch_one(&pool)

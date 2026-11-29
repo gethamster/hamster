@@ -59,6 +59,17 @@ struct Fake {
     held_parts: Vec<u64>,
     /// What a refresh of /sandbox/media finds new.
     fresh_media: Vec<crate::sandbox_media::NewItem>,
+    /// The session's outbox: files waiting, and where each moved.
+    outbox: Mutex<Vec<outbox::Item>>,
+    moved: Mutex<Vec<(String, String, Option<String>)>>,
+    /// What Studio answers `team.comment` and `team.knowledge` with instead of taking them.
+    write_refusal: Option<(reqwest::StatusCode, &'static str)>,
+    /// The arguments of each comment, publication and submission, in order.
+    writes: Mutex<Vec<(&'static str, Value)>>,
+    /// Now, in Unix seconds.
+    clock: Mutex<i64>,
+    /// Items the session writes to its outbox when it is first inspected.
+    written_while_working: Vec<(&'static str, &'static str)>,
 }
 
 impl Fake {
@@ -88,6 +99,43 @@ impl Fake {
     fn with_reports(self, reports: Vec<Result<Report, String>>) -> Self {
         *self.reports.lock().unwrap() = reports.into();
         self
+    }
+
+    fn with_outbox(self, items: &[(&str, &str)]) -> Self {
+        *self.outbox.lock().unwrap() = items
+            .iter()
+            .map(|(name, text)| outbox::Item {
+                name: (*name).into(),
+                text: (*text).into(),
+            })
+            .collect();
+        self
+    }
+
+    fn writes(&self, kind: &str) -> Vec<Value> {
+        self.writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(written, _)| *written == kind)
+            .map(|(_, arguments)| arguments.clone())
+            .collect()
+    }
+
+    fn write(&self, kind: &'static str, arguments: Value) -> anyhow::Result<Value> {
+        self.log(format!("{kind}:{}", arguments["operationId"]));
+        if let Some((status, message)) = self.write_refusal.filter(|_| kind != "submit") {
+            return Err(crate::client::CapabilityError {
+                capability: format!("team.{kind}"),
+                status,
+                message: message.into(),
+                code: None,
+                retryable: None,
+            }
+            .into());
+        }
+        self.writes.lock().unwrap().push((kind, arguments));
+        Ok(json!({"changeId":"submission:1","state":"pending","entryId":"e-1"}))
     }
 
     fn with_checks(self, passed: &[bool]) -> Self {
@@ -134,6 +182,12 @@ impl Effects for Fake {
     async fn repositories(&self) -> anyhow::Result<Vec<Repository>> {
         if let Some(error) = self.unlisted {
             anyhow::bail!(error);
+        }
+        // Studio lists a thread's repositories only while its work runs.
+        if self.count("complete:") > 0 && self.refusal.is_none() {
+            anyhow::bail!(
+                "Studio team.source.list 403 Forbidden: You do not have access to this action."
+            );
         }
         Ok(self.offered.clone())
     }
@@ -357,6 +411,55 @@ impl Effects for Fake {
         self.log(format!("say:{progress}"));
     }
 
+    fn outbox(&self) -> Vec<outbox::Item> {
+        if self.count("inspect") > 0
+            && !self.written_while_working.is_empty()
+            && self.count("outbox:written") == 0
+        {
+            self.log("outbox:written");
+            self.outbox
+                .lock()
+                .unwrap()
+                .extend(
+                    self.written_while_working
+                        .iter()
+                        .map(|(name, text)| outbox::Item {
+                            name: (*name).into(),
+                            text: (*text).into(),
+                        }),
+                );
+        }
+        self.outbox.lock().unwrap().clone()
+    }
+
+    fn outbox_move(&self, name: &str, folder: &str, reason: Option<&str>) {
+        self.outbox.lock().unwrap().retain(|item| item.name != name);
+        self.moved
+            .lock()
+            .unwrap()
+            .push((name.into(), folder.into(), reason.map(str::to_owned)));
+    }
+
+    async fn comment(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.write("comment", arguments)
+    }
+
+    async fn knowledge(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.write("knowledge", arguments)
+    }
+
+    async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
+        // Studio takes a thread's change only from running work.
+        if self.count("complete:") > 0 && self.refusal.is_none() {
+            anyhow::bail!("Studio team.source.submit 403 Forbidden");
+        }
+        self.write("submit", arguments)
+    }
+
+    fn now(&self) -> i64 {
+        *self.clock.lock().unwrap()
+    }
+
     fn load(&self) -> Progress {
         self.progress.lock().unwrap().clone()
     }
@@ -418,11 +521,13 @@ async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {
         .unwrap();
     assert_eq!(result["state"], "completed", "{result}");
     assert_eq!(result["validationRuns"], json!(["round-1:check:1:0"]));
+    // The status line is the session's words: the branch and commit stay on the change.
     assert!(
-        result["summary"]
+        !result["summary"]
             .as_str()
             .unwrap()
-            .contains("branch threads/0c69d7a4 at 149fbd3f1d61d3a722f6")
+            .contains("149fbd3f1d61d3a722f6"),
+        "{result}"
     );
     let calls = fake.calls();
     let kinds: Vec<&str> = calls
@@ -432,12 +537,13 @@ async fn a_clean_delivery_is_one_call_from_checkout_to_completion() {
         .collect();
     assert_eq!(
         kinds,
-        ["checkout", "start", "validate", "complete"],
+        ["checkout", "start", "validate", "submit", "complete"],
         "{calls:?}"
     );
     // The session finished inside the start's own wait, so nothing polled it.
     assert_eq!(fake.count("inspect"), 0);
-    assert!(fake.count("say:") >= 2, "members see where the delivery is");
+    // No filler on the thread: its status already says the work runs.
+    assert_eq!(fake.count("say:"), 0, "{calls:?}");
 }
 
 #[tokio::test]
@@ -804,8 +910,8 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     assert_eq!(fake.count("steer:"), 1, "{:?}", fake.calls());
     assert_eq!(fake.count("checkout:"), 1, "{:?}", fake.calls());
 
-    // A repository that could not be looked in is not a question for a member: the same
-    // call looks again.
+    // A repository that could not be looked in ends as a question for the owner, not as a
+    // failure the same call retries (Foundry, 28 November 2026).
     let fake = Fake {
         refused: vec!["infra"],
         ..five_repositories(["web", "api", "docs", "infra", "oss-adam"])
@@ -815,20 +921,16 @@ async fn a_dependency_no_repository_has_is_the_members_question() {
     let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
         .await
         .unwrap();
-    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(result["state"], "blocked", "{result}");
     assert!(
-        result["what"]
+        result["context"]
             .as_str()
             .unwrap()
             .contains("tessera/infra could not be checked out"),
         "{result}"
     );
-    assert!(
-        result["next"]
-            .as_str()
-            .unwrap()
-            .contains("same operationId")
-    );
+    assert!(result["question"].as_str().unwrap().chars().count() <= 140);
+    assert_eq!(result["options"].as_array().unwrap().len(), 3);
 
     // What is not a commit never reaches Git.
     let unusable = Report::parse(
@@ -2100,7 +2202,7 @@ async fn the_same_screenshots_reach_the_thread_of_a_github_repository() {
         result["summary"]
             .as_str()
             .unwrap()
-            .contains("pull request https://github.com/gethamster/oss-system/pull/7")
+            .contains("Pull request: https://github.com/gethamster/oss-system/pull/7")
     );
 }
 
@@ -2397,8 +2499,7 @@ fn the_summary_with_unattached_screenshots_always_fits_what_studio_accepts() {
         )
         .unwrap()
     };
-    let place = "\n\n- /sandbox/repos/oss-system: branch threads/0c69d7a4 at 149fbd3f1d61d3a722f6, \
-                 pull request https://github.com/gethamster/oss-system/pull/7";
+    let place = "\n\n- Pull request: https://github.com/gethamster/oss-system/pull/7";
     let unattached: Vec<String> = (0..8)
         .map(|index| {
             format!(
@@ -2443,12 +2544,13 @@ fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them()
     // 4000)`, team_work/completion.rs).
     const STUDIO: usize = 4000;
     let unattached = ["- /sandbox/.coding/screenshots/after.png: Send a PNG image.".to_owned()];
-    let base = "\n\n- /sandbox/repos/oss-system: branch  at 149fbd3f1d61d3a722f6".len();
+    let base = "\n\n- Pull request: https://github.com/acme//pull/7".len();
     let report = |places: usize| {
         Report::parse(
             &json!({"status":"delivered","summary":"Done.",
-                "repositories":[{"path":"/sandbox/repos/oss-system",
-                    "branch":"b".repeat(places - base),"commit":"149fbd3f1d61d3a722f6"}],
+                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
+                    "commit":"149fbd3f1d61d3a722f6",
+                    "pullRequest":format!("https://github.com/acme/{}/pull/7", "b".repeat(places - base))}],
                 "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
             .to_string(),
         )
@@ -2476,11 +2578,8 @@ fn unattached_screenshots_never_make_a_summary_too_long_that_fits_without_them()
             if alone.len() <= STUDIO {
                 assert!(with.len() <= STUDIO, "{places}: {}", with.len());
             }
-            let branch = "b".repeat(places - base);
-            assert!(
-                with.ends_with(&format!("{branch} at 149fbd3f1d61d3a722f6")),
-                "{places}"
-            );
+            let name = "b".repeat(places - base);
+            assert!(with.ends_with(&format!("{name}/pull/7")), "{places}");
         }
     }
 }
@@ -2531,7 +2630,7 @@ async fn no_unattached_line_can_pass_for_a_pull_request() {
     let summary = result["summary"].as_str().unwrap();
     assert_eq!(
         summary.matches("\n- ").count(),
-        hostile.len() + 1,
+        hostile.len(),
         "each one is named: {summary}"
     );
     assert!(!studio.is_match(summary), "{summary}");
@@ -2842,32 +2941,6 @@ fn a_subscription_is_expected_from_studios_answer_marker_or_an_older_studios_tex
     assert!(!subscription_expected(&json!({"questions":[]})));
 }
 
-/// A pull request opens before System runs the checks again, which can take minutes: members
-/// hear of it then, not only at completion.
-#[test]
-fn the_check_progress_names_the_open_pull_request() {
-    let with = |pull_request: Value| {
-        Report::parse(
-            &json!({"status":"delivered","summary":"Done.",
-                "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
-                    "commit":"149fbd3f1d61d3a722f6","pullRequest":pull_request}],
-                "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
-            .to_string(),
-        )
-        .unwrap()
-    };
-    assert_eq!(
-        checking(&with(json!(
-            "https://github.com/gethamster/oss-system/pull/7"
-        ))),
-        "The coding session opened pull request https://github.com/gethamster/oss-system/pull/7. Running its checks before the delivery completes."
-    );
-    assert_eq!(
-        checking(&with(Value::Null)),
-        "The coding session finished. Running its checks."
-    );
-}
-
 fn with_preview(preview: Value) -> Result<Report, String> {
     let mut report: Value = serde_json::from_str(
         r#"{"status":"delivered","summary":"Tab clicks now stay on the tab.",
@@ -3028,25 +3101,27 @@ fn the_completion_carries_the_title_and_repositories_as_fields() {
     );
 }
 
-/// The completion summary names the whole commit, at 40 and 64 characters, so a caller can use
-/// it without a second lookup.
+/// The completion summary is the thread's last status line: the session's words and its pull
+/// request, never the repository, branch and commit, which stay on the change.
 #[test]
-fn the_summary_carries_the_whole_commit_at_both_lengths() {
-    for length in [40, 64] {
-        let commit = "0123456789abcdef".repeat(4)[..length].to_owned();
+fn the_summary_leaves_the_commit_on_the_change() {
+    for (pull_request, line) in [
+        (json!(null), None),
+        (
+            json!("https://github.com/gethamster/oss-system/pull/7"),
+            Some("\n\n- Pull request: https://github.com/gethamster/oss-system/pull/7"),
+        ),
+    ] {
         let report = Report::parse(
             &json!({"status":"delivered","summary":"Done.",
                 "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4",
-                    "commit":commit,"pullRequest":null}],
+                    "commit":"0123456789abcdef0123456789abcdef01234567","pullRequest":pull_request}],
                 "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]})
             .to_string(),
         )
         .unwrap();
         let text = summary(&report, &[]);
-        assert!(
-            text.contains(&format!("branch threads/0c69d7a4 at {commit}")),
-            "{text}"
-        );
+        assert_eq!(text, format!("Done.{}", line.unwrap_or_default()));
     }
 }
 
@@ -3246,4 +3321,401 @@ async fn cursor_is_never_chosen_while_it_is_off() {
         "{:?}",
         fake.calls()
     );
+}
+
+/// Shape of a session's report with notChecked, for the close-out tests.
+fn delivered_with(extra: Value) -> Result<Report, String> {
+    let mut report = json!({"status":"delivered","title":"Tabs keep their place",
+        "summary":"Tab clicks now stay on the tab.",
+        "repositories":[{"path":"/sandbox/repos/oss-system","branch":"threads/0c69d7a4","commit":"149fbd3f1d61d3a722f6","pullRequest":null}],
+        "checks":[{"directory":"/sandbox/repos/oss-system","argv":["npm","test"]}]});
+    for (key, value) in extra.as_object().unwrap() {
+        report[key] = value.clone();
+    }
+    Report::parse(&report.to_string())
+}
+
+#[tokio::test]
+async fn the_outbox_goes_to_the_thread_while_the_session_works() {
+    let fake = Fake {
+        offered: one_repository(),
+        written_while_working: vec![
+            ("01-comment.json", r#"{"kind":"comment","body":"Tabs now keep their place when you switch back. Next I'm checking the release page."}"#),
+            ("02-soon.json", r#"{"kind":"comment","body":"The release page works the same way now."}"#),
+            ("03-lesson.json", r#"{"kind":"lesson","title":"Release tabs reload unless the router keeps state","body":"Symptom, fix, what was verified."}"#),
+            ("04-bad.json", r#"{"kind":"comment","body":"Changed web/src/Tabs.tsx (12 passing)."}"#),
+        ],
+        ..Fake::default()
+    }
+    .with_sessions(&["running", "running", "idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let first = calls
+        .iter()
+        .position(|c| c.starts_with("comment:"))
+        .unwrap();
+    let validated = calls
+        .iter()
+        .position(|c| c.starts_with("validate"))
+        .unwrap();
+    assert!(
+        first < validated,
+        "sent while the session worked: {calls:?}"
+    );
+    let comments = fake.writes("comment");
+    assert_eq!(comments.len(), 1, "the second waits its turn: {comments:?}");
+    assert_eq!(fake.writes("knowledge")[0]["kind"], "lesson");
+    let moved = fake.moved.lock().unwrap().clone();
+    let folder = |name: &str| moved.iter().find(|m| m.0 == name).map(|m| m.1.clone());
+    assert_eq!(folder("01-comment.json").as_deref(), Some("sent"));
+    assert_eq!(folder("03-lesson.json").as_deref(), Some("sent"));
+    // At completion a comment still waiting gives way to the completion.
+    assert_eq!(folder("02-soon.json").as_deref(), Some("superseded"));
+    let returned = moved.iter().find(|m| m.0 == "04-bad.json").unwrap();
+    assert_eq!(returned.1, "returned");
+    assert!(
+        returned.2.as_deref().unwrap().contains("file path"),
+        "{returned:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_returned_item_reaches_the_sessions_next_turn() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_outbox(&[(
+        "bad.json",
+        r#"{"kind":"comment","body":"Committed 3f2a9c1."}"#,
+    )])
+    .with_sessions(&["idle", "idle"])
+    .with_reports(vec![
+        Err("You ended your turn without a report.".into()),
+        delivered(),
+    ])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let steer = fake
+        .calls()
+        .into_iter()
+        .find(|call| call.starts_with("steer:"))
+        .unwrap();
+    assert!(
+        steer.contains("bad.json") && steer.contains("names a commit"),
+        "{steer}"
+    );
+}
+
+#[tokio::test]
+async fn a_proposal_goes_up_and_the_requester_hears_the_work_carries_on() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_outbox(&[(
+        "choice.json",
+        r#"{"kind":"proposal","title":"Keep tab state in the URL","body":"Options, why, consequences."}"#,
+    )])
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    let published = fake.writes("knowledge");
+    assert_eq!(published[0]["kind"], "proposal");
+    let told = fake.writes("comment");
+    assert_eq!(told[0]["notify"], "requester");
+    assert!(
+        told[0]["body"].as_str().unwrap().contains("carries on"),
+        "{told:?}"
+    );
+}
+
+#[tokio::test]
+async fn on_an_older_studio_a_comment_goes_to_the_status_line() {
+    let fake = Fake {
+        offered: one_repository(),
+        write_refusal: Some((reqwest::StatusCode::FORBIDDEN, "Forbidden")),
+        ..Fake::default()
+    }
+    .with_outbox(&[
+        (
+            "a.json",
+            r#"{"kind":"comment","body":"Tabs keep their place now."}"#,
+        ),
+        (
+            "b.json",
+            r#"{"kind":"lesson","title":"A lesson","body":"Text."}"#,
+        ),
+    ])
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.count("say:Tabs keep their place now."),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+    let moved = fake.moved.lock().unwrap().clone();
+    assert!(moved.iter().all(|m| m.1 == "unsent"), "{moved:?}");
+}
+
+#[tokio::test]
+async fn unchecked_work_is_handed_on_and_the_thread_stays_out_of_done() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    }
+    .with_sessions(&["idle"])
+    .with_reports(vec![delivered_with(json!({"notChecked":[
+        "The new database test was not run: the build runs out of memory here. Run the Studio attention tests locally."
+    ]}))])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    let handoff = calls
+        .iter()
+        .position(|c| c.starts_with("comment:"))
+        .unwrap();
+    let complete = calls
+        .iter()
+        .position(|c| c.starts_with("complete:"))
+        .unwrap();
+    let submit = calls.iter().position(|c| c.starts_with("submit:")).unwrap();
+    // Studio takes a thread's change only from running work: raised, then completed.
+    assert!(handoff < submit && submit < complete, "{calls:?}");
+    let comment = &fake.writes("comment")[0];
+    assert!(
+        comment["body"]
+            .as_str()
+            .unwrap()
+            .starts_with("Not checked here"),
+        "{comment}"
+    );
+    let change = &fake.writes("submit")[0];
+    assert_eq!(change["title"], "Tabs keep their place");
+    assert_eq!(change["repositoryId"], "oss-system");
+    assert_eq!(change["headSha"], "149fbd3f1d61d3a722f6");
+    let description = change["description"].as_str().unwrap();
+    assert!(
+        description.starts_with(
+            "Tab clicks now stay on the tab.\n\nNot checked here: The new database test"
+        ),
+        "{description}"
+    );
+    assert_eq!(result["changes"][0]["changeId"], "submission:1");
+    assert_eq!(result["notChecked"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn not_checked_says_what_why_and_how_in_a_few_short_items() {
+    assert!(delivered_with(json!({"notChecked":["x".repeat(301)]})).is_err());
+    assert!(delivered_with(json!({"notChecked":["a","b","c","d","e","f"]})).is_err());
+    let report = delivered_with(json!({"notChecked":["The screenshots were not taken: the app does not run here. Take them locally."]})).unwrap();
+    assert_eq!(
+        more_coming(&report).as_deref(),
+        Some("The screenshots were not taken: the app does not run here. Take them locally.")
+    );
+    assert!(more_coming(&delivered().unwrap()).is_none());
+}
+
+#[test]
+fn a_blocked_question_keeps_chiefs_shape() {
+    let report = Report::parse(
+        r#"{"status":"blocked","blocked":"Keep sessions in SQLite or Postgres?","options":["SQLite","Postgres"],
+            "context":"SQLite needs a migration.","links":[{"label":"Proposal","url":"https://example.test/p"}]}"#,
+    )
+    .unwrap();
+    let result = blocked(report);
+    assert_eq!(result["question"], "Keep sessions in SQLite or Postgres?");
+    assert_eq!(result["options"], json!(["SQLite", "Postgres"]));
+    assert_eq!(result["links"][0]["label"], "Proposal");
+    assert!(result["next"].as_str().unwrap().contains("as written"));
+}
+
+/// What the supervisor reports for a turn the workspace helper stopped with exit 125:
+/// `docker_move` is its `dockerMove`, or none when the helper held no Docker request.
+fn exit_125(docker_move: Option<&str>) -> Value {
+    let mut session = json!({"attemptId":"att-1","state":"failed","exitCode":125,"harness":"claude",
+        "lastError":"The session's process exited with code 125 and printed no error."});
+    if let Some(docker_move) = docker_move {
+        session["dockerMove"] = json!(docker_move);
+    }
+    session
+}
+
+/// A thread whose Claude session was stopped for a move to the Docker-capable sandbox.
+fn moving_thread(since: Option<i64>, sessions: Vec<Value>) -> Fake {
+    let fake = Fake {
+        existing: vec!["/sandbox/repos/oss-system".into()],
+        ..Fake::default()
+    };
+    *fake.progress.lock().unwrap() = Progress {
+        operation_id: "round-1".into(),
+        attempt_id: Some("att-1".into()),
+        harness: Some(Harness::Claude),
+        turns: 1,
+        docker_move_since: since,
+        ..Progress::default()
+    };
+    *fake.sessions.lock().unwrap() = sessions.into();
+    fake
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_session_stopped_for_a_docker_move_waits_for_the_move_and_is_not_replaced() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    };
+    *fake.sessions.lock().unwrap() = std::iter::repeat_with(|| exit_125(Some("pending")))
+        .take(40)
+        .collect();
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    // The move stops this agent with the sandbox; until then the round only waits.
+    assert_eq!(result["state"], "running", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("start:"), 1, "{calls:?}");
+    assert_eq!(fake.count("steer:"), 0, "{calls:?}");
+    assert_eq!(fake.count("cancel:"), 0, "{calls:?}");
+    assert!(fake.count("inspect:") > 1, "{calls:?}");
+    let said: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("say:"))
+        .collect();
+    assert_eq!(
+        said,
+        ["say:Moving this sandbox to one that can run Docker; the work continues there."],
+        "{calls:?}"
+    );
+    let progress = fake.load();
+    assert_eq!(progress.process_retries, 0);
+    assert!(progress.unusable.is_empty());
+    assert_eq!(progress.harness, Some(Harness::Claude));
+    assert!(progress.docker_move_since.is_some());
+
+    // The same call again, still in the old sandbox, does not tell the thread twice.
+    let again = moving_thread(
+        progress.docker_move_since,
+        vec![exit_125(Some("pending")); 40],
+    );
+    run(&again, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(again.count("say:"), 0, "{:?}", again.calls());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_same_session_continues_in_the_sandbox_that_can_run_docker() {
+    let fake = moving_thread(
+        Some(0),
+        vec![
+            exit_125(Some("moved")),
+            json!({"attemptId":"att-1","state":"idle","harness":"claude"}),
+        ],
+    )
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    assert_eq!(fake.count("start:"), 0, "{calls:?}");
+    let steers: Vec<&String> = calls
+        .iter()
+        .filter(|call| call.starts_with("steer:"))
+        .collect();
+    assert_eq!(steers.len(), 1, "{calls:?}");
+    assert!(
+        steers[0].starts_with("steer:round-1:turn:2:Your sandbox moved to one that can run Docker")
+            && steers[0].contains("was not run again"),
+        "{}",
+        steers[0]
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|call| call == "say:This sandbox can run Docker now. Claude continues the work."),
+        "{calls:?}"
+    );
+    let progress = fake.load();
+    assert_eq!(progress.process_retries, 0);
+    assert_eq!(progress.harness, Some(Harness::Claude));
+    assert_eq!(progress.docker_move_since, None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_docker_move_that_never_happens_fails_without_replacing_the_session() {
+    let fake = moving_thread(Some(-DOCKER_MOVE_WAIT), vec![exit_125(Some("pending"))]);
+    let result = run(&fake, &input("round-1", None), LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"].as_str().is_some_and(
+            |what| what.contains("did not move to one that can run Docker within 15 minutes")
+        ),
+        "{result}"
+    );
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+    assert_eq!(fake.count("steer:"), 0, "{:?}", fake.calls());
+    assert!(fake.load().unusable.is_empty());
+}
+
+#[tokio::test]
+async fn an_exit_125_without_a_docker_move_still_counts_as_a_failure() {
+    let fake = Fake {
+        offered: one_repository(),
+        ..Fake::default()
+    };
+    *fake.sessions.lock().unwrap() = vec![
+        exit_125(None),
+        exit_125(None),
+        json!({"attemptId":"att-2","state":"idle","harness":"codex"}),
+    ]
+    .into();
+    let fake = fake.with_reports(vec![delivered()]).with_checks(&[true]);
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "completed", "{result}");
+    let calls = fake.calls();
+    // One retry of the same session, then the next connected harness.
+    assert_eq!(fake.count("steer:"), 1, "{calls:?}");
+    assert_eq!(fake.count("start:"), 2, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.starts_with("say:Claude could not run:")),
+        "{calls:?}"
+    );
+    assert_eq!(fake.count("say:Moving"), 0, "{calls:?}");
+}
+
+#[tokio::test]
+async fn a_first_checkout_that_cannot_be_reached_is_a_question_not_a_failed_call() {
+    let fake = Fake {
+        offered: one_repository(),
+        refused: vec!["oss-system"],
+        ..Fake::default()
+    };
+    let result = run(&fake, &input("round-1", Some("Fix the tabs.")), LONG)
+        .await
+        .unwrap();
+    assert_eq!(result["state"], "blocked", "{result}");
+    assert_eq!(fake.count("start"), 0, "{:?}", fake.calls());
 }

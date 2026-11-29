@@ -135,6 +135,35 @@ pub struct Promotion {
     pub workspace_image_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub create: Option<PromotionCreate>,
+    /// The target's size. Older intents keep the source's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<super::size::Size>,
+    /// A step-up after the sandbox ran out of memory: the runtime stays, the size grows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub step_up: bool,
+    /// Whether the target's create may have been sent: false from planning until just
+    /// before admission. A move that never reached admission allocated nothing, so it is
+    /// dropped when its thread ends. Older intents have none and keep their journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admission_started: Option<bool>,
+}
+
+impl Promotion {
+    /// Where this move places the workspace: the same runtime for an image refresh or
+    /// a step-up, Docker otherwise, at the intent's size.
+    pub fn target(&self, source: &super::placement::Authority) -> super::placement::Authority {
+        let size = self.size.unwrap_or(source.size);
+        let runtime = if self.workspace_image_revision.is_some() || self.step_up {
+            source.runtime
+        } else {
+            crate::openshell::runtime::Runtime::Docker
+        };
+        super::placement::Authority {
+            runtime,
+            size,
+            ..source.clone()
+        }
+    }
 }
 
 /// Original create inputs for one uncommitted physical target, without credentials.

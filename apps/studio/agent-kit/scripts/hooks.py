@@ -542,6 +542,37 @@ def evidence_attached(work):
     )
 
 
+def studio_web_files(names):
+    """Changed files under the Studio web app."""
+    return [name for name in names if name.startswith("apps/studio/web/")]
+
+
+def is_web_build_item(text):
+    return text.lower().startswith("web build passed")
+
+
+def web_build_passed(work):
+    return any(
+        done and is_web_build_item(text)
+        for done, text in work["sections"].get("close-out", [])
+    )
+
+
+def missing_web_build(work, names):
+    """A raised change touches the Studio web app and does not record its build."""
+    return bool(raised(work) and studio_web_files(names) and not web_build_passed(work))
+
+
+def web_build_reason(work):
+    change = work["fields"].get("change", "").strip()
+    return (
+        "no-web-build:" + digest([change or "raised"]),
+        "This branch changes apps/studio/web and was raised as a change, but "
+        "`npm run build` in apps/studio/web did not pass. `node --test` is not enough. "
+        "Run that build, then mark 'Web build passed' done in the work file.",
+    )
+
+
 def thread_media_file(root, thread):
     """The joined thread's media index placed in the checkout, when there is one."""
     found = thread_id(thread or "")
@@ -716,6 +747,42 @@ UPDATES_LINE = (
     "again."
 )
 
+# Local sessions reach their own developer directly, never through Chief (decision "A question
+# from Chief is one short line with real options and ends itself when its work moves on").
+RELAY_LINE = (
+    "Never send a Discovery ask to reach your own developer (to ask them something, get their "
+    "feedback or show them a report): ask them here, share progress as a "
+    "comment on the thread, and report to your coordinator (Orca, or Chief in Orca) when one "
+    "runs you. Chief does not relay such asks."
+)
+# An ask that reads as a relay to the developer: "ask Max", "for his feedback", "bring back
+# its answer". `{name}` is the developer's first name from git.
+RELAY_ASK = (
+    r"\b(?:ask|tell|show|remind|ping)\s+(?:{name}|me|him|her|them|the developer|the user)\b"
+    r"|\bfor (?:his|her|their|{name}'s) (?:feedback|answer|go-ahead|approval|review)\b"
+    r"|\bbring back (?:its|their|his|her) answer\b"
+)
+
+
+def relay_pattern(root):
+    """The relay pattern for this checkout's developer (their git first name, when set)."""
+    name = (git(root, "config", "user.name") or "").split()
+    first = re.escape(name[0]) if name and len(name[0]) > 1 else "the developer"
+    return re.compile(RELAY_ASK.format(name=first), re.IGNORECASE)
+
+
+def relay_nudge(root, path, body, reply_text):
+    """After a Discovery ask that reads as a relay to the developer: one line saying so."""
+    if not path.lstrip("/").startswith("discovery") or refused(reply_text):
+        return None
+    if not relay_pattern(root).search(body or ""):
+        return None
+    return (
+        f"That Discovery ask reads as a message to your own developer ({SKILL} skill). "
+        + RELAY_LINE
+        + " Tell the developer what you wanted to ask in this session now."
+    )
+
 
 def start_context(client, root, home, now, project_hook=False, fetch=fetch_manifest):
     """The session-start context, or None where the hooks stay silent."""
@@ -745,6 +812,7 @@ def start_context(client, root, home, now, project_hook=False, fetch=fetch_manif
         "The instance root says when this sign-in ends; if it says the end is near, "
         "tell the developer once and offer to reconnect.",
         UPDATES_LINE,
+        RELAY_LINE,
     ]
     lines += signin_lines(url, home, now) + git_lines(url, now)
     lines.append(
@@ -890,7 +958,7 @@ def progress_context(work):
         f"threads/{found}/comments?key=<key>){screenshots}. {COMMENT_STYLE} Raise the "
         "branch as a change once, when the work is done (close-out).",
         "When you act on a teammate's comment or message on the thread, mark it picked up: "
-        f"create threads/{found}/conversation/<entryId>/pickups?key=<key>&agent=local-session "
+        f"create threads/{found}/conversation/<entryId>/pickups?key=<key> "
         "(no body); its author hears of it.",
         "If the planned work is itself a design choice (a new library, a migration, a new "
         "agent rule, route or area, or removing a subsystem), publish a decision proposal "
@@ -1054,6 +1122,10 @@ def post_context(client, root, home, now, payload, project_hook=False):
     to share progress. Returns the context for the agent, or None."""
     event = tool_event(payload) or ("idle", [])
     work, thread = thread_work(client, root, home, project_hook)
+    if event[0] == "posted" and work is not None:
+        relay = relay_nudge(root, event[1], event[3], event[2])
+        if relay:
+            return relay
     if not work or not thread:
         return None
     if event[0] == "posted" and is_revision(event[1]) and not refused(event[2]):
@@ -1234,6 +1306,8 @@ def stop_reasons(client, root, home, now, project_hook=False):
             f"record 'scale: small' in {label}.",
         )]
     if work["fields"].get("scale") == "small":
+        if missing_web_build(work, names):
+            return [web_build_reason(work)]
         return []
     reasons = progress_reasons(root, home, work) + design_reasons(root, work)
     unsaved = open_items(work, "lessons")
@@ -1249,6 +1323,9 @@ def stop_reasons(client, root, home, now, project_hook=False):
             f"{len(unsaved)} lesson(s) are not saved yet: check for duplicates and "
             f"publish each as its own note{onto}, or drop the ones that turned out wrong.",
         ))
+    missing_build = missing_web_build(work, names)
+    if missing_build:
+        reasons.append(web_build_reason(work))
     missing_evidence = raised(work) and not evidence_attached(work) and ui_files(names)
     if missing_evidence:
         change = work["fields"].get("change", "").strip()
@@ -1265,6 +1342,7 @@ def stop_reasons(client, root, home, now, project_hook=False):
         item
         for item in open_items(work, "close-out")
         if not (missing_evidence and is_evidence_item(item))
+        and not (missing_build and is_web_build_item(item))
     ]
     if closing and pushed(root):
         reasons.append((

@@ -1,6 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+import { isKnowledgeHash, knowledgeHash, knowledgeRoute, standingLabel, statusLabel, knowledgeListPath, knowledgeFilters, receiptSentence, plainExcerpt, normalizeDisplay, neighborDocument, listedDocuments, waitingOnNames, STANDING_GROUPS, LIST_STANDINGS } from "./knowledge.mjs";
+
+test("waiting on names the viewer as you, first, and nobody as null", () => {
+  const ana = { memberId: "ana", name: "Ana Ruiz" }, ben = { memberId: "ben", name: "Ben Okafor" }, cy = { memberId: "cy", name: "Cy Lee" };
+  assert.equal(waitingOnNames([ana, ben], "ana"), "you and Ben Okafor");
+  assert.equal(waitingOnNames([ben, ana, cy], "ana"), "you, Ben Okafor and Cy Lee");
+  assert.equal(waitingOnNames([ben], "ana"), "Ben Okafor");
+  assert.equal(waitingOnNames([], "ana"), null);
+});
 
 const project = "0e6a1c9e-5b8f-4c62-9d55-3a0c0c6f2a11";
 const doc = "7b1d2f3e-1111-4222-8333-944455566677";
@@ -62,10 +70,8 @@ test("the Knowledge list offers no historical status, and an old link cannot ask
   assert.deepEqual(knowledgeFilters("#knowledge&standing=historical,accepted").standings, ["accepted"]);
 });
 
-test("a document reads as one kind and standing badge, and Share says what it asks", async () => {
-  const { kindAndStanding, shareWords } = await import("./knowledge.mjs");
-  assert.equal(kindAndStanding("decision", "proposed"), "Decision · Proposed");
-  assert.equal(kindAndStanding(null, "reference"), "Document · Reference");
+test("Share says what it asks", async () => {
+  const { shareWords } = await import("./knowledge.mjs");
   assert.equal(shareWords("proposed", "Ana").done, "Asked Ana to review.");
   assert.equal(shareWords("accepted", "Ana").done, "Shared with Ana.");
 });
@@ -110,4 +116,16 @@ test("the list path asks for the updated order only when chosen", () => {
   const filters = { query: "", standings: [], types: [], includeSystem: false };
   assert.ok(knowledgeListPath(project, filters, { offset: 0 }, "updated").includes("sort=updated"));
   assert.ok(!knowledgeListPath(project, filters).includes("sort="));
+});
+
+test("the Changes proposed panel says what changed, title first", async () => {
+  const { pendingChangeLines, reasonItems } = await import("./knowledge.mjs");
+  assert.deepEqual(pendingChangeLines({ linesAdded: 0, linesRemoved: 0, sections: ["title"], titleBefore: "Debounced (5 s quiet)", titleAfter: "Debounced (8 s quiet)" }),
+    ["Title: “Debounced (5 s quiet)” → “Debounced (8 s quiet)”"]);
+  assert.deepEqual(pendingChangeLines({ linesAdded: 3, linesRemoved: 1, sections: ["Payload", "Opt out"] }),
+    ["Sections changed: Payload, Opt out", "3 lines added, 1 removed"]);
+  assert.deepEqual(pendingChangeLines(null), []);
+  assert.deepEqual(reasonItems("Amended: Every webhook batches.\n\nAmended: Live run.\n\nTitle: says 8 s."),
+    ["Every webhook batches.", "Live run.\n\nTitle: says 8 s."]);
+  assert.deepEqual(reasonItems("Title says 8 s."), ["Title says 8 s."]);
 });

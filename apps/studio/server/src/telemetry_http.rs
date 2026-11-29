@@ -86,8 +86,21 @@ fn start_exporter(path: OsString) -> anyhow::Result<mpsc::Sender<Value>> {
                 .json(&body)
                 .send()
                 .await;
-            if !result.is_ok_and(|r| r.status().is_success()) {
-                tracing::warn!("Studio telemetry export failed");
+            match result {
+                Ok(response) if !response.status().is_success() => {
+                    tracing::warn!(
+                        status = response.status().as_u16(),
+                        "Studio telemetry export failed"
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        timeout = error.is_timeout(),
+                        connect = error.is_connect(),
+                        "Studio telemetry export failed"
+                    );
+                }
+                _ => {}
             }
         }
     });

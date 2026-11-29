@@ -164,6 +164,167 @@ pub(super) async fn tell(install: &Install, message: &Message, text: &str) -> Ap
     }
 }
 
+/// A reply under a thread-list parent, posted as that person's comment. A mention does not come here.
+async fn list_comment(
+    state: &AppState,
+    install: &Install,
+    message: &Message,
+    event_id: &str,
+    resource: Uuid,
+) -> AppResult<bool> {
+    let Some(project) = install.project_id else {
+        tell(
+            install,
+            message,
+            &format!(
+                "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+                install.provider.label()
+            ),
+        )
+        .await?;
+        return Ok(true);
+    };
+    let Some((_, grant)) = linked(state, install, message, project, Some(event_id), false).await?
+    else {
+        return Ok(true);
+    };
+    // Images and videos Studio already shows become media on the comment. A PDF or any
+    // other file stays a Slack permalink in the text: media does not store it, and this
+    // app does not take `files:write`. `remember_event` below is the same echo suppression
+    // a text comment uses, so the list does not post the comment back into Slack.
+    let fetch = if !message.files.is_empty() && super::slack::reads_files(install.app_version) {
+        match super::slack::files::load(&install.token, &message.files).await {
+            Ok(files) => super::slack::files::Fetch::Read(files),
+            Err(error) if super::slack::files::scope_missing(&error) => {
+                super::slack::files::Fetch::ScopeMissing
+            }
+            Err(error) => return Err(error),
+        }
+    } else if message.text.trim().is_empty()
+        && (!super::slack::reads_files(install.app_version) || !message.files.is_empty())
+    {
+        super::slack::files::Fetch::Unreadable
+    } else {
+        super::slack::files::Fetch::Read(Vec::new())
+    };
+    let planned = match super::slack::files::reply_plan(&message.text, fetch) {
+        super::slack::files::ReplyPlan::Note(note) => {
+            tell(install, message, note).await?;
+            return Ok(true);
+        }
+        super::slack::files::ReplyPlan::Post(planned) => planned,
+    };
+    let mut text = planned.text;
+    let mut media_ids = Vec::new();
+    for file in planned.media {
+        let caption = file.caption.clone();
+        match store_list_media(state, &grant, project, event_id, file).await? {
+            Stored::Media(id) => media_ids.push(id),
+            Stored::Link(url) => super::slack::files::append_link(&mut text, &caption, &url),
+        }
+    }
+    if text.trim().is_empty() && media_ids.is_empty() {
+        tell(install, message, super::slack::files::NOTE_EMPTY).await?;
+        return Ok(true);
+    }
+    let operation = format!("slack-{event_id}");
+    if let Err(error) = crate::workspace::execute_command(
+        state,
+        grant.actor_id,
+        resource,
+        crate::workspace::Command {
+            operation_id: operation.clone(),
+            expected_version: None,
+            action: "comment".into(),
+            payload: json!({"text": text, "mediaIds": media_ids}),
+        },
+    )
+    .await
+    {
+        if matches!(error, AppError::Forbidden | AppError::NotFound) {
+            tell(
+                install,
+                message,
+                "You cannot comment on this thread. Mention me if you want me to answer here.",
+            )
+            .await?;
+            return Ok(true);
+        }
+        return Err(error);
+    }
+    let activity: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM thread_activity WHERE org_id=$1 AND operation_id=$2")
+            .bind(grant.org_id)
+            .bind(crate::workspace::comment_operation(
+                grant.actor_id,
+                &operation,
+            ))
+            .fetch_optional(&state.pool)
+            .await?;
+    if let Some(activity) = activity {
+        super::thread_list::remember_event(
+            &state.pool,
+            install.id,
+            resource,
+            &activity.to_string(),
+        )
+        .await?;
+    }
+    Ok(true)
+}
+
+enum Stored {
+    Media(Uuid),
+    Link(String),
+}
+
+/// Saves one Slack file as media for this event. A second try of the same event finds the
+/// item it already saved. A file Studio cannot show becomes its permalink instead.
+async fn store_list_media(
+    state: &AppState,
+    grant: &Grant,
+    project: Uuid,
+    event_id: &str,
+    file: super::slack::files::StoredFile,
+) -> AppResult<Stored> {
+    let permalink = file.permalink.clone();
+    let id = Uuid::new_v5(
+        &Uuid::NAMESPACE_OID,
+        format!("slack-list-file:{event_id}:{}", file.file_id).as_bytes(),
+    );
+    let new = crate::media::NewMedia {
+        org: grant.org_id,
+        project,
+        uploader: grant.actor_id,
+        media_type: file.media_type,
+        size: file.bytes.len() as u64,
+        sha256: file.sha256,
+        caption: file.caption,
+        poster: None,
+        targets: Vec::new(),
+    };
+    match crate::media::create_with_id(state, id, new).await {
+        Ok(_) => {}
+        Err(AppError::Conflict(_)) => {
+            let existing = crate::media::item(state, id).await?;
+            if existing.state == crate::media::State::Ready && existing.uploader == grant.actor_id {
+                return Ok(Stored::Media(id));
+            }
+            if existing.state != crate::media::State::Uploading {
+                return Ok(Stored::Link(permalink));
+            }
+        }
+        Err(AppError::Invalid(_)) => return Ok(Stored::Link(permalink)),
+        Err(error) => return Err(error),
+    }
+    match crate::media::finish(state, id, grant.actor_id, file.bytes).await {
+        Ok(_) => Ok(Stored::Media(id)),
+        Err(AppError::Conflict(_)) => Ok(Stored::Media(id)),
+        Err(AppError::Invalid(_)) => Ok(Stored::Link(permalink)),
+        Err(error) => Err(error),
+    }
+}
+
 /// Answers in the message's thread, where everyone in the conversation sees it.
 pub(super) async fn say(install: &Install, message: &Message, text: &str) -> AppResult<()> {
     install
@@ -271,6 +432,39 @@ async fn route(
     message: Message,
     unsure: bool,
 ) -> AppResult<bool> {
+    // A reply under a thread-list parent is a comment, unless it mentions the app.
+    if message.in_thread && !message.mention && !message.direct {
+        if let Some(place) = super::thread_list::resource_for_parent(
+            &state.pool,
+            install.id,
+            &message.conversation,
+            &message.thread,
+        )
+        .await?
+        {
+            let current = matches!(place, super::thread_list::ParentPlace::Current(_));
+            let listed =
+                super::thread_list::is_list_channel(&state.pool, install.id, &message.conversation)
+                    .await?;
+            if current && listed {
+                let super::thread_list::ParentPlace::Current(resource) = place else {
+                    return Ok(true);
+                };
+                return list_comment(state, install, &message, event_id, resource).await;
+            }
+            // The list moved or was turned off. Say so once, in private, and do not
+            // store the reply as a comment.
+            if super::thread_list::claim_stop_note(&state.pool, install.id, &message.user).await? {
+                tell(
+                    install,
+                    &message,
+                    "This channel is no longer the thread list. A reply here is not added to the thread. Comment on the thread in Studio.",
+                )
+                .await?;
+            }
+            return Ok(true);
+        }
+    }
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -363,7 +557,7 @@ async fn route(
     }
     let Some(project) = install.project_id else {
         tell(install, &message, &format!(
-            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Studio under Settings → Integrations.",
+            "{} is not set up for a project yet. Ask an admin of this instance to choose one in Hamster under Settings → Integrations.",
             install.provider.label()
         )).await?;
         return Ok(true);
@@ -406,11 +600,16 @@ async fn route(
     // "What's pending", alone in a new direct message, gets the summary of what waits for the
     // member, built here as them. It starts no ask, so it works when the agent cannot answer.
     if message.direct && !message.in_thread && super::prompts::asks_pending(&message.text) {
-        let (text, total) =
-            super::prompts::waiting(state, install.id, &message.user, &grant).await?;
-        let origin = state.config.origin().trim_end_matches('/');
-        let button = (buttons(install) && !origin.is_empty() && total > 0)
-            .then_some((concat!("Open in ", studio_core::product_name!()), origin));
+        let super::prompts::Waiting {
+            text,
+            total,
+            messages,
+        } = super::prompts::waiting(state, install.id, &message.user, &grant).await?;
+        let open = super::prompts::summary_open(state.config.origin(), &messages);
+        let button = (buttons(install) && !open.is_empty() && total > 0).then_some((
+            concat!("Open in ", studio_core::product_name!()),
+            open.as_str(),
+        ));
         install
             .provider
             .post_note(
@@ -601,12 +800,13 @@ async fn chief_text(
     grant: &Grant,
 ) -> AppResult<String> {
     let text = super::addressee::ask_text(state, install, message).await;
-    Ok(
-        match super::prompts::message_context(state, install, message, grant).await? {
-            Some(context) => format!("{context}\n{text}"),
-            None => text,
-        },
-    )
+    if let Some(context) = super::prompts::message_context(state, install, message, grant).await? {
+        return Ok(format!("{context}\n{text}"));
+    }
+    if let Some(context) = super::prompts::inbox_quotes(state, grant, &text).await? {
+        return Ok(format!("{context}\n{text}"));
+    }
+    Ok(text)
 }
 
 /// The thread's one ask (decision 9c4e5b21), as seen by `user`: `starter` is the chat user its
@@ -731,7 +931,7 @@ async fn continue_ask(
 
 fn answer_in_studio(state: &AppState) -> String {
     format!(
-        "The agent is waiting for your answers in Studio. Answer there to continue: {}",
+        "The agent is waiting for your answers in Hamster. Answer there to continue: {}",
         state.config.origin().trim_end_matches('/')
     )
 }
@@ -895,10 +1095,10 @@ async fn tell_button(
         .await
 }
 
-/// The click value of "Ask Supabuild": run the message it names as if it mentioned the app.
+/// The click value of "Ask Hamster": run the message it names as if it mentioned the app.
 const ASK_NAMED: &str = "named:";
 
-/// A click on "Ask Supabuild": who clicked, and the message (by its event) it is for.
+/// A click on "Ask Hamster": who clicked, and the message (by its event) it is for.
 struct AskClick {
     user: String,
     event: String,
@@ -917,7 +1117,7 @@ impl AskClick {
     }
 }
 
-/// Acts on "Ask Supabuild": only for the person who sent the message it names, and only while
+/// Acts on "Ask Hamster": only for the person who sent the message it names, and only while
 /// that message is still kept.
 async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppResult<bool> {
     let envelope: Option<Value> =
@@ -1052,7 +1252,7 @@ async fn next_answer(state: &AppState) -> AppResult<bool> {
         Ok(read) => read,
         Err(AppError::Unauthorized | AppError::Forbidden | AppError::NotFound) => {
             ask.post_once(state, &install, ask.state, "failed",
-                "I can no longer read this ask as you, because your link to Studio ended. Send me a message to link again.").await?;
+                "I can no longer read this ask as you, because your link to Hamster ended. Send me a message to link again.").await?;
             return Ok(true);
         }
         Err(error) => return Err(error),
@@ -1198,6 +1398,28 @@ fn status_line(progress: &Value) -> String {
     adam_channel_slack::limits::truncate_typing_status(&line)
 }
 
+/// Posts an ask's answer into `thread`. A missing parent does not stay as a channel root.
+async fn post_ask(
+    install: &Install,
+    conversation: &str,
+    thread: &str,
+    text: &str,
+    images: &[super::media::Image],
+) -> AppResult<()> {
+    if !images.is_empty()
+        && let Some(blocks) = super::slack::image_blocks(text, images)
+    {
+        match super::slack::api::post_in_thread(&install.token, conversation, thread, text, blocks)
+            .await
+        {
+            Ok(()) => return Ok(()),
+            Err(error) if super::slack::refused_blocks(&error) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    super::slack::api::post_in_thread(&install.token, conversation, thread, text, Vec::new()).await
+}
+
 /// An open ask, as `next_answer` read it.
 struct Ask {
     install: Uuid,
@@ -1239,28 +1461,79 @@ impl Ask {
     ) -> AppResult<()> {
         if self.set(state, from, "posting").await? {
             // A post the provider refused leaves the ask as it was, to post at the next check.
-            let posted = if images.is_empty() {
-                install
-                    .provider
-                    .post(install, &self.conversation, Some(&self.thread), text)
-                    .await
-            } else {
-                install
-                    .provider
-                    .post_with_images(
+            let mut thread = self.thread.clone();
+            let posted = post_ask(install, &self.conversation, &thread, text, images).await;
+            if let Err(error) = posted {
+                if super::slack::api::lost_thread(&error) {
+                    // The parent is gone, so Slack would have made a channel root. That
+                    // message is already removed. One new list parent, then the reply.
+                    match super::thread_list::reopen_parent(
+                        state,
                         install,
                         &self.conversation,
-                        Some(&self.thread),
-                        text,
-                        images,
+                        &thread,
                     )
                     .await
-            };
-            if let Err(error) = posted {
-                self.set(state, "posting", from).await?;
-                return Err(error);
+                    {
+                        Ok(Some(new_ts)) => {
+                            let moved = sqlx::query(
+                                "UPDATE chat_asks SET thread_id=$4, updated_at=now() \
+                                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='posting'",
+                            )
+                            .bind(self.install)
+                            .bind(&self.conversation)
+                            .bind(&thread)
+                            .bind(&new_ts)
+                            .execute(&state.pool)
+                            .await?
+                            .rows_affected()
+                                == 1;
+                            if !moved {
+                                self.set(state, "posting", "failed").await?;
+                                return Ok(());
+                            }
+                            thread = new_ts;
+                            if let Err(error) =
+                                post_ask(install, &self.conversation, &thread, text, images).await
+                            {
+                                sqlx::query(
+                                    "UPDATE chat_asks SET state=$4, updated_at=now() \
+                                     WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state='posting'",
+                                )
+                                .bind(self.install)
+                                .bind(&self.conversation)
+                                .bind(&thread)
+                                .bind(from)
+                                .execute(&state.pool)
+                                .await?;
+                                return Err(error);
+                            }
+                        }
+                        Ok(None) => {
+                            self.set(state, "posting", "failed").await?;
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            self.set(state, "posting", from).await?;
+                            return Err(error);
+                        }
+                    }
+                } else {
+                    self.set(state, "posting", from).await?;
+                    return Err(error);
+                }
             }
-            self.set(state, "posting", to).await?;
+            sqlx::query(
+                "UPDATE chat_asks SET state=$5, updated_at=now() \
+                 WHERE install_id=$1 AND conversation_id=$2 AND thread_id=$3 AND state=$4",
+            )
+            .bind(self.install)
+            .bind(&self.conversation)
+            .bind(&thread)
+            .bind("posting")
+            .bind(to)
+            .execute(&state.pool)
+            .await?;
         }
         Ok(())
     }
@@ -1342,7 +1615,14 @@ async fn remember_deliveries(
 /// Shows one `thread.updated` event in the chat thread that started that delivery, as its live
 /// status card ([`super::notice`]).
 pub async fn post_bridge_event(state: &AppState, body: &str) -> AppResult<()> {
-    super::notice::deliver(state, body).await
+    // The list is its own feed. A notice that Slack refused must not drop the list post.
+    let notice = super::notice::deliver(state, body).await;
+    let list = super::thread_list::project(state, body).await;
+    if let Err(error) = &list {
+        tracing::warn!(%error, "thread list did not get the bridge event");
+    }
+    notice?;
+    list
 }
 
 /// One post per change, shared by every subscription that observes it.
@@ -1469,7 +1749,7 @@ fn phase_notice(title: &str, phase: &str, url: &str) -> String {
 
 fn questions(result: &Value, origin: &str) -> String {
     let mut text = String::from(
-        "The agent has a question for you. Answer it in Studio, and I will post the answer here.",
+        "The agent has a question for you. Answer it in Hamster, and I will post the answer here.",
     );
     for request in result["inputRequests"]
         .as_object()
@@ -1495,12 +1775,12 @@ pub(in crate::chat) mod tests {
     fn a_failed_ask_says_what_failed_and_whether_replying_helps() {
         let not_started = serde_json::json!({"code":-32000,"message":"…","failure":{
             "code":"model_call_not_started",
-            "reason":"Studio could not start the model call, so the model was not asked.",
-            "next":"Ask the people who run this Studio installation to check Studio, then send your message again.",
+            "reason":"Hamster could not start the model call, so the model was not asked.",
+            "next":"Ask the people who run this Hamster installation to check Hamster, then send your message again.",
             "retryable":false,"errorId":"01JDXV"}});
         assert_eq!(
             super::failed_ask(&not_started),
-            "Chief could not finish this ask. Studio could not start the model call, so the model was not asked. Ask the people who run this Studio installation to check Studio, then send your message again. Error `01JDXV`."
+            "Chief could not finish this ask. Hamster could not start the model call, so the model was not asked. Ask the people who run this Hamster installation to check Hamster, then send your message again. Error `01JDXV`."
         );
         let empty = serde_json::json!({"failure":{"code":"model_reply_empty",
             "reason":"The model gave an empty reply.","next":"Send a message to continue.",
@@ -1660,6 +1940,7 @@ pub(in crate::chat) mod tests {
             let message = |user: &str| crate::chat::Message {
                 user: user.into(), conversation: "C1".into(), thread: "1.1".into(), in_thread: true,
                 text: "what next?".into(), direct: false, mention: true, mentions_other: false,
+                files: Vec::new(),
             };
             super::join(&pool, install, &message("UMAX"), max, "originator").await?;
             let seen = |user: &'static str| {

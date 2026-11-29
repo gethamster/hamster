@@ -289,14 +289,23 @@ html:has(.mcp-apps-card) {
 .mcp-apps-footer:not(:has(button, p:not(.sr-only))) {
   display: none;
 }
-/* Fullscreen keeps the decision in reach without painting a surface of its own, which could never match the
-   host's page: the record scrolls in its own column and the footer sits below it, over nothing. */
+/* Fullscreen paints the theme surface. A transparent frame leaves button text (the link rows) in the
+   dark-theme color on a light host page, so the rows vanish under headings that set their own muted color.
+   The footer paints the same surface, so no band shows between them. */
 .mcp-apps-full:has(> .mcp-apps-detail) {
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
   height: 100dvh;
   overflow: hidden;
+  background: var(--background);
+  color: var(--text-primary);
+}
+.mcp-apps-full:has(> .mcp-apps-detail) .mcp-apps-footer {
+  background: var(--background);
+}
+.mcp-apps-full .list-row {
+  color: var(--text-primary);
 }
 .mcp-apps-detail {
   display: flex;

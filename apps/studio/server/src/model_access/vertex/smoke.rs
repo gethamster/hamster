@@ -424,6 +424,44 @@ async fn postgres_brokered_first_reserve_adds_the_derived_connection() -> anyhow
     outcome
 }
 
+/// The agent's policy read behind a lock held elsewhere answers 503 in about 25 s, inside
+/// the agent's 30 s cutoff (local stack, 2026-11-26: it waited past the cutoff).
+#[tokio::test]
+#[ignore = "requires isolated TEST_DATABASE_URL"]
+async fn postgres_a_policy_read_behind_a_held_lock_answers_busy_in_time() -> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("vertex_policy_lock_wait", 4).await?;
+    let pool = scratch.pool();
+    let outcome = async {
+        let (state, _, _, session) = super::super::smoke::seed(pool.clone()).await?;
+        let cfg = brokered();
+        let org = id(&session["organizations"][0], "id")?;
+        let actor = id(&session["user"], "id")?;
+        let scope = super::super::smoke::conversation(&state, actor, org).await?;
+        let args = json!({"scope":scope});
+        execute(&state, &cfg, "budget.policy", &args).await?;
+        let mut held = pool.begin().await?;
+        sqlx::query("LOCK TABLE model_aggregate_budgets IN ACCESS EXCLUSIVE MODE")
+            .execute(&mut *held)
+            .await?;
+        let started = std::time::Instant::now();
+        let refused = tokio::time::timeout(
+            std::time::Duration::from_secs(35),
+            execute(&state, &cfg, "budget.policy", &args),
+        )
+        .await
+        .expect("the policy read stops waiting on its own")
+        .expect_err("the lock is still held");
+        assert!(matches!(refused, AppError::Unavailable(_)), "{refused:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(28));
+        held.rollback().await?;
+        execute(&state, &cfg, "budget.policy", &args).await?;
+        anyhow::Ok(())
+    }
+    .await;
+    scratch.drop().await?;
+    outcome
+}
+
 /// An administrator's revocation of the derived connection is the organization's lasting
 /// choice: the next reserve neither replaces nor reactivates it.
 #[tokio::test]
@@ -743,9 +781,9 @@ async fn postgres_operator_replacement_yields_the_derived_connection() -> anyhow
     outcome
 }
 
-/// Two first calls of one organization at once. Through Studio's callbacks they serialize on
-/// the organization's authorization row, which `check_in_tx` locks before the connection is
-/// chosen. `ensure_platform` does not rely on that lock: when both transactions pass the
+/// Two first calls of one organization at once. Admission's authorization check takes
+/// `FOR SHARE` on the organization, so it does not serialize the calls. `ensure_platform`
+/// does not rely on an exclusive lock: when both transactions pass the
 /// existence check before either inserts, one inserts the derived connection and the other's
 /// insert adds nothing and finds that row. One row, two successes, no unique violation.
 #[tokio::test]

@@ -35,6 +35,9 @@ pub(crate) use completion::pull_request as delivery_pull_request;
 pub(crate) mod preview;
 mod recovery;
 pub(crate) mod resume;
+pub(crate) mod sandbox_prices;
+mod sandbox_writes;
+pub(crate) use sandbox_writes::AGENT as SANDBOX_AGENT;
 mod stall;
 pub use recovery::link_continuations;
 pub(crate) mod screenshot;
@@ -104,6 +107,14 @@ pub(crate) async fn change_merged(
 fn id(args: &Value, key: &str) -> AppResult<Uuid> {
     crate::workspace::payload_id(args, key)
 }
+/// The longest task a connected client's `team.start` takes.
+const START_MESSAGE_MAX: usize = 16000;
+/// The longest task Studio builds itself for a thread start (Chief's delegation, an incident's
+/// fix): the request and the accepted guidance bound to it, which grows with the project's
+/// knowledge. Its delivery is a conversation message, so it takes that bound. Chief's delegation
+/// checks its task against it before the thread exists.
+const BUILT_START_MESSAGE_MAX: usize = conversations::MESSAGE_MAX;
+
 fn text<'a>(args: &'a Value, key: &str, max: usize) -> AppResult<&'a str> {
     args[key]
         .as_str()
@@ -265,6 +276,19 @@ fn question_view(r: &sqlx::postgres::PgRow, stopped: bool) -> Value {
     }
     view
 }
+/// The newest sandbox allocation's size and Docker state, with the words people read
+/// ("Large, with Docker"); null when no owner reported them.
+async fn sandbox_shape(state: &AppState, thread: Uuid) -> AppResult<Option<Value>> {
+    let row: Option<(Option<String>, Option<bool>)> = sqlx::query_as("SELECT sandbox_size,sandbox_docker FROM team_delivery_bindings WHERE thread_id=$1 AND (sandbox_size IS NOT NULL OR sandbox_docker IS NOT NULL) ORDER BY generation DESC,created_at DESC LIMIT 1")
+        .bind(thread)
+        .fetch_optional(&state.pool)
+        .await?;
+    Ok(row.map(|(size, docker)| {
+        json!({"size": size, "docker": docker,
+            "words": crate::delivery_settings::sandbox_words(size.as_deref(), docker)})
+    }))
+}
+
 /// Read only stored, explicitly shared state. Never query runtime history or invoke a model.
 pub(crate) async fn status(
     state: &AppState,
@@ -293,6 +317,7 @@ pub(crate) async fn status_with(
     .bind(org)
     .fetch_optional(&state.pool)
     .await?;
+    let sandbox = sandbox_shape(state, thread).await?;
     let questions = sqlx::query("SELECT id,question,respondent_id,answer,answered_by,answered_at,wait_for_answer,answer_operation FROM team_questions WHERE thread_id=$1 ORDER BY id")
         .bind(thread).fetch_all(&state.pool).await?;
     let coding: Vec<Value> = sqlx::query("SELECT attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,updated_at FROM team_coding_attempts WHERE thread_id=$1 ORDER BY created_at")
@@ -405,9 +430,11 @@ pub(crate) async fn status_with(
         .await?
         .unwrap_or(false);
     let knowledge = knowledge(state, actor, org, thread).await?;
-    Ok(
-        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()}),
-    )
+    let mut status =
+        json!({"activity":activity,"threadId":thread,"title":title,"attention":attention,"knowledge":knowledge,"results":results,"scopeBinding":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("scope_binding")),"codingAttempts":coding,"validationRuns":validation::list(state, thread).await?,"recovery":recovery::latest(state, thread).await?,"startImages":start_image::list(state, org, thread).await?,"previews":preview::list(state, actor, org, thread).await?,"previewLink":preview_link,"screenshots":screenshot::list(state, org, thread).await?,"deliveries":deliveries,"workspaceId":work.as_ref().map(|r|r.get::<Uuid,_>("workspace_id")),"workspace":work.as_ref().and_then(|r|r.get::<Option<Value>,_>("workspace_observation")),"sandbox":sandbox,"respondents":respondents,"state":work.as_ref().map(|r|r.get::<String,_>("state")),"updatedAt":work.as_ref().map(|r|r.get::<chrono::DateTime<chrono::Utc>,_>("updated_at")),"progress":progress,"pullRequest":pull_request,"pullRequests":pull_requests,"questions":questions.iter().map(|r| question_view(r, stopped)).collect::<Vec<_>>()});
+    // On a billed instance, what the thread's models and sandbox time cost so far.
+    add_spend(state, thread, &mut status).await;
+    Ok(status)
 }
 /// The knowledge documents on the thread that `actor` can read, oldest first: what it
 /// published and what members put on it (`knowledge_files/thread.rs`).
@@ -508,6 +535,49 @@ pub(crate) async fn add_source_changes(
         Vec::new()
     });
     show_changes(status, changes, &addresses, &submissions);
+    let named = crate::thread_conversation::reviewer_ids(&state.pool, org, thread)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%thread, %error, "Thread change reviewers could not be read");
+            std::collections::HashMap::new()
+        });
+    mark_named_reviewer(status, actor, &named);
+}
+
+/// A named reviewer who did not raise the change is `forReviewer` on that change, as this
+/// member reads it. Approval cards use that, not who can merge.
+fn mark_named_reviewer(
+    status: &mut Value,
+    actor: Uuid,
+    named: &std::collections::HashMap<String, Vec<Uuid>>,
+) {
+    let actor_id = actor.to_string();
+    let mark = |change: &mut Value| {
+        let Some(id) = change["id"].as_str() else {
+            return;
+        };
+        let own = change["requestedById"].as_str() == Some(actor_id.as_str());
+        let asked = named
+            .get(id)
+            .is_some_and(|ids| ids.iter().any(|member| *member == actor));
+        if asked && !own {
+            change["forReviewer"] = json!(true);
+        }
+    };
+    if let Some(change) = status
+        .get_mut("sourceChange")
+        .filter(|change| change.is_object())
+    {
+        mark(change);
+    }
+    if let Some(changes) = status
+        .get_mut("sourceChanges")
+        .and_then(Value::as_array_mut)
+    {
+        for change in changes {
+            mark(change);
+        }
+    }
 }
 
 /// Puts the thread's `changes` on its `status`, each named by who submitted and approved it.
@@ -543,6 +613,7 @@ fn show_changes(
 /// who approved it.
 struct Submitter {
     head: String,
+    requested_by_id: Option<Uuid>,
     requested_by: Option<String>,
     approved_by: Option<String>,
     approved_at: Option<chrono::DateTime<chrono::Utc>>,
@@ -558,7 +629,7 @@ struct Submitter {
 
 /// The thread's Our Git review requests, oldest first.
 async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>> {
-    let rows = sqlx::query("SELECT s.head_sha,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
+    let rows = sqlx::query("SELECT s.head_sha,s.requested_by AS requested_by_id,r.name AS requested_by,a.name AS approved_by,s.approved_at,s.file_stats->>'subject' AS subject,s.file_stats->>'subjectFrom' AS subject_from,CASE WHEN s.source_branch IS NULL THEN (SELECT d.data->'delivered'->>'title' FROM resources d WHERE d.parent_id=s.thread_id AND d.kind='document' AND d.data ? 'deliveryOperationId' ORDER BY d.created_at DESC LIMIT 1) END AS delivered_title,s.description,s.created_at,s.updated_at,s.rejected_at,x.name AS rejected_by FROM source_submissions s LEFT JOIN users r ON r.id=s.requested_by LEFT JOIN users a ON a.id=s.approved_by LEFT JOIN users x ON x.id=s.rejected_by WHERE s.thread_id=$1 ORDER BY s.created_at")
         .bind(thread)
         .fetch_all(&state.pool)
         .await?;
@@ -566,6 +637,7 @@ async fn submitters(state: &AppState, thread: Uuid) -> AppResult<Vec<Submitter>>
         .into_iter()
         .map(|row| Submitter {
             head: row.get("head_sha"),
+            requested_by_id: row.get("requested_by_id"),
             requested_by: row.get("requested_by"),
             approved_by: row.get("approved_by"),
             approved_at: row.get("approved_at"),
@@ -596,6 +668,9 @@ fn attribute(changes: &mut [Value], submissions: &[Submitter]) {
         else {
             continue;
         };
+        if let Some(id) = submission.requested_by_id {
+            change["requestedById"] = json!(id);
+        }
         if let Some(name) = &submission.requested_by {
             change["requestedBy"] = json!(name);
         }
@@ -634,7 +709,15 @@ pub(crate) async fn external(
     operation: &str,
     args: &Value,
 ) -> AppResult<Value> {
-    admit_external(state, grant, operation, args)
+    admit_external(state, grant, operation, args, START_MESSAGE_MAX)
+        .await
+        .map_err(busy)
+}
+
+/// Starts a thread's work with a task Studio built from accepted guidance, as `external` does
+/// for a client's `team.start`, under [`BUILT_START_MESSAGE_MAX`].
+async fn start_built(state: &AppState, grant: &Grant, args: &Value) -> AppResult<Value> {
+    admit_external(state, grant, "team.start", args, BUILT_START_MESSAGE_MAX)
         .await
         .map_err(busy)
 }
@@ -644,6 +727,7 @@ async fn admit_external(
     grant: &Grant,
     operation: &str,
     args: &Value,
+    start_message_max: usize,
 ) -> AppResult<Value> {
     let thread = id(args, "threadId")?;
     let permission = match operation {
@@ -739,7 +823,7 @@ async fn admit_external(
     // Conversation creation owns a separate transaction. Never invoke it while
     // holding the organization's authorization lock in this admission transaction.
     let conversation = if operation == "team.start" {
-        text(args, "message", 16000)?;
+        text(args, "message", start_message_max)?;
         state
             .authz
             .check(grant.actor_id, grant.org_id, thread, "execute")
@@ -787,7 +871,7 @@ async fn admit_external(
             .authz
             .check_in_tx(&mut tx, grant.actor_id, grant.org_id, thread, "execute")
             .await?;
-        let message = text(args, "message", 16000)?;
+        let message = text(args, "message", start_message_max)?;
         let hash = format!("{:x}", Sha256::digest(message.as_bytes()));
         if let Some(row) = sqlx::query("SELECT actor_id,grant_id,start_operation,request_sha256 FROM team_work WHERE thread_id=$1").bind(thread).fetch_optional(&mut *tx).await? {
             if row.get::<Uuid,_>("actor_id") != grant.actor_id || row.get::<Uuid,_>("grant_id") != grant.id || row.get::<String,_>("start_operation") != op || row.get::<String,_>("request_sha256") != hash { return Err(AppError::Conflict("This thread already owns continuing work.".into())); }
@@ -1571,6 +1655,11 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                     | "team.source.submit"
                     | "team.delivery_screenshot"
                     | "team.media"
+                    | "team.comment"
+                    | "team.knowledge"
+                    | "team.knowledge.used"
+                    | "team.knowledge.read"
+                    | "team.knowledge.search"
                     | "terminology.check"
                     | "team.progress"
                     | "team.complete"
@@ -1619,6 +1708,11 @@ pub(crate) async fn scope(state: &AppState, context: &mut ExecutionContext) -> A
                 | "team.delivery_screenshot"
                 | "team.media"
                 | "team.pickup"
+                | "team.comment"
+                | "team.knowledge"
+                | "team.knowledge.used"
+                | "team.knowledge.read"
+                | "team.knowledge.search"
                 | "terminology.check"
         )
     });
@@ -1687,6 +1781,29 @@ pub(crate) async fn native(
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         return screenshot::save(state, context, binding, &args).await;
     }
+    // The coding session's own words on its thread: outside the thread lock, under the
+    // member's live rights (`sandbox_writes`).
+    if operation == "team.comment" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return sandbox_writes::comment(state, &current, thread, &args).await;
+    }
+    if operation == "team.knowledge.used" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::used(state, binding, &args).await;
+    }
+    // Knowledge on demand, at the thread's bound revision under its permissions.
+    if operation == "team.knowledge.read" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::read(state, &current, binding, &args).await;
+    }
+    if operation == "team.knowledge.search" {
+        let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
+        return knowledge_fetches::search(state, &current, binding, &args).await;
+    }
+    if operation == "team.knowledge" {
+        binding.as_ref().ok_or(AppError::Forbidden)?;
+        return sandbox_writes::knowledge(state, &current, thread, &args).await;
+    }
     // Parts run outside the thread lock: they touch only the delivery's own media items.
     if operation == "team.media" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
@@ -1738,6 +1855,19 @@ pub(crate) async fn native(
             owner.unwrap_or(Err(AppError::Forbidden)),
         )
         .await?;
+        // The delivery left work for a person (studio-agent-api level 17): the thread closes
+        // out as "More coming, because ..." instead of Done.
+        if let Some(reason) = args["moreComing"].as_str() {
+            crate::workspace::join::finish_in_tx(
+                &mut tx,
+                context.organization_id,
+                context.actor_id,
+                thread,
+                args["operationId"].as_str().unwrap_or("complete"),
+                Some(reason),
+            )
+            .await?;
+        }
     } else if operation == "team.suspend" {
         let binding = binding.as_ref().ok_or(AppError::Forbidden)?;
         minion::request_suspension(&mut tx, binding, &args).await?;
@@ -2265,6 +2395,14 @@ async fn delegate_thread(
         Channel::Studio,
     )
     .await?;
+    // A start refused after the thread exists leaves a thread with no work and no link to this
+    // conversation, and a retry under a new operationId makes another one.
+    if work.len() > BUILT_START_MESSAGE_MAX {
+        return Err(AppError::Invalid(format!(
+            "This request's delivery task, with the decisions and lessons bound to it, is {} bytes; a thread start takes at most {BUILT_START_MESSAGE_MAX}. No thread was started.",
+            work.len()
+        )));
+    }
     let created = crate::workspace::create_thread_in_context(
         state,
         grant.actor_id,
@@ -2281,10 +2419,9 @@ async fn delegate_thread(
     let thread: Uuid = serde_json::from_value(created["id"].clone()).map_err(|_| {
         AppError::Unavailable("Studio could not create the thread. Try again.".into())
     })?;
-    external(
+    start_built(
         state,
         &grant,
-        "team.start",
         &json!({"threadId":thread,"operationId":format!("delegate-start:{op}"),"message":work}),
     )
     .await?;
@@ -2416,10 +2553,9 @@ async fn scoped_work(
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let vocabulary = vocabulary_block(&binding["vocabulary"]);
     let lessons = lessons_block(&binding["lessons"]);
-    let work = format!(
-        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe published knowledge tree at exactly this revision is on disk read-only at {}; the files above (and any references below) are paths in it. Read them there. Do not substitute a newer, proposed or unaccepted revision.{}{vocabulary}",
+    let mut work = format!(
+        "{lead}\n\nBaseline: knowledge revision {}. Deliver scope {} ({}, file {}).\nRequired accepted decisions (complete at this revision):\n{}\nMethods and accepted lessons (follow each in this work):\n{}{lessons}\nThe files above (and any references below) are on disk read-only at {} at exactly this revision; read them there. Every other published document at this revision is either beside them or listed in INDEX.md there, to read or search with `system-agent knowledge`. Do not substitute a newer, proposed or unaccepted revision.{}",
         binding["revision"],
         binding["scope"]["title"],
         binding["scope"]["path"],
@@ -2433,6 +2569,11 @@ async fn scoped_work(
             format!("\nReferences:\n{}", pins("references"))
         },
     );
+    // The vocabulary is counted inside the start limit: it takes only the room left.
+    work.push_str(&vocabulary_block(
+        &binding["vocabulary"],
+        START_MESSAGE_MAX.saturating_sub(work.len()),
+    ));
     Ok((binding, work))
 }
 
@@ -2509,10 +2650,9 @@ pub(crate) async fn start_in_thread(
     )
     .await?;
     if !unbound {
-        external(
+        start_built(
             state,
             grant,
-            "team.start",
             &json!({"threadId":thread,"operationId":operation,"message":work}),
         )
         .await?;
@@ -3376,6 +3516,7 @@ mod tests {
         let submissions = [
             Submitter {
                 head: "542a63f8".into(),
+                requested_by_id: None,
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: None,
                 approved_at: None,
@@ -3388,6 +3529,7 @@ mod tests {
             },
             Submitter {
                 head: "6f795290".into(),
+                requested_by_id: Some(Uuid::nil()),
                 requested_by: Some("Andrew Somervell".into()),
                 approved_by: Some("Andrew Somervell".into()),
                 approved_at: Some(at),
@@ -3405,6 +3547,7 @@ mod tests {
         ];
         attribute(&mut changes, &submissions);
         assert_eq!(changes[0]["requestedBy"], "Andrew Somervell");
+        assert_eq!(changes[0]["requestedById"], Uuid::nil().to_string());
         assert_eq!(changes[0]["approvedBy"], "Andrew Somervell");
         assert_eq!(changes[0]["approvedAt"], "2026-11-11T00:54:00Z");
         // The thread page's timeline places and names the change by these.
@@ -3659,7 +3802,7 @@ mod tests {
         assert_eq!(
             failed("credential_unavailable").as_deref(),
             Some(
-                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Studio installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
+                "Delivery execution failed: This installation’s model access was unavailable, so the work stopped. Send a message to try again. If it fails again, ask the people who run this Hamster installation. (Error c0fe09c7-cace-4464-abd7-3c2d0dcec8f4)"
             )
         );
         // Only the code itself: text around it is the agent's and reads as a failed call.
@@ -3773,6 +3916,7 @@ mod delegation_tests;
 #[cfg(test)]
 mod delivery_tests;
 pub(crate) mod knowledge_bundle;
+pub mod knowledge_fetches;
 #[cfg(test)]
 mod merge_race_tests;
 pub mod minion;
@@ -3812,8 +3956,55 @@ pub(crate) fn lessons_block(lessons: &Value) -> String {
     )
 }
 
-fn vocabulary_block(terms: &Value) -> String {
-    let lines: Vec<String> = terms
+/// How much of each term a vocabulary block line says, most first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TermDetail {
+    Full,
+    NoInstruction,
+    Names,
+}
+
+/// The delegation's vocabulary block in at most `budget` bytes: it drops instructions, then
+/// relations, then the last terms (saying how many) before it would pass the budget.
+fn vocabulary_block(terms: &Value, budget: usize) -> String {
+    const HEADER: &str = "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you name a concept that is not here, follow the neighbouring code's naming and list the name in your result's newTerms with what it means, whether you made it up or took it from the neighbouring code):\n";
+    let mut lines = Vec::new();
+    for detail in [
+        TermDetail::Full,
+        TermDetail::NoInstruction,
+        TermDetail::Names,
+    ] {
+        lines = vocabulary_lines(terms, detail);
+        if lines.is_empty() {
+            return String::new();
+        }
+        let size = HEADER.len() + lines.iter().map(|l| l.len() + 1).sum::<usize>();
+        if size <= budget {
+            return format!("{HEADER}{}", lines.join("\n"));
+        }
+    }
+    let total = lines.len();
+    let mut kept = Vec::new();
+    let mut size = HEADER.len() + 120;
+    for line in lines {
+        if size + line.len() + 1 > budget {
+            break;
+        }
+        size += line.len() + 1;
+        kept.push(line);
+    }
+    if kept.is_empty() {
+        return String::new();
+    }
+    let more = total - kept.len();
+    format!(
+        "{HEADER}{}\n- and {more} more terms: read them in the vocabulary folder of the knowledge tree.",
+        kept.join("\n")
+    )
+}
+
+fn vocabulary_lines(terms: &Value, detail: TermDetail) -> Vec<String> {
+    terms
         .as_array()
         .into_iter()
         .flatten()
@@ -3852,25 +4043,75 @@ fn vocabulary_block(terms: &Value) -> String {
                     anchors.join(", ").replace('"', "")
                 ));
             }
+            // Relations within the project only; they never carry rules.
+            let relations = match detail {
+                TermDetail::Names => None,
+                _ => term["relations"].as_array(),
+            };
+            for relation in relations.into_iter().flatten() {
+                if let (Some(says), Some(other)) =
+                    (relation["says"].as_str(), relation["preferred"].as_str())
+                {
+                    line.push_str(&format!("; {says} {other}"));
+                }
+            }
+            if let Some(instruction) = term["instruction"]
+                .as_str()
+                .filter(|_| detail == TermDetail::Full)
+            {
+                line.push_str(&format!("; when writing about it: {instruction}"));
+            }
             Some(line)
         })
-        .collect();
-    if lines.is_empty() {
-        return String::new();
-    }
-    format!(
-        "\nVocabulary (use these names in code identifiers, UI copy, docs and commits; never the avoided names. If you must name a concept that is not here, follow the neighbouring code's naming and list the new name in your result's newTerms):\n{}",
-        lines.join("\n")
-    )
+        .collect()
 }
 
 #[cfg(test)]
 #[test]
 fn the_delegation_names_the_vocabulary_to_use_and_avoid() {
-    let block = vocabulary_block(&serde_json::json!([{
-        "path":"vocabulary/pitch.md","fileId":"f1",
-        "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
-    }]));
+    let block = vocabulary_block(
+        &serde_json::json!([{
+            "path":"vocabulary/pitch.md","fileId":"f1",
+            "term":{"preferred":"Pitch","aliases":["spec"],"avoid":[{"name":"brief","reason":"renamed"}],"represents":["table:pitches"]}
+        }]),
+        START_MESSAGE_MAX,
+    );
     assert!(block.contains("- Pitch (vocabulary/pitch.md, file \"f1\"); also called \"spec\"; never say \"brief\"; lives in table:pitches"));
-    assert_eq!(vocabulary_block(&serde_json::Value::Null), "");
+    assert_eq!(
+        vocabulary_block(&serde_json::Value::Null, START_MESSAGE_MAX),
+        ""
+    );
+    let related = vocabulary_block(
+        &serde_json::json!([{
+            "path":"vocabulary/release.md","fileId":"f2",
+            "term":{"preferred":"Release","relations":[
+                {"rel":"part_of","says":"part of","termId":"t1","preferred":"Release lane"},
+                {"rel":"same_as_in","says":"the same as","termId":"t2","project":"p2"}],
+                "instruction":"Name the version it ships."}
+        }]),
+        START_MESSAGE_MAX,
+    );
+    assert!(related.contains("- Release (vocabulary/release.md, file \"f2\"); part of Release lane; when writing about it: Name the version it ships."), "{related}");
+    // 32 terms with long instructions never push the task past its limit: instructions go
+    // first, then relations, then the last terms.
+    let many = serde_json::Value::Array(
+        (0..32)
+            .map(|i| {
+                serde_json::json!({"path":format!("vocabulary/t{i}.md"),"fileId":format!("f{i}"),
+                "term":{"preferred":format!("Term {i}"),"aliases":["one","two"],
+                    "relations":[{"says":"part of","preferred":"Release lane"}],
+                    "instruction":"x".repeat(300)}})
+            })
+            .collect(),
+    );
+    let roomy = vocabulary_block(&many, START_MESSAGE_MAX);
+    assert!(roomy.len() <= START_MESSAGE_MAX && roomy.contains("when writing about it"));
+    let tight = vocabulary_block(&many, 3000);
+    assert!(tight.len() <= 3000, "{}", tight.len());
+    assert!(!tight.contains("when writing about it") && !tight.contains("part of"));
+    let tiny = vocabulary_block(&many, 1200);
+    assert!(
+        tiny.len() <= 1200 && tiny.contains("more terms: read them"),
+        "{tiny}"
+    );
 }

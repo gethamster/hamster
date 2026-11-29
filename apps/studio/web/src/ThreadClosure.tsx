@@ -17,12 +17,12 @@ export function FollowsFrom({ from }: { from?: { id: string; title: string } | n
 
 /**
  * Close or Reopen: the only statuses set by hand, offered to the thread's owner or a project admin
- * (`canClose`; the server checks it again). Both take a reason.
+ * (`canClose`; the server checks it again). Both take a reason. The thread page and list row share this button and dialog.
  */
 export function ThreadClosure({ threadId, orgId, projectId, status, canClose, command, onDone, size = "sm" }: {
   threadId: string; orgId?: string; projectId?: string | null; status?: ThreadStatus; canClose?: boolean;
   command: ThreadCommand; onDone?: () => void;
-  /** `xs` on a list row; `sm` on the thread page. */
+  /** Button size on the thread page or list row. */
   size?: "xs" | "sm";
 }) {
   const [open, setOpen] = useState(false);
@@ -56,8 +56,10 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
   }
 
   const ready = closed ? note.trim().length > 0 : reason !== "replaced" || replacedBy !== "";
+  const label = closed ? "Reopen thread" : "Close thread";
+  const openDialog = () => { setError(null); setOpen(true); };
   return <>
-    <Button variant="outline" size={size} onClick={() => { setError(null); setOpen(true); }}>{closed ? "Reopen" : "Close"}</Button>
+    <Button variant="outline" size={size} onClick={openDialog}>{label}</Button>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
@@ -66,12 +68,12 @@ export function ThreadClosure({ threadId, orgId, projectId, status, canClose, co
             ? "It reads from its work again. Say why it reopens."
             : "Closed is the end of the thread. New related work then starts a new thread that follows from it."}</DialogDescription>
         </DialogHeader>
-        {!closed && <fieldset className="grid gap-2">
+        {!closed && <fieldset className="grid min-w-0 gap-2">
           <legend className="mb-1 text-sm font-medium">Why</legend>
           {REASONS.map(([value, label]) => <label key={value} className="flex items-center gap-2 text-sm">
             <input type="radio" name={`close-reason-${threadId}`} value={value} checked={reason === value} onChange={() => void chooseReason(value)} />{label}
           </label>)}
-          {reason === "replaced" && <select aria-label="The thread that replaces it" className="h-8 rounded-md border bg-background px-2 text-sm" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
+          {reason === "replaced" && <select aria-label="The thread that replaces it" className="h-8 w-full min-w-0 max-w-full rounded-md border bg-background px-2 text-sm" value={replacedBy} onChange={event => setReplacedBy(event.target.value)}>
             <option value="">{threads ? "Choose the thread" : "Loading threads…"}</option>
             {(threads ?? []).map(thread => <option key={thread.id} value={thread.id}>{thread.title}</option>)}
           </select>}

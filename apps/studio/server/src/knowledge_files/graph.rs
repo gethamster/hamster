@@ -361,8 +361,29 @@ impl Graph {
         });
         if let Some(term) = c.and_then(|c| c.term.as_ref()) {
             summary["term"] = term_json(term);
+            summary["term"]["relations"] = self.relations(term);
         }
         summary
+    }
+
+    /// A term's relations as readers see them: each other term of this project by its
+    /// preferred name, skipping any that is no longer current; a term of another project by
+    /// its ids only. Never binding.
+    pub fn relations(&self, term: &okf::TermSpec) -> Value {
+        let index = self.vocabulary();
+        Value::Array(
+            term.relations
+                .iter()
+                .filter_map(|r| match r.project {
+                    None => index.entries.get(&r.term).map(|e| {
+                        json!({"rel":r.rel.as_str(),"says":r.rel.phrase(),"termId":r.term,"preferred":e.spec.preferred})
+                    }),
+                    Some(project) => Some(
+                        json!({"rel":r.rel.as_str(),"says":r.rel.phrase(),"termId":r.term,"project":project}),
+                    ),
+                })
+                .collect(),
+        )
     }
 
     /// A document's own rationale: why it holds, as written in its front matter.
@@ -422,6 +443,8 @@ pub fn term_json(term: &okf::TermSpec) -> Value {
         "identity": term.identity,
         "states": term.states,
         "represents": term.represents,
+        "relations": term.relations,
+        "instruction": term.instruction,
     })
 }
 

@@ -51,6 +51,9 @@ async fn pending(workspace: bool) -> (Harness, String, Value) {
                 requests: vec!["interrupted-command".into()],
                 workspace_image_revision: revision,
                 create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
             });
             record
         })
@@ -1015,8 +1018,10 @@ async fn owned_target_retry_failed_request_checkpoint_retries_save_before_any_ad
                     .create
                     .as_mut()
                     .unwrap()
-                    .providers
-                    .push("system-provider-checkpoint".into());
+                    // A marker the stale-create check ignores; a provider change would
+                    // rebuild the create instead of admitting it.
+                    .command
+                    .push("--checkpoint".into());
                 record
             })
             .is_err()

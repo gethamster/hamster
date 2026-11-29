@@ -1928,3 +1928,51 @@ async fn postgres_a_database_error_settling_a_parked_delivery_session_leaves_the
     server.abort();
     result
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops its own schema"]
+async fn postgres_a_step_up_says_so_on_the_thread_once() -> anyhow::Result<()> {
+    probe("team_step_up_comment", |pool| async move {
+        let f = Fixture::new(&pool).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'sandbox-a','tm-a')")
+            .bind(f.thread).execute(&pool).await?;
+        let lost = json!({"action":"lost","threadId":f.thread,"generation":1,
+            "reason":"The sandbox ran out of memory and moved up to Large; interrupted commands must not be replayed automatically",
+            "stepUp":{"from":"standard","to":"large","because":"out_of_memory"}});
+        minion::lifecycle_action(&f.state, &lost).await?;
+        let comments: Vec<(Option<Uuid>, String, Value)> = sqlx::query_as(
+            "SELECT actor_id,body,data FROM thread_activity WHERE thread_id=$1 AND kind='comment'",
+        )
+        .bind(f.thread)
+        .fetch_all(&pool)
+        .await?;
+        assert_eq!(comments.len(), 1);
+        let (actor, body, data) = &comments[0];
+        assert_eq!(*actor, Some(f.owner), "written as the member the delivery acts for");
+        assert_eq!(
+            body,
+            "Moved this sandbox up to Large because the work ran out of memory."
+        );
+        assert_eq!(data["agent"], "delivery-sandbox");
+        // The loss is recorded once, so is the comment; the reason reaches the next generation.
+        assert!(minion::lifecycle_action(&f.state, &lost).await.is_err());
+        let (count, reason): (i64, Option<String>) = sqlx::query_as("SELECT (SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment'),(SELECT lost_reason FROM team_delivery_environments WHERE thread_id=$1)")
+            .bind(f.thread).fetch_one(&pool).await?;
+        assert_eq!(count, 1);
+        assert!(reason.unwrap().starts_with("The sandbox ran out of memory"));
+        // Work that already finished is never moved, so its thread says nothing.
+        let done = Fixture::new(&pool).await?;
+        sqlx::query("UPDATE team_work SET state='completed' WHERE thread_id=$1")
+            .bind(done.thread).execute(&pool).await?;
+        sqlx::query("INSERT INTO team_delivery_environments(thread_id,provider,phase,generation,sandbox_id,sandbox_name) VALUES($1,'openshell','active',1,'sandbox-b','tm-b')")
+            .bind(done.thread).execute(&pool).await?;
+        let mut finished = lost.clone();
+        finished["threadId"] = json!(done.thread);
+        minion::lifecycle_action(&done.state, &finished).await?;
+        let said: i64 = sqlx::query_scalar("SELECT count(*) FROM thread_activity WHERE thread_id=$1 AND kind='comment'")
+            .bind(done.thread).fetch_one(&pool).await?;
+        assert_eq!(said, 0);
+        Ok(())
+    })
+    .await
+}

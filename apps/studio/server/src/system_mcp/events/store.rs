@@ -524,9 +524,10 @@ pub async fn changed_invocations(
         .fetch_all(pool).await?)
 }
 
-/// Delivery threads in `projects` whose stored team-work state, or whose Our Git submission
+/// Threads in `projects` whose stored team-work state, or whose Our Git submission
 /// (submitted, approved, merged or held), changed since `since`, oldest change first across
-/// those projects.
+/// those projects. A submission counts even when the thread has no delivery: a change raised
+/// on a record of an idea still waits for approval.
 pub async fn changed_threads(
     pool: &PgPool,
     grant: &crate::agent_access::Grant,
@@ -534,9 +535,41 @@ pub async fn changed_threads(
     only: Option<Uuid>,
     since: DateTime<Utc>,
 ) -> AppResult<Vec<Changed>> {
-    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT w.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN team_work w ON w.thread_id=s.thread_id WHERE w.org_id=$1 AND w.project_id=ANY($2) AND s.project_id=w.project_id AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
+    Ok(sqlx::query_as("SELECT project_id,thread_id,max(updated_at) AS updated_at FROM (SELECT project_id,thread_id,updated_at FROM team_work WHERE org_id=$1 AND project_id=ANY($2) AND ($3::uuid IS NULL OR thread_id=$3) AND updated_at>$4 UNION ALL SELECT s.project_id,s.thread_id,s.updated_at FROM source_submissions s JOIN projects p ON p.id=s.project_id WHERE p.org_id=$1 AND s.project_id=ANY($2) AND ($3::uuid IS NULL OR s.thread_id=$3) AND s.updated_at>$4) changed GROUP BY project_id,thread_id ORDER BY max(updated_at) LIMIT $5")
         .bind(grant.org_id).bind(projects).bind(only).bind(since).bind(CHANGED_LIMIT as i64)
         .fetch_all(pool).await?)
+}
+
+/// Threads whose title changed since this subscription last recorded them. A rename updates
+/// `resources` and not team work, so [`changed_threads`] does not see it. Only the list
+/// mirror asks: a title-only change is not a `thread.updated` for every subscriber.
+pub async fn changed_thread_titles(
+    pool: &PgPool,
+    grant: &crate::agent_access::Grant,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    subscription: &str,
+) -> AppResult<Vec<Changed>> {
+    Ok(sqlx::query_as(
+        "SELECT r.project_id, t.id, r.updated_at FROM workspace_threads t \
+         JOIN resources r ON r.id=t.id \
+         LEFT JOIN mcp_event_observations o ON o.subscription_id=$6 AND o.resource_id=t.id \
+         WHERE r.org_id=$1 AND r.project_id=ANY($2) AND r.project_id IS NOT NULL \
+           AND r.kind='thread' AND ($3::uuid IS NULL OR t.id=$3) \
+           AND r.updated_at > COALESCE(o.observed_at, $4) \
+           AND (CASE WHEN o.state_key IS NULL THEN NULL ELSE o.state_key::jsonb ->> 'title' END) \
+               IS DISTINCT FROM t.title \
+         ORDER BY r.updated_at LIMIT $5",
+    )
+    .bind(grant.org_id)
+    .bind(projects)
+    .bind(only)
+    .bind(since)
+    .bind(CHANGED_LIMIT as i64)
+    .bind(subscription)
+    .fetch_all(pool)
+    .await?)
 }
 
 /// Each of `projects` whose knowledge moved after `since`, with when it last did: a

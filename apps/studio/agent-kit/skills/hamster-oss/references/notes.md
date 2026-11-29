@@ -101,15 +101,23 @@ A document keeps one id and gains versions; never publish a copy at a new path (
 `-v2`, `-v3`). When feedback changes a proposal, or a decision needs a change:
 
 1. `read knowledge/<documentId>` and keep its `revision`.
-2. `create knowledge/<documentId>/revisions?key=<key>&revision=<revision>` with the full new
-   OKF Markdown as body (add `&respondsTo=<messageId>` when it answers a message).
+2. **A title or wording fix that does not change the meaning** (a typo, a number the body
+   already says, a clearer sentence):
+   `create knowledge/<documentId>/amendments?key=<key>&revision=<revision>` with JSON
+   `{"rationale":"why","title":"new title","edits":[{"old":"exact text","new":"new text"}]}`
+   (`title`, `edits` or both). On accepted guidance it applies at once when the person may
+   approve, and the thread shows it with its reason and changes to every follower; otherwise
+   it waits for a person as a pending version.
+3. **Anything that changes the meaning** waits for a decision:
+   `create knowledge/<documentId>/revisions?key=<key>&revision=<revision>&reason=<why>` with the
+   full new OKF Markdown as body (add `&respondsTo=<messageId>` when it answers a message).
    - A proposal gets the new text and stays proposed; anyone who may edit it can revise it.
    - A rejected proposal reopens as a proposal; its rejection stays in its history.
    - An accepted document keeps its text: the new text becomes its pending version, which
-     a person accepts or rejects.
-3. For a wording fix only, send the edits with
-   `create knowledge/<documentId>/amendments?key=<key>&revision=<revision>` instead.
-4. Publish a new document with `supersedes` only for a genuinely different decision.
+     a person accepts or rejects. Do not revise accepted guidance for a title or wording fix.
+4. Give each change its own short reason (the amendment's `rationale`, or `reason`). Leave the
+   document's `rationale` as it is: never append "Amended: …" to it.
+5. Publish a new document with `supersedes` only for a genuinely different decision.
 
 A `create knowledge/<path>` refused because the path exists names the document id: revise
 that document. A revision is the session's proposal for the work, as a new proposal is.
@@ -118,6 +126,12 @@ that document. A revision is the session's proposal for the work, as a new propo
 
 Optional, at close-out, after the change is raised on the thread: the change on the
 thread already shows what came of the work.
+
+For a heavy check only (a migration over real data, a load or metering run, or a long
+multi-step flow), the note carries a short summary on top and the full output in a
+fenced block, with tokens, keys and customer data scrubbed. Never upload a `.txt` file
+as media, and never commit logs to the branch. A shorter check stays on the "What was
+checked" line.
 
 - **Path:** `notes/results/<repo>--<branch>.md`; key `result-<repo>-<branch>`. If a
   result for that branch exists already (a second close-out), add `--<YYYYMMDD>`.
@@ -139,6 +153,7 @@ supabuild:
 - **Change:** <the change's link on the thread>
 - **What changed:** <two or three sentences>
 - **What was checked:** <commands, live checks, evals>
+- **Heavy check:** <omit unless it was a migration over real data, a load or metering run, or a long multi-step flow: a short summary, then the full scrubbed output in a fenced block>
 - **Left out:** <what was not done, and why>
 - **Lessons:** <links, or none>
 - **Decisions proposed:** <links, or none>

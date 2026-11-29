@@ -86,7 +86,7 @@ pub(crate) const CODING_CAPABILITIES: &[&str] = &["budget.reserve"];
 pub(crate) const EARLIER_STUDIO_SENTENCES: &[&str] = &[
     "The hosted model budget is exhausted.",
     "The model call or byte budget is exhausted.",
-    "This organization has no hosted model turned on. Ask your Supabuild administrator to turn one on.",
+    "This organization has no hosted model turned on. Ask your Hamster administrator to turn one on.",
     "This installation used its model budget. Ask an administrator to raise the budget.",
     "Studio can’t add this organization’s AI model connection. Ask your instance operator.",
 ];
@@ -830,8 +830,13 @@ fn call_of(capability: &str) -> Call {
     }
 }
 
+/// Knowledge calls fail at once instead: a delivery keeps working with what it has, and a
+/// use the log did not receive is sent again on the next tick (decision 23d01bb1).
 fn waits_for_studio(capability: &str) -> bool {
-    capability != "budget.reserve"
+    !matches!(
+        capability,
+        "budget.reserve" | "team.knowledge.used" | "team.knowledge.read" | "team.knowledge.search"
+    )
 }
 
 /// How far a failed call to Studio got. Studio never received a call that found no

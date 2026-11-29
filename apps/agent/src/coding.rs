@@ -156,6 +156,14 @@ struct Turn {
     /// Observed result of a cancel: terminated, or not_terminated with errno.
     #[serde(default)]
     cancel_outcome: Option<String>,
+    /// The sandbox's out-of-memory kill count when the turn started, so a kill during
+    /// the turn can be told from one before it.
+    #[serde(default)]
+    oom_kills_at_start: Option<u64>,
+    /// The turn stopped because the sandbox is moving to one that can run Docker: the
+    /// workspace helper ended it with exit 125 and holds a Docker request for its command.
+    #[serde(default)]
+    docker_move: bool,
 }
 
 /// Register every coding harness with the workspace helper so detached process groups
@@ -734,6 +742,7 @@ impl Supervisor {
                 .filter(|g| *g > 0),
             generation: self.generation,
             started_at: Some(now()),
+            oom_kills_at_start: oom_kills(),
             ..Default::default()
         };
         self.write(&path, &record)?;
@@ -750,6 +759,8 @@ impl Supervisor {
                 match supervisor.lock() {
                     Ok(_guard) => {
                         if let Ok(Some(mut turn)) = supervisor.read::<Turn>(&path) {
+                            turn.docker_move = status.code() == Some(DOCKER_MOVE_EXIT)
+                                && docker_move_requested(turn.helper_command_id.as_deref()).await;
                             turn.exit_code = status.code();
                             turn.exit_signal = status.signal();
                             turn.observed_at = Some(now());
@@ -999,7 +1010,11 @@ impl Supervisor {
             "cancel_failed"
         } else if turn.generation != self.generation && turn.exit_code.is_none() {
             "interrupted"
-        } else if summary.error || turn.exit_code.is_some_and(|c| c != 0) {
+        } else if summary.error
+            || turn.exit_code.is_some_and(|c| c != 0)
+            // A process ended by a signal has no exit code and did not finish.
+            || turn.exit_signal.is_some()
+        {
             "failed"
         } else if turn.exit_code.is_none() && turn.exit_signal.is_none() {
             "exited_unobserved"
@@ -1030,19 +1045,21 @@ impl Supervisor {
             "heartbeatAt":heartbeat,"outputBytes":output_bytes,"events":summary.events,"completed":summary.completed,
             "lastMessage":summary.last_message,
             "note":"A heartbeat or exit is liveness, not validation or delivery."});
+        if let Some(moving) = docker_move(&turn, self.generation) {
+            result["dockerMove"] = json!(moving);
+        }
         if state == "failed" {
             // A failed turn says why, so nobody reads the session's files to find out.
-            result["lastError"] =
-                json!(summary.last_error.unwrap_or_else(|| match turn.exit_code {
-                    Some(code) if code > 128 => format!(
-                        "The session's process was ended by signal {} and printed no error.",
-                        code - 128
-                    ),
-                    Some(code) => format!(
-                        "The session's process exited with code {code} and printed no error."
-                    ),
-                    None => "The session's process ended and printed no error.".to_owned(),
-                }));
+            let out_of_memory = turn
+                .oom_kills_at_start
+                .zip(oom_kills())
+                .is_some_and(|(start, now)| now > start);
+            result["lastError"] = json!(failure_reason(
+                summary.last_error,
+                turn.exit_code,
+                turn.exit_signal,
+                out_of_memory
+            ));
         }
         Ok(result)
     }
@@ -1100,6 +1117,108 @@ struct Summary {
     /// What the session's process said about a failure: an error event's message, or
     /// the last lines it wrote that are not events (a crash prints those).
     last_error: Option<String>,
+}
+
+/// Out-of-memory kills in the sandbox's memory cgroup so far, from `memory.events`, which
+/// counts every process below it. None where it cannot be read.
+fn oom_kills() -> Option<u64> {
+    let events = std::fs::read_to_string("/sys/fs/cgroup/memory.events").ok()?;
+    events.lines().find_map(|line| {
+        line.strip_prefix("oom_kill ")
+            .and_then(|count| count.trim().parse().ok())
+    })
+}
+
+/// Why a failed turn stopped. A process ended by a signal says so first: what it
+/// printed last is then only its last output, not the cause.
+///
+/// Foundry, 26 November 2026: the sandbox's memory limit killed rustc and then Codex
+/// during a Studio test build (exit 137). The thread reported "Codex could not run:
+/// ERROR codex_core::tools::router: error=write_stdin failed: Unknown process id", the
+/// last log line Codex had printed, and moved off Codex.
+fn failure_reason(
+    said: Option<String>,
+    exit_code: Option<i32>,
+    exit_signal: Option<i32>,
+    out_of_memory: bool,
+) -> String {
+    let signal = exit_signal.or(exit_code.filter(|code| *code > 128).map(|code| code - 128));
+    if signal.is_some() && out_of_memory {
+        // What it printed last is unrelated to the kill, and misleads.
+        return "The sandbox ran out of memory, and the system ended the session's \
+                process. A build or test used more memory than the sandbox has: build \
+                fewer jobs at a time (for example CARGO_BUILD_JOBS=1) or a narrower target."
+            .to_owned();
+    }
+    let cause = signal.map(|signal| format!("The session's process was ended by signal {signal}."));
+    match (cause, said) {
+        (Some(cause), Some(said)) => format!("{cause} Its last output: {said}"),
+        (Some(cause), None) => format!("{cause} It printed no error."),
+        (None, Some(said)) => said,
+        (None, None) => match exit_code {
+            Some(code) => {
+                format!("The session's process exited with code {code} and printed no error.")
+            }
+            None => "The session's process ended and printed no error.".to_owned(),
+        },
+    }
+}
+
+/// The workspace helper's exit code for a command it stopped because the command asked
+/// for Docker (`kata-workspace run`). Other failures can exit 125 too: only a Docker
+/// request the helper holds for the command makes it a move.
+const DOCKER_MOVE_EXIT: i32 = 125;
+
+/// Whether the workspace helper holds a Docker request for this helper-run command, by
+/// `kata-workspace capability <id>`, which prints the request or `null`. Asked once, when
+/// the turn's exit is recorded, because the request is gone once the move is done.
+async fn docker_move_requested(command_id: Option<&str>) -> bool {
+    let Some(command_id) = command_id else {
+        return false;
+    };
+    let output = tokio::process::Command::new("/usr/local/bin/kata-workspace")
+        .args(["capability", command_id])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+    match output {
+        Ok(output) if output.status.success() => docker_request_names(&output.stdout, command_id),
+        Ok(output) => {
+            tracing::warn!(
+                status = %output.status,
+                stderr = %String::from_utf8_lossy(&output.stderr),
+                "The workspace helper did not say whether a Docker move is pending"
+            );
+            false
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "The workspace helper could not be asked about a Docker move");
+            false
+        }
+    }
+}
+
+/// Whether the helper's `capability` answer is a Docker request for `command_id`.
+fn docker_request_names(answer: &[u8], command_id: &str) -> bool {
+    serde_json::from_slice::<Option<Value>>(answer)
+        .ok()
+        .flatten()
+        .is_some_and(|request| {
+            request["version"] == 1
+                && request["capability"] == "docker"
+                && request["command_id"] == command_id
+        })
+}
+
+/// `pending` while the turn's own sandbox generation still runs, so the move is still to
+/// come; `moved` once a later generation reads it, so the session can continue there.
+fn docker_move(turn: &Turn, generation: u64) -> Option<&'static str> {
+    let moving = if turn.generation == generation {
+        "pending"
+    } else {
+        "moved"
+    };
+    (turn.docker_move && turn.exit_code == Some(DOCKER_MOVE_EXIT)).then_some(moving)
 }
 
 /// Characters of a failure's own words returned to the minion.
@@ -1420,6 +1539,13 @@ fn watch_captures(client: &StudioClient) {
                     }
                 };
                 let generation = supervisor.generation;
+                // The knowledge the session used, for the fetch log (`knowledge_use`).
+                // Logged under the thread's own runtime scope, which outlives any turn.
+                if let Ok(Some(scope)) = crate::minion::session()
+                    && let Ok(runtime) = StudioClient::from_minion_session(&scope)
+                {
+                    crate::knowledge_use::report(&runtime, &supervisor.root, generation).await;
+                }
                 let observed = watcher
                     .report(&supervisor, tokio::time::Instant::now(), |result| {
                         let client = &client;
@@ -1609,6 +1735,160 @@ mod tests {
         std::fs::write(&path, "{\"type\":\"assistant\"}\n").unwrap();
         assert_eq!(summarize(&path).unwrap().last_error, None);
     }
+    #[test]
+    fn a_killed_turn_says_it_was_killed_before_what_it_printed() {
+        use super::failure_reason;
+        let logged =
+            || Some("ERROR codex_core::tools::router: error=write_stdin failed".to_owned());
+        // Foundry: the memory limit killed Codex; its last log line is not the cause.
+        let reason = failure_reason(logged(), Some(137), None, true);
+        assert!(
+            reason.starts_with("The sandbox ran out of memory"),
+            "{reason}"
+        );
+        assert!(!reason.contains("write_stdin"), "{reason}");
+        assert_eq!(
+            failure_reason(logged(), Some(137), None, false),
+            "The session's process was ended by signal 9. Its last output: \
+             ERROR codex_core::tools::router: error=write_stdin failed"
+        );
+        assert_eq!(
+            failure_reason(None, None, Some(9), false),
+            "The session's process was ended by signal 9. It printed no error."
+        );
+        // A process that exited on its own is explained by what it said.
+        assert_eq!(
+            failure_reason(logged(), Some(1), None, true),
+            logged().unwrap()
+        );
+        assert_eq!(
+            failure_reason(None, Some(1), None, false),
+            "The session's process exited with code 1 and printed no error."
+        );
+    }
+
+    #[test]
+    fn a_turn_ended_by_a_signal_failed() {
+        use super::{Attempt, Harness, Supervisor, Turn};
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let s = Supervisor::at(&dir.path().join("coding"), &app, 1);
+        let attempt = Attempt {
+            attempt_id: "att-killed".into(),
+            harness: Harness::Codex,
+            native_session_id: None,
+            turns: 1,
+        };
+        s.write(&s.attempt_dir("att-killed").join("attempt.json"), &attempt)
+            .unwrap();
+        // Launched directly, a killed process has a signal and no exit code.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        s.write(
+            &s.turn_path("att-killed", 1),
+            &Turn {
+                pid: Some(pid),
+                generation: 1,
+                exit_signal: Some(9),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let seen = s.inspect("att-killed").unwrap();
+        assert_eq!(seen["state"], "failed");
+        assert!(
+            seen["lastError"]
+                .as_str()
+                .is_some_and(|error| error.contains("signal 9")),
+            "{seen}"
+        );
+    }
+
+    /// A turn the workspace helper stopped for a Docker request, inspected by the
+    /// supervisor of sandbox generation `generation`.
+    fn inspect_exit_125(docker_move: bool, generation: u64) -> serde_json::Value {
+        use super::{Attempt, Harness, Supervisor, Turn};
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        std::fs::create_dir_all(&app).unwrap();
+        let root = dir.path().join("coding");
+        let first = Supervisor::at(&root, &app, 1);
+        let attempt = Attempt {
+            attempt_id: "att-docker".into(),
+            harness: Harness::Claude,
+            native_session_id: None,
+            turns: 1,
+        };
+        first
+            .write(
+                &first.attempt_dir("att-docker").join("attempt.json"),
+                &attempt,
+            )
+            .unwrap();
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        first
+            .write(
+                &first.turn_path("att-docker", 1),
+                &Turn {
+                    helper_command_id: Some("6f1c2d4e-0000-4000-8000-000000000125".into()),
+                    pid: Some(pid),
+                    generation: 1,
+                    exit_code: Some(125),
+                    docker_move,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        Supervisor::at(&root, &app, generation)
+            .inspect("att-docker")
+            .unwrap()
+    }
+
+    #[test]
+    fn a_turn_stopped_for_a_docker_move_says_the_move_is_pending_then_done() {
+        let pending = inspect_exit_125(true, 1);
+        // Studio's coding states stay as they are: the move is a field of its own.
+        assert_eq!(pending["state"], "failed");
+        assert_eq!(pending["dockerMove"], "pending");
+        let moved = inspect_exit_125(true, 2);
+        assert_eq!(moved["dockerMove"], "moved");
+    }
+
+    #[test]
+    fn an_exit_125_without_a_docker_request_is_a_plain_failure() {
+        let seen = inspect_exit_125(false, 1);
+        assert_eq!(seen["state"], "failed");
+        assert!(seen.get("dockerMove").is_none(), "{seen}");
+        assert!(
+            seen["lastError"]
+                .as_str()
+                .is_some_and(|error| error.contains("code 125")),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn only_the_helpers_docker_request_for_the_same_command_is_a_move() {
+        use super::docker_request_names;
+        let id = "6f1c2d4e-0000-4000-8000-000000000125";
+        let request = format!(r#"{{"version":1,"capability":"docker","command_id":"{id}"}}"#);
+        assert!(docker_request_names(request.as_bytes(), id));
+        assert!(!docker_request_names(b"null", id));
+        assert!(!docker_request_names(b"", id));
+        assert!(!docker_request_names(
+            request.as_bytes(),
+            "0a1b2c3d-0000-4000-8000-000000000000"
+        ));
+        assert!(!docker_request_names(
+            request.replace("docker", "gpu").as_bytes(),
+            id
+        ));
+    }
+
     #[test]
     fn a_turn_that_completes_after_reconnecting_did_not_fail() {
         use super::summarize;

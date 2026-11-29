@@ -26,6 +26,8 @@ let passwordPolicyUnavailable = false;
 const organizationRefusal = 'You no longer manage this organization.';
 const members = [{ id: 'owner', name: 'Owner', email: 'owner@example.test', active: true, kind: 'person' }, { id: 'member', name: 'Morgan Member', email: 'morgan@example.test', active: true, kind: 'person' }];
 const invitations = [{ id: 'invite', subject: '400064141877876228', name: 'Invited Teammate', email: 'invited@example.test', expiresAt: '2026-12-01T00:00:00Z' }];
+const tiers = [{ id: 'admin', name: 'Admin', tier: 3, actions: [] }];
+for (const person of members) person.access = { tier: { roleId: 'admin', name: 'Admin', tier: 3, source: 'role', grantId: `role-${person.id}` }, projects: [], customRoles: [] };
 const providers = [{ id: 'sso', name: 'Company sign-in' }];
 const session = () => ({ user: { id: 'owner', name: 'Owner' }, csrfToken: 'fixture', canManageInstance: true, organizations: [{ id: 'org-1', name: 'Fixture', canManageOrganization }], projects: [{ id: 'project-1', orgId: 'org-1', name: 'Example project' }] });
 await page.addInitScript(() => localStorage.setItem('studio.appearance', 'dark'));
@@ -51,7 +53,7 @@ await page.route('**/api/**', route => {
 
   if (identityReloadFailsAfterWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) identityUnavailable = true;
   if (failOrganizationAfterIdentityWrite && method !== 'GET' && path.startsWith('/api/v1/identity/org-1/')) organizationFailure = failOrganizationAfterIdentityWrite;
-  if (path === '/api/v1/admin/organizations/org-1') return organizationFailure ? reply(route, { error: organizationFailure === 403 ? organizationRefusal : 'Organization settings unavailable.' }, organizationFailure) : reply(route, { members, projects: [], units: [], groups: [], roles: [], resources: [], actions: [], audit: [] });
+  if (path === '/api/v1/admin/organizations/org-1') return organizationFailure ? reply(route, { error: organizationFailure === 403 ? organizationRefusal : 'Organization settings unavailable.' }, organizationFailure) : reply(route, { members, tiers, projects: [], units: [], groups: [], roles: [], resources: [], actions: [], audit: [] });
   if (path === '/api/v1/admin/organizations/org-1/members/member') {
     members[1].active = route.request().postDataJSON().active;
     return reply(route, {});
@@ -89,6 +91,7 @@ await page.route('**/api/**', route => {
   if (path === '/api/v1/identity/org-1/providers' && method === 'POST') { providers.push({ id: `new-sso-${providers.length}`, name: route.request().postDataJSON().name }); return reply(route, {}); }
   // The shape `github::repositories::overview_with` sends when no GitHub App is configured.
   if (path === '/api/v1/admin/organizations/org-1/github') return reply(route, { configured: false, unusable: null, projects: [{ id: 'project-1', name: 'Example project' }], appSlug: null, installUrl: null, installations: [], repositories: [], repositoriesUnavailable: false, linkToListRepositories: false, githubWaitingAuthorizations: [], projectRepositories: [] });
+  if (path === '/api/v1/git-connections') return reply(route, { connections: [], gitUrl: 'https://studio.example.test/git' });
   if (path === '/api/v1/github/account') return reply(route, { configured: false });
   return reply(route, []);
 });
@@ -100,7 +103,7 @@ const settle = () => page.evaluate(() => new Promise(resolve => requestAnimation
 const accountCreated = 'Account created. The user can sign in with their initial password.';
 const screenshots = process.env.SETTINGS_ORGANIZATION_SCREENSHOTS;
 async function dismissMemberMenu() {
-  const expanded = page.getByRole('button', { name: /^More actions for / });
+  const expanded = page.getByRole('button', { name: /^Manage / });
   if (await expanded.evaluateAll(buttons => buttons.some(button => button.getAttribute('aria-expanded') === 'true'))) {
     await page.keyboard.press('Escape');
     await page.getByRole('menu').waitFor({ state: 'hidden' });
@@ -123,7 +126,7 @@ async function capture(name) {
 // Membership administration lives in each person's shared overflow menu.
 async function memberAction(name) {
   const person = /^(?:Suspend|Restore) (.+)$/.exec(name)?.[1] ?? 'Morgan Member';
-  const trigger = page.getByRole('button', { name: `More actions for ${person}`, exact: true });
+  const trigger = page.getByRole('button', { name: `Manage ${person}`, exact: true });
   const menu = page.getByRole('menu');
   await trigger.waitFor();
   await page.getByRole('dialog').evaluate(async dialog => {
@@ -144,7 +147,14 @@ try {
   await navigation.getByRole('button', { name: 'Sign-in', exact: true }).waitFor();
   await page.getByRole('region', { name: 'Instance settings' }).waitFor();
   assert.equal(await navigation.getByRole('button', { name: 'People', exact: true }).count(), 1);
-  assert.equal(await page.getByRole('button', { name: 'More actions for Owner', exact: true }).count(), 0);
+  const ownerManage = page.getByRole('button', { name: 'Manage Owner', exact: true });
+  await ownerManage.click();
+  assert.equal(await page.getByRole('menuitem', { name: 'Issue recovery link', exact: true }).count(), 0);
+  assert.equal(await page.getByRole('menuitem', { name: 'Suspend Owner', exact: true }).count(), 0);
+  await page.getByRole('menuitem', { name: 'Change role', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Workspace role', exact: true }).waitFor();
+  const heights = await page.getByRole('button', { name: /^Manage / }).evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().height));
+  assert.ok(heights.every(height => height === 32), `Member actions share control height: ${heights}`);
   await (await memberAction('Suspend Morgan Member')).click();
   await page.getByRole('button', { name: 'Suspend access', exact: true }).click();
   await (await memberAction('Restore Morgan Member')).waitFor();
@@ -266,12 +276,12 @@ try {
   identityActionFailure = null;
   assert.equal(await page.getByRole('tab', { name: 'Members', exact: true }).count(), 0);
   await open('github-organization');
-  await page.getByRole('heading', { name: 'Integrations', exact: true }).waitFor();
-  assert.match(page.url(), /#settings\/integrations$/);
-  await capture('integrations');
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
+  assert.match(page.url(), /#settings\/organization-source$/);
+  await capture('organization-source');
   await open('github');
-  await page.getByRole('heading', { name: 'GitHub account', exact: true }).waitFor();
-  assert.match(page.url(), /#settings\/github$/);
+  await page.getByRole('heading', { name: 'Source', exact: true }).waitFor();
+  assert.match(page.url(), /#settings\/personal-source$/);
   for (const mode of ['local', 'hosted']) {
     identityMode = mode;
     await open('people');
@@ -677,7 +687,7 @@ try {
   assert.equal(writes.filter(write => write.path.includes('/users/') && write.path.endsWith('/active')).length, 0, 'Only one membership mutation path is used');
   assert.deepEqual(writes.filter(write => write.path.endsWith('/members/member')).map(write => write.body), [{ active: false }, { active: true }]);
   assert.deepEqual(errors, []);
-  console.log('People membership/account actions, Sign-in, Integrations, legacy links, capabilities and narrow layouts passed.');
+  console.log('People membership/account actions, Sign-in, scoped Source, legacy links, capabilities and narrow layouts passed.');
 } finally {
   await browser.close();
   await server.close();

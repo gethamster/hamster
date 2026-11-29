@@ -14,7 +14,7 @@ export type KnowledgeFilters = { query: string; standings: string[]; types: stri
 export function knowledgeFilters(hash: string): KnowledgeFilters;
 export function knowledgeListPath(project: string, filters: KnowledgeFilters, page?: { offset: number; revision?: string | null }, sort?: "updated" | "title"): string;
 export function knowledgeTypeLabel(type?: string | null): string;
-export function kindAndStanding(type: string | null | undefined, standing: Standing | string): string;
+export function waitingOnNames(members: { memberId?: string | null; name?: string | null }[] | null | undefined, viewerId?: string | null): string | null;
 export function shareWords(standing: Standing | string, name: string): { hint: string; done: string; mark: string };
 export function documentFacts(content: string): { type: string | null; standing: Standing };
 export function plainExcerpt(text: string | null | undefined): string;
@@ -24,3 +24,6 @@ export const DISPLAY_DEFAULTS: KnowledgeDisplay;
 export function normalizeDisplay(raw: unknown): KnowledgeDisplay;
 export function neighborDocument(ids: string[], current: string | null | undefined, step: 1 | -1): string | null;
 export function listedDocuments<T extends { type?: string | null }>(items: T[], groupByType: boolean): { label: string | null; items: T[] }[];
+export type PendingChanges = { linesAdded?: number; linesRemoved?: number; sections?: string[]; changed?: string; titleBefore?: string | null; titleAfter?: string | null };
+export function pendingChangeLines(changes?: PendingChanges | null): string[];
+export function reasonItems(reason?: string | null): string[];

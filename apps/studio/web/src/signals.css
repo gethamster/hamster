@@ -5,13 +5,13 @@
 .signal-table { table-layout: auto; }
 .signal-table th { white-space: nowrap; }
 .signal-row-title > span > .signal-mobile-time { display: none; }
-.signal-row-title > svg { flex-shrink: 0; color: var(--text-muted); }
 .signal-row-title > span { display: grid; gap: var(--space-1); min-width: 0; }
 .signal-row-title strong { font-weight: var(--weight-medium); overflow-wrap: anywhere; }
 .signal-row-title > span > span, td.signal-time-column { color: var(--text-muted); font-size: var(--text-meta); }
+.signal-row-title > span > span { overflow-wrap: anywhere; }
 .signal-number { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .signal-time-column { white-space: nowrap; }
-.signal-detail { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
+.signal-detail { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; overflow-wrap: anywhere; }
 .signal-detail .panel-content-header { margin: 0; }
 .signal-detail .panel-content-heading { flex-wrap: wrap; }
 .signal-detail .panel-title-typography { overflow-wrap: anywhere; }
@@ -21,7 +21,7 @@
 .signal-metrics dd { font-size: var(--text-heading); font-weight: var(--weight-medium); font-variant-numeric: tabular-nums; margin: 0; }
 .signal-properties { display: grid; margin: 0; font-size: var(--text-body); }
 .signal-properties > div { display: grid; grid-template-columns: minmax(7rem, 1fr) minmax(0, 1.5fr); gap: var(--space-4); padding-block: var(--space-3); border-bottom: 1px solid var(--stroke-default); }
-.signal-properties dt { color: var(--text-muted); }
+.signal-properties dt { color: var(--text-muted); min-width: 0; overflow-wrap: anywhere; }
 .signal-properties dd { display: grid; gap: var(--space-1); margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .signal-detail h3, .signal-detail h4 { margin: 0; font-size: var(--text-body); font-weight: var(--weight-medium); }
 .signal-timeline { list-style: none; padding: 0; margin: 0; }
@@ -32,7 +32,7 @@
 .signal-event-dot { width: var(--space-2); height: var(--space-2); flex-shrink: 0; border-radius: 50%; background: var(--text-muted); margin: var(--space-2) var(--space-1); }
 .signal-event-dot.is-failure { background: var(--destructive); }
 .signal-timeline li:not(:last-child)::after { content: ""; position: absolute; width: 1px; background: var(--stroke-default); top: calc(var(--space-3) + var(--space-4)); bottom: calc(-1 * var(--space-3)); left: var(--space-2); }
-.signal-investigation { display: grid; gap: var(--space-3); font-size: var(--text-body); }
+.signal-investigation { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); font-size: var(--text-body); }
 .signal-investigation ul { padding-inline-start: var(--space-5); list-style: disc; }
 .signal-evidence { overflow-wrap: anywhere; color: var(--text-muted); font-size: var(--text-meta); }
 .signal-close-form { display: grid; gap: var(--space-3); font-size: var(--text-body); }
@@ -95,7 +95,7 @@
 .signal-chart-values > summary { cursor: pointer; width: fit-content; margin-block: var(--space-2); font-size: var(--text-body); }
 .signal-chart-values td { overflow-wrap: anywhere; }
 
-.signal-suggestion { display: grid; gap: var(--space-2); padding-block: var(--space-3); border-bottom: 1px solid var(--stroke-default); overflow-wrap: anywhere; }
+.signal-suggestion { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding-block: var(--space-3); border-bottom: 1px solid var(--stroke-default); overflow-wrap: anywhere; }
 .signal-suggestion:last-child { border: 0; }
 .signal-timeline li > div { min-width: 0; }
 .signal-trace-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-2); min-width: 0; }

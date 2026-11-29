@@ -1005,7 +1005,7 @@ mod tests {
         status["githubUnavailable"] = json!(false);
         status["appConfigured"] = json!(false);
         status["githubAppMissing"] = json!(false);
-        status["sourceMissing"] = json!(["The shared callback cannot return to this Supabuild."]);
+        status["sourceMissing"] = json!(["The shared callback cannot return to this Hamster."]);
         for_member(&mut status, true);
         assert_eq!(status["githubNextStep"]["actor"], "operator");
         assert_eq!(status["githubNextStep"]["action"], "repair_github_callback");

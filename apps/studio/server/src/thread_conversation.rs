@@ -417,7 +417,14 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
         counts
     }
-    let (before, after) = (count(old), count(new));
+    // Lines and sections of the body: the frontmatter changes with every decision and note.
+    let body = |text: &str| {
+        crate::knowledge_files::okf::split(text)
+            .map(|(_, body)| body)
+            .unwrap_or_else(|_| text.to_owned())
+    };
+    let (old_body, new_body) = (body(old), body(new));
+    let (before, after) = (count(&old_body), count(&new_body));
     let added: i64 = after
         .iter()
         .map(|(line, n)| (n - before.get(line).copied().unwrap_or(0)).max(0))
@@ -426,14 +433,15 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         .iter()
         .map(|(line, n)| (n - after.get(line).copied().unwrap_or(0)).max(0))
         .sum();
-    let (old_sections, new_sections) = (sections(old), sections(new));
+    let (old_sections, new_sections) = (sections(&old_body), sections(&new_body));
     let mut changed: Vec<String> = Vec::new();
     for (heading, text) in &new_sections {
         let was = old_sections
             .iter()
             .find(|(h, _)| h == heading)
-            .map(|(_, t)| t);
-        if heading.is_empty() || was == Some(text) {
+            .map(|(_, t)| t.trim());
+        // Blank lines around a section are not a change to it.
+        if heading.is_empty() || was == Some(text.trim()) {
             continue;
         }
         changed.push(heading.clone());
@@ -444,19 +452,45 @@ pub fn what_changed(old: &str, new: &str) -> Value {
         }
     }
     changed.truncate(12);
+    // The title the frontmatter names, else the level-one heading.
     let title = |text: &str| {
-        text.lines()
-            .find(|l| l.starts_with("# "))
-            .map(|l| l[2..].trim().to_owned())
+        crate::knowledge_files::okf::parse(text)
+            .ok()
+            .map(|c| c.title)
+            .filter(|t| !t.is_empty())
+            .or_else(|| {
+                text.lines()
+                    .find(|l| l.starts_with("# "))
+                    .map(|l| l[2..].trim().to_owned())
+            })
     };
-    if title(old) != title(new) {
+    let (title_before, title_after) = (title(old), title(new));
+    let retitled = title_before != title_after;
+    if retitled {
         changed.insert(0, "title".to_owned());
     }
-    let mut said = format!("{added} lines added, {removed} removed");
-    if !changed.is_empty() {
-        said.push_str(&format!("; changed: {}", changed.join(", ")));
+    let said = changed_line(added, removed, &changed);
+    let mut out =
+        json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said});
+    if retitled {
+        out["titleBefore"] = json!(title_before);
+        out["titleAfter"] = json!(title_after);
     }
-    json!({"linesAdded": added, "linesRemoved": removed, "sections": changed, "changed": said})
+    out
+}
+
+/// "3 lines added, 1 removed; changed: Payload", or "title changed" when only the title did.
+pub fn changed_line<S: AsRef<str>>(added: i64, removed: i64, sections: &[S]) -> String {
+    let sections: Vec<&str> = sections.iter().map(AsRef::as_ref).collect();
+    if added + removed == 0 && sections == ["title"] {
+        return "title changed".to_owned();
+    }
+    let noun = if added == 1 { "line" } else { "lines" };
+    let mut said = format!("{added} {noun} added, {removed} removed");
+    if !sections.is_empty() {
+        said.push_str(&format!("; changed: {}", sections.join(", ")));
+    }
+    said
 }
 
 /// The exchange a revision answers, as `actor` may cite it: a teammate message they sent or
@@ -658,6 +692,30 @@ pub async fn subject_entries(
     Ok(entries)
 }
 
+/// Who is a named reviewer of each change on a thread now. The newest request or withdrawal
+/// for a member decides, and a withdrawal takes them off.
+pub async fn reviewer_ids(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    thread: Uuid,
+) -> AppResult<std::collections::HashMap<String, Vec<Uuid>>> {
+    let rows: Vec<(String, String, Vec<Uuid>)> = sqlx::query_as("SELECT subject_id, kind, addressed FROM thread_activity WHERE org_id=$1 AND thread_id=$2 AND subject_kind='change' AND kind IN ('review_requested','review_withdrawn') AND subject_id IS NOT NULL ORDER BY created_at DESC, id DESC")
+        .bind(org).bind(thread).fetch_all(pool).await?;
+    let mut named: std::collections::HashMap<String, Vec<Uuid>> = std::collections::HashMap::new();
+    let mut seen = std::collections::HashSet::new();
+    for (subject, kind, addressed) in rows {
+        for member in addressed {
+            if !seen.insert((subject.clone(), member)) {
+                continue;
+            }
+            if kind == "review_requested" {
+                named.entry(subject.clone()).or_default().push(member);
+            }
+        }
+    }
+    Ok(named)
+}
+
 /// One entry, with the thread it is on (its own, or its document's).
 pub async fn entry(
     conn: &mut PgConnection,
@@ -688,7 +746,8 @@ pub const OUTCOMES: [&str; 3] = ["merged", "published", "deployed"];
 
 /// Entries newer than `since` that `member` hears of, in `projects`: about a thread they follow,
 /// recorded since they started following it, or addressed to them; never their own, except a
-/// change's [`OUTCOMES`]. A teammate
+/// change's [`OUTCOMES`] and what their delivery sandbox wrote (a comment it posts carries their
+/// name, and they follow the work through it). A teammate
 /// message reaches its recipients as `message.updated`, which names the thread, so they do not
 /// hear of it twice; the thread's other followers hear of it here. Oldest first, at most `limit`, as (project, entry,
 /// when). `only` keeps one thread's.
@@ -708,7 +767,7 @@ pub async fn changed(
 ) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
     Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
         CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
-        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8))) \
+        WHERE e.org_id=$1 AND e.project_id=ANY($3) AND (e.actor_id IS DISTINCT FROM $4 OR (e.kind='change' AND e.data->>'state' = ANY($8)) OR (e.kind='comment' AND e.data->>'agent'='delivery-sandbox')) \
         AND (CASE WHEN e.kind='joined' OR (e.kind='change' AND e.data->>'state'='raised') \
             THEN e.created_at>$2-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
             ELSE e.created_at>$2 END) \
@@ -723,6 +782,269 @@ pub async fn changed(
         ORDER BY e.created_at,e.id LIMIT $6")
         .bind(org).bind(since).bind(projects).bind(member).bind(only).bind(limit).bind(SETTLE_SECONDS as f64).bind(&OUTCOMES[..])
         .fetch_all(pool).await?)
+}
+
+/// Every `thread_activity.kind` recorded in the database and emitted on `thread.activity`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ActivityKind {
+    Joined,
+    ParticipantAdded,
+    ParticipantRemoved,
+    Message,
+    Comment,
+    Revision,
+    ReviewRequested,
+    ReviewWithdrawn,
+    Shared,
+    Proposal,
+    Decision,
+    Change,
+    Outcome,
+    Media,
+    PickedUp,
+    Nudge,
+    Idle,
+}
+
+/// All known `thread_activity` kinds, in canonical order.
+pub const KINDS: [&str; 17] = [
+    "joined",
+    "participant_added",
+    "participant_removed",
+    "message",
+    "comment",
+    "revision",
+    "review_requested",
+    "review_withdrawn",
+    "shared",
+    "proposal",
+    "decision",
+    "change",
+    "outcome",
+    "media",
+    "picked_up",
+    "nudge",
+    "idle",
+];
+
+/// User-facing `outcome` states that are primary timeline items and mirrored to Slack two-way sync.
+pub const MIRROR_OUTCOME_STATES: [&str; 7] = [
+    "closed",
+    "reopened",
+    "finished",
+    "more_coming",
+    "completed",
+    "failed",
+    "stopped",
+];
+
+/// Visibility tier of a conversation entry across the web thread timeline and Slack two-way sync.
+///
+/// - `Primary`: full timeline item on the web and mirrored to Slack two-way sync.
+/// - `Quiet`: foldable system line on the web; not mirrored to Slack two-way sync.
+/// - `Hidden`: not mirrored to Slack two-way sync and not shown as a generic timeline line on the
+///   web (`message`, `proposal`, and `decision` keep their dedicated web rendering).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visibility {
+    Primary,
+    Quiet,
+    Hidden,
+}
+
+impl Visibility {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Primary => "primary",
+            Self::Quiet => "quiet",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub const fn mirrored_to_slack(self) -> bool {
+        matches!(self, Self::Primary)
+    }
+}
+
+impl ActivityKind {
+    pub const ALL: [Self; 17] = [
+        Self::Joined,
+        Self::ParticipantAdded,
+        Self::ParticipantRemoved,
+        Self::Message,
+        Self::Comment,
+        Self::Revision,
+        Self::ReviewRequested,
+        Self::ReviewWithdrawn,
+        Self::Shared,
+        Self::Proposal,
+        Self::Decision,
+        Self::Change,
+        Self::Outcome,
+        Self::Media,
+        Self::PickedUp,
+        Self::Nudge,
+        Self::Idle,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Joined => "joined",
+            Self::ParticipantAdded => "participant_added",
+            Self::ParticipantRemoved => "participant_removed",
+            Self::Message => "message",
+            Self::Comment => "comment",
+            Self::Revision => "revision",
+            Self::ReviewRequested => "review_requested",
+            Self::ReviewWithdrawn => "review_withdrawn",
+            Self::Shared => "shared",
+            Self::Proposal => "proposal",
+            Self::Decision => "decision",
+            Self::Change => "change",
+            Self::Outcome => "outcome",
+            Self::Media => "media",
+            Self::PickedUp => "picked_up",
+            Self::Nudge => "nudge",
+            Self::Idle => "idle",
+        }
+    }
+
+    pub fn parse(kind: &str) -> Option<Self> {
+        match kind {
+            "joined" => Some(Self::Joined),
+            "participant_added" => Some(Self::ParticipantAdded),
+            "participant_removed" => Some(Self::ParticipantRemoved),
+            "message" => Some(Self::Message),
+            "comment" => Some(Self::Comment),
+            "revision" => Some(Self::Revision),
+            "review_requested" => Some(Self::ReviewRequested),
+            "review_withdrawn" => Some(Self::ReviewWithdrawn),
+            "shared" => Some(Self::Shared),
+            "proposal" => Some(Self::Proposal),
+            "decision" => Some(Self::Decision),
+            "change" => Some(Self::Change),
+            "outcome" => Some(Self::Outcome),
+            "media" => Some(Self::Media),
+            "picked_up" => Some(Self::PickedUp),
+            "nudge" => Some(Self::Nudge),
+            "idle" => Some(Self::Idle),
+            _ => None,
+        }
+    }
+
+    /// Classifies this kind (and its payload, for `outcome`) into one visibility tier.
+    pub fn visibility(self, data: &Value) -> Visibility {
+        match self {
+            Self::Comment
+            | Self::Media
+            | Self::Change
+            | Self::Revision
+            | Self::ReviewRequested
+            | Self::Shared => Visibility::Primary,
+            Self::Outcome => match data["state"].as_str() {
+                Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
+                _ => Visibility::Hidden,
+            },
+            Self::Joined | Self::ParticipantAdded | Self::ParticipantRemoved | Self::Nudge => {
+                Visibility::Quiet
+            }
+            Self::Idle
+            | Self::ReviewWithdrawn
+            | Self::PickedUp
+            | Self::Message
+            | Self::Proposal
+            | Self::Decision => Visibility::Hidden,
+        }
+    }
+
+    /// Whether entries of this kind can ever be mirrored to Slack two-way sync.
+    pub const fn can_mirror(self) -> bool {
+        match self {
+            Self::Comment
+            | Self::Media
+            | Self::Change
+            | Self::Revision
+            | Self::ReviewRequested
+            | Self::Shared
+            | Self::Outcome => true,
+            Self::Joined
+            | Self::ParticipantAdded
+            | Self::ParticipantRemoved
+            | Self::Nudge
+            | Self::Idle
+            | Self::ReviewWithdrawn
+            | Self::PickedUp
+            | Self::Message
+            | Self::Proposal
+            | Self::Decision => false,
+        }
+    }
+}
+
+/// Visibility tier for an arbitrary `kind` + `data`. Unknown kinds default to [`Visibility::Hidden`].
+pub fn entry_visibility(kind: &str, data: &Value) -> Visibility {
+    ActivityKind::parse(kind)
+        .map(|kind| kind.visibility(data))
+        .unwrap_or(Visibility::Hidden)
+}
+
+/// Allowlist of `thread_activity` kinds that Slack two-way sync may mirror, derived from
+/// [`ActivityKind`]. New kinds default to not mirrored unless explicitly classified as primary.
+pub fn mirror_kinds() -> Vec<&'static str> {
+    ActivityKind::ALL
+        .into_iter()
+        .filter(|kind| kind.can_mirror())
+        .map(ActivityKind::as_str)
+        .collect()
+}
+
+/// Whether `kind` is in the Slack two-way sync allowlist.
+pub fn mirrors_kind(kind: &str) -> bool {
+    ActivityKind::parse(kind).is_some_and(ActivityKind::can_mirror)
+}
+
+/// Whether a `thread_activity` entry (`kind` + `data`) is mirrored to Slack two-way sync.
+pub fn mirrors_entry(kind: &str, data: &Value) -> bool {
+    entry_visibility(kind, data).mirrored_to_slack()
+}
+
+/// Org timeline activity for the thread-list channel: only allowlisted primary kinds (and
+/// user-facing outcome states), with the same change settle rules as [`changed`] and without
+/// follower or DM filters.
+pub async fn changed_for_mirror(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    projects: &[Uuid],
+    only: Option<Uuid>,
+    since: DateTime<Utc>,
+    limit: i64,
+) -> AppResult<Vec<(Uuid, Uuid, DateTime<Utc>)>> {
+    let allowed: Vec<String> = mirror_kinds().into_iter().map(str::to_owned).collect();
+    let outcome_states: Vec<String> = MIRROR_OUTCOME_STATES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    Ok(sqlx::query_as("SELECT e.project_id,e.id,e.created_at FROM thread_activity e \
+        CROSS JOIN LATERAL (SELECT coalesce(e.thread_id,(SELECT a.thread_id FROM workspace_artifacts a WHERE e.subject_kind='document' AND a.document_id::text=e.subject_id)) AS thread) t \
+        WHERE e.org_id=$1 AND e.project_id=ANY($2) \
+        AND e.kind = ANY($5) \
+        AND (e.kind <> 'outcome' OR e.data->>'state' = ANY($6)) \
+        AND (CASE WHEN e.kind='change' AND e.data->>'state'='raised' \
+            THEN e.created_at>$3-make_interval(secs=>$7*2) AND e.created_at<=now()-make_interval(secs=>$7) \
+            ELSE e.created_at>$3 END) \
+        AND NOT (e.kind='change' AND e.data->>'state'='raised' AND EXISTS(SELECT 1 FROM thread_activity o WHERE o.org_id=e.org_id AND o.kind='change' AND o.subject_id=e.subject_id \
+            AND ((o.data->>'state' IN ('merged','rejected') AND o.created_at>e.created_at) OR (o.data->>'state'='raised' AND (o.created_at,o.id)<(e.created_at,e.id))))) \
+        AND ($4::uuid IS NULL OR t.thread=$4) \
+        ORDER BY e.created_at,e.id LIMIT $8")
+        .bind(org)
+        .bind(projects)
+        .bind(since)
+        .bind(only)
+        .bind(&allowed)
+        .bind(&outcome_states)
+        .bind(SETTLE_SECONDS as f64)
+        .bind(limit)
+        .fetch_all(pool)
+        .await?)
 }
 
 /// Entries as their readers see them: who, what, about what, for whom, and in plain words.
@@ -782,9 +1104,11 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
         if let (Some(about), Some(title)) = (about.as_mut(), data["title"].as_str()) {
             about["title"] = json!(title);
         }
+        let visibility = entry_visibility(&kind, &data);
         let mut entry = json!({
             "entryId": id,
             "kind": kind,
+            "visibility": visibility.as_str(),
             "at": row.get::<DateTime<Utc>, _>("created_at"),
             "by": by,
             "to": to,
@@ -801,7 +1125,17 @@ async fn render(conn: &mut PgConnection, rows: &[sqlx::postgres::PgRow]) -> AppR
 
 /// An entry in plain words, as a timeline line or an event's summary says it.
 pub fn summary(entry: &Value) -> String {
-    let by = entry["by"]["name"].as_str().unwrap_or("Someone");
+    // What a delivery sandbox wrote carries its member's name, and says whose sandbox it is.
+    let sandbox = (entry["data"]["agent"] == crate::team_work::SANDBOX_AGENT
+        && entry["kind"] == "comment")
+        .then(|| {
+            let name = entry["by"]["name"].as_str().unwrap_or("A teammate");
+            let owner = if name.ends_with('s') { "'" } else { "'s" };
+            format!("{name}{owner} delivery sandbox")
+        });
+    let by = sandbox
+        .as_deref()
+        .unwrap_or_else(|| entry["by"]["name"].as_str().unwrap_or("Someone"));
     let names = |list: &Value| {
         let names: Vec<&str> = list
             .as_array()
@@ -888,11 +1222,19 @@ pub fn summary(entry: &Value) -> String {
             };
             if data["pending"] == true {
                 format!("{by} proposed changes to{title}{times}{asked}")
+            } else if data["amended"] == true {
+                format!("{by} fixed the wording of{title}{times}{asked}")
             } else {
                 format!("{by} revised the proposal{title}{times}: v{from} → v{to}{asked}")
             }
         }
         "review_requested" => format!("{by} asked {} to review {what}{title}", names(&entry["to"])),
+        "review_withdrawn" => {
+            format!(
+                "{by} took {} off the review of {what}{title}",
+                names(&entry["to"])
+            )
+        }
         "shared" => {
             let title = entry["about"]["title"]
                 .as_str()
@@ -960,6 +1302,8 @@ pub fn summary(entry: &Value) -> String {
                 .unwrap_or_default();
             format!("{by} added {what} to the thread{caption}")
         }
+        "nudge" => format!("{by} nudged {}", names(&entry["to"])),
+        "idle" => "The thread went idle: it has had no activity for 24 hours".to_owned(),
         "picked_up" => {
             let member = entry["by"]["name"].as_str();
             let agent = data["agent"].as_str().unwrap_or("agent");
@@ -996,6 +1340,9 @@ pub fn summary(entry: &Value) -> String {
                     _ => format!("{by} closed the thread as dropped"),
                 },
                 (Some("reopened"), _) => format!("{by} reopened the thread"),
+                // "More coming, because ...": the work goes on, nobody stopped it.
+                (Some("more_coming"), true) => format!("{by} said more is coming"),
+                (Some("more_coming"), false) => "More is coming".to_owned(),
                 (Some("completed"), _) => "Delivery finished".to_owned(),
                 (Some("failed"), _) => "Delivery failed".to_owned(),
                 (_, true) => format!("{by} stopped the delivery"),
@@ -1126,6 +1473,46 @@ mod tests {
             changed["changed"],
             "2 lines added, 2 removed; changed: title, Decision"
         );
+        // A title the frontmatter names, changed alone, says so.
+        let doc = |title: &str| {
+            format!("---\ntype: decision\ntitle: {title}\n---\n## Decision\nWait 8 s.\n")
+        };
+        let retitled = super::what_changed(&doc("5 s"), &doc("8 s"));
+        assert_eq!(retitled["changed"], "title changed");
+        // A section added after another does not change the one before it.
+        let before = "## Payload\nOne batch.\n";
+        let after = "## Payload\nOne batch.\n\n## Opt out\nTurn it off.\n";
+        assert_eq!(
+            super::what_changed(before, after)["sections"],
+            serde_json::json!(["Opt out"])
+        );
+        assert_eq!(
+            (
+                retitled["titleBefore"].as_str(),
+                retitled["titleAfter"].as_str()
+            ),
+            (Some("5 s"), Some("8 s"))
+        );
+    }
+
+    #[test]
+    fn changed_line_uses_singular_for_one_line_added() {
+        assert_eq!(
+            super::changed_line::<&str>(1, 0, &[]),
+            "1 line added, 0 removed"
+        );
+        assert_eq!(
+            super::changed_line(1, 1, &["Decision"]),
+            "1 line added, 1 removed; changed: Decision"
+        );
+        assert_eq!(
+            super::changed_line::<&str>(0, 1, &[]),
+            "0 lines added, 1 removed"
+        );
+        assert_eq!(
+            super::changed_line(2, 1, &["Payload"]),
+            "2 lines added, 1 removed; changed: Payload"
+        );
     }
 
     #[test]
@@ -1140,6 +1527,24 @@ mod tests {
         assert_eq!(
             line("message", json!(null), json!([{"name": "Max"}]), json!({})),
             "Edwin messaged Max"
+        );
+        assert_eq!(
+            line(
+                "outcome",
+                json!(null),
+                json!([]),
+                json!({"state": "more_coming", "reason": "The mobile check is left to the team."})
+            ),
+            "Edwin said more is coming: The mobile check is left to the team"
+        );
+        assert_eq!(
+            line(
+                "comment",
+                json!(null),
+                json!([]),
+                json!({"agent": "delivery-sandbox"})
+            ),
+            "Edwin's delivery sandbox commented on the thread"
         );
         assert_eq!(
             line(
@@ -1161,12 +1566,29 @@ mod tests {
         );
         assert_eq!(
             line(
+                "review_withdrawn",
+                json!({"kind": "change", "title": "Fix retries"}),
+                json!([{"name": "Ana"}]),
+                json!({})
+            ),
+            "Edwin took Ana off the review of the change “Fix retries”"
+        );
+        assert_eq!(
+            line(
                 "review_requested",
                 json!({"kind": "document", "title": "Retry policy"}),
                 json!([{"name": "Ana"}]),
                 json!({})
             ),
             "Edwin asked Ana to review the proposal “Retry policy”"
+        );
+        assert_eq!(
+            line("nudge", json!(null), json!([{"name": "Ana"}]), json!({})),
+            "Edwin nudged Ana"
+        );
+        assert_eq!(
+            line("idle", json!(null), json!([]), json!({})),
+            "The thread went idle: it has had no activity for 24 hours"
         );
         assert_eq!(
             line(
@@ -1194,6 +1616,116 @@ mod tests {
                 json!({})
             ),
             "Edwin brought the proposal “T” to the thread, waiting on Ana"
+        );
+    }
+
+    #[test]
+    fn every_activity_kind_is_explicitly_classified_and_allowlisted() {
+        use super::{ActivityKind, KINDS, MIRROR_OUTCOME_STATES, Visibility};
+
+        // `KINDS` and `ActivityKind::ALL` stay in 1:1 lockstep.
+        let from_enum: Vec<&str> = ActivityKind::ALL
+            .into_iter()
+            .map(ActivityKind::as_str)
+            .collect();
+        assert_eq!(from_enum, KINDS);
+        for kind in KINDS {
+            let parsed = ActivityKind::parse(kind)
+                .unwrap_or_else(|| panic!("unrecognized kind in KINDS: {kind}"));
+            assert_eq!(parsed.as_str(), kind);
+        }
+
+        // Primary kinds (non-outcome).
+        for kind in [
+            "comment",
+            "media",
+            "change",
+            "revision",
+            "review_requested",
+            "shared",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Primary,
+                "{kind} must be primary"
+            );
+            assert!(super::mirrors_kind(kind));
+            assert!(super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Outcome: only user-facing states are primary and mirrored; unknown/missing states are hidden.
+        assert!(super::mirrors_kind("outcome"));
+        for state in MIRROR_OUTCOME_STATES {
+            let data = json!({"state": state});
+            assert_eq!(
+                super::entry_visibility("outcome", &data),
+                Visibility::Primary,
+                "outcome state {state} must be primary"
+            );
+            assert!(super::mirrors_entry("outcome", &data));
+        }
+        for hidden_state in [json!({}), json!({"state": "unknown_future_state"})] {
+            assert_eq!(
+                super::entry_visibility("outcome", &hidden_state),
+                Visibility::Hidden
+            );
+            assert!(!super::mirrors_entry("outcome", &hidden_state));
+        }
+
+        // Quiet kinds: foldable on web, never mirrored to Slack.
+        for kind in [
+            "joined",
+            "participant_added",
+            "participant_removed",
+            "nudge",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Quiet,
+                "{kind} must be quiet"
+            );
+            assert!(!super::mirrors_kind(kind));
+            assert!(!super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Hidden kinds: never mirrored to Slack.
+        for kind in [
+            "idle",
+            "review_withdrawn",
+            "picked_up",
+            "message",
+            "proposal",
+            "decision",
+        ] {
+            assert_eq!(
+                super::entry_visibility(kind, &json!({})),
+                Visibility::Hidden,
+                "{kind} must be hidden"
+            );
+            assert!(!super::mirrors_kind(kind));
+            assert!(!super::mirrors_entry(kind, &json!({})));
+        }
+
+        // Unknown future kinds default to hidden and are never mirrored.
+        assert_eq!(
+            super::entry_visibility("brand_new_internal_kind", &json!({})),
+            Visibility::Hidden
+        );
+        assert!(!super::mirrors_kind("brand_new_internal_kind"));
+        assert!(!super::mirrors_entry("brand_new_internal_kind", &json!({})));
+
+        // Allowlist contains only the 7 primary kinds.
+        assert_eq!(
+            super::mirror_kinds(),
+            vec![
+                "comment",
+                "revision",
+                "review_requested",
+                "shared",
+                "change",
+                "outcome",
+                "media",
+            ]
         );
     }
 }

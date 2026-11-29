@@ -29,7 +29,8 @@ pub(crate) fn own_title(
     if subject_from == Some(RAISER)
         && let Some(title) = text(subject)
     {
-        return Some(title.to_owned());
+        let title = raiser_words(title);
+        return (!title.is_empty()).then_some(title);
     }
     if let Some(title) = text(delivered) {
         return Some(title.to_owned());
@@ -37,6 +38,20 @@ pub(crate) fn own_title(
     text(subject)
         .map(commit_title)
         .filter(|title| !title.is_empty())
+}
+
+/// An isolated `+` in a raiser's title is a space. A raiser that form-encodes the query
+/// writes a space as `+`. A plus next to another plus stays, so `C++` stays `C++`.
+pub(crate) fn raiser_words(title: &str) -> String {
+    let chars: Vec<char> = title.chars().collect();
+    let mut words = String::with_capacity(title.len());
+    for (index, ch) in chars.iter().copied().enumerate() {
+        let isolated = ch == '+'
+            && chars[..index].last().copied() != Some('+')
+            && chars.get(index + 1).copied() != Some('+');
+        words.push(if isolated { ' ' } else { ch });
+    }
+    words.trim().to_owned()
 }
 
 /// A commit subject read as a title: without its conventional-commit type and scope, and
@@ -119,5 +134,25 @@ mod tests {
             Some("Count items")
         );
         assert_eq!(own_title(None, None, Some(" ")), None);
+    }
+
+    #[test]
+    fn a_raisers_title_reads_an_isolated_plus_as_a_space() {
+        assert_eq!(
+            raiser_words("Claim+page+goes+from+the+busy+form"),
+            "Claim page goes from the busy form"
+        );
+        assert_eq!(raiser_words("shows+$15.00"), "shows $15.00");
+        assert_eq!(raiser_words("C++"), "C++");
+        assert_eq!(raiser_words("Fix C++ parser"), "Fix C++ parser");
+        assert_eq!(
+            own_title(Some("Claim+page"), Some(RAISER), None).as_deref(),
+            Some("Claim page")
+        );
+        // A commit subject keeps a plus. Only a raiser's title is read this way.
+        assert_eq!(
+            own_title(Some("Claim+page"), Some("commits"), None).as_deref(),
+            Some("Claim+page")
+        );
     }
 }

@@ -26,9 +26,15 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// What a coding session reads to deliver: branches, publishing, checks and the report.
-/// Written beside the attempts, so a task names it by path and no prompt repeats it.
-pub const GUIDE: &str = include_str!("../delivery/session.md");
+/// What a coding session reads to deliver: branches, publishing, checks, the outbox and the
+/// report, then the agent kit's thread-writing rules, which local sessions follow too (the kit's
+/// `references/thread-writing.md`, copied in by `build.rs`). Written beside the attempts, so a
+/// task names it by path and no prompt repeats it.
+pub const GUIDE: &str = concat!(
+    include_str!("../delivery/session.md"),
+    "\n",
+    include_str!(concat!(env!("OUT_DIR"), "/thread-writing.md"))
+);
 const GUIDE_FILE: &str = "delivery.md";
 const REPORT_FILE: &str = "report.json";
 const PROGRESS_FILE: &str = "delivery.json";
@@ -53,6 +59,17 @@ const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// references here a few seconds later (`minion_owner::providers::Refresh`).
 const SUBSCRIPTION_SETTLE: Duration = Duration::from_secs(60);
 const SUBSCRIPTION_POLL: Duration = Duration::from_secs(2);
+/// How long a round waits for its sandbox to move to one that can run Docker, in seconds.
+/// The move stops this agent with the sandbox; the agent in the new sandbox continues the
+/// session. A move still pending after this did not happen and will not by waiting.
+const DOCKER_MOVE_WAIT: i64 = 15 * 60;
+const DOCKER_MOVE_POLL: Duration = Duration::from_secs(5);
+/// What the thread is told when the session stops for a move to the Docker-capable sandbox.
+const DOCKER_MOVING: &str =
+    "Moving this sandbox to one that can run Docker; the work continues there.";
+/// What the session is told when it continues in the sandbox that can run Docker. The
+/// command was stopped and is not run again for it: it decides what to run.
+const DOCKER_MOVED: &str = "Your sandbox moved to one that can run Docker, because a command                             asked for Docker. That command was stopped and was not run again.                             Your files and commits are as you left them. Run the command again                             if you still need it, continue the task, then write the report.";
 /// A project with at most this many repositories has them all checked out unasked.
 const AUTO_CHECKOUT: usize = 3;
 const OUTPUT_TAIL: usize = 2000;
@@ -170,6 +187,19 @@ struct Dependency {
     commit: String,
 }
 
+/// A link the person opens to decide a blocked question.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub(crate) struct Link {
+    label: String,
+    url: String,
+}
+
+/// The most items `notChecked` carries, and the longest one.
+const NOT_CHECKED: usize = 5;
+const NOT_CHECKED_CHARS: usize = 300;
+/// The longest description a raised change shows (Studio's `ReviewInput`).
+const DESCRIPTION_CHARS: usize = 1000;
+
 /// What the session wrote in `/sandbox/.coding/report.json`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -182,6 +212,17 @@ pub(crate) struct Report {
     summary: String,
     #[serde(default)]
     blocked: Option<String>,
+    /// A blocked question's answers, background and links, in Chief's question shape. The
+    /// delivery agent asks them as written.
+    #[serde(default)]
+    options: Vec<String>,
+    #[serde(default)]
+    context: Option<String>,
+    #[serde(default)]
+    links: Vec<Link>,
+    /// What the session did not check, why, and how to finish it: one sentence each.
+    #[serde(default)]
+    not_checked: Vec<String>,
     /// Set by a blocked session when what it misses is a pinned Git dependency.
     #[serde(default)]
     dependency: Option<Dependency>,
@@ -213,6 +254,16 @@ impl Report {
         }
         if report.summary.trim().is_empty() {
             return Err("The report has no summary.".into());
+        }
+        if report.not_checked.len() > NOT_CHECKED
+            || report
+                .not_checked
+                .iter()
+                .any(|item| item.trim().is_empty() || item.chars().count() > NOT_CHECKED_CHARS)
+        {
+            return Err(format!(
+                "notChecked lists at most {NOT_CHECKED} items, each one sentence of at most {NOT_CHECKED_CHARS} characters: what was not checked, why, and how to finish it."
+            ));
         }
         if report.checks.is_empty()
             || report
@@ -255,6 +306,16 @@ pub(crate) struct Progress {
     /// The newest message sequence System had for this thread when the round started.
     /// A later one arrived while the session worked and has not reached it.
     seen_sequence: Option<i64>,
+    /// When the session's last comment went to the thread (Unix seconds). Kept across rounds:
+    /// comments keep their distance whatever round sends them (`outbox::COMMENT_GAP`).
+    last_comment: Option<i64>,
+    /// Outbox items returned since the session's last turn, for its next turn to rewrite.
+    returned: Vec<String>,
+    /// The screenshots this turn sent to the thread, by media id: the raised change's evidence.
+    evidence: Vec<String>,
+    /// When the session stopped for a move to the Docker-capable sandbox (Unix seconds),
+    /// until it continues there. Kept across rounds, so the thread hears of a move once.
+    docker_move_since: Option<i64>,
 }
 
 /// The newest message sequence in a `team.get` status, delivered or still queued.
@@ -278,6 +339,9 @@ impl Progress {
             operation_id: operation_id.to_owned(),
             attempt_id: self.attempt_id,
             harness: self.harness,
+            last_comment: self.last_comment,
+            returned: self.returned,
+            docker_move_since: self.docker_move_since,
             ..Self::default()
         }
     }
@@ -327,6 +391,33 @@ pub(crate) trait Effects: Send + Sync {
     async fn complete(&self, arguments: Value) -> anyhow::Result<Value>;
     /// Shows the thread's members where the delivery is. Never fails the delivery.
     async fn say(&self, progress: &str);
+    /// The files in the session's outbox (`outbox`).
+    fn outbox(&self) -> Vec<outbox::Item> {
+        Vec::new()
+    }
+    /// Moves an outbox file into `folder` beside it, adding `reason` when it is returned.
+    fn outbox_move(&self, name: &str, folder: &str, reason: Option<&str>) {
+        let _ = (name, folder, reason);
+    }
+    /// The session's comment on the thread (`team.comment`).
+    async fn comment(&self, arguments: Value) -> anyhow::Result<Value> {
+        let _ = arguments;
+        anyhow::bail!("this sandbox posts no comments")
+    }
+    /// The session's lesson or decision proposal, published with the thread (`team.knowledge`).
+    async fn knowledge(&self, arguments: Value) -> anyhow::Result<Value> {
+        let _ = arguments;
+        anyhow::bail!("this sandbox publishes no knowledge")
+    }
+    /// Raises a repository's pushed head as the thread's change (`team.source.submit`).
+    async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
+        let _ = arguments;
+        anyhow::bail!("this sandbox raises no change")
+    }
+    /// Now, in Unix seconds.
+    fn now(&self) -> i64 {
+        chrono::Utc::now().timestamp()
+    }
     fn load(&self) -> Progress;
     fn save(&self, progress: &Progress) -> anyhow::Result<()>;
 }
@@ -339,6 +430,8 @@ enum Step {
     Replace(Harness),
     /// Return this result to the model.
     Done(Value),
+    /// The sandbox is moving: look at the session again after a pause.
+    Wait,
 }
 
 fn failed(what: impl Into<String>, next: &str) -> Value {
@@ -671,7 +764,15 @@ async fn places<E: Effects>(
         };
         let mut new = Vec::with_capacity(added.len());
         for repository in added {
-            new.push(effects.checkout(&repository.repository_id).await?);
+            match effects.checkout(&repository.repository_id).await {
+                Ok(path) => new.push(path),
+                Err(error) => {
+                    return Ok(Err(checkout_blocked(
+                        &repository.full_name,
+                        &format!("{error:#}"),
+                    )));
+                }
+            }
         }
         existing.extend(new.iter().cloned());
         return Ok(Ok((existing, lines, new)));
@@ -699,7 +800,15 @@ async fn places<E: Effects>(
     };
     let mut paths = Vec::with_capacity(chosen.len());
     for repository in chosen {
-        paths.push(effects.checkout(&repository.repository_id).await?);
+        match effects.checkout(&repository.repository_id).await {
+            Ok(path) => paths.push(path),
+            Err(error) => {
+                return Ok(Err(checkout_blocked(
+                    &repository.full_name,
+                    &format!("{error:#}"),
+                )));
+            }
+        }
     }
     Ok(Ok((paths, lines, Vec::new())))
 }
@@ -911,9 +1020,11 @@ async fn turn<E: Effects>(
     Ok(result)
 }
 
-/// Waits until the session's turn stops. `None` when `deadline` comes first.
+/// Waits until the session's turn stops. `None` when `deadline` comes first. Each wake sends
+/// what the session put in its outbox meanwhile.
 async fn settle<E: Effects>(
     effects: &E,
+    progress: &mut Progress,
     attempt_id: &str,
     latest: Option<Value>,
     deadline: tokio::time::Instant,
@@ -925,6 +1036,7 @@ async fn settle<E: Effects>(
         {
             return Ok(Some(result));
         }
+        drain(effects, progress, false).await?;
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         if left.is_zero() {
             return Ok(None);
@@ -938,6 +1050,17 @@ async fn settle<E: Effects>(
                 .await?,
         );
     }
+}
+
+/// Sends the outbox, keeping what it returned for the session's next turn.
+async fn drain<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    ending: bool,
+) -> anyhow::Result<()> {
+    let pass = outbox::send(effects, progress, ending).await;
+    progress.returned.extend(pass.returned);
+    effects.save(progress)
 }
 
 /// The session's title as Studio's status card takes it (`team_work/completion.rs`
@@ -983,9 +1106,11 @@ fn card_repositories(report: &Report) -> Vec<Value> {
         .collect()
 }
 
-/// The completion summary: the session's words, then the `unattached` screenshot lines, then
-/// where the work is. Where the work is comes last and is never cut: Studio takes the last pull
-/// request URL in the summary as the thread's. The rest shares what [`SUMMARY_BYTES`] leaves:
+/// The completion summary, which is also the thread's last status line: the session's words,
+/// then the `unattached` screenshot lines, then each pull request. The repository, branch and
+/// commit stay on the change and in the result, not in the status line (accepted decision "A
+/// delivery sandbox reports on its thread first-hand"). Pull requests come last and are never
+/// cut: Studio takes the last pull request URL in the summary as the thread's. The rest shares what [`SUMMARY_BYTES`] leaves:
 /// the words give way to the unattached block, which shows as many lines as fit and how many
 /// more there are; when the block does not fit, a count alone; when that does not fit either,
 /// nothing. So the unattached screenshots never make a summary too long that fits without them,
@@ -994,19 +1119,8 @@ fn summary(report: &Report, unattached: &[String]) -> String {
     let places = report
         .repositories
         .iter()
-        .map(|delivered| {
-            let commit = &delivered.commit;
-            match &delivered.pull_request {
-                Some(url) => format!(
-                    "\n- {}: branch {} at {commit}, pull request {url}",
-                    delivered.path, delivered.branch
-                ),
-                None => format!(
-                    "\n- {}: branch {} at {commit}",
-                    delivered.path, delivered.branch
-                ),
-            }
-        })
+        .filter_map(|delivered| delivered.pull_request.as_deref())
+        .map(|url| format!("\n- Pull request: {url}"))
         .collect::<String>();
     let places = if places.is_empty() {
         places
@@ -1102,6 +1216,7 @@ async fn attach<E: Effects>(
     input: &Input,
     progress: &Progress,
     report: &Report,
+    evidence: &mut Vec<String>,
 ) -> Vec<String> {
     use base64::Engine;
     let entries = match &report.screenshots {
@@ -1140,6 +1255,11 @@ async fn attach<E: Effects>(
             effects.attach(arguments).await
         }
         .await;
+        if let Ok(saved) = &sent
+            && let Some(id) = saved["screenshot"]["id"].as_str()
+        {
+            evidence.push(id.to_owned());
+        }
         if let Err(error) = sent {
             let name = path.map_or_else(|| format!("screenshot {}", index + 1), str::to_owned);
             unattached.push(single_slashes(&format!(
@@ -1256,26 +1376,6 @@ async fn fix<E: Effects>(
     ))
 }
 
-/// What members are told while System runs the checks again. A pull request is already open
-/// then, and a repository's checks can take minutes: name it now, not only at completion.
-fn checking(report: &Report) -> String {
-    let opened: Vec<&str> = report
-        .repositories
-        .iter()
-        .filter_map(|delivered| delivered.pull_request.as_deref())
-        .collect();
-    match opened.as_slice() {
-        [] => "The coding session finished. Running its checks.".to_owned(),
-        [url] => format!(
-            "The coding session opened pull request {url}. Running its checks before the delivery completes."
-        ),
-        urls => format!(
-            "The coding session opened pull requests {}. Running its checks before the delivery completes.",
-            urls.join(", ")
-        ),
-    }
-}
-
 /// Runs the report's checks. `Ok` holds the passing runs; `Err` is the step to take.
 async fn check<E: Effects>(
     effects: &E,
@@ -1283,7 +1383,6 @@ async fn check<E: Effects>(
     progress: &mut Progress,
     report: &Report,
 ) -> anyhow::Result<Result<Vec<String>, Step>> {
-    effects.say(&checking(report)).await;
     let mut runs = Vec::with_capacity(report.checks.len());
     for (index, check) in report.checks.iter().enumerate() {
         let operation_id = format!("{}:check:{}:{index}", input.operation_id, progress.turns);
@@ -1515,16 +1614,11 @@ async fn dependency<E: Effects>(
                  without it. Then write the report."
             )));
         }
-        // The report stays, so the same call looks again.
+        // A checkout that cannot be reached will not be reached by looking again: ask.
         Err(unread) => {
-            return Some(Step::Done(failed(
-                format!(
-                    "The coding session needs the repository with commit {commit}, which the \
-                     code depends on, and not every repository of the project could be looked \
-                     in. {unread}"
-                ),
-                "Call delivery_run again with the same operationId and no message. If it fails \
-                 the same way again, record it with team_progress and ask with team_question.",
+            return Some(Step::Done(checkout_blocked(
+                &format!("The repository with commit {commit}, which the code depends on"),
+                &unread,
             )));
         }
     };
@@ -1542,6 +1636,178 @@ async fn dependency<E: Effects>(
     )))
 }
 
+/// A blocked session's question for a member, in Chief's question shape: the line, its
+/// answers, background and links, as the session wrote them.
+fn blocked(report: Report) -> Value {
+    let prompt = report.blocked.unwrap_or(report.summary);
+    let shaped = !report.options.is_empty();
+    let mut result = json!({"state":"blocked", "question": prompt.trim(),
+    "next": if shaped {
+        "Ask it with team_question of a permitted respondent and waitForAnswer true, as written: question as prompt, with its options, context and links. Then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."
+    } else {
+        "Ask it with team_question of a permitted respondent and waitForAnswer true: the question as a prompt of one line, with two to four short options. Then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."
+    }});
+    if shaped {
+        result["options"] = json!(report.options);
+    }
+    if let Some(context) = report.context.filter(|c| !c.trim().is_empty()) {
+        result["context"] = json!(context);
+    }
+    if !report.links.is_empty() {
+        result["links"] = json!(report.links);
+    }
+    result
+}
+
+/// The blocked result for a repository checkout that failed: the thread asks its owner
+/// instead of staying marked running with no session. Foundry, 28 November 2026: the sandbox
+/// egress proxy refused Our Git's host for a recovered sandbox, the checkout error left the
+/// tool call as a plain failure, and the thread showed running with no session and no question.
+fn checkout_blocked(what: &str, error: &str) -> Value {
+    let mut context = format!(
+        "{what} could not be checked out in this sandbox: {error} The sandbox's repository access is \
+         prepared by Studio; if the host is refused, an administrator has to admit it for sandboxes."
+    );
+    context.truncate(context.floor_char_boundary(600));
+    let report = json!({"status":"blocked",
+        "blocked":"A repository this work needs cannot be reached from the sandbox. How should it go on?",
+        "options":["Continue without that repository","Retry after access is fixed","Stop this thread"],
+        "context":context});
+    blocked(Report::parse(&report.to_string()).expect("a blocked report always parses"))
+}
+
+/// The raised change's description: the session's summary, then a "Not checked here" line when
+/// it left checks for someone else, within [`DESCRIPTION_CHARS`].
+fn description(report: &Report) -> String {
+    let not_checked = match report.not_checked.as_slice() {
+        [] => String::new(),
+        items => format!(
+            "\n\nNot checked here: {}",
+            items
+                .iter()
+                .map(|item| item.trim())
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    };
+    let room = DESCRIPTION_CHARS.saturating_sub(not_checked.chars().count());
+    let words: String = report.summary.trim().chars().take(room).collect();
+    format!("{}{not_checked}", words.trim_end())
+}
+
+/// The close-out's reason when the session left checks for someone else: its first item, as
+/// "More coming, because <it>" says it.
+fn more_coming(report: &Report) -> Option<String> {
+    let first = report.not_checked.first()?.trim();
+    Some(first.chars().take(500).collect())
+}
+
+/// Names the checks a person or a local session has to finish, in a comment on the thread, or
+/// the status line on a Studio without comments.
+async fn handoff<E: Effects>(effects: &E, input: &Input, progress: &mut Progress, report: &Report) {
+    let items = report
+        .not_checked
+        .iter()
+        .map(|item| item.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let body: String =
+        format!("Not checked here, for a person or a local session to finish: {items}")
+            .chars()
+            .take(outbox::COMMENT_CHARS)
+            .collect();
+    let sent = effects
+        .comment(json!({"operationId": format!("{}:handoff", input.operation_id), "body": body}))
+        .await;
+    match sent {
+        Ok(_) => progress.last_comment = Some(effects.now()),
+        Err(error) => {
+            tracing::info!(failure = %format!("{error:#}"), "The handoff went to the status line");
+            effects.say(&body).await;
+        }
+    }
+}
+
+/// Raises each Our Git repository the session pushed as the thread's change, with the
+/// report's title, the description and the turn's screenshots as evidence. A GitHub repository
+/// has its pull request already. `Err` says why a change was not raised; the delivery is
+/// complete either way, and a member can still send it for review.
+async fn raise<E: Effects>(
+    effects: &E,
+    report: &Report,
+    offered: Result<Vec<Repository>, String>,
+    description: &str,
+    evidence: &[String],
+) -> Result<Vec<Value>, String> {
+    let ours = ours(report);
+    if ours.is_empty() {
+        return Ok(Vec::new());
+    }
+    let offered = offered?;
+    let mut raised = Vec::new();
+    let mut problems = Vec::new();
+    for delivered in ours {
+        let directory = delivered
+            .path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or_default();
+        // The checkout's directory, or the repository's name when Studio names no directory.
+        let Some(repository) = offered.iter().find(|repository| {
+            repository.directory.as_deref() == Some(directory)
+                || repository.full_name.rsplit('/').next() == Some(directory)
+        }) else {
+            problems.push(format!(
+                "{directory} is not a checkout of the project's repositories"
+            ));
+            continue;
+        };
+        let mut arguments = json!({"headSha": delivered.commit.trim(),
+            "repositoryId": repository.repository_id, "description": description,
+            "mediaIds": evidence});
+        if let Some(title) = card_title(report) {
+            arguments["title"] = json!(title);
+        }
+        match effects.submit(arguments).await {
+            Ok(change) => raised.push(json!({"repository": repository.full_name,
+                "changeId": change["changeId"], "state": change["state"]})),
+            Err(error) => problems.push(format!(
+                "{} was not raised: {}",
+                repository.full_name,
+                refused_because(&error, "changes")
+            )),
+        }
+    }
+    match problems.is_empty() {
+        true => Ok(raised),
+        false => Err(problems.join("; ")),
+    }
+}
+
+/// The repositories of System's own Git the session pushed: the ones the delivery raises.
+fn ours(report: &Report) -> Vec<&Delivered> {
+    report
+        .repositories
+        .iter()
+        .filter(|delivered| {
+            delivered.pull_request.is_none() && Path::new(&delivered.path).starts_with(REPOSITORIES)
+        })
+        .collect()
+}
+
+/// The project's repositories the raised change needs, listed while the work still runs:
+/// Studio lists them only to running work.
+async fn offered<E: Effects>(effects: &E, report: &Report) -> Result<Vec<Repository>, String> {
+    if ours(report).is_empty() {
+        return Ok(Vec::new());
+    }
+    effects
+        .repositories()
+        .await
+        .map_err(|error| format!("the project's repositories could not be listed: {error:#}"))
+}
+
 /// What follows a turn of the session that stopped in `state`.
 async fn after<E: Effects>(
     effects: &E,
@@ -1549,6 +1815,9 @@ async fn after<E: Effects>(
     progress: &mut Progress,
     settled: &Value,
 ) -> anyhow::Result<Step> {
+    if let Some(step) = docker_move(effects, progress, settled).await? {
+        return Ok(step);
+    }
     let state = settled["state"].as_str().unwrap_or("unknown");
     if matches!(state, "failed" | "interrupted" | "exited_unobserved") {
         let why = settled["lastError"]
@@ -1568,6 +1837,9 @@ async fn after<E: Effects>(
             "Inspect it with coding_session. Ask the member with team_question if you cannot tell how to continue.",
         )));
     }
+    // What the session wrote at the end of its turn goes out first, a proposal it is blocked
+    // on included.
+    drain(effects, progress, false).await?;
     let report = match effects.report() {
         Ok(report) => report,
         Err(problem) if progress.report_retries < REPORT_RETRIES => {
@@ -1587,9 +1859,7 @@ async fn after<E: Effects>(
         if let Some(step) = dependency(effects, progress, &report).await {
             return Ok(step);
         }
-        return Ok(Step::Done(json!({"state":"blocked",
-            "question": report.blocked.unwrap_or(report.summary),
-            "next":"Put this to a permitted respondent with team_question and waitForAnswer true, then end the turn. When it is answered, call delivery_run with a new operationId and the answer as message."})));
+        return Ok(Step::Done(blocked(report)));
     }
     let runs = match check(effects, input, progress, &report).await? {
         Ok(runs) => runs,
@@ -1613,11 +1883,16 @@ async fn after<E: Effects>(
     let unattached = match progress.unattached.take() {
         Some((turn, unattached)) if turn == progress.turns => unattached,
         _ => {
-            let mut unattached = attach(effects, input, progress, &report).await;
+            let mut evidence = Vec::new();
+            let mut unattached = attach(effects, input, progress, &report, &mut evidence).await;
             unattached.extend(media::attach(effects, input, progress, &report).await);
+            progress.evidence = evidence;
             unattached
         }
     };
+    // Lessons and proposals still in the outbox go out now; a comment still waiting gives
+    // way to the completion.
+    drain(effects, progress, true).await?;
     progress.unattached = Some((progress.turns, unattached.clone()));
     effects.save(progress)?;
     let summary = summary(&report, &unattached);
@@ -1640,18 +1915,41 @@ async fn after<E: Effects>(
              unattachedScreenshots lists each one.",
         );
     }
-    let completion = effects
-        .complete(
-            json!({"operationId": format!("{}:complete", input.operation_id),
-            "summary": summary, "validationRuns": runs,
-            "title": card_title(&report), "details": cut(report.summary.trim(), SUMMARY_BYTES),
-            "repositories": card_repositories(&report)}),
-        )
-        .await;
+    let description = description(&report);
+    let more_coming = more_coming(&report);
+    if more_coming.is_some() {
+        // Before completion: on a Studio without comments it is the status line, which
+        // finished work can no longer change.
+        handoff(effects, input, progress, &report).await;
+        next.push_str(
+            " Some checks could not run here and are handed on: tell them which, from notChecked.",
+        );
+    }
+    let mut arguments = json!({"operationId": format!("{}:complete", input.operation_id),
+        "summary": summary, "validationRuns": runs,
+        "title": card_title(&report), "details": description,
+        "repositories": card_repositories(&report)});
+    if let Some(reason) = &more_coming {
+        arguments["moreComing"] = json!(reason);
+    }
+    // The change is raised just before completion: Studio takes a thread's change only from
+    // running work (`source::bindings::require_live_generation`). Local stack, 27 November
+    // 2026: raised after completion, it was refused and the change stayed unraised.
+    let offered = offered(effects, &report).await;
+    let raised = raise(effects, &report, offered, &description, &progress.evidence).await;
+    let completion = effects.complete(arguments).await;
     Ok(Step::Done(match completion {
         Ok(_) => {
             let mut done =
                 json!({"state":"completed","summary":summary,"validationRuns":runs,"next":next});
+            if !report.not_checked.is_empty() {
+                done["notChecked"] = json!(report.not_checked);
+            }
+            match raised {
+                Ok(changes) if !changes.is_empty() => done["changes"] = json!(changes),
+                Ok(_) => {}
+                Err(problem) => done["changeProblem"] = json!(problem),
+            }
             if !unattached.is_empty() {
                 done["unattachedScreenshots"] = json!(unattached);
             }
@@ -1667,6 +1965,59 @@ async fn after<E: Effects>(
             "Resolve what it names, then call delivery_run again with the same operationId.",
         ),
     }))
+}
+
+/// A session the workspace helper stopped because a command asked for Docker. The sandbox
+/// moves to one that can run Docker, which is not the session failing: it uses no retry and
+/// never switches the coding agent. `None` for any other stop.
+///
+/// Foundry, 27 November 2026, thread 75660cb6: Claude ran docker, the helper stopped it with
+/// exit 125 to move the sandbox, and delivery counted that as Claude failing. After one
+/// retry it started Codex, then the built-in session, and each stopped the same way.
+async fn docker_move<E: Effects>(
+    effects: &E,
+    progress: &mut Progress,
+    settled: &Value,
+) -> anyhow::Result<Option<Step>> {
+    match settled["dockerMove"].as_str() {
+        Some("pending") => {
+            let now = effects.now();
+            let since = match progress.docker_move_since {
+                Some(since) => since,
+                None => {
+                    progress.docker_move_since = Some(now);
+                    effects.save(progress)?;
+                    effects.say(DOCKER_MOVING).await;
+                    now
+                }
+            };
+            if now - since < DOCKER_MOVE_WAIT {
+                return Ok(Some(Step::Wait));
+            }
+            progress.docker_move_since = None;
+            Ok(Some(Step::Done(failed(
+                format!(
+                    "A command asked for Docker, and the sandbox did not move to one that can run Docker within {} minutes. The coding session did not fail and was not replaced.",
+                    DOCKER_MOVE_WAIT / 60
+                ),
+                "Record this with team_progress, tell the member with team_question that this sandbox could not move to one that can run Docker and that work needing Docker cannot continue until it can, and end the turn. Do not start another coding session for it.",
+            ))))
+        }
+        Some("moved") => {
+            progress.docker_move_since = None;
+            effects.save(progress)?;
+            let continues = progress
+                .harness
+                .map_or_else(|| "The coding session".to_owned(), sentence_start);
+            effects
+                .say(&format!(
+                    "This sandbox can run Docker now. {continues} continues the work."
+                ))
+                .await;
+            Ok(Some(Step::Turn(DOCKER_MOVED.to_owned())))
+        }
+        _ => Ok(None),
+    }
 }
 
 /// The sequence, against `effects`, waiting at most `limit` on the session.
@@ -1739,7 +2090,6 @@ pub(crate) async fn run<E: Effects>(
     // A round's first call gives the session its turn; a repeat of the call only waits.
     let mut latest = None;
     if progress.turns == 0 && (progress.attempt_id.is_none() || input.message.is_some()) {
-        effects.say("The coding session is working.").await;
         // A member's message to the thread's session: the media it refers to may have
         // arrived since the boot placed /sandbox/media.
         let fresh = match (&progress.attempt_id, &input.message) {
@@ -1759,6 +2109,15 @@ pub(crate) async fn run<E: Effects>(
         let follow_up = match (follow_up, fresh) {
             (Some(follow_up), Some(fresh)) => Some(format!("{follow_up}\n\n{fresh}")),
             (follow_up, fresh) => follow_up.or(fresh),
+        };
+        // Items the session has to rewrite reach it with its next turn.
+        let rewrite = match progress.attempt_id {
+            Some(_) => outbox::rewrite(&std::mem::take(&mut progress.returned)),
+            None => None,
+        };
+        let follow_up = match (follow_up, rewrite) {
+            (Some(text), Some(rewrite)) => Some(format!("{text}\n\n{rewrite}")),
+            (follow_up, rewrite) => follow_up.or(rewrite),
         };
         // A session that is already running learns of a checkout only from its turn.
         let follow_up = match (
@@ -1793,7 +2152,9 @@ pub(crate) async fn run<E: Effects>(
             .attempt_id
             .clone()
             .context("The coding session reported no attempt")?;
-        let Some(settled) = settle(effects, &attempt_id, latest.take(), deadline).await? else {
+        let Some(settled) =
+            settle(effects, &mut progress, &attempt_id, latest.take(), deadline).await?
+        else {
             return Ok(json!({"state":"running","attemptId":attempt_id,
                 "next":"The coding session is still working. Call delivery_run again with the same operationId and no message."}));
         };
@@ -1803,6 +2164,10 @@ pub(crate) async fn run<E: Effects>(
                 return Ok(result);
             }
             Step::Turn(message) => {
+                let message = match outbox::rewrite(&std::mem::take(&mut progress.returned)) {
+                    Some(rewrite) => format!("{message}\n\n{rewrite}"),
+                    None => message,
+                };
                 latest = Some(
                     turn(
                         effects,
@@ -1814,6 +2179,11 @@ pub(crate) async fn run<E: Effects>(
                     )
                     .await?,
                 );
+            }
+            Step::Wait => {
+                effects.save(&progress)?;
+                let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                tokio::time::sleep(DOCKER_MOVE_POLL.min(left)).await;
             }
             Step::Replace(next) => {
                 retire(effects, input, &mut progress).await;
@@ -2008,6 +2378,58 @@ impl Effects for Sandbox {
         }
     }
 
+    fn outbox(&self) -> Vec<outbox::Item> {
+        let dir = self.root.join(outbox::DIR);
+        let mut items: Vec<outbox::Item> = std::fs::read_dir(&dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                // The session owns the sandbox: a bounded read keeps one file from filling memory.
+                let text = file(&dir, &entry.path(), 64 * 1024).ok()?;
+                Some(outbox::Item {
+                    name,
+                    text: String::from_utf8_lossy(&text).into_owned(),
+                })
+            })
+            .filter(|item| item.name.ends_with(".json"))
+            .collect();
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        items
+    }
+
+    fn outbox_move(&self, name: &str, folder: &str, reason: Option<&str>) {
+        let dir = self.root.join(outbox::DIR);
+        let from = dir.join(name);
+        let into = dir.join(folder);
+        let moved = std::fs::create_dir_all(&into).and_then(|()| match reason {
+            Some(reason) => {
+                let text = std::fs::read_to_string(&from).unwrap_or_default();
+                std::fs::write(into.join(name), outbox::returned_text(&text, reason))?;
+                std::fs::remove_file(&from)
+            }
+            None => std::fs::rename(&from, into.join(name)),
+        });
+        if let Err(error) = moved {
+            tracing::warn!(item = %name, %error, "An outbox item could not be moved; removing it so it is not sent twice");
+            let _ = std::fs::remove_file(&from);
+        }
+    }
+
+    async fn comment(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.comment", arguments).await
+    }
+
+    async fn knowledge(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.knowledge", arguments).await
+    }
+
+    async fn submit(&self, arguments: Value) -> anyhow::Result<Value> {
+        self.client.execute("team.source.submit", arguments).await
+    }
+
     fn load(&self) -> Progress {
         self.read(PROGRESS_FILE).unwrap_or_default()
     }
@@ -2037,5 +2459,6 @@ pub async fn execute(client: StudioClient, input: Input) -> anyhow::Result<Value
 }
 
 mod media;
+pub(crate) mod outbox;
 #[cfg(test)]
 mod tests;

@@ -253,7 +253,7 @@ async fn change_review(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert_eq!(
         next_step(&delivered),
         format!(
-            "Delivered. The change is ready to submit for review — submit it with update changes/{live}/submission?key=<key>&head={head}, or in Supabuild: {}",
+            "Delivered. The change is ready to submit for review — submit it with update changes/{live}/submission?key=<key>&head={head}, or in Hamster: {}",
             link(&live)
         )
     );

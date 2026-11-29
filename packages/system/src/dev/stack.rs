@@ -273,6 +273,11 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
         "STUDIO_SLACK_API_URL",
         "STUDIO_CHAT_PUBLIC_ORIGIN",
         "STUDIO_SIGNALS_URL",
+        // A local account site, for journeys that need a billed (hosted) instance: its
+        // sandbox prices, the thread spend and Usage page priced from them.
+        "STUDIO_FEDERATION_MODE",
+        "STUDIO_FEDERATION_DASHBOARD_ORIGIN",
+        "STUDIO_FEDERATION_TENANT_ID",
         // A local Releases host, for journeys that need release evidence.
         "STUDIO_MANAGED_RELEASES_URL",
         "STUDIO_MANAGED_RELEASES_TOKEN",
@@ -394,6 +399,11 @@ fn studio(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Command 
     if let Some(idle) = env::var_os("STUDIO_WORKSPACE_IDLE_SECONDS") {
         studio.env("STUDIO_WORKSPACE_IDLE_SECONDS", idle);
     }
+    // Optional: what new delivery sandboxes start with (`full` switches back to the whole
+    // knowledge tree; `team_work/knowledge_bundle.rs`).
+    if let Some(start) = env::var_os("SYSTEM_DELIVERY_KNOWLEDGE") {
+        studio.env("SYSTEM_DELIVERY_KNOWLEDGE", start);
+    }
     // Optional preview runtime origin; Studio offers `team.preview` only when it is set.
     if let Some(url) = env::var_os("STUDIO_SANDBOX_PREVIEW_URL") {
         studio.env("STUDIO_SANDBOX_PREVIEW_URL", url);
@@ -432,6 +442,9 @@ fn owner(layout: &Layout, _secrets: &Secrets, artifacts: &Artifacts) -> Command 
         .arg("--sandbox-agent")
         .arg(&artifacts.sandbox_agent)
         .args(["--retain-replaced-workspaces", "true"])
+        // Access declares the Small and Large thread sizes (`access.rs`).
+        .args(["--step-up-runtimes", "docker"])
+        .args(["--thread-sizes", "small,standard,large"])
         .args(["--ingress-listen", &ingress])
         .args(["--ingress-url", &format!("http://{ingress}/")])
         .args([

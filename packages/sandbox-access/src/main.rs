@@ -7,6 +7,12 @@ use tracing_subscriber::prelude::*;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // Installers ask what this build's configuration accepts before they write it: an
+    // older build exits here asking for its configuration file instead.
+    if std::env::args().nth(1).as_deref() == Some("--capabilities") {
+        println!("{}", system_sandbox_access::config::CAPABILITIES.join("\n"));
+        return Ok(());
+    }
     let _ = rustls::crypto::ring::default_provider().install_default();
     tracing_subscriber::registry()
         .with(

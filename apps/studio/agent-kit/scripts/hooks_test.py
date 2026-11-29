@@ -455,6 +455,47 @@ class WorkFileTest(Base):
         self.assertIn("no evidence is attached", reason)
         self.assertIn("close-out is open: Lessons saved.", reason)
 
+    def test_stop_blocks_a_raised_web_change_without_the_build(self):
+        self.raised_work_file()
+        self.write("apps/studio/web/src/Page.tsx")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("npm run build", reason)
+        self.assertIn("node --test", reason)
+        self.assertIn("Web build passed", reason)
+
+    def test_a_recorded_web_build_stays_quiet(self):
+        self.raised_work_file(
+            evidence="- [x] Evidence attached to the change\n"
+            "- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n")
+        self.write("apps/studio/web/src/Page.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_raised_server_change_does_not_ask_for_the_web_build(self):
+        self.raised_work_file()
+        self.write("apps/studio/server/src/lib.rs")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_the_web_build_nag_waits_until_the_change_is_raised(self):
+        self.write(".hamster-oss/work.md", "# Idea\nscale: feature\nthread: none\nchange: none\n")
+        self.write("apps/studio/web/src/Other.tsx")
+        self.assertIsNone(self.run_hook("stop"))
+
+    def test_a_small_raised_web_change_still_requires_the_build(self):
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "## Close-out\n- [ ] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+        )
+        self.write("apps/studio/web/src/agent-connection-list.test.mjs")
+        reason = self.run_hook("stop")["reason"]
+        self.assertIn("`npm run build` in apps/studio/web did not pass", reason)
+        self.write(
+            ".hamster-oss/work.md",
+            "# Fix\nscale: small\nchange: https://foundry.tryhamster.dev/#releases?change=submission%3Ac1\n"
+            "## Close-out\n- [x] Web build passed (`npm run build` in apps/studio/web), when the change touches that directory\n",
+        )
+        self.assertIsNone(self.run_hook("stop", session="s2"))
+
     def test_start_on_a_thread_shares_media_and_reads_teammates_media(self):
         self.raised_work_file()
         text = self.context()
@@ -585,6 +626,23 @@ class ProgressTest(Base):
         self.shared("threads/11111111-1111-1111-1111-111111111111/comments?key=c2")
         self.shared("discovery?key=d1")
         self.assertNotIn("last-shared", self.fields())
+
+    def test_start_says_never_to_reach_the_developer_through_chief(self):
+        self.assertIn("Never send a Discovery ask to reach your own developer", self.context())
+
+    def test_a_discovery_ask_that_relays_to_the_developer_is_called_out(self):
+        sh(self.repo, "git", "config", "user.name", "Max Tuzzolino")
+        ask = lambda body, reply='{"invocationId":"i1"}': self.post(
+            tool_name="mcp__foundry__create",
+            tool_input={"path": "discovery?key=d1", "body": body}, tool_response=reply)
+        text = ask(f"On the thread (https://x/#thread={THREAD}), please ask Max for his "
+                   "feedback on the screenshots before the change is raised.")
+        self.assertIn("reads as a message to your own developer", text)
+        self.assertIn("ask them here, share progress as a comment", text)
+        self.assertIn("own developer", ask("Please pass this to the SRE bot and bring back its answer."))
+        self.assertIsNone(ask("Open a thread for this idea with no delivery sandbox."))
+        self.assertIsNone(ask("Please ask Max for feedback.",
+                              reply='{"error":{"code":"forbidden","status":403}}'))
 
     def test_a_commit_nudges_once_for_a_progress_comment_not_a_change(self):
         self.work()

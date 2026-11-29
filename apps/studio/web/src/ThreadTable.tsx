@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronRight, MessageCircle, UserRound } from "lucide-react";
+import { ChevronDown, ChevronRight, UserRound } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { ThreadCommand } from "./api";
 import { ThreadClosure } from "./ThreadClosure";
 import type { ThreadStatus } from "./thread-shapes";
@@ -16,6 +17,8 @@ export type ThreadTableRow = {
   activity?: ReactNode;
   /** The status's key, its reason line and the action the row offers (`team_work/status.rs`). */
   statusKey?: string; detail?: string; action?: ThreadStatus["action"];
+  /** The full waiting-on names and context, available on hover and focus. */
+  statusContext?: string;
   /** The viewer may Close or Reopen this thread. */
   canClose?: boolean;
   projectId?: string | null;
@@ -34,9 +37,11 @@ export type ThreadTableGroup = { label: string; rows: ThreadTableRow[] };
 const COLUMN = {
   status: "w-36 @4xl/table:w-44",
   detail: "hidden w-36 @3xl/table:table-cell @4xl/table:w-40 @5xl/table:w-48 @6xl/table:w-56 @7xl/table:w-64",
-  owner: "hidden w-12 @xl/table:table-cell @6xl/table:w-44",
+  owner: "hidden w-12 @xl/table:table-cell",
   updated: "hidden w-24 @xl/table:table-cell",
   action: "w-36",
+  /** Nudge or Send for review, beside Close thread or Reopen thread. */
+  actionWithClosure: "w-56",
 };
 
 /** One sticky header for the thread list. A group is a foldable section row under it, not a second header. */
@@ -46,7 +51,7 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
   onAction?: (row: ThreadTableRow) => void;
   /** Rows whose person this member nudged: their Nudge is done for the day. */
   nudged?: ReadonlySet<string>;
-  /** Close and Reopen, for a row whose viewer may. The server checks again. */
+  /** Close and Reopen, with the shared dialog, for a row whose viewer may. The server checks again. */
   orgId?: string;
   command?: (id: string) => ThreadCommand;
   onClosed?: () => void;
@@ -66,9 +71,9 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
         <TableSortHead className={COLUMN.status} direction={sort.key === "status" ? sort.direction : undefined} onSort={() => onSort("status")}>Status</TableSortHead>
         {hasDetail && <TableHead className={COLUMN.detail}>Detail</TableHead>}
         <TableSortHead className={COLUMN.owner} direction={sort.key === "creator" ? sort.direction : undefined} onSort={() => onSort("creator")}>
-          <UserRound className="size-3.5 @6xl/table:hidden" aria-hidden="true" /><span className="@max-6xl/table:sr-only">Owner</span></TableSortHead>
+          <UserRound className="size-3.5" aria-hidden="true" /><span className="sr-only">Owner</span></TableSortHead>
         <TableSortHead className={COLUMN.updated} direction={sort.key === "updated" ? sort.direction : undefined} onSort={() => onSort("updated")}>Updated</TableSortHead>
-        {hasAction && <TableHead className={COLUMN.action}><span className="sr-only">Action</span></TableHead>}
+        {hasAction && <TableHead className={hasClosure ? COLUMN.actionWithClosure : COLUMN.action}><span className="sr-only">Action</span></TableHead>}
       </TableRow>
     </TableHeader>
     {groups.map(({ label, rows }) => {
@@ -87,18 +92,30 @@ export function ThreadTable({ groups, sort, onSort, onOpen, onAction, nudged, or
           return <TableRow key={row.id} className="list-row cursor-pointer" onClick={() => onOpen(row.id)}>
             <TableCell className="min-w-0">
               <TableTitle className="list-row-title" title={row.title} dir="auto" onClick={() => onOpen(row.id)}>
-                <MessageCircle size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <TableTitleText>{row.title}</TableTitleText>
               </TableTitle>
             </TableCell>
             <TableCell className="list-row-trailing">
-              {row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
+              {row.statusKey === "waiting" ? <Tooltip>
+                <TooltipTrigger closeOnClick={false} render={<span tabIndex={0} role="group" className="inline-flex rounded-full outline-none focus-visible:outline-2 focus-visible:outline-stroke-strong" />}
+                  aria-label={row.statusContext || row.status} onClick={event => event.stopPropagation()}>
+                  <StatusPill tone="waiting">Waiting</StatusPill>
+                </TooltipTrigger>
+                <TooltipContent role="tooltip">{row.statusContext || row.status}</TooltipContent>
+              </Tooltip> : row.activity ?? <StatusPill tone={TONES[row.statusKey ?? row.state ?? ""]}>{row.status}</StatusPill>}
             </TableCell>
-            {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:flex-1 @max-xl/table:empty:hidden">
-              {row.detail ? <span className={row.action?.kind === "send_for_review" || (row.statusKey === "done") ? "block truncate text-warning-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}
+            {hasDetail && <TableCell className="hidden min-w-0 @3xl/table:table-cell @max-xl/table:block @max-xl/table:basis-full @max-xl/table:order-last @max-xl/table:empty:hidden">
+              {/* Done with an action means unreviewed commits, including when the action nudges their owner. */}
+              {row.detail ? <span className={row.statusKey === "done" && row.action ? "block truncate text-foreground" : "block truncate text-muted-foreground"} title={row.detail}>{row.detail}</span> : null}
             </TableCell>}
             <TableCell className="hidden min-w-0 @xl/table:table-cell">
-              {row.creator ? <span className="flex min-w-0 items-center gap-2" title={row.creator}><PersonAvatar name={row.creator} size="sm" /><span className="truncate @max-6xl/table:sr-only">{row.creator}</span></span> : <span className="text-muted-foreground">Unknown</span>}
+              {row.creator ? <Tooltip>
+                <TooltipTrigger closeOnClick={false} render={<span tabIndex={0} role="img" className="inline-flex rounded-full outline-none focus-visible:outline-2 focus-visible:outline-stroke-strong" />}
+                  aria-label={`Owner: ${row.creator}`} onClick={event => event.stopPropagation()}>
+                  <PersonAvatar name={row.creator} size="sm" />
+                </TooltipTrigger>
+                <TooltipContent role="tooltip">{row.creator}</TooltipContent>
+              </Tooltip> : <span className="text-muted-foreground">Unknown</span>}
             </TableCell>
             <TableCell className="hidden whitespace-nowrap text-muted-foreground @xl/table:table-cell @max-xl/table:block @max-xl/table:empty:hidden">
               {updated.short && <time dateTime={row.updatedAt} title={updated.full}>{updated.short}</time>}

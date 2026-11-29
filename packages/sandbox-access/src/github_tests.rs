@@ -1357,11 +1357,17 @@ async fn a_device_authorization_links_only_for_the_tenant_and_member_that_starte
     // Another tenant or member never reaches the device code.
     let (status, refused) = poll("tenant-b", MEMBER).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"]["code"], wire::Refusal::DevicePending.code());
+    assert_eq!(
+        refused["error"]["code"],
+        wire::Refusal::DevicePending.code()
+    );
     assert_eq!(refused["error"]["deviceState"], "not_held");
     let (status, refused) = poll("tenant-a", STRANGER).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(refused["error"]["code"], wire::Refusal::DevicePending.code());
+    assert_eq!(
+        refused["error"]["code"],
+        wire::Refusal::DevicePending.code()
+    );
     assert_eq!(refused["error"]["deviceState"], "not_held");
     let (status, linked) = poll("tenant-a", MEMBER).await;
     assert_eq!(status, StatusCode::OK, "{linked}");
@@ -1374,6 +1380,9 @@ async fn a_device_authorization_links_only_for_the_tenant_and_member_that_starte
     // GitHub answers a device code once: it is forgotten.
     let (status, refused) = poll("tenant-a", MEMBER).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(refused["error"]["code"], wire::Refusal::DevicePending.code());
+    assert_eq!(
+        refused["error"]["code"],
+        wire::Refusal::DevicePending.code()
+    );
     assert_eq!(refused["error"]["deviceState"], "not_held");
 }

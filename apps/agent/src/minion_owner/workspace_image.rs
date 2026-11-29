@@ -40,7 +40,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// The part of the workspace image revision that is not the sandbox contract.
 /// `tests::revision_names_the_pinned_base` fails when the pinned inputs below change
 /// without a decision about this number.
-pub const WORKSPACE_IMAGE_REVISION: u32 = 1;
+///
+/// 2: the normal-runtime image's `docker` asks to move the workspace to its Kata guest
+/// (the Docker request wrapper, `.dagger/src/system_build/environments.py`).
+pub const WORKSPACE_IMAGE_REVISION: u32 = 2;
 
 /// The pinned image inputs [`WORKSPACE_IMAGE_REVISION`] was last decided for, as
 /// `sandboxes/environments/Dockerfile` names them.

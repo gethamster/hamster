@@ -109,6 +109,11 @@ try {
  await page.getByRole('button',{name:/Quiet thread/}).click();
  await until(()=>reads.detail>=1,'opening a thread reads its detail');
  await page.getByText('Loading thread…',{exact:true}).waitFor({state:'attached'});
+ const loadingOffset=await page.getByText('Loading thread…',{exact:true}).evaluate(status=>{
+  const mark=status.parentElement.firstElementChild.getBoundingClientRect(),shell=document.querySelector('.page-shell').getBoundingClientRect();
+  return Math.abs(mark.y+mark.height/2-(shell.y+shell.height/2));
+ });
+ assert.ok(loadingOffset<24,`the loading mark sits in the middle of the thread's pane, not at its top (${Math.round(loadingOffset)}px off)`);
  await page.waitForTimeout(7000);
  assert.equal(reads.detail,1,'no detail request is issued while the previous one is pending');
  assert.equal(await page.getByText(detailText).count(),0);

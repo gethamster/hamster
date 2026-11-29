@@ -985,7 +985,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         progress["summary"],
         format!(
-            "“Events” reported progress: “Running tests.” Open in Supabuild: http://localhost/#thread={thread}"
+            "“Events” reported progress: “Running tests.” Open in Hamster: http://localhost/#thread={thread}"
         )
     );
 
@@ -1003,7 +1003,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         theirs["summary"],
         format!(
-            "“Events” asked a teammate: “Which API?” Open in Supabuild: http://localhost/#thread={thread}"
+            "“Events” asked a teammate: “Which API?” Open in Hamster: http://localhost/#thread={thread}"
         )
     );
     let mine = Uuid::new_v4();
@@ -1076,7 +1076,7 @@ async fn studio_webhook(pool: PgPool) -> anyhow::Result<()> {
     );
     assert_eq!(
         help["suggestion"]["ask"],
-        "Supabuild has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?",
+        "Hamster has a last delivery error for this connection. Teammates' messages may wait until you next use this bot. Do you want me to help repair message delivery?",
         "a failing webhook must offer repair: {help}"
     );
 
@@ -1342,6 +1342,108 @@ async fn postgres_webhook_deletion_requires_the_connections_owner() -> anyhow::R
         }
         Ok(())
     }).await
+}
+
+/// `notifications` saves and reads this connection's profile with or without a webhook.
+/// A missing row is all, a bad value is refused with the level lines, and another member's
+/// connection stays as it was.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_notifications_profile_is_this_connection_only() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("notifications_profile", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Profile owner").await?;
+        let other = member(&state, "Other profile").await?;
+        let unread = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(unread["profile"], "all", "{unread}");
+        assert_eq!(
+            unread["levels"],
+            json!(super::updates::connection_levels()),
+            "{unread}"
+        );
+        let webhook = mcp(&state, &owner, "webhook.get", json!({})).await?;
+        assert!(webhook["webhook"].is_null(), "{webhook}");
+        assert_eq!(webhook["profile"], "all", "{webhook}");
+        let (url, _) = listen(false).await;
+        let saved_hook = mcp(&state, &owner, "webhook.save", json!({"url": url})).await?;
+        assert_eq!(
+            saved_hook["profile"], "all",
+            "left out keeps no row as All: {saved_hook}"
+        );
+        let saved = mcp(
+            &state,
+            &owner,
+            "notifications.save",
+            json!({"profile": "none"}),
+        )
+        .await?;
+        assert_eq!(saved["profile"], "none", "{saved}");
+        assert_eq!(saved["levels"], unread["levels"], "{saved}");
+        let read = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(read["profile"], "none", "{read}");
+        let kept = mcp(&state, &owner, "webhook.get", json!({})).await?;
+        assert!(kept["webhook"].is_object(), "the webhook stays: {kept}");
+        let refused = mcp(
+            &state,
+            &owner,
+            "notifications.save",
+            json!({"profile": "loud"}),
+        )
+        .await;
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            super::updates::refuse_profile("loud")
+        );
+        let still = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(still["profile"], "none", "{still}");
+        let other_saved = mcp(
+            &state,
+            &other,
+            "notifications.save",
+            json!({"profile": "balanced"}),
+        )
+        .await?;
+        assert_eq!(other_saved["profile"], "balanced", "{other_saved}");
+        let owner_after = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(
+            owner_after["profile"], "none",
+            "another member's connection is unchanged: {owner_after}"
+        );
+        let with_level = mcp(
+            &state,
+            &owner,
+            "webhook.save",
+            json!({"url": url, "profile": "balanced"}),
+        )
+        .await?;
+        assert_eq!(with_level["profile"], "balanced", "{with_level}");
+        let read_back = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(read_back["profile"], "balanced", "{read_back}");
+        assert_eq!(read_back["levels"], unread["levels"], "{read_back}");
+        let shown = mcp(&state, &owner, "webhook.get", json!({})).await?;
+        assert_eq!(shown["profile"], "balanced", "{shown}");
+        mcp(&state, &owner, "webhook.save", json!({"url": url})).await?;
+        let kept_level = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(
+            kept_level["profile"], "balanced",
+            "left out keeps the saved profile: {kept_level}"
+        );
+        let bad_hook = mcp(
+            &state,
+            &owner,
+            "webhook.save",
+            json!({"url": url, "profile": "loud"}),
+        )
+        .await;
+        assert_eq!(
+            bad_hook.unwrap_err().to_string(),
+            super::updates::refuse_profile("loud")
+        );
+        let still_balanced = mcp(&state, &owner, "notifications.get", json!({})).await?;
+        assert_eq!(still_balanced["profile"], "balanced", "{still_balanced}");
+        Ok(())
+    })
+    .await
 }
 
 /// A Signals hand-off notice reaches the member's agent connections in the hand-off's own
@@ -1641,7 +1743,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         "{help}"
     );
     // The person approves how a decision is told: in text, and the card when they ask for it.
-    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Supabuild link, so you can decide without opening Supabuild, and I open its decision card when you ask to see it.";
+    let text_first = "I tell you here in text: its title, who proposed it, what it asks, and its Hamster link, so you can decide without opening Hamster, and I open its decision card when you ask to see it.";
     for said in [&help["suggestion"]["ask"], &help["suggestion"]["onYes"][1]] {
         assert!(
             said.as_str().is_some_and(|s| s.contains(text_first)),
@@ -1721,7 +1823,7 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
     assert_eq!(
         data["summary"],
         format!(
-            "{actor} proposed “Later proposal” for you to accept or reject. Open in Supabuild: {link}"
+            "{actor} proposed “Later proposal” for you to accept or reject. Open in Hamster: {link}"
         )
     );
     assert_eq!(
@@ -3188,4 +3290,85 @@ async fn steward_mcp_grant(pool: PgPool) -> anyhow::Result<()> {
         "{broader}"
     );
     Ok(())
+}
+
+/// Changing `DEFAULT_CONNECTION_PROFILE` fails this: a connection with no saved row is All.
+#[test]
+fn a_missing_connection_profile_is_all() {
+    assert_eq!(super::updates::DEFAULT_CONNECTION_PROFILE, "all");
+}
+
+/// An agent connection with no saved row stays All. Slack with no saved row is Balanced,
+/// including when Slack is where updates go. Direct messages off is None.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_missing_profiles_default_to_all_for_a_connection_and_balanced_for_slack()
+-> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_profile_defaults", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        assert_eq!(
+            super::updates::shown_profile(&pool, owner.id).await?,
+            "all",
+            "a connection with no saved row is All"
+        );
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, true).await?,
+            "balanced",
+            "Slack with no saved row and direct messages on is Balanced"
+        );
+        super::updates::choose(&pool, owner.org_id, owner.actor_id, "slack").await?;
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, true).await?,
+            "balanced",
+            "choosing Slack as where updates go does not raise a missing profile to All"
+        );
+        assert_eq!(
+            super::updates::effective_slack(&pool, owner.org_id, owner.actor_id, false).await?,
+            "none",
+            "Slack direct messages off is None"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn balanced_delivery_sends_a_decision_and_a_message_and_not_progress() {
+    let decision = json!({"name": "decision.requested", "data": {"change": "requested"}});
+    let message = json!({"name": "message.updated", "data": {"change": "received"}});
+    let progress = json!({"name": "thread.updated", "data": {"change": "progress"}});
+    assert!(super::updates::allows_event("balanced", &decision, None));
+    assert!(super::updates::allows_event("balanced", &message, None));
+    assert!(!super::updates::allows_event("balanced", &progress, None));
+    assert!(super::updates::allows_event("all", &progress, None));
+    assert!(!super::updates::allows_event("none", &message, None));
+}
+
+/// A connection whose member never chose a profile keeps every event; only a chosen profile
+/// masks. A `balanced` default silently stopped every webhook's progress on 26 Nov 2026.
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_connection_without_a_profile_keeps_every_event() -> anyhow::Result<()> {
+    studio_db::test_util::isolated("mcp_profile_default", |pool| async move {
+        let state = state_for(pool.clone()).await?;
+        let owner = member(&state, "Owner").await?;
+        let progress =
+            json!({"name": "thread.updated", "data": {"change": "progress"}}).to_string();
+        assert!(super::updates::allows(&pool, owner.id, &progress).await?);
+        // A grant with no connection row is not filtered: the sweep already authorized it.
+        assert!(super::updates::allows(&pool, Uuid::new_v4(), &progress).await?);
+        let mut conn = pool.acquire().await?;
+        super::updates::save_profile(
+            &mut conn,
+            owner.org_id,
+            owner.actor_id,
+            &owner.id.to_string(),
+            "balanced",
+        )
+        .await?;
+        assert!(!super::updates::allows(&pool, owner.id, &progress).await?);
+        Ok(())
+    })
+    .await
 }

@@ -32,19 +32,62 @@ pub(crate) struct Title {
 
 /// The first sentence of `text` on one line, cut at a word boundary after 80 characters.
 pub(crate) fn first_sentence(text: &str) -> String {
+    sentence(text, SENTENCE_LIMIT)
+}
+
+/// The longest question line a person reads in a list (the ask_question tool's own limit).
+pub(crate) const QUESTION_LIMIT: usize = 140;
+
+/// The question a person reads in a list: the prompt's first line, its first sentence, cut at a
+/// word boundary after 140 characters. A prompt Chief wrote as a report (before the tool limited
+/// it) reads as its opening question; the rest is [`question_details`].
+pub(crate) fn question_line(prompt: &str) -> String {
+    let first = prompt
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    sentence(first, QUESTION_LIMIT)
+}
+
+/// What a question says beyond its line: the rest of its prompt, then its context. `None` when
+/// the line says it all.
+pub(crate) fn question_details(prompt: &str, context: Option<&str>) -> Option<String> {
+    let line = question_line(prompt);
+    let flat = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let rest = if flat == line {
+        String::new()
+    } else {
+        let trimmed = prompt.trim();
+        let start = line.trim_end_matches('…');
+        trimmed
+            .strip_prefix(start)
+            .map(str::trim)
+            .unwrap_or(trimmed)
+            .to_owned()
+    };
+    let parts: Vec<&str> = [rest.as_str(), context.unwrap_or_default().trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
+}
+
+/// The first sentence of `text` on one line, cut at a word boundary after `limit` characters.
+fn sentence(text: &str, limit: usize) -> String {
     let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
     let end = line
         .char_indices()
         .find(|(i, c)| matches!(c, '.' | '?' | '!') && line[i + c.len_utf8()..].starts_with(' '))
         .map_or(line.len(), |(i, c)| i + c.len_utf8());
     let sentence = &line[..end];
-    if sentence.chars().count() <= SENTENCE_LIMIT {
+    if sentence.chars().count() <= limit {
         return sentence.to_owned();
     }
-    let cut: String = sentence.chars().take(SENTENCE_LIMIT).collect();
+    let cut: String = sentence.chars().take(limit).collect();
     let word = cut
         .rfind(' ')
-        .filter(|i| *i >= SENTENCE_LIMIT / 2)
+        .filter(|i| *i >= limit / 2)
         .unwrap_or(cut.len());
     format!("{}…", cut[..word].trim_end())
 }
@@ -266,28 +309,121 @@ pub(crate) async fn record(
     Ok(())
 }
 
-/// Summarizes one conversation copied before summaries existed: untitled, with a settled first
-/// turn in its stored events. Returns whether there was one.
+/// The title the backfill gave a conversation its rules could not title, before titles from the
+/// ask existed. Such rows are titled again from the ask, once.
+const UNTITLED: &str = "Conversation with Chief";
+
+/// Summarizes one conversation copied before summaries existed (untitled, with a settled first
+/// turn in its stored events), or one the backfill could only call "Conversation with Chief".
+/// Returns whether there was one.
 pub(crate) async fn backfill_one(pool: &PgPool) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
-    let due: Option<Uuid> = sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE c.title IS NULL AND EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=c.id AND e.event->>'type' IN ('turn.completed','input.requested')) ORDER BY c.created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED")
+    let due: Option<Uuid> = sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE (c.title IS NULL AND EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=c.id AND e.event->>'type' IN ('turn.completed','input.requested'))) OR (c.title=$1 AND c.title_source='message') ORDER BY c.created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED")
+        .bind(UNTITLED)
         .fetch_optional(&mut *tx)
         .await?;
     let Some(conversation) = due else {
         return Ok(false);
     };
+    sqlx::query("UPDATE agent_conversations SET title=NULL,title_source=NULL WHERE id=$1 AND title=$2 AND title_source='message'")
+        .bind(conversation)
+        .bind(UNTITLED)
+        .execute(&mut *tx)
+        .await?;
     let stored: Vec<Value> = sqlx::query_scalar("SELECT event FROM conversation_events WHERE conversation_id=$1 ORDER BY generation,harness_index")
         .bind(conversation)
         .fetch_all(&mut *tx)
         .await?;
     record(&mut tx, conversation, &stored).await?;
-    // A first turn the rules could not title still leaves the queue.
-    sqlx::query("UPDATE agent_conversations SET title='Conversation with Chief',title_source='message' WHERE id=$1 AND title IS NULL")
-        .bind(conversation)
-        .execute(&mut *tx)
-        .await?;
+    // A first turn the rules could not title (its events were not kept) is titled from the ask.
+    title_from_ask(&mut tx, conversation).await?;
     tx.commit().await?;
     Ok(true)
+}
+
+/// Titles an untitled conversation from what Studio kept apart from its events: the question
+/// Chief asked an agent's ask, the thread the first ask links to, or the first ask's first
+/// sentence. With none of those it reads "Conversation with Chief" and leaves the backfill.
+async fn title_from_ask(conn: &mut PgConnection, conversation: Uuid) -> AppResult<()> {
+    let row = sqlx::query("SELECT c.title,c.started_by,
+          (SELECT b.request->>'text' FROM backend_operations b WHERE b.resource_id=c.id AND b.org_id=c.org_id AND b.action='agent_message' AND b.actor_id=c.creator_id ORDER BY b.updated_at,b.operation_id LIMIT 1) AS first_ask,
+          (SELECT i.native_request->>'prompt' FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.native_request->>'kind'='question' ORDER BY i.created_at LIMIT 1) AS question
+        FROM agent_conversations c WHERE c.id=$1")
+        .bind(conversation)
+        .fetch_optional(&mut *conn)
+        .await?;
+    let Some(row) = row else { return Ok(()) };
+    if row.get::<Option<String>, _>("title").is_some() {
+        return Ok(());
+    }
+    let first_ask = row
+        .get::<Option<String>, _>("first_ask")
+        .unwrap_or_default();
+    let linked: Vec<Uuid> = linked_threads(&first_ask);
+    let names = thread_titles(conn, &linked).await?;
+    let thread = linked.iter().find_map(|id| names.get(id).cloned());
+    let title = ask_title(
+        &row.get::<String, _>("started_by"),
+        row.get::<Option<String>, _>("question").as_deref(),
+        thread.as_deref(),
+        &first_ask,
+    );
+    sqlx::query(
+        "UPDATE agent_conversations SET title=$2,title_source=$3 WHERE id=$1 AND title IS NULL",
+    )
+    .bind(conversation)
+    .bind(title.text)
+    .bind(title.source)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// The threads an ask links to (`…#thread=<id>`), in order, once each.
+pub(crate) fn linked_threads(text: &str) -> Vec<Uuid> {
+    let mut found = Vec::new();
+    for part in text.split("thread=").skip(1) {
+        if let Some(id) = part.get(..36).and_then(|id| Uuid::parse_str(id).ok())
+            && !found.contains(&id)
+        {
+            found.push(id);
+        }
+    }
+    found
+}
+
+/// A title from the ask, for a conversation whose events cannot title it.
+pub(crate) fn ask_title(
+    started_by: &str,
+    question: Option<&str>,
+    thread: Option<&str>,
+    first_ask: &str,
+) -> Title {
+    if let (Some(question), false) = (question.map(question_line), started_by == "studio")
+        && !question.is_empty()
+    {
+        return Title {
+            text: clip(format!("Asked you: {}", first_sentence(&question))),
+            source: "question",
+        };
+    }
+    if let Some(thread) = thread.filter(|t| !t.trim().is_empty()) {
+        return Title {
+            text: clip(format!("About thread: {thread}")),
+            source: "ask",
+        };
+    }
+    let sentence = first_sentence(first_ask);
+    if sentence.is_empty() {
+        return Title {
+            text: UNTITLED.to_owned(),
+            source: "fallback",
+        };
+    }
+    Title {
+        text: clip(sentence),
+        source: "ask",
+    }
 }
 
 /// Who started a conversation over MCP: the member's own agent connection, named as the
@@ -365,7 +501,8 @@ pub(crate) async fn list(
              coalesce((SELECT jsonb_agg(jsonb_build_object('kind',o.kind,'id',o.target_id,'title',o.title) ORDER BY o.created_at,o.target_id) FROM agent_conversation_outputs o WHERE o.conversation_id=c.id),'[]'::jsonb) AS produced,
              (SELECT count(DISTINCT i.input_request_id) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$2 AND i.state='pending' AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {open}) AS waiting,
              (SELECT count(DISTINCT i.input_request_id) FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$2 AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {ended} AND NOT {dismissed}) AS ended_questions,
-             (SELECT s.state FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS session
+             (SELECT s.state FROM conversation_sessions s WHERE s.conversation_id=c.id ORDER BY s.generation DESC LIMIT 1) AS session,
+             (SELECT jsonb_build_object('requestId',i.input_request_id,'prompt',i.native_request->'prompt','options',i.native_request->'options','allowFreeform',i.native_request->'allowFreeform','context',i.native_request->'action'->'input'->'context','links',i.native_request->'action'->'input'->'links') FROM intelligence_native_inputs i WHERE i.conversation_id=c.id AND i.respondent_id=$2 AND i.state='pending' AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {open} ORDER BY i.created_at LIMIT 1) AS question
            FROM agent_conversations c
            WHERE c.org_id=$1 AND c.creator_id=$2 AND c.project_id=$3 AND c.thread_id IS NULL AND NOT c.isolated
              AND ($4::text IS NULL OR c.started_by=$4)
@@ -400,7 +537,7 @@ pub(crate) async fn list(
                         .map(|t| first_sentence(&t))
                         .filter(|t| !t.is_empty())
                 })
-                .unwrap_or_else(|| "Conversation with Chief".to_owned());
+                .unwrap_or_else(|| UNTITLED.to_owned());
             let produced: Vec<Value> = row
                 .get::<Value, _>("produced")
                 .as_array()
@@ -435,6 +572,7 @@ pub(crate) async fn list(
                 "waiting": waiting,
                 "endedQuestions": ended,
                 "state": state,
+                "question": row.get::<Option<Value>, _>("question").map(|q| waiting_question(&q)),
             });
             if row
                 .get::<String, _>("creation_operation")
@@ -446,6 +584,35 @@ pub(crate) async fn list(
             item
         })
         .collect())
+}
+
+/// A waiting question as a list shows it: its one line, its options, what it says beyond that
+/// line (collapsed), and the links Chief gave (web links only).
+pub(crate) fn waiting_question(stored: &Value) -> Value {
+    let prompt = stored["prompt"].as_str().unwrap_or_default();
+    let links: Vec<Value> = stored["links"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|link| {
+            link["url"]
+                .as_str()
+                .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
+                && link["label"]
+                    .as_str()
+                    .is_some_and(|label| !label.trim().is_empty())
+        })
+        .take(3)
+        .cloned()
+        .collect();
+    json!({
+        "requestId": stored["requestId"],
+        "question": question_line(prompt),
+        "details": question_details(prompt, stored["context"].as_str()),
+        "options": stored["options"].as_array().cloned().unwrap_or_default(),
+        "allowFreeform": stored["allowFreeform"].as_bool().unwrap_or(false),
+        "links": links,
+    })
 }
 
 #[cfg(test)]
@@ -486,6 +653,78 @@ mod tests {
             cut.ends_with('…') && cut.chars().count() <= SENTENCE_LIMIT + 1,
             "{cut}"
         );
+    }
+
+    #[test]
+    fn a_report_written_as_a_question_reads_as_its_opening_question() {
+        // Foundry, 24 November 2026: Chief put a several-hundred-word report to Max as a question.
+        let prompt = "Before the change is raised: is this the look and the Share behaviour you want?\n\nPlease look at the latest comment on the thread and its screenshots:\n\n- Proposal, before/after (light).";
+        assert_eq!(
+            question_line(prompt),
+            "Before the change is raised: is this the look and the Share behaviour you want?"
+        );
+        let details = question_details(prompt, Some("Screenshots are on the thread.")).unwrap();
+        assert!(
+            details.starts_with("Please look at the latest comment"),
+            "{details}"
+        );
+        assert!(
+            details.ends_with("Screenshots are on the thread."),
+            "{details}"
+        );
+        assert_eq!(question_details("Ship it?", None), None);
+        let long = format!("{} end?", "word ".repeat(60));
+        let line = question_line(&long);
+        assert!(
+            line.ends_with('…') && line.chars().count() <= QUESTION_LIMIT + 1,
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_waiting_question_keeps_only_web_links() {
+        let view = waiting_question(&json!({
+            "requestId": "q-1",
+            "prompt": "Ship it?",
+            "options": [{"id": "yes", "label": "Yes"}],
+            "links": [
+                {"label": "Thread", "url": "https://studio.test/#thread=1"},
+                {"label": "Bad", "url": "javascript:alert(1)"},
+            ],
+        }));
+        assert_eq!(view["question"], "Ship it?");
+        assert_eq!(view["links"].as_array().unwrap().len(), 1);
+        assert_eq!(view["details"], Value::Null);
+    }
+
+    #[test]
+    fn an_ask_that_could_not_be_titled_is_titled_from_the_ask() {
+        let thread = Uuid::new_v4();
+        let ask = format!(
+            "On the thread \"Share\" (https://studio.test/#thread={thread}), please ask Max for feedback."
+        );
+        assert_eq!(linked_threads(&ask), vec![thread]);
+        assert_eq!(
+            ask_title(
+                "own_agent",
+                Some("Before the change is raised: is this the look you want?\n\nMore."),
+                Some("Share"),
+                &ask
+            ),
+            Title {
+                text: "Asked you: Before the change is raised: is this the look you want?".into(),
+                source: "question"
+            }
+        );
+        assert_eq!(
+            ask_title("own_agent", None, Some("Share"), &ask).text,
+            "About thread: Share"
+        );
+        assert_eq!(
+            ask_title("studio", None, None, "Plan the week. Then more.").text,
+            "Plan the week."
+        );
+        assert_eq!(ask_title("studio", None, None, "  ").source, "fallback");
     }
 
     #[test]

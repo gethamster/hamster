@@ -6,7 +6,7 @@ use crate::{
     error::{AppError, AppResult},
     integrations::{
         clients::{Clients, json_response},
-        conversations::{self, questions},
+        conversations::{self, questions, summary},
         operations,
     },
     intelligence::{ExecutionContext, browser_context, sources},
@@ -258,6 +258,9 @@ pub(super) async fn native_inputs(
     .await?;
     context.conversation_id = Some(id);
     capture_native_inputs(state, &context, conversation).await?;
+    if let Err(error) = questions::end_moot(&state.pool, conversation.org, actor).await {
+        tracing::warn!(conversation=%id, %error, "moot questions not ended yet");
+    }
     // A question whose session ended is listed apart (`endedQuestions`), never as answerable.
     let rows=sqlx::query(&format!("SELECT * FROM intelligence_native_inputs i WHERE i.conversation_id=$1 AND i.org_id=$2 AND {} ORDER BY i.created_at DESC LIMIT 100",questions::open())).bind(id).bind(conversation.org).fetch_all(&state.pool).await?;
     let mut result = vec![];
@@ -272,6 +275,17 @@ pub(super) async fn native_inputs(
         } else {
             input_reason(state, &context, conversation, &row).await?
         };
+        // A question that can never be answered again ends, with its reason, instead of waiting.
+        if request["kind"] == "question" && reason.is_some_and(source_gone) {
+            questions::end(
+                &state.pool,
+                id,
+                &row.get::<String, _>("input_request_id"),
+                questions::Ending::SourceGone,
+            )
+            .await?;
+            continue;
+        }
         // Revalidate source access before projecting its prompt, even when replies are stale.
         let scoped = ExecutionContext {
             audience: row.get("audience"),
@@ -282,6 +296,15 @@ pub(super) async fn native_inputs(
             snapshot_readable(state, &mut tx, &scoped, &row.get("source_snapshot")).await?;
         tx.commit().await?;
         if !readable {
+            if request["kind"] == "question" {
+                questions::end(
+                    &state.pool,
+                    id,
+                    &row.get::<String, _>("input_request_id"),
+                    questions::Ending::SourceGone,
+                )
+                .await?;
+            }
             continue;
         }
         let retrying = row.get::<String, _>("state") == "submitting"
@@ -292,9 +315,85 @@ pub(super) async fn native_inputs(
         } else {
             request["action"].clone()
         };
-        result.push(json!({"id":row.get::<Uuid,_>("id"),"conversationId":id,"sessionId":row.get::<String,_>("session_id"),"inputRequestId":row.get::<String,_>("input_request_id"),"respondentId":row.get::<Uuid,_>("respondent_id"),"targetId":row.get::<Uuid,_>("target_id"),"targetVersion":row.get::<i64,_>("target_version"),"audience":row.get::<Vec<Uuid>,_>("audience"),"policyRevision":row.get::<i64,_>("policy_revision"),"expiresAt":null,"title":request["prompt"],"prompt":request["prompt"],"kind":request["kind"],"display":request["display"],"options":request["options"],"allowFreeform":request["allowFreeform"],"action":action,"schema":response_schema(&request),"state":row.get::<String,_>("state"),"operationId":row.get::<Option<String>,_>("reply_operation_id"),"canReply":reason.is_none()||retrying,"unavailableReason":if retrying{None}else{reason}}));
+        result.push(json!({"id":row.get::<Uuid,_>("id"),"conversationId":id,"sessionId":row.get::<String,_>("session_id"),"inputRequestId":row.get::<String,_>("input_request_id"),"respondentId":row.get::<Uuid,_>("respondent_id"),"targetId":row.get::<Uuid,_>("target_id"),"targetVersion":row.get::<i64,_>("target_version"),"audience":row.get::<Vec<Uuid>,_>("audience"),"policyRevision":row.get::<i64,_>("policy_revision"),"expiresAt":null,"title":request["prompt"],"prompt":request["prompt"],"question":request["prompt"].as_str().map(summary::question_line),"details":request["prompt"].as_str().and_then(|prompt|summary::question_details(prompt,request["action"]["input"]["context"].as_str())),"links":summary::waiting_question(&json!({"links":request["action"]["input"]["links"]}))["links"],"kind":request["kind"],"display":request["display"],"options":request["options"],"allowFreeform":request["allowFreeform"],"action":action,"schema":response_schema(&request),"state":row.get::<String,_>("state"),"operationId":row.get::<Option<String>,_>("reply_operation_id"),"canReply":reason.is_none()||retrying,"unavailableReason":if retrying{None}else{reason}}));
     }
     Ok(result)
+}
+
+/// Whether an input's unavailable reason is permanent: what it was about changed or can no
+/// longer be read, so no later read can make it answerable.
+fn source_gone(reason: &str) -> bool {
+    matches!(
+        reason,
+        "A source changed or is no longer accessible." | "The target changed."
+    )
+}
+
+/// Ends `actor`'s open questions in `org` that can never be answered: their thread moved on, or
+/// what they were about changed or is gone. Lists that count what waits for the person (Cmd+K,
+/// `read discovery`, `read decisions`) run it first, so a stale question never counts as waiting.
+/// It reads Studio's records only and never wakes Chief's workspace; a failure is logged and the
+/// list still loads.
+pub(crate) async fn end_stale_questions(state: &AppState, actor: Uuid, org: Uuid) {
+    if let Err(error) = end_stale(state, actor, org).await {
+        tracing::warn!(%actor, %error, "stale questions not ended yet");
+    }
+}
+
+async fn end_stale(state: &AppState, actor: Uuid, org: Uuid) -> AppResult<()> {
+    questions::end_moot(&state.pool, org, actor).await?;
+    let rows = sqlx::query(&format!("SELECT * FROM intelligence_native_inputs i WHERE i.org_id=$1 AND i.respondent_id=$2 AND i.state='pending' AND i.reply_operation_id IS NULL AND i.native_request->>'kind'='question' AND {} ORDER BY i.created_at DESC LIMIT 25", questions::open()))
+        .bind(org)
+        .bind(actor)
+        .fetch_all(&state.pool)
+        .await?;
+    for row in rows {
+        let id: Uuid = row.get("conversation_id");
+        let conversation = match conversations::load(state, actor, id, "read").await {
+            Ok(conversation) => conversation,
+            Err(AppError::Forbidden | AppError::NotFound) => continue,
+            Err(error) => return Err(error),
+        };
+        let mut context = match browser_context(
+            state,
+            actor,
+            conversation.org,
+            conversation.thread.or(Some(id)),
+        )
+        .await
+        {
+            Ok(context) => context,
+            Err(AppError::Forbidden | AppError::NotFound) => continue,
+            Err(error) => return Err(error),
+        };
+        context.conversation_id = Some(id);
+        // Only the session that asked can read the answer; a replaced session's question is the
+        // session ending, which `questions::ENDED` reads from the session itself.
+        if conversation.session.as_deref() != Some(row.get::<String, _>("session_id").as_str()) {
+            continue;
+        }
+        let gone = input_reason(state, &context, &conversation, &row)
+            .await?
+            .is_some_and(source_gone);
+        let scoped = ExecutionContext {
+            audience: row.get("audience"),
+            ..context.clone()
+        };
+        let mut tx = state.pool.begin().await?;
+        let readable =
+            snapshot_readable(state, &mut tx, &scoped, &row.get("source_snapshot")).await?;
+        tx.commit().await?;
+        if gone || !readable {
+            questions::end(
+                &state.pool,
+                id,
+                &row.get::<String, _>("input_request_id"),
+                questions::Ending::SourceGone,
+            )
+            .await?;
+        }
+    }
+    Ok(())
 }
 
 async fn input_reason(

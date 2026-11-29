@@ -129,12 +129,77 @@ pub struct TermSpec {
     pub states: Vec<String>,
     /// Inventory anchors as written; resolved per commit, never trusted as resolved.
     pub represents: Vec<String>,
+    /// How this concept relates to other terms. Never binding: guidance selection, closure
+    /// and delivery binding do not follow them (they are not OKF links).
+    pub relations: Vec<Relation>,
+    /// How agents should write about the concept, written by a person only. Never a rule.
+    pub instruction: Option<String>,
+}
+
+/// One relation from a term to another term.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Relation {
+    pub rel: RelationKind,
+    /// The other term's ID.
+    pub term: uuid::Uuid,
+    /// The other term's project, for `same_as_in` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<uuid::Uuid>,
+}
+
+/// What a relation says: this term is a kind of, or part of, another term in the same
+/// project, or the same concept as a term in another project of the organization.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum RelationKind {
+    KindOf,
+    PartOf,
+    SameAsIn,
+}
+
+impl RelationKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KindOf => "kind_of",
+            Self::PartOf => "part_of",
+            Self::SameAsIn => "same_as_in",
+        }
+    }
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "kind_of" => Some(Self::KindOf),
+            "part_of" => Some(Self::PartOf),
+            "same_as_in" => Some(Self::SameAsIn),
+            _ => None,
+        }
+    }
+    /// How a reader says it: "a kind of", "part of", "the same as".
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::KindOf => "a kind of",
+            Self::PartOf => "part of",
+            Self::SameAsIn => "the same as",
+        }
+    }
+}
+
+impl Relation {
+    /// Whether the relation has the shape its kind needs: `same_as_in` names another
+    /// project, the others name none.
+    pub fn well_formed(&self) -> bool {
+        (self.rel == RelationKind::SameAsIn) == self.project.is_some()
+    }
 }
 
 pub const TERM_KIND: &str = "term";
 pub const MAX_ALIASES: usize = 10;
 pub const MAX_NAME: usize = 64;
 pub const MAX_DEFINITION: usize = 600;
+pub const MAX_RELATIONS: usize = 10;
+pub const MAX_INSTRUCTION: usize = 300;
 
 pub fn is_term(kind: &str) -> bool {
     kind.eq_ignore_ascii_case(TERM_KIND)
@@ -143,6 +208,22 @@ pub fn is_term(kind: &str) -> bool {
 /// `supabuild.revises: <documentId>`: this proposal is a pending version of that accepted
 /// document, not a document of its own (`acceptance` folds it in on accept).
 pub const REVISES: &str = "revises";
+
+/// `supabuild.change_note`: why this version changed, in a line or a few. Each change writes its
+/// own and replaces the one before, so `rationale` keeps saying why the document exists and the
+/// version history says why each version changed (decision 8712dcff).
+pub const CHANGE_NOTE: &str = "change_note";
+
+/// The version's own change note, if it has one.
+pub fn change_note(content: &str) -> Option<String> {
+    let (meta, _) = split(content).ok()?;
+    meta.get(EXTENSION)?
+        .get(CHANGE_NOTE)?
+        .as_str()
+        .map(str::trim)
+        .filter(|note| !note.is_empty())
+        .map(str::to_owned)
+}
 
 #[derive(Clone, Debug)]
 pub struct Concept {
@@ -401,6 +482,46 @@ fn term_spec(value: &Yaml) -> Result<TermSpec, &'static str> {
             "A term has at most 10 aliases, names of at most 64 characters, and a definition of at most 600.",
         );
     }
+    let mut relations = Vec::new();
+    if let Some(Yaml::Sequence(items)) = map.get("relations") {
+        for item in items {
+            let entry = item
+                .as_mapping()
+                .ok_or("Each supabuild.term.relations entry is {rel, term, project}.")?;
+            let field = |key: &str| entry.get(key).and_then(Yaml::as_str).map(str::trim);
+            let relation = Relation {
+                rel: field("rel")
+                    .and_then(RelationKind::parse)
+                    .ok_or("A term relation's rel is kind_of, part_of or same_as_in.")?,
+                term: field("term")
+                    .and_then(|t| t.parse().ok())
+                    .ok_or("A term relation needs the other term's id.")?,
+                project: match field("project") {
+                    Some(p) => Some(
+                        p.parse()
+                            .map_err(|_| "A term relation's project is an id.")?,
+                    ),
+                    None => None,
+                },
+            };
+            if !relation.well_formed() {
+                return Err("Only a same_as_in relation names another project, and it must.");
+            }
+            if !relations.contains(&relation) {
+                relations.push(relation);
+            }
+        }
+    }
+    let instruction = text("instruction");
+    if relations.len() > MAX_RELATIONS
+        || instruction
+            .as_deref()
+            .is_some_and(|i| i.chars().count() > MAX_INSTRUCTION)
+    {
+        return Err(
+            "A term has at most 10 relations and an instruction of at most 300 characters.",
+        );
+    }
     Ok(TermSpec {
         origin,
         preferred,
@@ -410,6 +531,8 @@ fn term_spec(value: &Yaml) -> Result<TermSpec, &'static str> {
         identity: text("identity"),
         states: strings(map.get("states")),
         represents: strings(map.get("represents")),
+        relations,
+        instruction,
     })
 }
 

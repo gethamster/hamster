@@ -219,7 +219,7 @@ fn five_tools_named_by_verb_with_honest_hints() {
         assert_eq!(hints["destructiveHint"], !reads, "{name}");
         assert_eq!(
             hints["openWorldHint"], !reads,
-            "{name}: only agent work reaches past Supabuild"
+            "{name}: only agent work reaches past Hamster"
         );
         // Keyed routes enforce their key (`writes_need_a_key_and_refusals_teach_it`); the rest
         // change nothing (`chief.cancel`) or key by the request and answer (`chief.update`).
@@ -331,6 +331,8 @@ fn effect(operation: &str) -> Effect {
         | "vocabulary.terms"
         | "vocabulary.glossary"
         | "vocabulary.term"
+        | "vocabulary.status"
+        | "vocabulary.changes"
         | "memory.recall"
         | "memory.search"
         | "help.get"
@@ -342,6 +344,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.get"
         | "providers.subscription.status"
         | "webhook.get"
+        | "notifications.get"
         | "updates.get"
         | "teammates.list"
         | "messages.list"
@@ -363,6 +366,7 @@ fn effect(operation: &str) -> Effect {
         | "incidents.get"
         | "members.list"
         | "variables.list"
+        | "delivery.get"
         | "models.settings"
         | "models.catalog"
         | "media.get"
@@ -381,7 +385,8 @@ fn effect(operation: &str) -> Effect {
         | "knowledge.comment"
         | "knowledge.shares.add"
         | "changes.comment"
-        | "changes.reviewers.add" => Effect::Records,
+        | "changes.reviewers.add"
+        | "changes.reviewers.remove" => Effect::Records,
         // Starts the thread Discovery suggested from the project's Signals.
         "signals.start" => Effect::StartsAgentWork,
         "chief.start" | "team.message" | "team.retry" => Effect::StartsAgentWork,
@@ -413,6 +418,7 @@ fn effect(operation: &str) -> Effect {
         | "changes.raise"
         | "webhook.save"
         | "webhook.remove"
+        | "notifications.save"
         // Where the member's own updates go, a test of them, or a decline of the step.
         | "updates.choose"
         | "updates.decline"
@@ -444,7 +450,9 @@ fn effect(operation: &str) -> Effect {
         | "members.restore"
         | "members.groups.add"
         | "members.groups.remove"
-        // Settings > Variables and secrets under the member's own admin permissions.
+        // Settings > Delivery and Settings > Variables and secrets under the member's own
+        // admin permissions.
+        | "delivery.save"
         | "variables.create"
         | "variables.update"
         | "variables.remove"
@@ -573,6 +581,7 @@ fn search_and_read_split_queries_from_lookups() {
             "members.suspend",
             "members.restore",
             "members.groups.remove",
+            "delivery.save",
             "variables.update",
             "variables.remove",
             "secrets.remove",
@@ -589,6 +598,7 @@ fn search_and_read_split_queries_from_lookups() {
             "chief.dismiss",
             "knowledge.decide",
             "knowledge.revise",
+            "changes.reviewers.remove",
             "changes.submit",
             "changes.approve",
             "changes.reject",
@@ -603,6 +613,7 @@ fn search_and_read_split_queries_from_lookups() {
             "models.clear",
             "webhook.save",
             "webhook.remove",
+            "notifications.save",
             "updates.choose",
             "updates.decline",
             "memory.remember",
@@ -624,7 +635,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     let mut result = ontology(None, true);
     with_suggestion(&mut result, &Value::Null);
     assert!(result["structuredContent"].get("suggestion").is_none());
-    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    let offer = json!({"ask": "Do you want Hamster updates in this chat?"});
     with_suggestion(&mut result, &offer);
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(
@@ -633,7 +644,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
     );
     assert!(text.contains("## Messages from teammates"), "{text}");
     assert!(
-        text.ends_with("> Do you want Supabuild updates in this chat?\n"),
+        text.ends_with("> Do you want Hamster updates in this chat?\n"),
         "{text}"
     );
     assert_eq!(result["structuredContent"]["suggestion"], offer);
@@ -643,7 +654,7 @@ fn read_root_carries_the_webhook_offer_until_one_is_set() {
 fn read_root_offers_message_delivery_without_waiting_for_setup() {
     // In `read /`'s call order: the offer, then setup.
     let mut result = ontology(None, true);
-    let offer = json!({"ask": "Do you want Supabuild updates in this chat?"});
+    let offer = json!({"ask": "Do you want Hamster updates in this chat?"});
     with_suggestion(&mut result, &offer);
     super::with_source(
         &mut result,
@@ -655,7 +666,7 @@ fn read_root_offers_message_delivery_without_waiting_for_setup() {
     assert!(text.starts_with(INDEX.as_str()));
     let offer_at = text
         .find(
-            "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Supabuild updates in this chat?\n",
+            "\n## Messages from teammates\n\nOffer this on the first read of this conversation, without waiting for source or coding setup. Follow suggestion.howToAsk and suggestion in this result (also in read help):\n\n> Do you want Hamster updates in this chat?\n",
         )
         .unwrap_or_else(|| panic!("{text}"));
     assert!(
@@ -1379,6 +1390,13 @@ fn each_path_and_verb_runs_its_studio_operation() {
             json!({"changeId":format!("submission:{D}"),"operationId":"k1","memberId":D}),
         ),
         (
+            Verb::Update,
+            format!("changes/submission:{D}/reviewers/{D}/removal?key=k1"),
+            None,
+            "changes.reviewers.remove",
+            json!({"changeId":format!("submission:{D}"),"operationId":"k1","memberId":D}),
+        ),
+        (
             Verb::Message,
             format!("teammates/{D}?key=k1&thread={D}"),
             Some("Why twice?"),
@@ -1806,10 +1824,31 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Update,
+            "webhook?url=https://example.com/hook&profile=balanced".into(),
+            None,
+            "webhook.save",
+            json!({"url":"https://example.com/hook","profile":"balanced"}),
+        ),
+        (
+            Verb::Update,
             "webhook/removal".into(),
             None,
             "webhook.remove",
             json!({}),
+        ),
+        (
+            Verb::Read,
+            "notifications".into(),
+            None,
+            "notifications.get",
+            json!({}),
+        ),
+        (
+            Verb::Update,
+            "notifications?profile=balanced".into(),
+            None,
+            "notifications.save",
+            json!({"profile":"balanced"}),
         ),
         (Verb::Read, "updates".into(), None, "updates.get", json!({})),
         (
@@ -1860,6 +1899,20 @@ fn each_path_and_verb_runs_its_studio_operation() {
             None,
             "vocabulary.term",
             json!({"id":D}),
+        ),
+        (
+            Verb::Read,
+            "vocabulary/status".into(),
+            None,
+            "vocabulary.status",
+            json!({}),
+        ),
+        (
+            Verb::Read,
+            "vocabulary/changes?limit=20".into(),
+            None,
+            "vocabulary.changes",
+            json!({"limit":20}),
         ),
         (
             Verb::Search,
@@ -2150,6 +2203,14 @@ fn each_path_and_verb_runs_its_studio_operation() {
             "members.groups.remove",
             json!({"memberId":D,"groupId":T}),
         ),
+        (Verb::Read, "delivery".into(), None, "delivery.get", json!({})),
+        (
+            Verb::Update,
+            "delivery?docker=off&largestSize=large&previewLinks=on".into(),
+            None,
+            "delivery.save",
+            json!({"docker":"off","largestSize":"large","previewLinks":"on"}),
+        ),
         (Verb::Read, "variables".into(), None, "variables.list", json!({})),
         (
             Verb::Create,
@@ -2244,6 +2305,43 @@ fn each_path_and_verb_runs_its_studio_operation() {
                 && route.operation != "projects.list"),
         "work starts through Chief; whole-snapshot publishing and projects stay out"
     );
+}
+
+#[test]
+fn notifications_copy_is_the_connection_level_constant() {
+    let section = super::section("notifications");
+    assert!(section.contains("No saved profile is All"), "{section}");
+    for (value, label, meaning) in crate::system_mcp::events::updates::CONNECTION_LEVELS {
+        assert!(
+            section.contains(&format!("| {label} | {meaning} |")),
+            "{label} is missing from {section}"
+        );
+        assert!(section.contains(*value), "{section}");
+    }
+    let index = super::index(true);
+    assert!(
+        index.contains(
+            "- `notifications`: This connection's notification profile: All, Balanced, or None."
+        ),
+        "{index}"
+    );
+    let webhook = super::section("webhook");
+    assert!(
+        webhook.contains("What this connection is told is set with `notifications`."),
+        "{webhook}"
+    );
+    assert!(
+        webhook.contains("[&profile=all\\|balanced\\|none]"),
+        "{webhook}"
+    );
+    assert!(
+        webhook.contains("What each level sends is in `notifications`."),
+        "{webhook}"
+    );
+    let refused = crate::system_mcp::events::updates::refuse_profile("loud");
+    for (_, _, meaning) in crate::system_mcp::events::updates::CONNECTION_LEVELS {
+        assert!(refused.contains(meaning), "{refused}");
+    }
 }
 
 #[test]
@@ -2764,7 +2862,9 @@ fn studio_refusals_become_tool_errors_in_path_terms() {
         (
             Some(410),
             Some("gone"),
-            &json!("The session that asked this question ended. Send your answer as a message."),
+            &json!(
+                "This question ended, so your answer was not sent. Send it as a message to carry on."
+            ),
             &json!(
                 "Do not retry the answer. Send it as a follow-up in the same conversation, which keeps its context: message discovery/<invocationId>?key=<key> with the question and your answer in body. Or dismiss the question: update discovery/<invocationId>/requests/<requestId>/dismissal."
             )
@@ -3506,10 +3606,10 @@ fn a_completed_thread_whose_change_merged_says_merged_as_its_commit() {
 fn read_root_shows_setup_while_source_or_subscription_is_missing() {
     let shown = |source: Value| {
         let mut result =
-            json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
+            json!({"content": [{"type": "text", "text": "# Hamster"}], "structuredContent": {}});
         super::with_source(&mut result, &source);
         let text = result["content"][0]["text"].as_str().unwrap();
-        assert!(text.starts_with("# Supabuild"));
+        assert!(text.starts_with("# Hamster"));
         text.contains("## Connections for coding work")
     };
     let next = "Connect GitHub.";
@@ -3532,7 +3632,7 @@ fn read_root_shows_setup_when_access_gives_no_own_link_step() {
         "mustConnectGitHub": true, "nextStep": "Wait for the approval."});
     let shown = |access: Option<Value>| {
         let mut result =
-            json!({"content": [{"type": "text", "text": "# Supabuild"}], "structuredContent": {}});
+            json!({"content": [{"type": "text", "text": "# Hamster"}], "structuredContent": {}});
         if let Some(access) = access {
             result["structuredContent"]["access"] = access;
         }
@@ -3689,7 +3789,7 @@ fn running_work_offers_updates_and_forbids_a_later_promise() {
     failed["isError"] = json!(true);
     assert!(!work_runs_on(&thread, &failed));
 
-    let help = json!({"messageDelivery": {"connection": "none"}, "suggestion": {"ask": "Do you want Supabuild updates?"}});
+    let help = json!({"messageDelivery": {"connection": "none"}, "suggestion": {"ask": "Do you want Hamster updates?"}});
     let mut result = shown("running", "state");
     with_waiting_work_offer(&mut result, &help);
     let text = result["content"][1]["text"].as_str().unwrap();
@@ -3697,7 +3797,7 @@ fn running_work_offers_updates_and_forbids_a_later_promise() {
         text.contains("Do not say you will tell them later"),
         "{text}"
     );
-    assert!(text.contains("> Do you want Supabuild updates?"), "{text}");
+    assert!(text.contains("> Do you want Hamster updates?"), "{text}");
     assert_eq!(
         result["structuredContent"]["suggestion"],
         help["suggestion"]

@@ -1,17 +1,16 @@
-import { BookOpen, FileText, GraduationCap, Scale, StickyNote } from "lucide-react";
 import { cn } from "cn";
 import { StatusPill, type StatusTone } from "./components/StatusPill";
+import { TableTitleText } from "./components/ui/table";
 import { displayTitle } from "./display-title.mjs";
 import { relativeTime } from "./chief-search.mjs";
 import { knowledgeTypeLabel, listedDocuments, plainExcerpt, standingLabel } from "./knowledge.mjs";
+import { knowledgeIcon } from "./knowledge-icon";
 import type { Summary } from "./knowledge-types";
 import { useEffect, useRef } from "react";
 
 /** The type icon, in a box one body line tall so it sits on a title's first line. `knowledge-icon` is a test hook. */
 export function KnowledgeIcon({ item }: { item: Summary }) {
-  const kind = item.type?.toLowerCase();
-  const Icon = kind === "term" ? BookOpen : kind === "decision" ? Scale
-    : kind === "note" ? StickyNote : kind === "lesson" ? GraduationCap : FileText;
+  const Icon = knowledgeIcon(item.type);
   return <span title={knowledgeTypeLabel(item.type)} className="knowledge-icon flex h-5 w-4 shrink-0 items-center justify-center text-muted-foreground">
     <Icon className="size-4" strokeWidth={1.5} aria-hidden="true" />
   </span>;
@@ -26,8 +25,9 @@ export function KnowledgeStanding({ item, showReference = false, label }: { item
   </span>;
 }
 
-/** The knowledge library as rows: type icon, the full title (it wraps, never truncates), a two-line excerpt, status
- * and when it last changed. The `knowledge-*` classes are test hooks. */
+/** The knowledge library as rows: type icon, the title cut off after two lines as in every list (in full on hover
+ * and in the reading pane), a two-line excerpt, status and when it last changed. The `knowledge-*` classes are test
+ * hooks. */
 export function KnowledgeList({ items, selectedId, groupByType = false, showExcerpts = true, onOpen, onPrefetch }: {
   items: Summary[]; selectedId?: string | null; groupByType?: boolean; showExcerpts?: boolean;
   onOpen: (id: string) => void; onPrefetch: (id: string) => void;
@@ -50,7 +50,7 @@ export function KnowledgeList({ items, selectedId, groupByType = false, showExce
             onClick={() => onOpen(item.id)} {...prefetch(item.id)}>
             <KnowledgeIcon item={item} />
             <span className="knowledge-title-content grid min-w-0 flex-1 gap-0.5">
-              <span id={`knowledge-title-${item.id}`} className="knowledge-title wrap-anywhere font-medium" dir="auto">{displayTitle(item)}</span>
+              <TableTitleText id={`knowledge-title-${item.id}`} className="knowledge-title wrap-anywhere font-medium" dir="auto" title={displayTitle(item)}>{displayTitle(item)}</TableTitleText>
               {excerpt && <span id={`knowledge-excerpt-${item.id}`} className="knowledge-excerpt line-clamp-2 wrap-anywhere text-sm text-muted-foreground" dir="auto">{excerpt}</span>}
             </span>
             <span className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">

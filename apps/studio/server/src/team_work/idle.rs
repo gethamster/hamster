@@ -1,12 +1,12 @@
 //! Telling a thread's creator it went Idle.
 //!
 //! A thread's status is worked out on read, so nothing happens when it crosses 24 quiet hours.
-//! This task finds, every ten minutes and in two statements for the whole batch, the threads that
+//! This task finds, every ten minutes, the threads that
 //! crossed it since their last activity and have not been told about for this stretch, and keeps
 //! one `thread_idle_notices` row for each. New activity makes the row older than the thread's last
 //! activity, so the next quiet stretch is told again. The notice is stored and shown on the thread
-//! (its status line says its creator was told), and goes as a Slack DM when the creator's Slack is
-//! linked (`chat::direct_message`). Studio has no in-app inbox yet.
+//! (its status line says its creator was told), and is an `idle` entry on its conversation addressed
+//! to the creator, delivered by the existing flow.
 use super::*;
 
 const EVERY: std::time::Duration = std::time::Duration::from_secs(600);
@@ -22,7 +22,7 @@ fn candidates() -> String {
         super::attention::WORK_KINDS
     );
     format!(
-        "SELECT r.id,COALESCE(w.actor_id,r.creator_id) AS creator FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_idle_notices n ON n.thread_id=r.id \
+        "SELECT r.id,COALESCE(w.actor_id,r.creator_id) AS creator,r.org_id,r.project_id,{last} AS last FROM resources r LEFT JOIN team_work w ON w.thread_id=r.id LEFT JOIN thread_idle_notices n ON n.thread_id=r.id \
          WHERE r.kind='thread' AND COALESCE(w.actor_id,r.creator_id) IS NOT NULL AND {last}<now()-interval '24 hours' AND {last}>now()-interval '{NEWLY_IDLE_WITHIN}' \
          AND (n.thread_id IS NULL OR n.notified_at<{last}) AND COALESCE(w.state,'') NOT IN ('completed','stopped','failed') \
          AND (w.thread_id IS NOT NULL OR EXISTS(SELECT 1 FROM thread_activity e WHERE e.thread_id=r.id AND e.kind IN ({kinds})) OR EXISTS(SELECT 1 FROM workspace_artifacts a WHERE a.thread_id=r.id)) \
@@ -40,43 +40,73 @@ fn idle_attention(attention: Option<&Value>) -> bool {
 }
 
 /// Tells the creators of the newly idle threads, once for each. Returns how many.
+///
+/// The notice is an `idle` entry on the thread's conversation, addressed to the creator, so it
+/// reaches them as every other entry does (`thread.activity`, or Slack when they chose it). The
+/// entry and the `thread_idle_notices` row are written together: a failure writes neither, and the
+/// next run tries again.
 pub(crate) async fn notify(state: &AppState) -> AppResult<usize> {
-    let rows: Vec<(Uuid, Uuid)> = sqlx::query_as(&candidates()).fetch_all(&state.pool).await?;
+    let rows: Vec<Candidate> = sqlx::query_as(&candidates()).fetch_all(&state.pool).await?;
     if rows.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<Uuid> = rows.iter().map(|(id, _)| *id).collect();
+    let ids: Vec<Uuid> = rows.iter().map(|c| c.id).collect();
     let (attention, _) = {
         let mut conn = state.pool.acquire().await?;
         attention::projections_in_tx(&mut conn, &ids, Uuid::nil()).await?
     };
-    let (threads, recipients): (Vec<Uuid>, Vec<Uuid>) = rows
+    let mut told = 0;
+    for candidate in rows
         .into_iter()
-        .filter(|(id, _)| idle_attention(attention.get(id)))
-        .unzip();
-    if threads.is_empty() {
-        return Ok(0);
-    }
-    sqlx::query(
-        "INSERT INTO thread_idle_notices(thread_id,recipient_id) SELECT * FROM unnest($1::uuid[],$2::uuid[]) \
-         ON CONFLICT (thread_id) DO UPDATE SET recipient_id=EXCLUDED.recipient_id,notified_at=now()",
-    )
-    .bind(&threads)
-    .bind(&recipients)
-    .execute(&state.pool)
-    .await?;
-    // The notice is stored; a Slack DM goes too when the creator's Slack is linked.
-    for (thread, creator) in threads.iter().zip(&recipients) {
-        let text = format!(
-            "Your thread \"{}\" went idle: it has had no activity for 24 hours. {}",
-            super::actions::thread_title(state, *thread).await,
-            super::actions::thread_link(state, *thread)
-        );
-        if let Err(error) = crate::chat::direct_message(state, *creator, &text).await {
-            tracing::warn!(%error, "An idle thread notice could not be sent by Slack");
+        .filter(|c| idle_attention(attention.get(&c.id)))
+    {
+        match tell(state, &candidate).await {
+            Ok(()) => told += 1,
+            Err(error) => {
+                tracing::warn!(%error, thread = %candidate.id, "An idle thread notice could not be recorded; it will be tried again")
+            }
         }
     }
-    Ok(threads.len())
+    Ok(told)
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct Candidate {
+    pub(super) id: Uuid,
+    pub(super) creator: Uuid,
+    pub(super) org_id: Uuid,
+    pub(super) project_id: Option<Uuid>,
+    pub(super) last: chrono::DateTime<chrono::Utc>,
+}
+
+pub(super) async fn tell(state: &AppState, thread: &Candidate) -> AppResult<()> {
+    let mut tx = state.pool.begin().await?;
+    crate::thread_conversation::record(
+        &mut tx,
+        crate::thread_conversation::Entry {
+            org: thread.org_id,
+            project: thread.project_id,
+            thread: Some(thread.id),
+            actor: None,
+            kind: "idle",
+            subject: None,
+            addressed: vec![thread.creator],
+            body: None,
+            data: json!({}),
+            operation: format!("idle:{}:{}", thread.id, thread.last.timestamp_micros()),
+        },
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO thread_idle_notices(thread_id,recipient_id) VALUES($1,$2) \
+         ON CONFLICT (thread_id) DO UPDATE SET recipient_id=EXCLUDED.recipient_id,notified_at=now()",
+    )
+    .bind(thread.id)
+    .bind(thread.creator)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Runs `notify` every ten minutes while Studio runs.

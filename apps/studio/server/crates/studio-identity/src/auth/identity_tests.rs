@@ -372,7 +372,7 @@ async fn postgres_session_reports_organization_and_installation_management() -> 
         }
         sqlx::query("INSERT INTO identity_administrators(identity_id) SELECT id FROM external_identities WHERE user_id=$1").bind(admin).execute(&pool).await?;
         for (user,manages) in sessions.into_iter().zip([true,false]) {
-            let response=super::session(State(s.clone()),user).await?;
+            let response=super::session(State(s.clone()),user,&HeaderMap::new()).await?;
             let body:Value=serde_json::from_slice(&axum::body::to_bytes(response.into_body(),65536).await?)?;
             assert_eq!(body["organizations"][0]["id"],json!(org));
             assert_eq!(body["organizations"][0]["canManageOrganization"],json!(manages),"only organization administrators manage the organization");

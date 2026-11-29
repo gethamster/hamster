@@ -1,7 +1,11 @@
 //! Real Sandbox Access routes and gateway storage for cross-crate GitHub tests.
 use crate::test_fixture::{Fixture, fixture, register};
 use axum::Router;
-use std::{os::unix::fs::PermissionsExt, path::{Path, PathBuf}, sync::Arc};
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use system_github_authority::{App as GitHubApp, DeviceFlows, TestClock};
 use uuid::Uuid;
 
@@ -40,12 +44,18 @@ impl GitHubHolder {
                 "introspection_client_secret_file": directory.join("secret"),
                 "issuer_ca_file": directory.join("server.crt"),
                 "scopes": ["openid"]
-            }).to_string(),
-        ).expect("Studio test identity");
+            })
+            .to_string(),
+        )
+        .expect("Studio test identity");
         std::fs::set_permissions(&identity_file, std::fs::Permissions::from_mode(0o600))
             .expect("private Studio test identity");
         let router = crate::router(app);
-        Self { fixture, router, identity_file }
+        Self {
+            fixture,
+            router,
+            identity_file,
+        }
     }
 
     /// The actual service router, for in-process requests or recording middleware.
@@ -61,12 +71,25 @@ impl GitHubHolder {
 
     /// The access token actually saved by the real device handler to its gateway.
     pub async fn credential(&self, member: Uuid) -> Option<String> {
-        let binding = self.fixture.app.store.binding("tenant")
-            .expect("holder binding").expect("registered tenant");
+        let binding = self
+            .fixture
+            .app
+            .store
+            .binding("tenant")
+            .expect("holder binding")
+            .expect("registered tenant");
         let name = system_github_authority::user_provider(member);
-        self.fixture.state.providers.lock().await
+        self.fixture
+            .state
+            .providers
+            .lock()
+            .await
             .get(&format!("docker/{}/{name}", binding.workspace_id))
-            .and_then(|provider| provider.credentials.get(system_github_authority::USER_CREDENTIAL))
+            .and_then(|provider| {
+                provider
+                    .credentials
+                    .get(system_github_authority::USER_CREDENTIAL)
+            })
             .cloned()
     }
 }
