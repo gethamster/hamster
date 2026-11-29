@@ -1235,12 +1235,19 @@ async fn postgres_old_failure_text_reads_the_fixed_line_on_every_surface() -> an
                 json!("Delivery execution failed. An authorized teammate can retry it.")
             );
         }
-        // Studio's own sentence, today's or an earlier Studio's, stays as written.
-        for sentence in crate::error::ModelRefusal::ALL
-            .iter()
-            .map(|refusal| refusal.sentence())
-            .chain(crate::error::ModelRefusal::EARLIER_SENTENCES.iter().copied())
-        {
+        // Studio's own sentences at that release stay as written. The migration is frozen with
+        // its release's list; a sentence Studio words differently later is not one it knew.
+        let known: Vec<String> = MIGRATION
+            .split_once("ARRAY[")
+            .and_then(|(_, rest)| rest.split_once("]"))
+            .map(|(list, _)| list)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.trim().trim_end_matches(',').strip_prefix('\'')?.strip_suffix('\''))
+            .map(|sentence| sentence.replace("''", "'"))
+            .collect();
+        assert!(known.len() >= 10, "the migration lists Studio's sentences: {known:?}");
+        for sentence in known {
             let line = format!("Delivery execution failed: {sentence}");
             assert_eq!(stored(&f, line.clone()).await?, line);
         }
