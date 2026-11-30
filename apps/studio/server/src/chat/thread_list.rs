@@ -1194,18 +1194,68 @@ pub(crate) fn slack_member_urls(public_origin: &str, text: &str) -> String {
     out
 }
 
-/// A Studio link that still opens after a member link expires.
-pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
-    let origin = origin.trim_end_matches('/');
-    let label: String = label
+/// Neutralizes Slack mention, broadcast, and autolink tokens without HTML-entity-encoding
+/// `&`, `<`, or `>`. Used for Markdown link labels (`[label](url)`) that flow through
+/// `adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn()`, whose `format_slack_link()` already
+/// escapes `&`, `<`, and `>` once.
+fn slack_safe_link_label(label: &str, fallback: &str) -> String {
+    let cleaned: String = label
         .chars()
-        .filter(|c| !"[]()".contains(*c))
+        .filter(|c| !"[]()`".contains(*c))
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let label = if label.is_empty() { "File" } else { &label };
-    format!("\n[{}]({origin}/api/v1/media/{id})", slack_safe(label))
+    if cleaned.is_empty() {
+        return fallback.to_owned();
+    }
+    let chars: Vec<char> = cleaned.chars().collect();
+    let mut out = String::with_capacity(cleaned.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '@' {
+            let rest: String = chars[i + 1..]
+                .iter()
+                .collect::<String>()
+                .to_ascii_lowercase();
+            let word = ["channel", "here", "everyone"]
+                .into_iter()
+                .find(|word| rest.starts_with(word));
+            if let Some(word) = word {
+                let after = chars.get(i + 1 + word.len()).copied();
+                if after.is_none_or(|ch| !ch.is_ascii_alphanumeric()) {
+                    out.push('@');
+                    out.push('\u{200b}');
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if c == ':' && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/') {
+            out.push(':');
+            out.push('\u{200b}');
+            i += 1;
+            continue;
+        }
+        match c {
+            '<' => {
+                out.push('<');
+                out.push('\u{200b}');
+            }
+            '|' => out.push('¦'),
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A Studio link that still opens after a member link expires.
+pub(crate) fn studio_media_line(origin: &str, id: &str, label: &str) -> String {
+    let origin = origin.trim_end_matches('/');
+    let label = slack_safe_link_label(label, "File");
+    format!("\n[{label}]({origin}/api/v1/media/{id})")
 }
 
 const STOP_NOT_IN: &str = "The app is not in this channel, so sync cannot post. In Slack, invite it with /invite, then save the channel again.";
@@ -2562,7 +2612,8 @@ pub(crate) fn fallback_reply_text(
                 text.push_str(&studio_media_line(origin, id, label));
             }
         } else {
-            text.push_str(&format!("\n[{label}]({})", image.url));
+            let safe_label = slack_safe_link_label(label, "Image");
+            text.push_str(&format!("\n[{safe_label}]({})", image.url));
         }
     }
     text.push_str(other);
@@ -2657,11 +2708,8 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
         let Some(url) = url.or(preview) else {
             continue;
         };
-        let label = if caption.is_empty() {
-            if video { "Video" } else { "File" }
-        } else {
-            caption
-        };
+        let fallback = if video { "Video" } else { "File" };
+        let label = slack_safe_link_label(caption, fallback);
         other.push_str(&format!("\n[{label}]({url})"));
     }
     (images, other)
@@ -3763,7 +3811,13 @@ pub(super) mod tests {
             studio_media_line("https://studio.example/", "abc", "The minutes"),
             "\n[The minutes](https://studio.example/api/v1/media/abc)"
         );
-        assert!(studio_media_line("https://studio.example", "abc", "<!channel>").contains("&lt;"));
+        let channel_line = studio_media_line("https://studio.example", "abc", "<!channel>");
+        assert!(!channel_line.contains("<!channel>"));
+        assert!(!channel_line.contains("&lt;"));
+        assert_eq!(
+            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&channel_line),
+            "\n<https://studio.example/api/v1/media/abc|&lt;\u{200b}!channel&gt;>"
+        );
         let public = "https://chat.example";
         assert_eq!(
             for_slack(public, "http://localhost:31765/m/abc/preview/1/sig"),
@@ -6038,6 +6092,75 @@ pub(super) mod tests {
         }
         server.abort();
         result
+    }
+
+    #[test]
+    fn studio_media_line_avoids_double_escaping_through_gfm_to_slack_mrkdwn() {
+        let origin = "https://studio.example";
+        let id = "media-123";
+        let url = format!("{origin}/api/v1/media/{id}");
+
+        // `<id>` renders once-escaped (`&lt;\u{200b}id&gt;`), never `&amp;lt;...&amp;gt;`.
+        let id_line = studio_media_line(origin, id, "Fix <id> rendering");
+        let id_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&id_line);
+        assert_eq!(
+            id_mrkdwn,
+            format!("\n<{url}|Fix &lt;\u{200b}id&gt; rendering>")
+        );
+        assert!(!id_mrkdwn.contains("&amp;lt;"));
+        assert!(!id_mrkdwn.contains("&amp;gt;"));
+
+        // `&`, `>`, `]`, `[`, `|`, and backticks stay single-escaped and keep link syntax intact.
+        let special_line = studio_media_line(origin, id, "A & B > C ] [x](y) | `<id>`");
+        let special_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&special_line);
+        assert_eq!(
+            special_mrkdwn,
+            format!("\n<{url}|A &amp; B &gt; C xy ¦ &lt;\u{200b}id&gt;>")
+        );
+        assert!(!special_mrkdwn.contains("&amp;amp;"));
+        assert!(!special_mrkdwn.contains("&amp;gt;"));
+        assert_eq!(special_mrkdwn.matches('|').count(), 1);
+
+        // Slack mentions, broadcasts, and autolinks remain neutralized in both mrkdwn and plain fallback.
+        let mention_line = studio_media_line(
+            origin,
+            id,
+            "Ping <@U123> <!here> <!channel> <#C123> @here @channel https://evil.test",
+        );
+        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
+        assert_eq!(
+            mention_mrkdwn,
+            format!(
+                "\n<{url}|Ping &lt;\u{200b}@U123&gt; &lt;\u{200b}!here&gt; &lt;\u{200b}!channel&gt; &lt;\u{200b}#C123&gt; @\u{200b}here @\u{200b}channel https:\u{200b}//evil.test>"
+            )
+        );
+        let mention_plain = crate::chat::slack::api::plain(&mention_line);
+        assert!(!mention_plain.contains("<@U123>"));
+        assert!(!mention_plain.contains("<!here>"));
+        assert!(!mention_plain.contains("<!channel>"));
+        assert!(!mention_plain.contains("<#C123>"));
+        assert!(!mention_plain.contains("@here"));
+        assert!(!mention_plain.contains("@channel"));
+        assert!(!mention_plain.contains("https://"));
+
+        // Adjacent `slack_safe()` callers outside Markdown links do not double-escape either.
+        let plain_reply = reply_text(
+            &fit_slack(
+                &slack_safe("Show <id> & > [x](https://evil.test)"),
+                SLACK_FIT,
+            ),
+            &id_line,
+        );
+        let rendered = crate::chat::slack::api::bounded_section(&plain_reply);
+        assert_eq!(
+            rendered,
+            format!(
+                "Show &lt;\u{200b}id&gt; &amp; &gt; [x]\u{200b}(https:\u{200b}//evil.test)\n<{url}|Fix &lt;\u{200b}id&gt; rendering>"
+            )
+        );
+        assert!(!rendered.contains("&amp;lt;"));
+        assert!(!rendered.contains("&amp;amp;"));
+        assert!(!rendered.contains("&amp;gt;"));
     }
 
     #[test]
