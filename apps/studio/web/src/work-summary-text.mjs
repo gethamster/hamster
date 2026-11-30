@@ -1,4 +1,5 @@
-import { recoveryNotice, redoesLostWork, shownProgress } from './recovery-notice.mjs';
+import { isRecoveryProgress, recoveryNotice, recoveryTitle, redoesLostWork } from './recovery-notice.mjs';
+import { previewOpens } from './preview-line.mjs';
 
 /**
  * Text for the shared-work panel. For failed work the server's own message
@@ -19,6 +20,20 @@ export function workSummaryText(work) {
     headline: [work?.attention?.stage, retry || merged ? null : shownProgress(work)].filter(Boolean).join(' · '),
     detail: retry ? waiting.message : merged && work.progress ? (work.attention.progressBeforeMerge ? `Last progress: ${work.progress}` : work.progress) : null,
   };
+}
+
+/**
+ * Whether `work.progress` is the server's recovery line and the page shows the plain notice that says
+ * it: the work's state has a notice (`workRecoveryNotice`) and no open preview turns the sandbox row
+ * into a link without Details (`sandboxes` in `thread-artifacts.mjs`). Only then is the line left out.
+ */
+export function progressInNotice(work) {
+  return isRecoveryProgress(work) && Boolean(workRecoveryNotice(work)) && !(work.previews ?? []).some(previewOpens);
+}
+
+/** `work.progress` for a status line, said as the recovery's title while the notice on the page holds it. */
+export function shownProgress(work) {
+  return progressInNotice(work) ? recoveryTitle(work.recovery) : work?.progress;
 }
 
 /** Whether the work can still be stopped: completed and stopped work has nothing left to stop. */

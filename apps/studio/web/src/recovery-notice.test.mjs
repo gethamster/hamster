@@ -5,6 +5,7 @@ import { workRecoveryNotice, workSummaryText } from './work-summary-text.mjs';
 import { timelineEvents } from './thread-timeline.mjs';
 import { sandboxSummary } from './sandbox-summary.mjs';
 import { statusCard } from './status-card.mjs';
+import { threadArtifacts } from './thread-artifacts.mjs';
 
 // The server's shape: `checkpointSavedAt` and `restoreLostAt` come from the same restore,
 // so both are set or both are null.
@@ -129,4 +130,32 @@ test('a recovery that folds in earlier losses keeps its full account once in Det
   const label = workSummaryText(work).headline;
   assert.equal(label, 'Execution in progress · Delivery sandbox restarted');
   assert.equal(statusCard(label, work).title, 'Delivery sandbox restarted');
+});
+
+// The server's line is left out only where the plain notice is on the page (`progressInNotice`).
+const simpleRaw = 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-11-30T17:36:29.357960Z, and work after it was not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
+const simpleWork = { state: 'running', progress: simpleRaw, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null },
+  recovery: { ...base, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false, captureWindowSeconds: 0,
+    checkpointSavedAt: '2026-11-30T17:36:29.357960Z', restoreLostAt: '2026-11-30T17:36:29Z', lostAt: '2026-11-30T17:36:29Z' } };
+
+function assertServerLineShown(work, stage) {
+  const label = workSummaryText(work).headline;
+  assert.equal(label, `${stage} · ${simpleRaw}`);
+  assert.equal(statusCard(label, work).title, simpleRaw);
+  const { summary, report } = sandboxSummary(work);
+  assert.ok(simpleRaw.startsWith(summary.replace(/…$/, '')), summary);
+  assert.equal(report.replace(/\s+/g, ' '), simpleRaw);
+}
+
+test('an open preview makes the sandbox row a link with no Details, so the status keeps the server\'s line', () => {
+  const work = { ...simpleWork, previews: [{ port: 3000, name: 'app', active: true, canOpen: true, at: '2026-11-30T17:20:00Z' }] };
+  const [row] = threadArtifacts({ id: '0b6f9e2c-4c1d-4f5e-9a3b-2d7c8e1f0a42', teamWork: work }).filter(artifact => artifact.kind === 'sandbox');
+  assert.equal(row.href, '/sandbox-previews/open/0b6f9e2c-4c1d-4f5e-9a3b-2d7c8e1f0a42/3000');
+  assertServerLineShown(work, 'Execution in progress');
+});
+
+test('blocked work has no recovery notice, so the status and Details keep the server\'s line', () => {
+  const work = { ...simpleWork, state: 'blocked', attention: { stage: 'Blocked', state: 'Blocked', waitingFor: null } };
+  assert.equal(workRecoveryNotice(work), null);
+  assertServerLineShown(work, 'Blocked');
 });

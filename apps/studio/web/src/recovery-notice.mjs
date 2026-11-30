@@ -12,14 +12,9 @@ export const recoveryTitle = recovery => recovery.restarted ? 'Delivery sandbox 
  */
 const RECOVERY_PROGRESS = /^Delivery sandbox (?:replaced after provider-confirmed loss of generation \d+|restarted in place after generation \d+ stopped serving)(?:, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+))?; .*\. Capture window: .* bound\.$/;
 
-/** Whether `work.progress` is still that line: the notice already says it in plain words. */
+/** Whether `work.progress` is still that line. */
 export function isRecoveryProgress(work) {
   return Boolean(work?.recovery) && RECOVERY_PROGRESS.test(work?.progress ?? '');
-}
-
-/** `work.progress` for a status line, with the recovery's own line said as its title. */
-export function shownProgress(work) {
-  return isRecoveryProgress(work) ? recoveryTitle(work.recovery) : work?.progress;
 }
 
 /** Plain notice lines for the latest recovery, or null when there is none. */

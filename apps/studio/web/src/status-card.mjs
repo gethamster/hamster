@@ -1,4 +1,4 @@
-import { shownProgress } from './recovery-notice.mjs';
+import { shownProgress } from './work-summary-text.mjs';
 
 /** What `readThreadActivity` appends to a label it could not refresh (`thread-activity.mjs`). */
 export const STALE_SUFFIX = ' · Status may be out of date';

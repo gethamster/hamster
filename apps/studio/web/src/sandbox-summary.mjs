@@ -2,7 +2,7 @@
 // delivery's full report for the details disclosure. The report is the delivery agent's own text
 // (`teamWork.progress`); it names repositories, branches and commits by id, so the summary
 // shortens them and the full report keeps them.
-import { isRecoveryProgress } from './recovery-notice.mjs';
+import { progressInNotice } from './work-summary-text.mjs';
 
 const STATES = {
   queued: 'Queued', running: 'Working', ready: 'Waiting for a message', blocked: 'Needs attention',
@@ -53,9 +53,9 @@ export function sandboxStatus(work) {
  * in paragraphs, or null when the summary already says all of it.
  */
 export function sandboxSummary(work) {
-  // The server's recovery line goes, as the notice says it, unless it folds in earlier losses: then it
+  // While the notice on the page says it, the server's recovery line goes, unless it folds in earlier losses: then it
   // holds outcomes the notice's one sentence cannot, so it stays as the report, without a summary.
-  const recovery = isRecoveryProgress(work);
+  const recovery = progressInNotice(work);
   const progress = recovery && !work.recovery.replaces?.length ? '' : String(work?.progress ?? '').trim();
   // Failed work's own message already holds its last progress and how to retry (`workSummaryText`).
   const waiting = work?.attention?.waitingFor;
