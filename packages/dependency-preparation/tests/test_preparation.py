@@ -320,6 +320,13 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(result['status'], 'reused')
         self.assertTrue((sandbox / '.npm/_cacache/content-v2/first').is_file())
         self.assertEqual(json.loads((sandbox / '.system-minion/dependency-preparation.json').read_text())['status'], 'reused')
+        # A wake keeps the disk: the same build is not verified or unpacked again.
+        (staged / 'dependencies.tar.gz').write_bytes(b'not the archive')
+        with patch.object(prep.host_platform, 'system', return_value='Linux'), patch.object(prep.host_platform, 'machine', return_value='aarch64'):
+            woken = prep.restore_boot(boot, sandbox)
+        self.assertEqual(woken['status'], 'reused')
+        self.assertTrue(woken['preparations'][0]['kept'])
+        self.assertEqual(woken['preparations'][0]['fingerprint'], manifest['fingerprint'])
         with patch.object(prep.host_platform, 'system', return_value='Linux'), patch.object(prep.host_platform, 'machine', return_value='x86_64'):
             result = prep.restore_boot(boot, sandbox)
         self.assertEqual(result['status'], 'installing_normally')
