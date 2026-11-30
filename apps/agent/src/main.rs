@@ -23,7 +23,7 @@ fn main() {
     // Before anything starts a runtime: one worker for each CPU this process may use.
     system_agent::parallelism::bound_runtime();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
-    // Host-side provider lifecycle for thread minions and team workspaces.
+    // Host-side provider lifecycle for delivery sandboxes and team workspaces.
     match arguments.first().map(String::as_str) {
         Some("source-credential" | "source-restore") => {
             let result = if arguments[0] == "source-credential" {
@@ -67,7 +67,7 @@ fn main() {
             std::process::exit(system_agent::code_checkpoint::main(&arguments[1..]))
         }
         Some("minion-owner") => {
-            std::process::exit(system_agent::minion_owner::main(&arguments[1..]))
+            std::process::exit(system_agent::sandbox_owner::main(&arguments[1..]))
         }
         _ => {}
     }

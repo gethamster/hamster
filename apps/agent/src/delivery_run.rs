@@ -60,7 +60,7 @@ const REPLAY_RETRIES: u32 = 2;
 const REPLAY_RETRY_DELAY: Duration = Duration::from_secs(10);
 /// How long a new session waits for a subscription to reach this sandbox. Studio resumes
 /// the thread as soon as the member's sign-in finishes; the owner publishes the new provider
-/// references here a few seconds later (`minion_owner::providers::Refresh`).
+/// references here a few seconds later (`sandbox_owner::providers::Refresh`).
 const SUBSCRIPTION_SETTLE: Duration = Duration::from_secs(60);
 const SUBSCRIPTION_POLL: Duration = Duration::from_secs(2);
 /// How long a round waits for its sandbox to move to one that can run Docker, in seconds.

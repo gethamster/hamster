@@ -1,12 +1,12 @@
 //! Verified preparation files travel with an owner-authorized thread boot.
-use super::{BOOT, Owner, boot, placement::Authority};
+use crate::sandbox_owner::{BOOT, Owner, boot, placement::Authority};
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 
-pub(super) async fn observe(
+pub(in crate::sandbox_owner) async fn observe(
     placement: &dyn super::placement::Placement,
     authority: &Authority,
     name: &str,
@@ -37,7 +37,7 @@ pub(super) async fn observe(
 }
 
 impl Owner {
-    pub(super) async fn place_preparations(
+    pub(in crate::sandbox_owner) async fn place_preparations(
         &self,
         thread: &str,
         authority: &Authority,
