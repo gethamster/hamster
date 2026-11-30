@@ -1257,35 +1257,64 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
     };
     let prompt = prompt(&row);
     let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
+    let Some(install) = install(state, prompt.install).await? else {
+        return Ok(true);
+    };
+    render_outcome(state, &install, &prompt, &conversation, &ts).await?;
+    Ok(true)
+}
+
+/// Immediately updates a specific settled prompt's Slack message without waiting for Step 6
+/// (`show_next`). Returns `true` if the prompt was settled and claimed for display.
+async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> AppResult<bool> {
+    let Some(row) = sqlx::query(&format!(
+        "UPDATE chat_prompts SET detail=detail||'{{\"shown\":true}}'::jsonb WHERE id=$1 AND detail ? 'outcome' AND NOT detail ? 'shown' AND message_ts IS NOT NULL AND conversation_id IS NOT NULL AND NOT detail @> '{{\"inThread\":true}}' RETURNING {PROMPT},conversation_id,message_ts"
+    ))
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    else {
+        return Ok(false);
+    };
+    let prompt = prompt(&row);
+    let (conversation, ts): (String, String) = (row.get("conversation_id"), row.get("message_ts"));
+    render_outcome(state, install, &prompt, &conversation, &ts).await?;
+    Ok(true)
+}
+
+async fn render_outcome(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    conversation: &str,
+    ts: &str,
+) -> AppResult<()> {
     // A card that holds several messages keeps its look while any of them is still open: the
     // last one to settle shows the outcome.
     let (open, on_card): (Option<bool>, i64) = sqlx::query_as("SELECT bool_or(state='open'),count(*) FROM chat_prompts WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
-        .bind(prompt.install).bind(&conversation).bind(&ts).bind(&prompt.user)
+        .bind(prompt.install).bind(conversation).bind(ts).bind(&prompt.user)
         .fetch_one(&state.pool).await?;
     if open == Some(true) {
-        return Ok(true);
+        return Ok(());
     }
     if on_card > 1 {
         // One edit for the card, not one per message on it.
         sqlx::query("UPDATE chat_prompts SET detail=detail||'{\"shown\":true}' WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4")
-            .bind(prompt.install).bind(&conversation).bind(&ts).bind(&prompt.user)
+            .bind(prompt.install).bind(conversation).bind(ts).bind(&prompt.user)
             .execute(&state.pool).await?;
     }
-    let Some(install) = install(state, prompt.install).await? else {
-        return Ok(true);
-    };
     let question = match prompt.detail["from"].as_str() {
         Some(from) if on_card > 1 => format!("{from} sent you {on_card} messages."),
         _ => lead(&prompt.detail),
     };
     if let Err(error) = install
         .provider
-        .show_outcome(&install, &conversation, &ts, &question, &prompt.detail)
+        .show_outcome(install, conversation, ts, &question, &prompt.detail)
         .await
     {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt outcome not shown");
     }
-    Ok(true)
+    Ok(())
 }
 
 /// What a card says where blocks do not show (a notification): its context (with thread title
@@ -2255,7 +2284,11 @@ pub(crate) async fn answer(
                 state,
                 grant,
                 "chief.update",
-                json!({"invocationId": prompt.target, "responses": [response]}),
+                json!({
+                    "invocationId": prompt.target,
+                    "responses": [response],
+                    "skipSummary": true,
+                }),
             )
             .await
         }
@@ -2439,7 +2472,7 @@ const CHANGED: &str = concat!(
 /// message. Returns whether this call closed it.
 async fn settle(pool: &sqlx::PgPool, id: Uuid, to: &str, outcome: Value) -> AppResult<bool> {
     Ok(sqlx::query(
-        "UPDATE chat_prompts SET state=$2,detail=detail||jsonb_build_object('outcome',$3::jsonb),updated_at=now() WHERE id=$1 AND state='open'",
+        "UPDATE chat_prompts SET state=$2,detail=(detail - 'pending')||jsonb_build_object('outcome',$3::jsonb),updated_at=now() WHERE id=$1 AND state='open'",
     )
     .bind(id)
     .bind(to)
@@ -2752,8 +2785,230 @@ pub(crate) async fn clicked(
     Ok(row.as_ref().map(prompt))
 }
 
-/// Acts on a saved button click: answers the prompt as the member who clicked. Success shows on
-/// the prompt's own message ([`show_next`]); anything else is told only to the person who clicked.
+/// How long an in-flight click lock stays active before a new click may supersede it (exceeds the
+/// ~90s Chief workspace cold-start retry window).
+const PENDING_STALE_SECS: i64 = 120;
+
+#[derive(Debug, PartialEq, Eq)]
+enum PendingClaim {
+    Fresh,
+    Retry,
+    InFlight,
+}
+
+/// The label of the chosen option when a button click will immediately act on `prompt`.
+/// `None` for prompts answered elsewhere (`notify`) or in-thread text prompts with no card to edit.
+fn click_choice_label(prompt: &Prompt, option: &str) -> Option<String> {
+    if prompt.detail["notify"] == true || prompt.detail["inThread"] == true {
+        return None;
+    }
+    let options = prompt.detail["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    match prompt.kind.as_str() {
+        "discovery_input" => options
+            .iter()
+            .any(|o| o["id"] == option)
+            .then(|| label(&options, option)),
+        "proposal" => acceptance::action_named(option).map(|action| label(&options, action)),
+        _ => None,
+    }
+}
+
+/// Atomically claims an in-flight click on `prompt` so a rapid double-click (before Slack edits
+/// the card or while Chief's workspace is waking) does not fire a duplicate operation.
+async fn begin_click_pending(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    event_id: &str,
+    user: &str,
+    choice: &str,
+) -> AppResult<PendingClaim> {
+    let now = chrono::Utc::now().timestamp();
+    let stale_before = now - PENDING_STALE_SECS;
+    let pending = json!({
+        "event": event_id,
+        "answer": choice,
+        "by": user,
+        "at": now,
+        "waking": false,
+    });
+    let claimed = sqlx::query(
+        "UPDATE chat_prompts SET detail = detail || jsonb_build_object('pending', $2::jsonb), updated_at = now() \
+         WHERE id = $1 AND state = 'open' \
+           AND (NOT detail ? 'pending' OR COALESCE((detail->'pending'->>'at')::bigint, 0) < $3)",
+    )
+    .bind(id)
+    .bind(&pending)
+    .bind(stale_before)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1;
+    if claimed {
+        return Ok(PendingClaim::Fresh);
+    }
+    let current: Option<String> = sqlx::query_scalar(
+        "SELECT detail->'pending'->>'event' FROM chat_prompts WHERE id = $1 AND state = 'open'",
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?
+    .flatten();
+    if current.as_deref() == Some(event_id) {
+        Ok(PendingClaim::Retry)
+    } else {
+        Ok(PendingClaim::InFlight)
+    }
+}
+
+/// Marks the in-flight click as waking Chief's workspace once, so the card updates to
+/// "Waking Chief…" once instead of on every 2-second retry.
+async fn mark_click_waking(pool: &sqlx::PgPool, id: Uuid, event_id: &str) -> AppResult<bool> {
+    Ok(sqlx::query(
+        "UPDATE chat_prompts SET detail = jsonb_set(detail, '{pending,waking}', 'true'::jsonb), updated_at = now() \
+         WHERE id = $1 AND state = 'open' AND detail->'pending'->>'event' = $2 \
+           AND COALESCE((detail->'pending'->>'waking')::boolean, false) = false",
+    )
+    .bind(id)
+    .bind(event_id)
+    .execute(pool)
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+async fn clear_click_pending(
+    pool: &sqlx::PgPool,
+    id: Uuid,
+    event_id: Option<&str>,
+) -> AppResult<()> {
+    match event_id {
+        Some(event_id) => {
+            sqlx::query(
+                "UPDATE chat_prompts SET detail = detail - 'pending', updated_at = now() \
+                 WHERE id = $1 AND detail->'pending'->>'event' = $2",
+            )
+            .bind(id)
+            .bind(event_id)
+            .execute(pool)
+            .await?;
+        }
+        None => {
+            sqlx::query(
+                "UPDATE chat_prompts SET detail = detail - 'pending', updated_at = now() WHERE id = $1",
+            )
+            .bind(id)
+            .execute(pool)
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+/// Restores a prompt card's original interactive buttons when a click did not settle it.
+async fn restore_prompt_card(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    conversation: &str,
+    ts: &str,
+) {
+    let origin = state.config.origin().trim_end_matches('/');
+    let link = prompt.detail["link"]
+        .as_str()
+        .filter(|l| !l.is_empty())
+        .unwrap_or(origin);
+    let options = prompt.detail["options"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let fits = !super::slack::prompt_blocks("", prompt.id, &options).is_empty();
+    let actions = install.app_version >= super::slack::MANIFEST_VERSION_ACTIONS;
+    let card = prompt
+        .detail
+        .get("card")
+        .filter(|c| c.is_object() && actions && (options.is_empty() || fits));
+    let buttons = if actions && fits { options } else { Vec::new() };
+    let mut shown = prompt.detail.clone();
+    shown["buttons"] = json!(!buttons.is_empty());
+    let fallback = match card {
+        Some(card) => card_text(card),
+        None => text(&prompt.detail, None),
+    };
+    let section = text(&shown, None);
+    if let Err(error) = install
+        .provider
+        .restore_prompt(
+            install,
+            conversation,
+            ts,
+            &fallback,
+            &section,
+            prompt.id,
+            &buttons,
+            card.map(|c| (c, link)),
+        )
+        .await
+    {
+        tracing::warn!(prompt = %prompt.id, %error, "chat prompt buttons not restored");
+    }
+}
+
+/// Called when a button click event exhausts all retries: clears the in-flight lock, restores the
+/// card's buttons so the person can try again, and sends a clear message.
+pub(crate) async fn fail_click(
+    state: &AppState,
+    install_id: Uuid,
+    click: &Click,
+    starting: bool,
+) -> AppResult<()> {
+    let Some(install) = install(state, install_id).await? else {
+        return Ok(());
+    };
+    let Some(prompt) = clicked(&state.pool, install.id, click).await? else {
+        return Ok(());
+    };
+    if prompt.state != "open" {
+        return Ok(());
+    }
+    clear_click_pending(&state.pool, prompt.id, None).await?;
+    if prompt.kind == "overflow" {
+        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+        worker::wake();
+    } else if prompt.detail["inThread"] != true {
+        restore_prompt_card(
+            state,
+            &install,
+            &prompt,
+            &click.conversation,
+            &click.message_ts,
+        )
+        .await;
+    }
+    let message = Message {
+        user: click.user.clone(),
+        conversation: click.conversation.clone(),
+        thread: click.message_ts.clone(),
+        in_thread: true,
+        text: String::new(),
+        direct: install.provider.private_conversation(&click.conversation),
+        mention: false,
+        mentions_other: false,
+        files: Vec::new(),
+    };
+    let note = if starting {
+        "Chief took too long to wake. Try clicking again in a moment.".to_owned()
+    } else {
+        format!("{PRODUCT_NAME} couldn't record your answer. Try clicking again in a moment.")
+    };
+    worker::tell(&install, &message, &note).await
+}
+
+/// Acts on a saved button click: answers the prompt as the member who clicked. Immediately
+/// updates the card with a transient progress state (removing buttons), records the answer, and
+/// shows the settled outcome directly without waiting for `show_next`.
 pub(crate) async fn click(
     state: &AppState,
     install: &Install,
@@ -2792,23 +3047,118 @@ pub(crate) async fn click(
         return Ok(true);
     }
     if prompt.kind == "overflow" && click.option == SHOW {
-        if show_here(state, &grant, &prompt).await? == 0 {
+        if let Err(error) = install
+            .provider
+            .show_progress(
+                install,
+                &click.conversation,
+                &click.message_ts,
+                &lead(&prompt.detail),
+                &prompt.detail,
+                super::slack::PromptProgress::LoadingItems,
+            )
+            .await
+        {
+            tracing::warn!(prompt = %prompt.id, %error, "chat summary progress not shown");
+        }
+        let added = show_here(state, &grant, &prompt).await?;
+        touch_summary(&state.pool, prompt.install, &prompt.user, false).await?;
+        worker::wake();
+        if added == 0 {
             worker::tell(install, &message, "Everything that waits is already here.").await?;
         }
         return Ok(true);
     }
-    let sentence = answer(
+    let choice = click_choice_label(&prompt, &click.option);
+    let mut claimed_pending = false;
+    if let Some(ref choice_label) = choice {
+        match begin_click_pending(&state.pool, prompt.id, event_id, &click.user, choice_label)
+            .await?
+        {
+            PendingClaim::InFlight => {
+                worker::tell(
+                    install,
+                    &message,
+                    &format!("{PRODUCT_NAME} is already recording your answer."),
+                )
+                .await?;
+                return Ok(true);
+            }
+            PendingClaim::Fresh => {
+                claimed_pending = true;
+                if let Err(error) = install
+                    .provider
+                    .show_progress(
+                        install,
+                        &click.conversation,
+                        &click.message_ts,
+                        &lead(&prompt.detail),
+                        &prompt.detail,
+                        super::slack::PromptProgress::Recording {
+                            choice: choice_label,
+                        },
+                    )
+                    .await
+                {
+                    tracing::warn!(prompt = %prompt.id, %error, "chat prompt progress not shown");
+                }
+            }
+            PendingClaim::Retry => {
+                claimed_pending = true;
+            }
+        }
+    }
+    match answer(
         state,
         &grant,
         &prompt,
         Given::Option(click.option.clone()),
         &format!("chat:{event_id}"),
     )
-    .await?;
-    if sentence != RECORDED {
-        worker::tell(install, &message, &sentence).await?;
+    .await
+    {
+        Ok(sentence) => {
+            let shown = show_prompt_outcome(state, install, prompt.id).await?;
+            if !shown && claimed_pending {
+                clear_click_pending(&state.pool, prompt.id, Some(event_id)).await?;
+                restore_prompt_card(
+                    state,
+                    install,
+                    &prompt,
+                    &click.conversation,
+                    &click.message_ts,
+                )
+                .await;
+            }
+            if sentence != RECORDED {
+                worker::tell(install, &message, &sentence).await?;
+            }
+            worker::wake();
+            Ok(true)
+        }
+        Err(error) => {
+            if crate::team_work::workspace::is_starting(&error)
+                && let Some(ref choice_label) = choice
+                && mark_click_waking(&state.pool, prompt.id, event_id).await?
+                && let Err(update_error) = install
+                    .provider
+                    .show_progress(
+                        install,
+                        &click.conversation,
+                        &click.message_ts,
+                        &lead(&prompt.detail),
+                        &prompt.detail,
+                        super::slack::PromptProgress::WakingChief {
+                            choice: choice_label,
+                        },
+                    )
+                    .await
+            {
+                tracing::warn!(prompt = %prompt.id, error = %update_error, "chat prompt waking state not shown");
+            }
+            Err(error)
+        }
     }
-    Ok(true)
 }
 
 /// Asks the question of an ask that started in a chat thread there, and records it as a prompt

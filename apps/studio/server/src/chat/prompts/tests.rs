@@ -1806,7 +1806,9 @@ fn decision_card_shows_thread_link_and_thread_context_url_in_pending_and_resolve
         .as_str()
         .expect("context block");
     assert!(
-        ctx.starts_with(&format!("Decision for you · proposed by Max · on <{thread_url}|")),
+        ctx.starts_with(&format!(
+            "Decision for you · proposed by Max · on <{thread_url}|"
+        )),
         "expected clickable thread link in context: {ctx}"
     );
     assert!(
@@ -2903,6 +2905,452 @@ async fn postgres_app_dm_slash_dm_off_stores_none_and_dm_on_stores_balanced() ->
         let reply = run(&state, Provider::Slack, install, bob.org_id, &mute.conversation, &mute.user, &mute.text).await?;
         assert!(reply.contains("Commands work in channels"), "{reply}");
         assert_eq!(profile_of(&pool, bob.actor_id).await?.as_deref(), Some("all"), "mute does not change the profile");
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn progress_blocks_disables_buttons_for_discovery_decision_overflow_and_ask_action() {
+    use super::super::slack::{PromptProgress, note_progress_blocks, progress_blocks};
+
+    // 1. discovery_input: Recording & WakingChief states remove all actions blocks.
+    let discovery_detail = json!({
+        "text": "Chief needs your input:\nWhich queue design should we use?",
+        "link": "https://foundry.tryhamster.dev/#chief",
+        "card": {
+            "context": "Chief needs your input",
+            "title": "Which queue design should we use?",
+        }
+    });
+    let (rec_text, rec_blocks) = progress_blocks(
+        &lead(&discovery_detail),
+        &discovery_detail,
+        PromptProgress::Recording {
+            choice: "Option A: Single queue",
+        },
+    );
+    assert!(
+        rec_blocks.iter().all(|b| b["type"] != "actions"),
+        "{rec_blocks:?}"
+    );
+    let rec_status = rec_blocks.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        rec_status.contains("Recording *Option A: Single queue*…"),
+        "{rec_status}"
+    );
+    assert!(rec_status.contains("Open in Hamster"), "{rec_status}");
+    assert!(
+        !rec_status.contains("Studio") && !rec_status.contains("Supabuild"),
+        "{rec_status}"
+    );
+    assert!(
+        rec_text.contains("Recording *Option A: Single queue*"),
+        "{rec_text}"
+    );
+
+    let (_, wake_blocks) = progress_blocks(
+        &lead(&discovery_detail),
+        &discovery_detail,
+        PromptProgress::WakingChief {
+            choice: "Option A: Single queue",
+        },
+    );
+    assert!(
+        wake_blocks.iter().all(|b| b["type"] != "actions"),
+        "{wake_blocks:?}"
+    );
+    let wake_status = wake_blocks.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(
+        wake_status.contains("Waking Chief to deliver *Option A: Single queue*…"),
+        "{wake_status}"
+    );
+
+    // 2. proposal (decision) card keeps its statement + Why: and removes Accept/Reject buttons.
+    let decision_detail = json!({
+        "text": "Ana proposes: use one queue.",
+        "link": "https://foundry.tryhamster.dev/#doc",
+        "decide": true,
+        "card": {
+            "kind": "decision",
+            "context": "Decision for you · proposed by Ana",
+            "title": "Use one queue for chat actions",
+            "why": "Keeps interactive button clicks responsive.",
+        }
+    });
+    let (_, dec_blocks) = progress_blocks(
+        &lead(&decision_detail),
+        &decision_detail,
+        PromptProgress::Recording { choice: "Accept" },
+    );
+    assert!(
+        dec_blocks.iter().all(|b| b["type"] != "actions"),
+        "{dec_blocks:?}"
+    );
+    let dec_json = serde_json::to_string(&dec_blocks).unwrap();
+    assert!(
+        dec_json.contains("Use one queue for chat actions"),
+        "{dec_json}"
+    );
+    assert!(
+        dec_json.contains("Why: Keeps interactive button clicks responsive."),
+        "{dec_json}"
+    );
+    assert!(dec_json.contains("Recording *Accept*…"), "{dec_json}");
+
+    // 3. overflow summary ("Show them here") removes buttons and shows loading status.
+    let overflow_detail = json!({
+        "text": "3 items wait for you.",
+        "link": "https://foundry.tryhamster.dev/#inbox",
+    });
+    let (_, ov_blocks) = progress_blocks(
+        &lead(&overflow_detail),
+        &overflow_detail,
+        PromptProgress::LoadingItems,
+    );
+    assert!(
+        ov_blocks.iter().all(|b| b["type"] != "actions"),
+        "{ov_blocks:?}"
+    );
+    let ov_status = ov_blocks.last().unwrap()["elements"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(ov_status.contains("Loading waiting items…"), "{ov_status}");
+
+    // 4. Ask Hamster note removes the action button and shows Asking Hamster….
+    let ask_blocks = note_progress_blocks(
+        "Did you mean to ask me?",
+        ":hourglass_flowing_sand: Asking Hamster…",
+    );
+    assert!(
+        ask_blocks.iter().all(|b| b["type"] != "actions"),
+        "{ask_blocks:?}"
+    );
+    assert_eq!(
+        ask_blocks[1]["elements"][0]["text"],
+        ":hourglass_flowing_sand: Asking Hamster…"
+    );
+}
+
+async fn mock_slack_server() -> (
+    String,
+    std::sync::Arc<tokio::sync::Mutex<Vec<(String, String)>>>,
+    tokio::task::JoinHandle<()>,
+) {
+    use axum::{Router, extract::Path, routing::post};
+    let calls = std::sync::Arc::new(tokio::sync::Mutex::new(Vec::<(String, String)>::new()));
+    let recorded = calls.clone();
+    let app = Router::new().route(
+        "/{method}",
+        post(move |Path(method): Path<String>, body: String| {
+            let recorded = recorded.clone();
+            async move {
+                recorded.lock().await.push((method, body));
+                axum::Json(json!({"ok": true, "channel": "DUBOB", "ts": "1.0"}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    (url, calls, handle)
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_decision_button_click_shows_immediate_progress_then_outcome_and_handles_double_click()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_decision", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let document = events::propose(&state, &olga, "fast-buttons", "Make buttons instant").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({
+            "name": "decision.requested",
+            "data": {
+                "change": "requested",
+                "documentId": document,
+                "revision": revision,
+                "title": "Make buttons instant",
+                "summary": "Olga proposes: make buttons instant.",
+                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "decideWith": {"tool": "update"}
+            }
+        });
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='1.0' WHERE external_user_id='UBOB'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+            .fetch_one(&pool)
+            .await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let action = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "1.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+        assert!(click(&state, &install, action, "action:1.0:1:UBOB").await?);
+
+        // Two chat.update calls occurred directly inside click() (no show_next needed):
+        // 1) Immediate progress state ("Recording *Accept*…", no actions block)
+        // 2) Settled outcome ("*Accepted* by <@UBOB>", no actions block)
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 2, "expected progress + outcome updates: {updates:?}");
+        assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
+        assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
+        assert!(updates[1].contains("*Accepted*"), "{}", updates[1]);
+        assert!(updates[1].contains("<@UBOB>"), "{}", updates[1]);
+        assert!(!updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+
+        // Already marked shown so Step 6 show_next does not double-edit.
+        assert!(!show_next(&state).await?);
+
+        // Second click (double-click) tells the user it was already answered and makes no extra edit.
+        let second = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "1.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+        assert!(click(&state, &install, second, "action:1.0:2:UBOB").await?);
+        let posts: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            posts.iter().any(|b| b.contains("already+answered+by+%3C%40UBOB%3E") || b.contains("already answered by <@UBOB>")),
+            "expected already-answered reply: {posts:?}"
+        );
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_refused_decision_click_restores_buttons_and_tells_member() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_refused", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let (bob, olga) = events::decider_and_editor(&state).await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UOLGA", &olga).await?;
+        let document = events::propose(&state, &olga, "refuse-restore", "Refuse restores buttons").await?;
+        let read = events::knowledge(&state, &bob, "knowledge.get", json!({"id": document})).await?;
+        let revision = read["revision"].as_str().unwrap().to_owned();
+        let event = json!({
+            "name": "decision.requested",
+            "data": {
+                "change": "requested",
+                "documentId": document,
+                "revision": revision,
+                "title": "Refuse restores buttons",
+                "summary": "Olga proposes: refuse restores buttons.",
+                "studioUrl": "https://foundry.tryhamster.dev/#doc",
+                "decideWith": {"tool": "update"}
+            }
+        });
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UOLGA", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUOLGA',message_ts='2.0' WHERE external_user_id='UOLGA'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UOLGA'")
+            .fetch_one(&pool)
+            .await?;
+        let install = super::super::Install {
+            id: install_id,
+            project_id: Some(bob.project_id),
+            provider: super::super::Provider::Slack,
+            app_user_id: "UAPP".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let action = Click {
+            user: "UOLGA".into(),
+            conversation: "DUOLGA".into(),
+            message_ts: "2.0".into(),
+            prompt: prompt_id,
+            option: "accept".into(),
+        };
+        assert!(click(&state, &install, action, "action:2.0:1:UOLGA").await?);
+
+        // 1st update: Recording *Accept*… (buttons disabled)
+        // 2nd update: buttons restored because Olga has no approve right
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 2, "expected progress + restore updates: {updates:?}");
+        assert!(updates[0].contains("Recording *Accept*…"), "{}", updates[0]);
+        assert!(!updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
+        assert!(updates[1].contains("\"type\":\"actions\""), "{}", updates[1]);
+        assert!(updates[1].contains("prompt_option_0"), "{}", updates[1]);
+
+        let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+            .bind(prompt_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(detail.get("pending").is_none(), "pending lock cleared: {detail}");
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &slack_url) };
+    studio_db::test_util::isolated("chat_prompt_click_waking", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let bob = events::member(&state, "Bob").await?;
+        let install_id = app(&pool, &bob).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let event = json!({
+            "name": "discovery.updated",
+            "data": {
+                "change": "input_required",
+                "invocationId": Uuid::new_v4(),
+                "studioUrl": "https://foundry.tryhamster.dev/#chief",
+                "answerWith": {"tool": "update"},
+                "inputRequests": {
+                    "req-1": {
+                        "prompt": "Which queue design should we use?",
+                        "options": [
+                            {"id": "opt_a", "label": "Single queue"},
+                            {"id": "opt_b", "label": "Two queues"}
+                        ],
+                        "allowFreeform": true
+                    }
+                }
+            }
+        });
+        let item = items(&event).remove(0);
+        insert(&pool, install_id, "UBOB", &item).await?;
+        sqlx::query("UPDATE chat_prompts SET conversation_id='DUBOB',message_ts='3.0' WHERE external_user_id='UBOB'")
+            .execute(&pool)
+            .await?;
+        let prompt_id: Uuid = sqlx::query_scalar("SELECT id FROM chat_prompts WHERE external_user_id='UBOB'")
+            .fetch_one(&pool)
+            .await?;
+
+        // 1. Fresh claim succeeds, concurrent second event is deduplicated as InFlight,
+        //    and retry of the first event is recognized as Retry.
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-1", "UBOB", "Single queue").await?,
+            PendingClaim::Fresh
+        );
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-2", "UBOB", "Single queue").await?,
+            PendingClaim::InFlight
+        );
+        assert_eq!(
+            begin_click_pending(&pool, prompt_id, "ev-1", "UBOB", "Single queue").await?,
+            PendingClaim::Retry
+        );
+
+        // 2. mark_click_waking returns true exactly once (avoids spamming chat.update every 2s).
+        assert!(mark_click_waking(&pool, prompt_id, "ev-1").await?);
+        assert!(!mark_click_waking(&pool, prompt_id, "ev-1").await?);
+
+        // 3. fail_click clears pending, restores buttons via chat.update, and tells the member.
+        let click_val = Click {
+            user: "UBOB".into(),
+            conversation: "DUBOB".into(),
+            message_ts: "3.0".into(),
+            prompt: prompt_id,
+            option: "opt_a".into(),
+        };
+        // Set readable token on install so install() loads it.
+        let fake_gcloud = std::env::temp_dir().join(format!("fake-gcloud-{}", Uuid::new_v4()));
+        std::fs::write(&fake_gcloud, "#!/bin/sh\nprintf '%s' xoxb-test\n")?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_gcloud, std::fs::Permissions::from_mode(0o755))?;
+        }
+        unsafe {
+            std::env::set_var("STUDIO_PROJECT_SECRETS_GCLOUD", &fake_gcloud);
+            std::env::set_var("STUDIO_PROJECT_SECRETS_PROJECT", "test-project");
+        }
+        sqlx::query("UPDATE chat_installs SET token_reference=$2,app_version=$3 WHERE id=$1")
+            .bind(install_id)
+            .bind(format!("system-project-{install_id}-{}", Uuid::new_v4()))
+            .bind(super::super::slack::MANIFEST_VERSION_ACTIONS)
+            .execute(&pool)
+            .await?;
+
+        fail_click(&state, install_id, &click_val, true).await?;
+        let _ = std::fs::remove_file(&fake_gcloud);
+
+        let detail: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+            .bind(prompt_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(detail.get("pending").is_none(), "pending cleared after fail_click: {detail}");
+
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| url::form_urlencoded::parse(b.as_bytes()).find(|(k, _)| k == "blocks").map(|(_, v)| v.into_owned()).unwrap_or_default())
+            .collect();
+        assert_eq!(updates.len(), 1, "restored buttons on fail_click: {updates:?}");
+        assert!(updates[0].contains("\"type\":\"actions\""), "{}", updates[0]);
+        assert!(updates[0].contains("prompt_option_0"), "{}", updates[0]);
+
+        let posts: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.postMessage")
+            .map(|(_, b)| b.clone())
+            .collect();
+        assert!(
+            posts.iter().any(|b| b.contains("Chief+took+too+long+to+wake")),
+            "expected waking timeout notice: {posts:?}"
+        );
         Ok(())
     })
     .await

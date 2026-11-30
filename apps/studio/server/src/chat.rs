@@ -490,6 +490,74 @@ impl Provider {
         }
     }
 
+    /// Prompt: replaces the prompt's message at `ts` with a transient progress state (buttons
+    /// removed) while Hamster records the answer or wakes Chief's workspace.
+    async fn show_progress(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        question: &str,
+        detail: &Value,
+        progress: slack::PromptProgress<'_>,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let (text, blocks) = slack::progress_blocks(question, detail, progress);
+                slack::api::update_blocks(&install.token, conversation, ts, &text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Prompt: restores a prompt's interactive buttons after a click did not settle it (e.g.
+    /// refusal or exhausted retries).
+    #[allow(clippy::too_many_arguments)]
+    async fn restore_prompt(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        text: &str,
+        section: &str,
+        prompt: Uuid,
+        options: &[Value],
+        card: Option<(&Value, &str)>,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let blocks = card
+                    .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
+                    .filter(|blocks| !blocks.is_empty())
+                    .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
+    /// Note: replaces a note's action button with a transient progress line (e.g. "Asking
+    /// Hamster…").
+    async fn show_note_progress(
+        self,
+        install: &Install,
+        conversation: &str,
+        ts: &str,
+        text: &str,
+        status: &str,
+    ) -> AppResult<()> {
+        match self {
+            Provider::Slack => {
+                let blocks = slack::note_progress_blocks(text, status);
+                slack::api::update_blocks(&install.token, conversation, ts, text, blocks)
+                    .await
+                    .map(drop)
+            }
+        }
+    }
+
     /// Prompt: replaces the prompt's message at `ts` with its question and its outcome
     /// (`detail.outcome`), with no buttons left.
     async fn show_outcome(

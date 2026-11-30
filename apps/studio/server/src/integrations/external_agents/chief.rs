@@ -1228,6 +1228,11 @@ pub(super) async fn execute(
                         )
                         .await?;
                     }
+                    // Internal chat prompt clicks discard the invocation summary; skipping it
+                    // avoids two synchronous transcripts::sync calls before updating the Slack card.
+                    if args["skipSummary"] == true {
+                        return Ok(json!({"invocationId": id, "answered": true}));
+                    }
                     invocation(state, grant, id, None).await
                 }
                 Err(AppError::NotFound) => {
