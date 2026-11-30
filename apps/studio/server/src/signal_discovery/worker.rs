@@ -883,7 +883,12 @@ fn product_evidence(product: &Value, failure_share: &Value) -> Value {
 fn incident_errors(upstream: &Value) -> Option<Value> {
     const MAX_ERRORS: usize = 6;
     const ERROR_BYTES: usize = 7_000;
-    let errors = upstream["errors"].as_array()?;
+    let partial = upstream["errors_truncated"].as_bool() == Some(true);
+    let errors = match upstream["errors"].as_array() {
+        Some(errors) => errors.as_slice(),
+        None if partial => &[],
+        None => return None,
+    };
     let mut bytes = 0;
     let items: Vec<_> = errors
         .iter()
@@ -938,7 +943,7 @@ fn incident_errors(upstream: &Value) -> Option<Value> {
         .collect();
     Some(json!({
         "items": items,
-        "partial": items.len() < errors.len() || upstream["errors_truncated"].as_bool() == Some(true),
+        "partial": partial || items.len() < errors.len(),
     }))
 }
 
@@ -1363,6 +1368,24 @@ mod tests {
         assert!(evidence.get("product").is_none());
         assert_eq!(evidence["error_diagnostics"]["items"][0]["release"], "v1");
         assert!(!instructions("incident", &json!({}), &evidence).contains("own claims"));
+    }
+
+    #[test]
+    fn a_product_incident_keeps_explicit_partial_diagnostics_without_error_groups() {
+        for product in [json!({}), json!({"errors_truncated": false})] {
+            let incident = json!({"evidence": {"product": product}});
+            assert!(
+                incident_evidence(&incident, Value::Null)
+                    .get("error_diagnostics")
+                    .is_none()
+            );
+        }
+
+        let incident = json!({"evidence": {"product": {"errors_truncated": true}}});
+        assert_eq!(
+            incident_evidence(&incident, Value::Null).get("error_diagnostics"),
+            Some(&json!({"items": [], "partial": true}))
+        );
     }
 
     #[test]
