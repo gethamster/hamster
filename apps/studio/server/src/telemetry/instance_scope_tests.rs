@@ -525,3 +525,98 @@ async fn postgres_unreadable_backend_credentials_never_stop_sign_in() -> anyhow:
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_another_application()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let fixture = Fixture::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let routes = Router::new().fallback(answer).with_state(fixture.clone());
+    tokio::spawn(axum::serve(listener, routes).into_future());
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+        std::env::set_var("STUDIO_HARNESS_URL", &origin);
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "instance-telemetry-secret-of-32-bytes",
+        );
+    }
+    studio_db::test_util::isolated(
+        "instance_telemetry_recorded_thread",
+        move |pool| async move {
+            let authz = crate::authz::Authorization::new(pool.clone()).await?;
+            let browser = Browser::sign_in(crate::router(state(pool.clone(), url, authz))).await?;
+            let (_, session) = browser.get("/auth/session").await?;
+            let org: Uuid = session["organizations"][0]["id"]
+                .as_str()
+                .expect("an organization")
+                .parse()?;
+            configure(Some(org), org);
+            let admin = format!("/api/v1/admin/organizations/{org}/projects");
+            let (_, project) = browser
+                .send("POST", &admin, Some(json!({"name":"First"})))
+                .await?;
+            let project: Uuid = project["id"].as_str().expect("a project").parse()?;
+            *fixture.projects.lock().unwrap() = vec![project.to_string()];
+            let telemetry = format!("/api/v1/organizations/{org}/projects/{project}/telemetry");
+            let add = || {
+                browser.send(
+                "POST",
+                &telemetry,
+                Some(json!({"operationId":Uuid::new_v4(),"environment":"production","name":"web"})),
+            )
+            };
+            let (status, created) = add().await?;
+            assert_eq!(status, StatusCode::OK, "{created}");
+
+            // The two thread requests Studio recorded while threads still had a kind and parents.
+            let with_thread_kind = json!({"orgId":org,"projectId":project,"idea":"Telemetry investigations",
+            "threadKind":"work","parentThreadIds":[]});
+            let mut with_scope_parent = with_thread_kind.clone();
+            with_scope_parent["scopeParentId"] = json!(project);
+            let actor: Uuid = session["user"]["id"]
+                .as_str()
+                .expect("the member")
+                .parse()?;
+            let key = format!("telemetry-diagnostics:{project}");
+            let mut answers = vec![];
+            for recorded in [&with_thread_kind, &with_scope_parent] {
+                sqlx::query("UPDATE commands SET request=$4,payload_hash=$5 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+                    .bind(org)
+                    .bind(actor)
+                    .bind(&key)
+                    .bind(recorded)
+                    .bind(crate::workspace::request_hash(recorded)?)
+                    .execute(&pool)
+                    .await?;
+                answers.push(add().await?);
+            }
+            let statuses: Vec<StatusCode> = answers.iter().map(|(status, _)| *status).collect();
+            assert_eq!(statuses, [StatusCode::OK, StatusCode::OK], "{answers:?}");
+            let threads: Vec<Value> = fixture
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|seen| seen.path == "/v1/telemetry/sources")
+                .map(|seen| seen.body["thread_id"].clone())
+                .collect();
+            let thread: Value = sqlx::query_scalar(
+                "SELECT result->'id' FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3",
+            )
+            .bind(org)
+            .bind(actor)
+            .bind(&key)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(threads, [thread.clone(), thread.clone(), thread], "every application reports to the recorded thread");
+            Ok(())
+        },
+    )
+    .await
+}
