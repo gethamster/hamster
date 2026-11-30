@@ -574,25 +574,30 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
             let (status, created) = add().await?;
             assert_eq!(status, StatusCode::OK, "{created}");
 
-            // The thread request as Studio recorded it while threads still had a kind and parents.
-            let recorded = json!({"orgId":org,"projectId":project,"idea":"Telemetry investigations",
+            // The two thread requests Studio recorded while threads still had a kind and parents.
+            let with_thread_kind = json!({"orgId":org,"projectId":project,"idea":"Telemetry investigations",
             "threadKind":"work","parentThreadIds":[]});
+            let mut with_scope_parent = with_thread_kind.clone();
+            with_scope_parent["scopeParentId"] = json!(project);
             let actor: Uuid = session["user"]["id"]
                 .as_str()
                 .expect("the member")
                 .parse()?;
             let key = format!("telemetry-diagnostics:{project}");
-            sqlx::query("UPDATE commands SET request=$4,payload_hash=$5 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
-                .bind(org)
-                .bind(actor)
-                .bind(&key)
-                .bind(&recorded)
-                .bind(crate::workspace::request_hash(&recorded)?)
-                .execute(&pool)
-                .await?;
-
-            let (status, added) = add().await?;
-            assert_eq!(status, StatusCode::OK, "{added}");
+            let mut answers = vec![];
+            for recorded in [&with_thread_kind, &with_scope_parent] {
+                sqlx::query("UPDATE commands SET request=$4,payload_hash=$5 WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3")
+                    .bind(org)
+                    .bind(actor)
+                    .bind(&key)
+                    .bind(recorded)
+                    .bind(crate::workspace::request_hash(recorded)?)
+                    .execute(&pool)
+                    .await?;
+                answers.push(add().await?);
+            }
+            let statuses: Vec<StatusCode> = answers.iter().map(|(status, _)| *status).collect();
+            assert_eq!(statuses, [StatusCode::OK, StatusCode::OK], "{answers:?}");
             let threads: Vec<Value> = fixture
                 .seen
                 .lock()
@@ -609,7 +614,7 @@ async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_
             .bind(&key)
             .fetch_one(&pool)
             .await?;
-            assert_eq!(threads, [thread.clone(), thread], "both applications report to the recorded thread");
+            assert_eq!(threads, [thread.clone(), thread.clone(), thread], "every application reports to the recorded thread");
             Ok(())
         },
     )

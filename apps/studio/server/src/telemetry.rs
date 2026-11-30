@@ -214,13 +214,17 @@ async fn create(
     require_local_producer(&client, &backend, &tenant)?;
     let idea = "Telemetry investigations";
     let operation_id = format!("telemetry-diagnostics:{project}");
+    let with_thread_kind = json!({"orgId":org,"projectId":project,"idea":idea,"threadKind":"work","parentThreadIds":[]});
+    let mut with_scope_parent = with_thread_kind.clone();
+    with_scope_parent["scopeParentId"] = json!(project);
     let recorded_with_thread_kind: Option<Value> = sqlx::query_scalar(
-        "SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete' AND request=$4",
+        "SELECT result FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete' AND request IN ($4,$5)",
     )
     .bind(org)
     .bind(user.user_id)
     .bind(&operation_id)
-    .bind(json!({"orgId":org,"projectId":project,"idea":idea,"threadKind":"work","parentThreadIds":[]}))
+    .bind(&with_thread_kind)
+    .bind(&with_scope_parent)
     .fetch_optional(&state.pool)
     .await?
     .flatten();
