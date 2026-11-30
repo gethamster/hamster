@@ -1,0 +1,162 @@
+{
+  "id": "signals-access",
+  "title": "An admin reads every Signals tab",
+  "story": "Lena is an admin of her Hamster OSS instance. She opens Signals in her project to see how its software is doing: traces, metrics, errors, incidents and alerts. Her project's Signals hold only its own Product telemetry, so the page offers only the sources it can read, and her bot explains that rule in plain words when it asks for another source.",
+  "done": {
+    "given": "Lena is an admin of a project whose Signals hold its Product telemetry",
+    "when": "she opens each Signals tab, picks a source, and asks her bot for telemetry from another source",
+    "then": "every tab loads for her, the source filter offers only All sources and Product, and a read for another source says the project's Signals hold only its Product telemetry and to choose All sources or Product",
+    "falsifier": "An admin sees “You do not have access to this action.” on a Signals tab, the source filter offers System, Inference or Delivery for a project that cannot read them, or another source is refused as a missing permission"
+  },
+  "steps": [
+    {
+      "id": "an-admin-reads-every-signals-tab",
+      "label": "Every tab",
+      "title": "Lena opens each Signals tab and it loads",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "Signals shows Traces, Metrics, Errors, Incidents and Alerts for the project, with the last hour and All sources, to a member with read access."
+        }
+      ],
+      "given": "Lena is an admin of a project whose Signals hold its Product telemetry",
+      "when": "she opens Traces, Metrics, Errors, Incidents and Alerts with the last hour and all sources",
+      "then": "each tab shows the project's telemetry or says there is none yet",
+      "falsifier": "A tab says “You do not have access to this action.” to an admin"
+    },
+    {
+      "id": "only-readable-sources-are-offered",
+      "label": "Sources",
+      "title": "The source filter offers only the sources the project can read",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The Telemetry source filter lists All sources and Product for a project on shared Signals."
+        }
+      ],
+      "given": "Lena's project reads Signals shared with other projects, which keep it to its own Product telemetry",
+      "when": "she opens the source filter",
+      "then": "it lists All sources and Product only; a project on its instance's own platform Signals also lists System, Inference and Delivery",
+      "falsifier": "System, Inference or Delivery is offered to a project that cannot read them"
+    },
+    {
+      "id": "another-source-says-why",
+      "label": "Why not",
+      "title": "Asking for another source says why, not \"no access\"",
+      "who": "Lena",
+      "screens": [
+        {
+          "missing": "The bot's telemetry read with another source comes back as invalid input with the sentence that names the rule."
+        }
+      ],
+      "given": "Lena's bot reads her project's metrics with the System source, as an old link or an earlier answer suggested",
+      "when": "Studio answers the read",
+      "then": "it refuses with invalid input and the sentence “This project's Signals hold only its Product telemetry. Choose All sources or Product.”, and the bot reads again with All sources",
+      "falsifier": "The read is refused as forbidden, the bot tells Lena to ask an admin, or another source's telemetry is returned"
+    }
+  ],
+  "observed": {
+    "browser": [
+      {
+        "step": "an-admin-reads-every-signals-tab",
+        "title": "Every Signals tab loaded for the admin with All sources",
+        "who": "Lena",
+        "given": "A local cargo dev stack (slot 6, no sandboxes) on this branch, its instance Signals pointed at a stand-in Signals read API serving Product telemetry; the seeded founder, an admin, stood in for Lena.",
+        "when": "The founder opened Traces, Metrics, Errors, Incidents and Alerts in Studio, and the live-eval MCP harness read signals/traces, signals/metrics, signals/errors, signals/issues and incidents",
+        "then": "Traces showed POST /checkout, Metrics listed http.server.duration and orders.created, Errors showed the payment timeout, Incidents said “No matching incidents.” and Alerts said “No alerts configured”; every MCP read succeeded.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Signals",
+              "by": "Studio",
+              "title": "Metrics",
+              "elements": [
+                "Last hour · All sources · All environments",
+                "http.server.duration · Histogram · ms",
+                "orders.created · Sum · 1"
+              ],
+              "actions": [
+                "Traces",
+                "Metrics",
+                "Errors",
+                "Incidents",
+                "Alerts"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Light, dark and 390 px screenshots are on the thread.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 9b99492e"
+        }
+      },
+      {
+        "step": "only-readable-sources-are-offered",
+        "title": "The source filter listed All sources and Product only",
+        "who": "Lena",
+        "given": "A local cargo dev stack (slot 6, no sandboxes) on this branch, its instance Signals pointed at a stand-in Signals read API serving Product telemetry; the seeded founder, an admin, stood in for Lena.",
+        "when": "The founder opened the Telemetry source filter, and the harness read signals",
+        "then": "The filter listed All sources and Product. read signals returned scopes [\"product\"]. Before the fix the same filter also listed System, Inference and Delivery, and picking System on Metrics showed “You do not have access to this action.” with Retry, as on Foundry.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Signals",
+              "by": "Studio",
+              "title": "Telemetry source",
+              "elements": [
+                "All sources",
+                "Product"
+              ],
+              "actions": [
+                "Choose a source"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "The before screenshot is on the thread.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 9b99492e"
+        }
+      },
+      {
+        "step": "another-source-says-why",
+        "title": "A read with the System, Inference or Delivery source said why",
+        "who": "Lena",
+        "given": "A local cargo dev stack (slot 6, no sandboxes) on this branch, its instance Signals pointed at a stand-in Signals read API serving Product telemetry; the seeded founder, an admin, stood in for Lena.",
+        "when": "The harness read signals/metrics with scope system, inference and delivery",
+        "then": "Each answered invalid_input (400): “This project's Signals hold only its Product telemetry. Choose All sources or Product.” Before the fix each answered forbidden (403) “You do not have access to this action.”, with a recovery telling the person to reconnect or ask an admin; Foundry answered the same for its System project.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "System MCP read signals/metrics",
+              "by": "Studio",
+              "title": "invalid_input",
+              "elements": [
+                "This project's Signals hold only its Product telemetry. Choose All sources or Product."
+              ],
+              "actions": [
+                "read signals"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "No model ran: the reads were made by the harness.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 9b99492e"
+        }
+      }
+    ]
+  }
+}
