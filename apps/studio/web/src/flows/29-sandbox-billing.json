@@ -560,6 +560,40 @@
           "at": "2026-11-30",
           "on": "test instance"
         }
+      },
+      {
+        "step": "coding-minutes-are-counted-per-sandbox-start",
+        "title": "Two real deliveries kept one record per coding turn and sandbox start, and a stop closed the running turn",
+        "who": "Lena",
+        "given": "A full local cargo dev stack (slot 0) on this branch with a snapshot of oss-system in Our Git and Codex connected; the seeded founder stood in for Lena.",
+        "when": "The live-eval MCP harness asked Chief for two deliveries; the second asked a question first, was answered after its sandbox suspended, and was stopped while its second turn ran",
+        "then": "The first delivery's turn opened at its first report and closed idle 26 seconds later. The second kept turn 1 in sandbox start 1 (idle) and turn 2 in sandbox start 2 as separate records; stopping the thread ended turn 2 as interrupted at the stop, while the attempt row showed only turn 2. The active-minutes query gave each sandbox start its bound and coding minutes.",
+        "screens": [
+          {
+            "wireframe": {
+              "page": "Studio database",
+              "by": "Studio",
+              "title": "Coding turns of the second delivery",
+              "elements": [
+                "turn 1 · sandbox start 1 · codex · started 02:38:48 · ended 02:39:03 · idle",
+                "turn 2 · sandbox start 2 · codex · started 02:40:04 · ended 02:40:14 · interrupted",
+                "sandbox start 1: bound 1.1 min · coding 0.2 min",
+                "sandbox start 2: bound 0.5 min · coding 0.2 min"
+              ],
+              "actions": [
+                "Count active minutes per sandbox start"
+              ]
+            }
+          }
+        ],
+        "ranBy": "The instance owner standing in for Lena",
+        "departs": null,
+        "setup": "Read from the slot's Postgres; the capture is on the thread as media 865903ac-5237-83f3-b5c7-90aa56e10878.",
+        "recorded": {
+          "at": "2026-11-30",
+          "on": "test instance",
+          "build": "oss-system 02710435"
+        }
       }
     ]
   }

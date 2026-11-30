@@ -1010,7 +1010,7 @@
           "label": "Coding minutes are counted per sandbox start",
           "actor": "system",
           "built": true,
-          "proof": "unproven",
+          "proof": "local",
           "link": {
             "file": "29-sandbox-billing.json",
             "step": "coding-minutes-are-counted-per-sandbox-start"
