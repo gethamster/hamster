@@ -32,7 +32,7 @@ fn refused(arguments: Value) -> String {
 fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
     let section = crate::system_mcp::tools::entity_section("feedback").unwrap();
     for rule in [
-        "`feedback/supabuild?kind=broken\\|confusing\\|missing\\|idea",
+        "`feedback/hamster?kind=broken\\|confusing\\|missing\\|idea",
         concat!(
             "Reports the person's words about ",
             studio_core::product_name!(),
@@ -84,7 +84,7 @@ fn the_feedback_tools_path_says_when_to_use_it_and_what_a_report_holds() {
             "`create feedback/tools`",
             "Use `create feedback` when the",
             concat!(
-                "`create feedback/supabuild` for their\nwords about ",
+                "`create feedback/hamster` for their\nwords about ",
                 studio_core::product_name!(),
                 " itself."
             ),
@@ -1123,7 +1123,7 @@ fn a_supabuild_report_is_separate_from_a_tool_report_on_the_wire() {
     );
     assert_eq!(
         down["structuredContent"]["error"]["recovery"],
-        "The report may not have been recorded. Call create feedback/supabuild again with the same input: an identical report is recorded once."
+        "The report may not have been recorded. Call create feedback/hamster again with the same input: an identical report is recorded once."
     );
 }
 

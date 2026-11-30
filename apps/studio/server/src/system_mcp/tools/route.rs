@@ -766,7 +766,7 @@ pub(super) static ROUTES: [Route; 145] = [
         query: &[Query::Text("kind", "kind")],
         requires: Some("kind"),
         ..base(
-            &[Seg::Lit("feedback"), Seg::Lit("supabuild")],
+            &[Seg::Lit("feedback"), Seg::Lit("hamster")],
             crate::system_mcp::feedback::SUPABUILD_OPERATION,
         )
     },

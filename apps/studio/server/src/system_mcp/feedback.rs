@@ -1,4 +1,4 @@
-//! Tool feedback from `create feedback/tools` or its unlisted `submit_feedback` alias, and a person's words about Supabuild itself from `create feedback/supabuild`.
+//! Tool feedback from `create feedback/tools` or its unlisted `submit_feedback` alias, and a person's words about Supabuild itself from `create feedback/hamster`.
 //! Each report is recorded under the sending grant in `mcp_feedback`. An optional screenshot
 //! goes to knowledge object storage. An active maintenance project receives the report locally;
 //! otherwise, a managed installation can queue a bounded copy of its description for its operator.
@@ -35,7 +35,7 @@ pub(super) const PROJECT_OPERATION: &str = "feedback.project.submit";
 /// `create feedback/tools`: the same report as `submit_feedback`, by path. `submit_feedback`
 /// is no longer listed; a client that still calls it is served for now.
 pub(super) const TOOLS_OPERATION: &str = "feedback.tools.submit";
-/// `create feedback/supabuild`: a person's words about Supabuild itself.
+/// `create feedback/hamster`: a person's words about Supabuild itself.
 pub(super) const SUPABUILD_OPERATION: &str = "feedback.supabuild.submit";
 const INTAKE_PRODUCER: &str = "studio:signals.feedback";
 const INTAKE_KIND: &str = "signals.feedback.received";
@@ -215,7 +215,7 @@ pub fn request(arguments: &Value) -> Result<Report, Value> {
 /// who run this installation as written, so it takes the hosted receiver's limits up front and is
 /// refused, never cut, when it is longer or holds characters the relay would drop.
 pub fn request_supabuild(arguments: &Value) -> Result<Report, Value> {
-    const CALL: &str = "create feedback/supabuild";
+    const CALL: &str = "create feedback/hamster";
     static INPUT: LazyLock<Option<jsonschema::Validator>> = LazyLock::new(|| {
         mcp_apps::compile(
             CALL,
@@ -828,7 +828,7 @@ pub(super) fn outcome(outcome: AppResult<Value>, entry_point: EntryPoint) -> Val
                 "The report may not have been recorded. Call submit_feedback again with the same input: an identical report is recorded once."
             }
             EntryPoint::Supabuild => {
-                "The report may not have been recorded. Call create feedback/supabuild again with the same input: an identical report is recorded once."
+                "The report may not have been recorded. Call create feedback/hamster again with the same input: an identical report is recorded once."
             }
         },
         "unauthorized" => "Reconnect the System connector to sign in again.",

@@ -969,7 +969,7 @@ fn senders_setting_takes_only_google_service_accounts() {
 
 /// "Help, it won't let me sign in", reported by an assistant whose connection still works:
 /// an MCP connection authenticates with its own token, not the person's web sign-in. The
-/// `create feedback/supabuild` call goes through the MCP service once; the configured framings
+/// `create feedback/hamster` call goes through the MCP service once; the configured framings
 /// call `record`, which that call runs, because the service handles each call on its own task
 /// and the test settings are task-local. Each receipt says where the report is: nowhere else,
 /// a local maintenance project, or the hosted receiver.
@@ -986,7 +986,7 @@ async fn postgres_a_sign_in_complaint_reaches_whoever_this_installation_has() ->
             let state = state.clone();
             async move {
                 let guard = crate::agent_access::operation_guard(&state, grant.id).await?;
-                let arguments = json!({"path":"feedback/supabuild?kind=broken","body":words});
+                let arguments = json!({"path":"feedback/hamster?kind=broken","body":words});
                 let response =
                     crate::system_mcp::tests::call_as(state, grant, Some(guard), "create", arguments)
                         .await?;

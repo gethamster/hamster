@@ -1981,7 +1981,7 @@ fn each_path_and_verb_runs_its_studio_operation() {
         ),
         (
             Verb::Create,
-            "feedback/supabuild?kind=confusing".into(),
+            "feedback/hamster?kind=confusing".into(),
             Some("The account site is clunky."),
             crate::system_mcp::feedback::SUPABUILD_OPERATION,
             json!({"kind":"confusing","body":"The account site is clunky."}),
