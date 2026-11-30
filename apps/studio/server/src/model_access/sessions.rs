@@ -116,9 +116,20 @@ pub(crate) fn usage(span: &Value) {
     if studio_core::env::var("STUDIO_HOSTED_VERTEX_PROVIDER").as_deref() != Ok("1") {
         return;
     }
-    let Some(attributes) = span["attributes"].as_array() else {
+    let Some(body) = usage_report(span) else {
         return;
     };
+    tokio::spawn(async move {
+        if forward("/sessions/usage", Some(&body)).await.is_err() {
+            tracing::warn!("Model usage reporting failed");
+        }
+    });
+}
+
+/// The usage report for one accepted Vertex inference span. It names no account: the broker
+/// charges the installation whose broker authority sends it, so a span cannot point it elsewhere.
+fn usage_report(span: &Value) -> Option<Value> {
+    let attributes = span["attributes"].as_array()?;
     let value = |key: &str| {
         attributes
             .iter()
@@ -128,22 +139,15 @@ pub(crate) fn usage(span: &Value) {
     if value("gen_ai.provider.name").and_then(|v| v["stringValue"].as_str())
         != Some("google.vertex.chat")
     {
-        return;
+        return None;
     }
     let tokens = |key: &str| {
         value(key)
             .and_then(|v| v["intValue"].as_str())
             .and_then(|v| v.parse::<u64>().ok())
     };
-    let (Some(input), Some(output)) = (
-        tokens("gen_ai.usage.input_tokens"),
-        tokens("gen_ai.usage.output_tokens"),
-    ) else {
-        return;
-    };
-    let Some(units) = input.checked_add(output) else {
-        return;
-    };
+    let units =
+        tokens("gen_ai.usage.input_tokens")?.checked_add(tokens("gen_ai.usage.output_tokens")?)?;
     let time = |key: &str| {
         span[key]
             .as_str()?
@@ -151,23 +155,42 @@ pub(crate) fn usage(span: &Value) {
             .ok()
             .map(chrono::DateTime::from_timestamp_nanos)
     };
-    let (Some(start), Some(end)) = (time("startTimeUnixNano"), time("endTimeUnixNano")) else {
-        return;
-    };
-    let Ok(event) = Uuid::parse_str(span["traceId"].as_str().unwrap_or_default()) else {
-        return;
-    };
-    let body = json!({"eventId":event,"units":units,"periodStart":start,"periodEnd":end,"reservationId":null});
-    tokio::spawn(async move {
-        if forward("/sessions/usage", Some(&body)).await.is_err() {
-            tracing::warn!("Model usage reporting failed");
-        }
-    });
+    let (start, end) = (time("startTimeUnixNano")?, time("endTimeUnixNano")?);
+    let event = Uuid::parse_str(span["traceId"].as_str().unwrap_or_default()).ok()?;
+    Some(
+        json!({"eventId":event,"units":units,"periodStart":start,"periodEnd":end,"reservationId":null}),
+    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::broker_origin;
+    use super::{broker_origin, usage_report};
+    use serde_json::json;
+
+    #[test]
+    fn a_usage_report_names_no_account_a_span_could_choose() {
+        let span = json!({"traceId":"0123456789abcdef0123456789abcdef","startTimeUnixNano":"1","endTimeUnixNano":"2",
+            "attributes":[{"key":"gen_ai.provider.name","value":{"stringValue":"google.vertex.chat"}},
+            {"key":"gen_ai.usage.input_tokens","value":{"intValue":"5"}},
+            {"key":"gen_ai.usage.output_tokens","value":{"intValue":"7"}},
+            {"key":"app.organization_id","value":{"stringValue":"another-organization"}},
+            {"key":"conversation.id","value":{"stringValue":"another-conversation"}}]});
+        let report = usage_report(&span).unwrap();
+        let mut keys: Vec<_> = report.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "eventId",
+                "periodEnd",
+                "periodStart",
+                "reservationId",
+                "units"
+            ]
+        );
+        assert_eq!(report["units"], 12);
+        assert!(!report.to_string().contains("another-"));
+    }
 
     #[test]
     fn the_broker_origin_is_https_or_loopback_http() {
