@@ -173,6 +173,21 @@
    "when": "Chief has no turn running for five minutes",
    "then": "the workspace moves to the newly installed agent between Chief's turns, without interrupting one, and keeps its files",
    "falsifier": "The workspace stays on the old agent for hours because people are reading conversations, or the move interrupts a running Chief turn"
+  },
+  {
+   "id": "a-catch-up-stays-fast-for-a-busy-admin",
+   "label": "Fast catch-up",
+   "title": "Catching up stays fast for an admin with a long history, while teammates keep starting conversations",
+   "who": "Lena",
+   "screens": [
+    {
+     "missing": "Nothing new on screen: Chief's catch-up answers in about the time the model takes."
+    }
+   ],
+   "given": "Another admin made Lena an admin of the project and the organization, her Chief conversation has cited about 200 records, and teammates' agents keep starting conversations",
+   "when": "she asks Chief \"Catch me up on today\" and Chief reads threads, decisions and knowledge",
+   "then": "each of Chief's calls back to Studio answers in under a second, and a decisions read that meets a change of access rules reads again on its own instead of failing back to Chief",
+   "falsifier": "A call back to Studio takes seconds that grow with Lena's grants or her conversation's history, or Chief gets \"Access rules changed. Retry the request.\" and spends a model round on it"
   }
  ],
  "observed": {
@@ -543,6 +558,54 @@
      "at": "2026-11-27",
      "on": "test instance",
      "build": "oss-system 049f5d46"
+    }
+   },
+   {
+    "step": "a-catch-up-stays-fast-for-a-busy-admin",
+    "title": "Chief's calls back to Studio fell from a median 634 ms to 83 ms, and decisions reads answered while access rules kept changing",
+    "who": "Lena",
+    "given": "The teammate holds admin roles the founder granted, so each grant carries lineage, as Edwin's do on Foundry; the teammate's Chief conversation cites 201 project records",
+    "when": "the teammate asked Chief to catch up with the old access-check function restored, then with the fix, then four more times while a script changed the access rules every 2 seconds",
+    "then": "before: median callback 634 ms, budget reserve 1.2 s, decisions read 818 ms; after: median 83 ms, slowest 188 ms, budget reserve 124 ms, decisions read 188 ms; with rules changing, all four asks completed and all 12 decisions reads answered, one after reading again under the new rules",
+    "screens": [
+     {
+      "wireframe": {
+       "page": "Sandbox callback timings",
+       "by": "live-eval harness",
+       "title": "studio_complete by capability",
+       "elements": [
+        "Median callback · 634 ms → 83 ms",
+        "Budget reserve · 1220 ms → 124 ms",
+        "Decisions read · 818 ms → 188 ms",
+        "Context · 634 ms → 81 ms"
+       ],
+       "actions": [
+        "Read the timings"
+       ]
+      }
+     },
+     {
+      "wireframe": {
+       "page": "Studio log",
+       "by": "live-eval harness",
+       "title": "access rules changed during a read",
+       "elements": [
+        "collaboration.decisions · attempt 2 · answered",
+        "memory.recall · attempt 2 · answered",
+        "4 of 4 asks completed"
+       ],
+       "actions": [
+        "Read the log"
+       ]
+      }
+     }
+    ],
+    "ranBy": "The seeded teammate standing in for Lena, made admin of the project and the organization by the seeded founder through MCP grants, asking Chief through a scripted MCP client named Claude Code (the repository's live-eval harness), on a local cargo dev stack with a Vertex model",
+    "departs": null,
+    "recorded": {
+     "at": "2026-11-30",
+     "on": "test instance",
+     "build": "oss-system a36cf65b"
     }
    }
   ]

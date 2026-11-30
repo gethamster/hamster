@@ -32,6 +32,13 @@ pub(crate) fn limit(args: &Value) -> AppResult<i64> {
     }
     Ok(value)
 }
+/// What a read refused because the access rules changed after its context was built says.
+pub(crate) const ACCESS_RULES_CHANGED: &str = "Access rules changed. Retry the request.";
+
+/// Whether `error` is only that the access rules changed after the context was built.
+pub(crate) fn access_rules_changed(error: &AppError) -> bool {
+    matches!(error, AppError::Conflict(message) if message == ACCESS_RULES_CHANGED)
+}
 pub(crate) async fn guard(
     state: &AppState,
     tx: &mut Transaction<'_, Postgres>,
@@ -51,9 +58,7 @@ pub(crate) async fn guard(
     if revision != ctx.policy_revision {
         // A retryable conflict lets an admitted message check the current rules
         // again after an update races its access snapshot.
-        return Err(AppError::Conflict(
-            "Access rules changed. Retry the request.".into(),
-        ));
+        return Err(AppError::Conflict(ACCESS_RULES_CHANGED.into()));
     }
     if ctx.audience.is_empty() || ctx.audience.len() > 500 {
         return Err(AppError::Forbidden);
