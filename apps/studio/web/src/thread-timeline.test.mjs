@@ -358,7 +358,7 @@ test("a delivery sandbox's comment says whose sandbox wrote it and is never the 
 });
 
 test('entry visibility matches the server classification and drives timeline rendering', () => {
-  for (const kind of ['comment', 'media', 'change', 'revision', 'review_requested', 'shared']) {
+  for (const kind of ['comment', 'media', 'change', 'revision', 'review_requested', 'shared', 'proposal', 'decision']) {
     assert.equal(entryVisibility({ kind, data: {} }), 'primary', `${kind} should be primary`);
   }
   for (const state of ['closed', 'reopened', 'finished', 'more_coming', 'completed', 'failed', 'stopped']) {
@@ -369,7 +369,7 @@ test('entry visibility matches the server classification and drives timeline ren
   for (const kind of ['joined', 'participant_added', 'participant_removed', 'nudge']) {
     assert.equal(entryVisibility({ kind, data: {} }), 'quiet', `${kind} should be quiet`);
   }
-  for (const kind of ['idle', 'review_withdrawn', 'picked_up', 'message', 'proposal', 'decision', 'unknown_kind']) {
+  for (const kind of ['idle', 'review_withdrawn', 'picked_up', 'message', 'unknown_kind']) {
     assert.equal(entryVisibility({ kind, data: {} }), 'hidden', `${kind} should be hidden`);
   }
 
@@ -384,5 +384,31 @@ test('entry visibility matches the server classification and drives timeline ren
   assert.deepEqual(lines.map(line => [line.entry, line.text, Boolean(line.system), line.quote ?? null]), [
     ['future_primary', 'Primary server event', false, 'Details'],
     ['future_quiet', 'Quiet server event', true, null],
+  ]);
+});
+
+test('primary proposal and decision entries keep dedicated web rendering with no duplicate rows', () => {
+  const proposal = {
+    fileId: 'd1', revision: 'r1', proposedAt: '2026-11-30T09:00:00Z',
+    acceptedAt: '2026-11-30T09:10:00Z', acceptedBy: 'Max',
+    file: { path: 'decisions/retry.md', content: '---\ntype: decision\ntitle: Retry twice\n---\n' },
+  };
+  const thread = {
+    id: 't', projectId: 'p', members, viewerId: 'ed',
+    records: { artifacts: [] }, teamWork: null,
+    knowledgeProposals: [proposal],
+    conversation: [
+      { entryId: 'p1', kind: 'proposal', visibility: 'primary', at: '2026-11-30T09:00:00Z', summary: 'Edwin brought the proposal “Retry twice” to the thread, waiting on Max', by: { memberId: 'ed', name: 'Edwin' }, to: [{ memberId: 'max', name: 'Max' }], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: {} },
+      { entryId: 'd-acc', kind: 'decision', visibility: 'primary', at: '2026-11-30T09:10:00Z', summary: 'Max accepted the proposal “Retry twice”', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd1', title: 'Retry twice' }, data: { action: 'accept' } },
+      { entryId: 'd-rej', kind: 'decision', visibility: 'primary', at: '2026-11-30T09:15:00Z', summary: 'Max rejected the proposal “Retry thrice”', body: 'Too noisy.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd2', title: 'Retry thrice' }, data: { action: 'reject' } },
+      { entryId: 'd-ret', kind: 'decision', visibility: 'primary', at: '2026-11-30T09:20:00Z', summary: 'Max retired the proposal “Old policy”', body: 'Superseded.', by: { memberId: 'max', name: 'Max' }, to: [], about: { kind: 'document', id: 'd3', title: 'Old policy' }, data: { action: 'retire' } },
+    ],
+  };
+  const events = timelineEvents(thread);
+  assert.deepEqual(events.map(event => [event.kind, event.text, event.change ?? null, event.quote ?? null]), [
+    ['knowledge', 'Edwin proposed a decision', 'Retry twice', null],
+    ['knowledge', 'Max accepted the decision', 'Retry twice', null],
+    ['conversation', 'Max rejected the proposal “Retry thrice”', null, 'Too noisy.'],
+    ['conversation', 'Max retired the proposal “Old policy”', null, 'Superseded.'],
   ]);
 });
