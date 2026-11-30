@@ -44,6 +44,7 @@ export function TimelineEventLine({ event, onOpenArtifact, answering }: { event:
           {event.kind === "change" && event.status && <> · <span>{event.status}</span></>}
           {event.kind === "knowledge" && <> · {link(event.change, event.artifactId, event.href)}</>}
           {event.kind === "conversation" && event.artifactId && <> · {link("View changes", event.artifactId)}</>}
+          {event.kind === "conversation" && !event.artifactId && event.href && <> · {link("Open thread", null, event.href)}</>}
           {event.at && <EventTime at={event.at} since={event.kind === "change" ? event.since : null} />}
         </p>
         {/* A join merged into this, their first action on the thread. */}

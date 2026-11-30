@@ -320,6 +320,9 @@ function conversation(thread) {
       // Delivery endings and results are rendered by `ending` and `results`.
       case 'outcome':
         return ['closed', 'reopened'].includes(entry.data?.state) ? [base] : [];
+      // An overlap names the other thread; the line opens it when its id was given.
+      case 'overlap':
+        return [{ ...base, href: /^[0-9a-f-]{36}$/i.test(entry.data?.threadId ?? '') ? `#thread=${entry.data.threadId}` : null }];
       default:
         return [{ ...base, quote: entry.body ?? null }];
     }

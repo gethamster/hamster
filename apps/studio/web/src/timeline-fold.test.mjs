@@ -98,4 +98,7 @@ test('an overlap entry is a full line that names the other thread', () => {
   assert.ok(line, 'shown');
   assert.ok(!line.system);
   assert.match(line.text, /overlaps “Every knowledge document links/);
+  assert.equal(line.href, null, 'a malformed id gets no link');
+  const linked = timelineEvents({ ...thread, conversation: [{ ...thread.conversation[0], data: { threadId: '87f57d51-3097-40ec-b2ed-4a32aaa4006a' } }] });
+  assert.equal(linked.find(event => event.entry === 'overlap').href, '#thread=87f57d51-3097-40ec-b2ed-4a32aaa4006a');
 });
