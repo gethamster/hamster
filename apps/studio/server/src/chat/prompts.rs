@@ -88,6 +88,13 @@ pub(crate) fn headline(text: &str) -> (String, Option<String>) {
     (format!("{}…", title.trim_end()), Some(text))
 }
 
+/// A teammate message's body for a DM card: full text with outer whitespace trimmed, preserving
+/// paragraph breaks and markdown. Slack's card renderer caps the section block at its 3,000-char
+/// limit so very long messages stay valid.
+fn message_body(body: &str) -> String {
+    body.trim().to_owned()
+}
+
 /// The start of a teammate's message: at most [`PREVIEW_LINES`] lines and [`PREVIEW_CHARS`]
 /// characters.
 pub(crate) fn preview(body: &str) -> String {
@@ -1108,7 +1115,7 @@ async fn post(state: &AppState, prompt: &Prompt) -> AppResult<()> {
                     Some(read) => {
                         card = Some(message_card(&prompt.detail, &read));
                         link = message_link(&origin, &read);
-                        Some(preview(read["body"].as_str().unwrap_or_default()))
+                        Some(message_body(read["body"].as_str().unwrap_or_default()))
                     }
                     // Answered elsewhere, or no longer readable: nothing to ask.
                     None => {
@@ -1263,15 +1270,16 @@ pub(crate) async fn show_next(state: &AppState) -> AppResult<bool> {
 /// What a card says where blocks do not show (a notification): its context and its title.
 pub(crate) fn card_text(card: &Value) -> String {
     let words = |field: &str| card[field].as_str().filter(|text| !text.is_empty());
-    [words("context"), words("title").or(words("quote"))]
+    let text = [words("context"), words("title").or(words("quote"))]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(": ")
+        .join(": ");
+    cut_to(&text, TEXT_MAX)
 }
 
 /// A teammate message's card, from the message as the member reads it now: who, about which
-/// thread, when, and the start of its words. Nothing of it is stored in the prompt row.
+/// thread, when, and its full body. Nothing of it is stored in the prompt row.
 fn message_card(detail: &Value, read: &Value) -> Value {
     let from = read["from"]["name"]
         .as_str()
@@ -1294,7 +1302,7 @@ fn message_card(detail: &Value, read: &Value) -> Value {
     json!({
         "context": format!("{from}{replied}{}", on_thread(&read["thread"]["title"])),
         "at": at(&read["sentAt"]),
-        "quote": preview(read["body"].as_str().unwrap_or_default()),
+        "quote": message_body(read["body"].as_str().unwrap_or_default()),
         "hint": hint(false, true),
     })
 }
@@ -1305,8 +1313,9 @@ const PARENT_CHARS: usize = 120;
 /// The most messages one card quotes; older ones are counted in "+N more".
 const CARD_MESSAGES: usize = 8;
 
-/// One card for a sender's messages, oldest first, each quoted as its own preview. `more`
-/// counts messages under the card in its Slack thread. The card opens the newest message.
+/// One card for a sender's messages, oldest first, each quoted in full. `more`
+/// counts messages under the card in its Slack thread. The card opens the newest message's
+/// thread when all share one; otherwise it omits the Open in Hamster button.
 fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> (Value, String) {
     let newest = messages.last().unwrap_or(&Value::Null);
     let mut card = message_card(detail, newest);
@@ -1314,7 +1323,7 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
     card["quote"] = json!(
         shown
             .iter()
-            .map(|read| preview(read["body"].as_str().unwrap_or_default()))
+            .map(|read| message_body(read["body"].as_str().unwrap_or_default()))
             .collect::<Vec<_>>()
             .join("\n")
     );
@@ -1322,7 +1331,7 @@ fn group_card(detail: &Value, messages: &[Value], origin: &str, more: usize) -> 
     if extra > 0 {
         card["source"] = json!(format!("+{extra} more"));
     }
-    // The newest message, on its thread when all share one, else Supabuild.
+    // The newest message, on its thread when all share one; else no link button.
     let one_thread = messages
         .iter()
         .all(|m| m["thread"]["threadId"] == newest["thread"]["threadId"]);
@@ -1568,18 +1577,19 @@ pub(crate) fn asks_pending(text: &str) -> bool {
     PENDING_WORDS.contains(&flat(&words).as_str())
 }
 
-/// Where one teammate message opens in Supabuild: the thread it is about, at the message, else
-/// Supabuild itself.
+/// Where one teammate message opens in Hamster: the thread it is about, at the message.
+/// Empty when the message has no thread deep link, so cards never show a bare home-page button.
 fn message_link(origin: &str, read: &Value) -> String {
     let origin = origin.trim_end_matches('/');
-    match (
-        read["thread"]["threadId"].as_str(),
-        read["messageId"].as_str(),
-    ) {
+    let thread = read["thread"]["threadId"]
+        .as_str()
+        .filter(|t| !t.is_empty());
+    let id = read["messageId"].as_str().filter(|id| !id.is_empty());
+    match (thread, id) {
         _ if origin.is_empty() => String::new(),
         (Some(thread), Some(id)) => format!("{origin}/#thread={thread}&message={id}"),
         (Some(thread), None) => format!("{origin}/#thread={thread}"),
-        (None, _) => origin.to_owned(),
+        (None, _) => String::new(),
     }
 }
 

@@ -316,10 +316,37 @@ fn a_card_quotes_each_message_and_counts_what_it_cannot_show() {
     assert_eq!(card["source"], "+3 more");
     // The card opens its newest message, on the thread they share.
     assert_eq!(link, "https://s/#thread=t1&message=m9");
-    // Messages about different threads open Supabuild itself.
+    // Messages about different threads have no single deep link, so no Open in Hamster button.
     let (card, link) = group_card(&json!({}), &[read(0, "t1"), read(1, "t2")], "https://s", 0);
-    assert_eq!(link, "https://s");
+    assert_eq!(link, "");
     assert!(card.get("source").is_none());
+    let blocks = crate::chat::slack::prompt_card_blocks(&card, Uuid::nil(), &[], &link);
+    assert!(!blocks.iter().any(|b| b["type"] == "actions"), "{blocks:?}");
+    // Follow-up or loose messages without a thread also omit the button and show full text.
+    let long_body = format!(
+        "Paragraph one with plenty of context.\n\n{}",
+        "Detailed follow-up sentence. ".repeat(25)
+    );
+    let follow_up = json!({
+        "messageId": "m-follow",
+        "from": {"name": "Ana"},
+        "body": long_body,
+        "sentAt": "2026-11-26T00:05:00Z",
+    });
+    let (follow_card, follow_link) =
+        group_card(&json!({"from": "Ana"}), &[follow_up], "https://s", 0);
+    assert_eq!(follow_link, "");
+    assert_eq!(follow_card["quote"], long_body.trim());
+    let follow_blocks =
+        crate::chat::slack::prompt_card_blocks(&follow_card, Uuid::nil(), &[], &follow_link);
+    assert!(
+        !follow_blocks.iter().any(|b| b["type"] == "actions"),
+        "follow-up card without deep link has no actions block: {follow_blocks:?}"
+    );
+    assert!(
+        !texts(&follow_blocks).contains("…"),
+        "long follow-up renders in full without truncation"
+    );
 }
 
 #[test]

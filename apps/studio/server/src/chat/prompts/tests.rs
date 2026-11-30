@@ -1447,22 +1447,33 @@ fn texts(blocks: &[Value]) -> String {
 }
 
 #[test]
-fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
+fn a_teammate_message_card_shows_full_text_and_omits_root_link_button() {
     let read = json!({
-        "from": {"name": "Andrew"}, "thread": {"title": "Slack DMs both ways"},
+        "messageId": "m1",
+        "from": {"name": "Andrew"}, "thread": {"threadId": "t1", "title": "Slack DMs both ways"},
         "sentAt": "2026-11-26T01:00:00Z", "replyTo": null,
         "body": "one\ntwo\n\nthree\nfour <!channel>",
     });
     let card = message_card(&json!({"from": "Andrew"}), &read);
     assert_eq!(card["context"], "Andrew · on “Slack DMs both ways”");
-    assert_eq!(card["quote"], "one\ntwo\nthree…");
+    assert_eq!(card["quote"], "one\ntwo\n\nthree\nfour <!channel>");
     assert_eq!(card["hint"], "Reply to answer");
-    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], "https://s/#m");
+    // A message with a real thread deep link keeps its Open in Hamster button.
+    let deep_link = message_link("https://foundry.tryhamster.dev", &read);
+    assert_eq!(
+        deep_link,
+        "https://foundry.tryhamster.dev/#thread=t1&message=m1"
+    );
+    let blocks = super::super::slack::prompt_card_blocks(&card, Uuid::nil(), &[], &deep_link);
     let all = texts(&blocks);
     assert!(all.contains("Andrew · on “Slack DMs both ways”"), "{all}");
     assert!(
+        all.contains(">one\\n>two\\n>\\n>three\\n>four &lt;!channel&gt;"),
+        "{all}"
+    );
+    assert!(
         all.contains(concat!("Open in ", studio_core::product_name!()))
-            && all.contains("https://s/#m"),
+            && all.contains("https://foundry.tryhamster.dev/#thread=t1&message=m1"),
         "{all}"
     );
     assert!(
@@ -1473,11 +1484,65 @@ fn a_teammate_message_card_is_context_preview_hint_and_a_link() {
         !all.contains("<!channel>"),
         "typed words cannot mention: {all}"
     );
-    // A long one-line body is cut at the preview limit.
-    let long = message_card(&json!({}), &json!({"body": "x".repeat(400)}));
-    assert_eq!(
-        long["quote"].as_str().unwrap().chars().count(),
-        PREVIEW_CHARS + 1
+
+    // A teammate message without a thread deep link emits no Open in Hamster button and no
+    // empty actions block, while preserving header, full body, and reply hint.
+    let loose = json!({
+        "messageId": "m2",
+        "from": {"name": "Andrew"},
+        "sentAt": "2026-11-26T01:05:00Z",
+        "body": "a".repeat(900),
+    });
+    let (loose_card, loose_link) = group_card(
+        &json!({"from": "Andrew"}),
+        &[loose],
+        "https://foundry.tryhamster.dev",
+        0,
+    );
+    assert_eq!(loose_link, "", "no root-homepage fallback link");
+    assert_eq!(loose_card["quote"].as_str().unwrap().chars().count(), 900);
+    assert!(!loose_card["quote"].as_str().unwrap().ends_with('…'));
+    let loose_blocks =
+        super::super::slack::prompt_card_blocks(&loose_card, Uuid::nil(), &[], &loose_link);
+    let loose_all = texts(&loose_blocks);
+    assert!(
+        loose_all.contains(&"a".repeat(900)),
+        "full body rendered without truncation"
+    );
+    assert!(
+        !loose_all.contains("…"),
+        "900-char message must not truncate: {loose_all}"
+    );
+    assert!(
+        !loose_all.contains(concat!("Open in ", studio_core::product_name!())),
+        "no Open in Hamster button without deep link: {loose_all}"
+    );
+    assert!(
+        !loose_blocks.iter().any(|b| b["type"] == "actions"),
+        "no empty actions block: {loose_blocks:?}"
+    );
+    assert!(loose_all.contains("Reply to answer"), "{loose_all}");
+
+    // Very long messages above Slack's 3,000-char section block limit are safely capped.
+    let huge = message_card(
+        &json!({"from": "Andrew"}),
+        &json!({"body": "x".repeat(4000)}),
+    );
+    let huge_blocks = super::super::slack::prompt_card_blocks(&huge, Uuid::nil(), &[], "");
+    let section_text = huge_blocks
+        .iter()
+        .find(|b| b["type"] == "section")
+        .and_then(|b| b["text"]["text"].as_str())
+        .expect("quote section");
+    assert!(
+        section_text.chars().count() <= 3000,
+        "section exceeds Slack 3000-char limit: {}",
+        section_text.chars().count()
+    );
+    assert!(section_text.ends_with('…'), "{section_text}");
+    assert!(
+        card_text(&huge).chars().count() <= TEXT_MAX + 1,
+        "fallback notification text stays bounded"
     );
     assert_eq!(
         message_card(&json!({}), &json!({"body": "ok"}))["quote"],
