@@ -37,7 +37,7 @@ export function SlackDirectMessages({ orgId, levels, projectName, onChanged }: {
 
   if (!state?.installed) return null;
   const profile = state.profile ?? 'balanced';
-  const meaning = state.linked && state.adminEnabled ? levelMeaning(levels, profile) : directMessagesHelp(state);
+  const meaning = state.linked ? levelMeaning(levels, profile) : directMessagesHelp(state);
   const askProject = state.projectName || projectName || '';
   const project = askProjectText(askProject);
   const description = <>

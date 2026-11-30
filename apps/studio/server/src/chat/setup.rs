@@ -29,10 +29,6 @@ pub fn router() -> Router<AppState> {
             "/api/v1/admin/organizations/{org}/chat/{provider}/project",
             put(choose_project),
         )
-        .route(
-            "/api/v1/admin/organizations/{org}/chat/{provider}/direct-messages",
-            put(choose_direct_messages),
-        )
 }
 
 /// Checks the caller manages `org` and names a provider Studio has.
@@ -58,11 +54,16 @@ async fn status(
     view(&state, org, provider).await.map(Json)
 }
 
+/// Only an app Hamster made (`app_id` present) can be updated by Hamster.
+fn update_available(app_id: Option<&str>, app_version: i64, manifest_version: i64) -> bool {
+    app_id.is_some() && app_version < manifest_version
+}
+
 pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> AppResult<Value> {
     let origin = super::public_origin(state);
     let url = request_url(&origin, provider, org);
     let row = sqlx::query(
-        "SELECT i.dm_prompts_enabled,i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
+        "SELECT i.app_id,i.app_version,i.workspace_id,i.workspace_name,i.app_user_id,i.project_id,i.verified_at,i.created_at,(SELECT count(*) FROM chat_links l WHERE l.install_id=i.id AND l.revoked_at IS NULL) AS linked FROM chat_installs i WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL",
     )
     .bind(org)
     .bind(provider.as_str())
@@ -72,7 +73,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         let app_id = r.get::<Option<String>, _>("app_id");
         let app_version = r.get::<Option<i64>, _>("app_version").unwrap_or(0);
         let manifest_version = provider.app_version();
-        let update_available = app_version < manifest_version;
+        let update_available = update_available(app_id.as_deref(), app_version, manifest_version);
         let update_notes = if update_available && matches!(provider, Provider::Slack) {
             super::slack::update_notes(app_version, manifest_version)
         } else {
@@ -80,7 +81,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
         };
         json!({
             "verifyUrl": app_id.as_deref().zip(r.get::<Option<String>, _>("workspace_id")).and_then(|(app, workspace)| provider.verify_url(&workspace, app)),
-            // Only an app Studio made can be updated by Studio.
+            // Only an app Hamster made can be updated by Hamster.
             "updateAvailable": update_available,
             "appVersion": app_version,
             "manifestVersion": manifest_version,
@@ -90,7 +91,7 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
             "linkedPeople": r.get::<i64, _>("linked"),
             "appUserId": r.get::<Option<String>, _>("app_user_id"),
             "projectId": r.get::<Option<Uuid>, _>("project_id"),
-            "directMessages": r.get::<bool, _>("dm_prompts_enabled"),
+            "directMessages": true,
             "verifiedAt": r.get::<Option<chrono::DateTime<chrono::Utc>>, _>("verified_at"),
             "connectedAt": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
         })
@@ -107,8 +108,47 @@ pub(super) async fn view(state: &AppState, org: Uuid, provider: Provider) -> App
     }))
 }
 
+/// Metadata of an existing Hamster-made app that Replace credentials preserves when the new
+/// credentials belong to the same workspace and bot user.
+struct PreservedApp {
+    install: Uuid,
+    app_id: String,
+    app_version: i64,
+    client_id: Option<String>,
+    client_reference: Option<String>,
+}
+
+async fn find_preserved_app(
+    pool: &sqlx::PgPool,
+    org: Uuid,
+    provider: Provider,
+    connected: &Connected,
+) -> AppResult<Option<PreservedApp>> {
+    let row = sqlx::query(
+        "SELECT id, app_id, COALESCE(app_version, 0) AS app_version, client_id, client_reference \
+         FROM chat_installs \
+         WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL \
+           AND workspace_id=$3 AND app_user_id=$4 AND app_id IS NOT NULL \
+         LIMIT 1",
+    )
+    .bind(org)
+    .bind(provider.as_str())
+    .bind(&connected.workspace_id)
+    .bind(&connected.app_user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|r| PreservedApp {
+        install: r.get("id"),
+        app_id: r.get("app_id"),
+        app_version: r.get("app_version"),
+        client_id: r.get("client_id"),
+        client_reference: r.get("client_reference"),
+    }))
+}
+
 /// Takes the pasted credentials, proves them with the provider, then stores them. A replaced
-/// install for the same workspace keeps its project, links and open asks.
+/// install for the same workspace keeps its project, links and open asks; when the bot user also
+/// matches a Hamster-made app, it keeps its app id, manifest version and client credentials too.
 async fn connect(
     State(state): State<AppState>,
     user: CurrentUser,
@@ -124,21 +164,36 @@ async fn connect(
         )));
     }
     let connected = provider.check(&credentials).await?;
+    let preserved = find_preserved_app(&state.pool, org, provider, &connected).await?;
     let install = Uuid::new_v4();
     let token_ref = secret_store::store(install, Uuid::new_v4(), &credentials.token).await?;
     let verification_ref = match &credentials.verification {
         Some(secret) => Some(secret_store::store(install, Uuid::new_v4(), secret).await?),
         None => None,
     };
+    let copied_client_ref = match preserved
+        .as_ref()
+        .and_then(|p| p.client_reference.as_deref().map(|r| (p.install, r)))
+    {
+        Some((old_install, old_ref)) => match secret_store::read(old_install, old_ref).await {
+            Ok(secret) => Some(secret_store::store(install, Uuid::new_v4(), &secret).await?),
+            Err(error) => {
+                tracing::warn!(%org, %old_install, %error, "could not copy chat app client secret while replacing credentials");
+                None
+            }
+        },
+        None => None,
+    };
     let stored: Secrets = vec![(
         install,
         std::iter::once(token_ref.clone())
             .chain(verification_ref.clone())
+            .chain(copied_client_ref.clone())
             .collect(),
     )];
     let saved = async {
         let mut tx = state.pool.begin().await?;
-        // An app Studio made that still waits to be allowed must not replace this one later.
+        // An app Hamster made that still waits to be allowed must not replace this one later.
         let mut replaced = super::app::drop_pending(&mut tx, org, provider).await?;
         replaced.extend(
             swap(
@@ -150,7 +205,12 @@ async fn connect(
                     token_ref,
                     verification_ref,
                     connected: &connected,
-                    app: None,
+                    app: preserved.as_ref().map(|p| MadeApp {
+                        id: &p.app_id,
+                        version: p.app_version,
+                        client_id: p.client_id.as_deref(),
+                        client_ref: copied_client_ref.as_deref(),
+                    }),
                     project: None,
                 },
             )
@@ -173,14 +233,14 @@ async fn connect(
 /// Secret references by their owner (an install's id), to revoke after a commit.
 pub(super) type Secrets = Vec<(Uuid, Vec<String>)>;
 
-/// An app Studio made in the provider (`app`), as the install keeps it for later updates.
+/// An app Hamster made in the provider (`app`), as the install keeps it for later updates.
 pub(super) struct MadeApp<'a> {
     pub id: &'a str,
     /// The manifest version the app was made or last updated with.
     pub version: i64,
-    pub client_id: &'a str,
+    pub client_id: Option<&'a str>,
     /// The client secret, kept to ask the workspace again when an update adds permissions.
-    pub client_ref: &'a str,
+    pub client_ref: Option<&'a str>,
 }
 
 /// A new active install, as `swap` saves it.
@@ -233,8 +293,8 @@ pub(super) async fn swap(tx: &mut sqlx::PgConnection, new: Swap<'_>) -> AppResul
     .bind(app.as_ref().map(|a| a.id))
     .bind(project)
     .bind(app.as_ref().map(|a| a.version))
-    .bind(app.as_ref().map(|a| a.client_id))
-    .bind(app.as_ref().map(|a| a.client_ref))
+    .bind(app.as_ref().and_then(|a| a.client_id))
+    .bind(app.as_ref().and_then(|a| a.client_ref))
     .execute(&mut *tx)
     .await?;
     // A same-workspace app update keeps the thread list. Another workspace starts without one.
@@ -325,38 +385,6 @@ pub(super) async fn revoke_secrets(installs: Secrets) {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ProjectChoice {
     project_id: Uuid,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct DirectMessages {
-    enabled: bool,
-}
-
-/// Whether the app sends each linked member the questions and messages that wait for them, in a
-/// direct message (`prompts`). Off by default; off ends every member's prompts at once.
-async fn choose_direct_messages(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((org, provider)): Path<(Uuid, String)>,
-    Json(input): Json<DirectMessages>,
-) -> AppResult<Json<Value>> {
-    let provider = admin(&state, &user, org, &provider).await?;
-    let install: Option<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM chat_installs WHERE org_id=$1 AND provider=$2 AND revoked_at IS NULL",
-    )
-    .bind(org)
-    .bind(provider.as_str())
-    .fetch_optional(&state.pool)
-    .await?;
-    let Some(install) = install else {
-        return Err(AppError::Invalid(format!(
-            "Connect a {} app first.",
-            provider.label()
-        )));
-    };
-    super::prompts::set_enabled(&state.pool, install, input.enabled).await?;
-    view(&state, org, provider).await.map(Json)
 }
 
 /// The project asks from this provider run in. Each linked member must also be able to read
@@ -514,6 +542,134 @@ mod tests {
                 .fetch_one(pool)
                 .await?;
         Ok((row.0, row.1, rows, events))
+    }
+
+    #[test]
+    fn manual_install_never_reports_update_available() {
+        assert!(!update_available(None, 0, 8));
+        assert!(!update_available(None, 7, 8));
+        assert!(update_available(Some("A1"), 7, 8));
+        assert!(!update_available(Some("A1"), 8, 8));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_manual_install_and_replace_credentials_update_availability()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_setup_update_available", |pool| async move {
+            let state = crate::system_mcp::events::tests::state_for(pool.clone()).await?;
+            let member = crate::system_mcp::events::tests::member(&state, "Ada").await?;
+
+            // Manual install (`app_id` NULL, `app_version` NULL): updateAvailable must be false.
+            let manual_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference) VALUES($1,$2,'slack','T1','UBOT','token-ref')")
+                .bind(manual_id)
+                .bind(member.org_id)
+                .execute(&pool)
+                .await?;
+            let manual_view = view(&state, member.org_id, Provider::Slack).await?;
+            assert_eq!(manual_view["install"]["updateAvailable"], false);
+            assert_eq!(manual_view["install"]["updateNotes"], json!([]));
+
+            // Replace with a Hamster-made app at version 5 (below manifest version): updateAvailable is true.
+            let made_id = Uuid::new_v4();
+            let connected = Connected {
+                workspace_id: "T1".into(),
+                workspace_name: "Acme".into(),
+                app_user_id: "UBOT".into(),
+            };
+            let mut tx = pool.begin().await?;
+            super::swap(
+                &mut tx,
+                Swap {
+                    org: member.org_id,
+                    provider: Provider::Slack,
+                    install: made_id,
+                    token_ref: "made-token".into(),
+                    verification_ref: None,
+                    connected: &connected,
+                    app: Some(MadeApp {
+                        id: "A123",
+                        version: 5,
+                        client_id: Some("C123"),
+                        client_ref: Some("client-ref-1"),
+                    }),
+                    project: Some(member.project_id),
+                },
+            )
+            .await?;
+            tx.commit().await?;
+            let made_view = view(&state, member.org_id, Provider::Slack).await?;
+            assert_eq!(made_view["install"]["updateAvailable"], true);
+            assert_eq!(made_view["install"]["appVersion"], 5);
+
+            // Different bot user or different workspace does NOT preserve the Hamster-made app.
+            let other_bot = Connected {
+                workspace_id: "T1".into(),
+                workspace_name: "Acme".into(),
+                app_user_id: "UOTHER".into(),
+            };
+            assert!(find_preserved_app(&pool, member.org_id, Provider::Slack, &other_bot).await?.is_none());
+            let other_ws = Connected {
+                workspace_id: "T2".into(),
+                workspace_name: "Other".into(),
+                app_user_id: "UBOT".into(),
+            };
+            assert!(find_preserved_app(&pool, member.org_id, Provider::Slack, &other_ws).await?.is_none());
+
+            // Same workspace + same bot user preserves app_id, app_version, client_id, client_reference.
+            let preserved = find_preserved_app(&pool, member.org_id, Provider::Slack, &connected)
+                .await?
+                .expect("same workspace and bot should preserve Hamster-made app");
+            assert_eq!(preserved.app_id, "A123");
+            assert_eq!(preserved.app_version, 5);
+            assert_eq!(preserved.client_id.as_deref(), Some("C123"));
+            assert_eq!(preserved.client_reference.as_deref(), Some("client-ref-1"));
+
+            let replaced_id = Uuid::new_v4();
+            let mut tx = pool.begin().await?;
+            super::swap(
+                &mut tx,
+                Swap {
+                    org: member.org_id,
+                    provider: Provider::Slack,
+                    install: replaced_id,
+                    token_ref: "rotated-token".into(),
+                    verification_ref: None,
+                    connected: &connected,
+                    app: Some(MadeApp {
+                        id: &preserved.app_id,
+                        version: preserved.app_version,
+                        client_id: preserved.client_id.as_deref(),
+                        client_ref: Some("copied-client-ref"),
+                    }),
+                    project: None,
+                },
+            )
+            .await?;
+            tx.commit().await?;
+
+            let row: (Option<String>, Option<i64>, Option<String>, Option<String>) = sqlx::query_as(
+                "SELECT app_id, app_version, client_id, client_reference FROM chat_installs WHERE id=$1",
+            )
+            .bind(replaced_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(
+                row,
+                (
+                    Some("A123".into()),
+                    Some(5),
+                    Some("C123".into()),
+                    Some("copied-client-ref".into()),
+                )
+            );
+            let after_view = view(&state, member.org_id, Provider::Slack).await?;
+            assert_eq!(after_view["install"]["updateAvailable"], true);
+            assert_eq!(after_view["install"]["appVersion"], 5);
+            Ok(())
+        })
+        .await
     }
 
     #[tokio::test]

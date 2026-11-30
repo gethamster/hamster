@@ -2849,9 +2849,7 @@ pub(crate) async fn ask_in_thread(
     result: &Value,
     link: &str,
 ) -> AppResult<Option<String>> {
-    let enabled = dm_enabled(pool, install).await?;
-    let requests = result["inputRequests"].as_object();
-    let (Some(requests), true) = (requests, enabled) else {
+    let Some(requests) = result["inputRequests"].as_object() else {
         return Ok(None);
     };
     let [(id, request)] = requests.iter().collect::<Vec<_>>()[..] else {
@@ -2868,17 +2866,6 @@ pub(crate) async fn ask_in_thread(
         .bind(Uuid::new_v4()).bind(install).bind(starter).bind(conversation).bind(thread).bind(invocation).bind(id).bind(&detail)
         .execute(pool).await?;
     Ok(Some(text(&detail, None)))
-}
-
-/// The app's setting an admin turns in Slack settings: whether questions reach anyone by DM.
-pub(crate) async fn dm_enabled(pool: &sqlx::PgPool, install: Uuid) -> AppResult<bool> {
-    Ok(
-        sqlx::query_scalar("SELECT dm_prompts_enabled FROM chat_installs WHERE id=$1")
-            .bind(install)
-            .fetch_optional(pool)
-            .await?
-            .unwrap_or(false),
-    )
 }
 
 /// `/hamster dm on|off`: whether prompts reach this chat user. Off stores profile `none` and ends
@@ -2970,6 +2957,7 @@ async fn write_slack(
 }
 
 /// The app's setting, turned by an admin. Off ends every member's subscriptions at once.
+#[cfg(test)]
 pub(crate) async fn set_enabled(pool: &sqlx::PgPool, install: Uuid, on: bool) -> AppResult<()> {
     sqlx::query("UPDATE chat_installs SET dm_prompts_enabled=$2,updated_at=now() WHERE id=$1")
         .bind(install)

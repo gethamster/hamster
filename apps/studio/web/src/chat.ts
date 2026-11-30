@@ -25,10 +25,6 @@ export const disconnectChat = (org: string, provider: ChatProvider) => request<v
 export const chooseChatProject = <Setup,>(org: string, provider: ChatProvider, projectId: string) =>
   request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/project`, { method: 'PUT', body: JSON.stringify({ projectId }) });
 
-/** Whether the app sends each linked member the questions that wait for them in a direct message. */
-export const chooseChatDirectMessages = <Setup,>(org: string, provider: ChatProvider, enabled: boolean) =>
-  request<ChatSettings<Setup>>(`${settingsPath(org, provider)}/direct-messages`, { method: 'PUT', body: JSON.stringify({ enabled }) });
-
 /** Minutes the bot stays quiet in a channel after an unprompted post, 0 to 1440 (0 is off). Mentions and direct messages still get answers. */
 export const saveChatCooldown = (org: string, cooldownMinutes: number) =>
   request<{ cooldownMinutes: number }>(`/api/v1/admin/organizations/${org}/chat/decisions/cooldown`, { method: 'PUT', body: JSON.stringify({ cooldownMinutes }) });
@@ -68,7 +64,7 @@ export const confirmChatLink = (token: string) =>
   request<{ linked: boolean; resumed?: boolean }>('/api/v1/chat/links/confirm', { method: 'POST', body: JSON.stringify({ token }) });
 
 /** The signed-in member's own Slack direct-message switch (Settings > Agents). */
-export type SlackDirectMessages = { installed: boolean; linked: boolean; enabled: boolean; adminEnabled: boolean; profile: 'all' | 'balanced' | 'none'; projectName?: string | null };
+export type SlackDirectMessages = { installed: boolean; linked: boolean; enabled: boolean; adminEnabled?: boolean; profile: 'all' | 'balanced' | 'none'; projectName?: string | null };
 const mineSlackPath = (org: string) => `/api/v1/organizations/${encodeURIComponent(org)}/chat/slack/direct-messages`;
 export const loadSlackDirectMessages = (org: string, signal?: AbortSignal) => request<SlackDirectMessages>(mineSlackPath(org), { signal });
 export const chooseSlackDirectMessages = (org: string, profile: 'all' | 'balanced' | 'none') =>
