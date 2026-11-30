@@ -608,7 +608,8 @@ CREATE TABLE public.agent_conversations (
     title text,
     title_source text,
     started_by text DEFAULT 'studio'::text NOT NULL,
-    started_client text
+    started_client text,
+    coding_agent text
 );
 
 --
@@ -3922,7 +3923,8 @@ CREATE TABLE public.team_work (
     workspace_observation jsonb,
     scope_binding jsonb,
     agent_principal_id uuid,
-    ended_by text
+    ended_by text,
+    coding_agent text
 );
 
 --
@@ -4183,7 +4185,8 @@ CREATE TABLE public.users (
     email text,
     name text NOT NULL,
     active boolean DEFAULT true NOT NULL,
-    created_at timestamp with time zone DEFAULT now() NOT NULL
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    preferred_coding_agent text
 );
 
 --
@@ -4529,6 +4532,13 @@ ALTER TABLE ONLY public.agent_connections
 
 ALTER TABLE ONLY public.agent_conversation_outputs
     ADD CONSTRAINT agent_conversation_outputs_pkey PRIMARY KEY (conversation_id, kind, target_id);
+
+--
+-- Name: agent_conversations agent_conversations_coding_agent_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_conversations
+    ADD CONSTRAINT agent_conversations_coding_agent_check CHECK ((coding_agent = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
 
 --
 -- Name: agent_conversations agent_conversations_org_id_creator_id_creation_operation_key; Type: CONSTRAINT; Schema: public; Owner: -
@@ -6593,6 +6603,13 @@ ALTER TABLE ONLY public.team_validation_runs
     ADD CONSTRAINT team_validation_runs_pkey PRIMARY KEY (thread_id, operation_id);
 
 --
+-- Name: team_work team_work_coding_agent_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.team_work
+    ADD CONSTRAINT team_work_coding_agent_check CHECK ((coding_agent = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
+
+--
 -- Name: team_work team_work_conversation_id_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -6745,6 +6762,13 @@ ALTER TABLE ONLY public.users
 
 ALTER TABLE ONLY public.users
     ADD CONSTRAINT users_pkey PRIMARY KEY (id);
+
+--
+-- Name: users users_preferred_coding_agent_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.users
+    ADD CONSTRAINT users_preferred_coding_agent_check CHECK ((preferred_coding_agent = ANY (ARRAY['claude'::text, 'codex'::text, 'cursor'::text]))) NOT VALID;
 
 --
 -- Name: vocabulary_changes vocabulary_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -

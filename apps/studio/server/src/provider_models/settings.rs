@@ -14,6 +14,10 @@ pub fn router() -> Router<AppState> {
             "/api/v1/models/reasoning",
             axum::routing::post(save_reasoning_route),
         )
+        .route(
+            "/api/v1/models/coding-agent",
+            axum::routing::post(save_coding_agent_route),
+        )
         .route("/api/v1/models/catalog", get(models))
 }
 fn response(value: Value) -> Response {
@@ -82,8 +86,13 @@ pub(crate) async fn settings_for(
             None => json!({"supported":[],"default":null,"adjustable":false}),
         };
     }
+    let coding_agent: Option<String> =
+        sqlx::query_scalar("SELECT preferred_coding_agent FROM users WHERE id=$1")
+            .bind(user)
+            .fetch_one(&state.pool)
+            .await?;
     Ok(
-        json!({"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?}),
+        json!({"codingAgent":coding_agent,"defaults":defaults,"connections":connections,"unusable":unusable,"canManageInstance":can_manage_instance,"installationDefault":selection::installation_default()?,"reasoning":reasoning,"reasoningOptions":reasoning_options,"decisions":decisions::offer(&connections)?}),
     )
 }
 /// The provider and model Discovery uses for `scope` in Settings: its own choice, else
@@ -114,6 +123,32 @@ fn discovery_model(
             row.get("model_id"),
         ))
     })
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SaveCodingAgent {
+    coding_agent: Option<String>,
+}
+/// Sets the coding agent the member's threads use unless a request names another; none
+/// returns to automatic, the delivery agent's fixed order.
+async fn save_coding_agent_route(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Json(input): Json<SaveCodingAgent>,
+) -> AppResult<Response> {
+    if let Some(name) = &input.coding_agent
+        && !crate::team_work::CODING_AGENTS.contains(&name.as_str())
+    {
+        return Err(invalid(
+            "Choose Claude Code, Codex or Cursor, or Automatic.",
+        ));
+    }
+    sqlx::query("UPDATE users SET preferred_coding_agent=$2 WHERE id=$1")
+        .bind(user.user_id)
+        .bind(input.coding_agent)
+        .execute(&state.pool)
+        .await?;
+    Ok(response(json!({"saved":true})))
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

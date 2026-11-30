@@ -409,6 +409,28 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         })]
     );
 
+    // A coding agent: an unknown name is refused; a thread without one stores none and
+    // reports the member's preference separately.
+    let mut bad = request.clone();
+    bad["operationId"] = json!("bad-agent");
+    bad["codingAgent"] = json!("native");
+    let refused = delegate_as(&state, &approver, bad).await;
+    assert!(matches!(refused, Err(AppError::Invalid(_))), "{refused:?}");
+    assert!(started.get("codingAgent").is_none(), "{started}");
+    let plain = status(&state, owner, org, thread).await?;
+    assert_eq!(plain["codingAgent"], Value::Null, "{plain}");
+    assert_eq!(plain["preferredCodingAgent"], Value::Null, "{plain}");
+    sqlx::query("UPDATE users SET preferred_coding_agent='claude' WHERE id=$1")
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    let preferred = status(&state, owner, org, thread).await?;
+    assert_eq!(
+        preferred["preferredCodingAgent"],
+        json!("claude"),
+        "{preferred}"
+    );
+
     // A member without approve: the scope stays proposed and no thread starts.
     let threads = |pool: PgPool| async move {
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM team_work")
@@ -487,16 +509,50 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
         &storage,
     )
     .await?;
-    let deliver = json!({
+    // Chief's explicit coding agent is stored, echoed, replays on the same invocation and
+    // beats the one its conversation carries from the ask.
+    let second = invocation(&state, &approver, "second-invocation").await?;
+    let second_conversation = second
+        .context
+        .conversation_id
+        .expect("Chief conversation");
+    sqlx::query("UPDATE agent_conversations SET coding_agent='cursor' WHERE id=$1")
+        .bind(second_conversation)
+        .execute(&pool)
+        .await?;
+    let mut deliver = json!({
         "operationId": "deliver-own-scope",
         "title": "Document the release steps",
         "message": "Deliver the scope.",
         "scopeId": own_scope,
+        "codingAgent": "codex",
     });
     // A new invocation (its own conversation) starts its own thread.
-    let second = invocation(&state, &approver, "second-invocation").await?;
-    let started = delegate_as(&state, &second, deliver).await?;
+    let started = delegate_as(&state, &second, deliver.clone()).await?;
     assert_ne!(started["threadId"], json!(thread), "{started}");
+    assert_eq!(started["codingAgent"], json!("codex"), "{started}");
+    let chosen: Uuid = serde_json::from_value(started["threadId"].clone())?;
+    let seen = super::status(&state, owner, org, chosen).await?;
+    assert_eq!(seen["codingAgent"], json!("codex"), "{seen}");
+    assert_eq!(seen["preferredCodingAgent"], json!("claude"), "{seen}");
+    let again = delegate_as(&state, &second, deliver.clone()).await?;
+    assert_eq!(again["threadId"], json!(chosen), "{again}");
+    assert_eq!(again["replayed"], json!(true));
+    assert_eq!(again["codingAgent"], json!("codex"), "{again}");
+    // Without Chief's own value, a new invocation inherits its conversation's coding agent.
+    let third = invocation(&state, &approver, "third-invocation").await?;
+    let third_conversation = third.context.conversation_id.expect("Chief conversation");
+    sqlx::query("UPDATE agent_conversations SET coding_agent='cursor' WHERE id=$1")
+        .bind(third_conversation)
+        .execute(&pool)
+        .await?;
+    deliver["operationId"] = json!("inherit-agent");
+    deliver
+        .as_object_mut()
+        .expect("object")
+        .remove("codingAgent");
+    let inherited = delegate_as(&state, &third, deliver).await?;
+    assert_eq!(inherited["codingAgent"], json!("cursor"), "{inherited}");
     assert_eq!(
         started["scopeBinding"]["scope"]["fileId"],
         json!(own_scope),
