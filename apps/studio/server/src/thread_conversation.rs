@@ -242,6 +242,56 @@ pub async fn document_thread(conn: &mut PgConnection, document: Uuid) -> AppResu
     )
 }
 
+/// The thread a document belongs to — its ID and title — when the document is attached to a
+/// thread (as a workspace artifact or a knowledge proposal) and `actor` can read that thread.
+pub async fn document_thread_summary(
+    state: &crate::AppState,
+    actor: Uuid,
+    org: Uuid,
+    document: Uuid,
+) -> AppResult<Option<(Uuid, String)>> {
+    let mut conn = state.pool.acquire().await?;
+    let thread_id = match document_thread(&mut conn, document).await? {
+        Some(id) => Some(id),
+        None => {
+            sqlx::query_scalar(
+                "SELECT p.thread_id FROM knowledge_file_proposals p \
+                 JOIN resources r ON r.id = p.thread_id \
+                 WHERE p.file_id = $1 \
+                 ORDER BY r.updated_at DESC, p.thread_id LIMIT 1",
+            )
+            .bind(document)
+            .fetch_optional(&mut *conn)
+            .await?
+        }
+    };
+    let Some(thread_id) = thread_id else {
+        return Ok(None);
+    };
+    if state
+        .authz
+        .check(actor, org, thread_id, "read")
+        .await
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let title: Option<String> = sqlx::query_scalar::<_, Option<String>>(
+        "SELECT COALESCE(w.title, r.data->>'title') \
+         FROM resources r LEFT JOIN workspace_threads w ON w.id = r.id \
+         WHERE r.id = $1 AND r.kind = 'thread'",
+    )
+    .bind(thread_id)
+    .fetch_optional(&mut *conn)
+    .await?
+    .flatten();
+    let title = title
+        .map(|t| t.trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| "Untitled thread".to_owned());
+    Ok(Some((thread_id, title)))
+}
+
 /// Records that a change of a thread was raised, merged or rejected by `actor`, once per
 /// submission, state and head. Its raiser and its merger follow the thread.
 pub async fn record_change(

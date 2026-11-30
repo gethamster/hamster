@@ -69,6 +69,7 @@ import {
 import { conversationResource } from "./conversations.mjs";
 import { handoffContext } from "./jobs.mjs";
 import { normalizeThreadView } from "./thread-view.mjs";
+import { threadHash, threadRoute } from "./threads.mjs";
 import { signalsHash } from "./signals.mjs";
 import { isSessionExpired, keepDraftForSignIn, takeExpiredDraft, SESSION_EXPIRED_MESSAGE } from "./session-expiry.mjs";
 import { Fragment, type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -352,6 +353,7 @@ export function Detail({
   useLayoutEffect(() => {
     panelChanged.current = false;
     if (conversation.object) return;
+    if (selectedRecordId) { setArtifactBrowsing(false); setView("artifacts"); return; }
     if (stacked) { setView("conversation"); return; }
     const open = readPanelOpen(browserStorage(), panelViewer);
     if (open !== false && view === "conversation") { setArtifactBrowsing(true); setView("artifacts"); }
@@ -594,7 +596,12 @@ export function Detail({
               browsing={artifactBrowsing}
               selectedRecordId={panelRecordId}
               onOpenRecord={openDocument}
-              onCloseDocument={() => setArtifactBrowsing(true)}
+              onCloseDocument={() => {
+                setArtifactBrowsing(true);
+                if (threadRoute(window.location.hash).doc) {
+                  history.replaceState(history.state, "", `${location.pathname}${location.search}#${threadHash({ thread: thread.id })}`);
+                }
+              }}
               command={command} currentUserId={currentUserId}
             />
           )}

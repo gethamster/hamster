@@ -392,6 +392,87 @@ pub(crate) async fn post_in_thread_mrkdwn(
     ))
 }
 
+async fn send_raw_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+) -> AppResult<Sent> {
+    use adam_channel_slack::chat_adapter_slack::api::{SlackMessageOptions, post_slack_message};
+    let mut options = SlackMessageOptions::new(adam_api(token), channel);
+    options.thread_ts = thread_ts.map(str::to_owned);
+    options.unfurl_links = false;
+    options.unfurl_media = false;
+    options.text = Some(bounded(text));
+    let posted = post_slack_message(&options)
+        .await
+        .map_err(|error| slack_refused("chat.postMessage", error))?;
+    match (posted.channel, posted.id) {
+        (Some(channel), ts) if !ts.is_empty() => Ok(Sent {
+            channel,
+            ts,
+            thread_ts: response_thread(&posted.raw),
+        }),
+        _ => Err(AppError::Unavailable(
+            "Slack did not say where the message was posted.".into(),
+        )),
+    }
+}
+
+/// Posts a raw Slack mrkdwn message (e.g. `*<url|Title>*` or `*Question for Name*\n> ...`)
+/// without running GFM conversion or using `markdown_text`.
+pub(crate) async fn post_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: Option<&str>,
+    text: &str,
+) -> AppResult<(String, String)> {
+    let sent = send_raw_mrkdwn(token, channel, thread_ts, text).await?;
+    Ok((sent.channel, sent.ts))
+}
+
+/// Like [`post_in_thread_mrkdwn`], but sends pre-formatted Slack mrkdwn verbatim in `text`
+/// so `<url|label>`, `*bold*`, and `> blockquote` are preserved without GFM conversion.
+pub(crate) async fn post_in_thread_raw_mrkdwn(
+    token: &str,
+    channel: &str,
+    thread_ts: &str,
+    text: &str,
+) -> AppResult<()> {
+    let sent = send_raw_mrkdwn(token, channel, Some(thread_ts), text).await?;
+    if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
+        return Ok(());
+    }
+    if sent.thread_ts.is_none() && !channel_root(token, &sent.channel, &sent.ts).await? {
+        return Ok(());
+    }
+    if let Err(error) = call(
+        token,
+        "chat.delete",
+        json!({"channel": sent.channel, "ts": sent.ts}),
+    )
+    .await
+    {
+        tracing::warn!(%error, "a Slack message landed outside its thread and could not be removed");
+    }
+    Err(AppError::Unavailable(
+        "Slack posted outside the thread, so that message was removed.".into(),
+    ))
+}
+
+/// Updates an existing Slack message in place with raw Slack mrkdwn `text` (no `markdown_text`
+/// and no `blocks`), keeping `<url|label>` links clickable across every `chat.update`.
+pub(crate) async fn update_mrkdwn(
+    token: &str,
+    channel: &str,
+    ts: &str,
+    text: &str,
+) -> AppResult<bool> {
+    let body = json!({"channel": channel, "ts": ts, "text": bounded(text)});
+    let response = request(token, "chat.update", body).await?;
+    update_outcome(&response)
+}
+
 /// A message in `channel` (a user id opens the app's DM with them) with Block Kit `blocks`
 /// below `text`, which is also what a person sees where blocks do not show, in the thread
 /// `thread_ts` when given. Returns the conversation and `ts` it landed at, so a reply under it
@@ -1020,23 +1101,31 @@ mod tests {
         unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &base_url) };
 
         let url = "https://foundry.tryhamster.dev/#thread=abc";
+        let working = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            ..Default::default()
+        };
+        let paused = crate::chat::thread_list::ParentMeta {
+            starter: Some("Max Tuzzolino".into()),
+            waiting_on: Some("Max Tuzzolino".into()),
+            change: Some("question".into()),
+            ..Default::default()
+        };
         let initial = crate::chat::thread_list::channel_parent(
-            "A revoked model provider parks a team workspace forever",
+            "Measure a delivery sandbox wake on Foundry (after fixes)",
             "building",
-            &format!("Started work. Open in Hamster: {url}"),
+            url,
+            &working,
         );
         let updated = crate::chat::thread_list::channel_parent(
-            "A revoked model provider parks a team workspace forever",
-            "released",
-            &format!(
-                "On “A revoked model provider parks a team workspace forever”, \
-                 “A revoked model provider never parks a team workspace” was merged. \
-                 Open in Hamster: {url}"
-            ),
+            "Measure a delivery sandbox wake on Foundry (after fixes)",
+            "building",
+            url,
+            &paused,
         );
 
-        let posted = post_blocks("xoxb-test", "C9", None, &initial, Vec::new()).await;
-        let edited = update_blocks("xoxb-test", "C9", "1.1", &updated, Vec::new()).await;
+        let posted = post_mrkdwn("xoxb-test", "C9", None, &initial).await;
+        let edited = update_mrkdwn("xoxb-test", "C9", "1.1", &updated).await;
 
         // SAFETY: restore process environment after mock calls complete.
         unsafe {
@@ -1047,7 +1136,7 @@ mod tests {
         }
         server.abort();
 
-        assert!(posted.is_ok(), "post_blocks failed: {posted:?}");
+        assert!(posted.is_ok(), "post_mrkdwn failed: {posted:?}");
         assert_eq!(edited.unwrap(), true);
 
         let calls = calls.lock().unwrap();
@@ -1055,29 +1144,31 @@ mod tests {
 
         let (post_method, post_fields) = &calls[0];
         assert_eq!(post_method, "chat.postMessage");
-        let expected_link = format!("[Open in Hamster]({url})");
-        assert!(
-            post_fields
-                .get("markdown_text")
-                .is_some_and(|md| md.contains(&expected_link)),
-            "chat.postMessage must send clickable markdown_text link, got: {post_fields:?}"
+        let expected_title =
+            format!("*<{url}|Measure a delivery sandbox wake on Foundry (after fixes)>*");
+        assert_eq!(
+            post_fields.get("text").map(String::as_str),
+            Some(format!("{expected_title}\nWorking · Started by Max Tuzzolino").as_str()),
+            "chat.postMessage must send clickable Slack mrkdwn title + live status: {post_fields:?}"
         );
         assert!(
-            !post_fields.contains_key("text"),
-            "chat.postMessage with markdown_text must omit text: {post_fields:?}"
+            !post_fields.contains_key("markdown_text"),
+            "root card must use Slack mrkdwn text, not markdown_text: {post_fields:?}"
         );
 
         let (update_method, update_fields) = &calls[1];
         assert_eq!(update_method, "chat.update");
-        assert!(
-            update_fields
-                .get("markdown_text")
-                .is_some_and(|md| md.contains(&expected_link)),
-            "chat.update must send clickable markdown_text link, got: {update_fields:?}"
+        assert_eq!(
+            update_fields.get("text").map(String::as_str),
+            Some(
+                format!("{expected_title}\nPaused · Waiting on Max Tuzzolino · Started by Max")
+                    .as_str()
+            ),
+            "chat.update must update live status in place while keeping clickable title link: {update_fields:?}"
         );
         assert!(
-            !update_fields.contains_key("text"),
-            "chat.update with markdown_text must omit text: {update_fields:?}"
+            !update_fields.contains_key("markdown_text"),
+            "chat.update for root card must use Slack mrkdwn text, not markdown_text: {update_fields:?}"
         );
     }
 }

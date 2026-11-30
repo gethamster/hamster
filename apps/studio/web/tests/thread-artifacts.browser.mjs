@@ -30,7 +30,7 @@ try {
     const followed = shownSnapshot.acceptedKnowledge?.find(record => record.fileId === documentId);
     if (followed) return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: followed.revision, head: followed.revision, canDecide: false, canEdit: false, document: { id: followed.fileId, path: followed.path, revision: followed.revision, title: followed.title, type: followed.type, standing: 'accepted', content: `# ${followed.title}\n\nFollowed guidance opens in the shared document pane.` }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) });
     const record = shownSnapshot.records.artifacts[0];
-    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false, document: { id: record.documentId || record.id, path: record.path, revision: 'rev-1', title: record.title, type: record.kind, standing: 'reference', content: record.content }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) });
+    return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ revision: 'rev-1', head: 'rev-1', canDecide: false, canEdit: false, thread: { id: threadId, title: shownSnapshot.title }, document: { id: record.documentId || record.id, path: record.path, revision: 'rev-1', title: record.title, type: record.kind, standing: 'reference', content: record.content }, history: [], receipts: [], links: { outgoing: [], backlinks: [], unresolved: [] }, sharedWith: [] }) });
   });
   const detail = page.locator('.detail-pane, .work-drawer');
   const artifacts = detail.getByRole('region', { name: 'Artifacts', exact: true });
@@ -253,6 +253,28 @@ try {
       assert.equal(await page.locator('[data-panel-id=chat]').getByRole('region', { name, exact: true }).count(), 0, `${name} stays out of the conversation`);
     }
     console.log('PASS one presentation: all work stays in the desktop panel or mobile drawer.');
+  }
+
+  // Deep link `#thread=<id>&doc=<docId>` opens the decision document directly in the thread's side panel.
+  {
+    const docId = '28f4858c-7ba5-4d29-ace6-71955e566dec';
+    const deepSnapshot = thread({ delegated: false, stage: 'Idea', state: null }, {
+      records: { artifacts: [{ ...artifact, id: docId, documentId: docId }], prototypes: [], releases: [], approvals: [] },
+    });
+    fixture.setList(null);
+    shownSnapshot = deepSnapshot;
+    fixture.set(deepSnapshot);
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.goto('about:blank');
+    await page.goto(`${fixture.base}#thread=${threadId}&doc=${docId}`);
+    await detail.getByText(idea[0].text).first().waitFor();
+    await page.locator('.knowledge-document').waitFor();
+    await page.locator('.knowledge-document').getByText('A failed payment is retried once.').waitFor();
+    assert.equal(await page.locator('[data-testid=document-thread-link]').count(), 0, 'No redundant thread link when already inside that thread');
+    await page.getByRole('button', { name: 'Close knowledge' }).click();
+    await detail.getByRole('region', { name: 'Artifacts', exact: true }).waitFor();
+    assert.equal(await page.evaluate(() => window.location.hash), `#thread=${threadId}`, 'Closing the deep-linked document clears &doc= from the hash');
+    console.log('PASS deep link: #thread=<id>&doc=<docId> opens the decision document in thread context.');
   }
 
   assert.deepEqual(errors, []);
