@@ -408,17 +408,15 @@ impl Provider {
     }
 
     /// Prompt: posts to `user` in their direct conversation with the app (under `thread` when
-    /// given; when `reply_broadcast` is true and `thread` is `Some`, also surfaces the reply in
-    /// the DM timeline so the provider notifies the member): `section` above a button for each of
-    /// `options` when given, and `text` (the full prompt, options numbered) where buttons do not
-    /// show. Returns the conversation and the message's id there.
+    /// given): `section` above a button for each of `options` when given, and `text` (the full
+    /// prompt, options numbered) where buttons do not show. Returns the conversation and the
+    /// message's id there.
     #[allow(clippy::too_many_arguments)]
     async fn post_prompt(
         self,
         install: &Install,
         user: &str,
         thread: Option<&str>,
-        reply_broadcast: bool,
         text: &str,
         section: &str,
         prompt: Uuid,
@@ -432,33 +430,7 @@ impl Provider {
                     .map(|(card, link)| slack::prompt_card_blocks(card, prompt, options, link))
                     .filter(|blocks| !blocks.is_empty())
                     .unwrap_or_else(|| slack::prompt_blocks(section, prompt, options));
-                match (thread, reply_broadcast) {
-                    (Some(ts), true) => {
-                        slack::api::post_blocks_broadcast(&install.token, user, ts, text, blocks)
-                            .await
-                    }
-                    _ => slack::api::post_blocks(&install.token, user, thread, text, blocks).await,
-                }
-            }
-        }
-    }
-
-    /// Prompt: replaces a card that has no options (a teammate's messages) at `ts`.
-    async fn update_prompt(
-        self,
-        install: &Install,
-        conversation: &str,
-        ts: &str,
-        text: &str,
-        card: &Value,
-        link: &str,
-    ) -> AppResult<()> {
-        match self {
-            Provider::Slack => {
-                let blocks = slack::prompt_card_blocks(card, Uuid::nil(), &[], link);
-                slack::api::update_blocks(&install.token, conversation, ts, text, blocks)
-                    .await
-                    .map(drop)
+                slack::api::post_blocks(&install.token, user, thread, text, blocks).await
             }
         }
     }
