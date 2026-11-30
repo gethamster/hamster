@@ -4,9 +4,7 @@
 //! inside the relay's envelope. A project corpus of about 1.9 MB of documents no longer
 //! fits in one reply, so the agent reads a revision in pages of bounded size: it pins the
 //! revision of the first page and asks for the files after the last path it received.
-use super::{
-    AppResult, Authority, ManifestFile, Snapshot, Storage, authorize, filter_snapshot, manifest_at,
-};
+use super::{AppResult, Authority, ManifestFile, Storage, authorize, manifest_at, readable_files};
 use crate::AppState;
 use futures::{StreamExt, TryStreamExt};
 use serde::Deserialize;
@@ -35,24 +33,22 @@ pub(super) async fn read(
 ) -> AppResult<Value> {
     authorize(state, grant, "read").await?;
     let (revision, manifest) = manifest_at(state, grant.project_id, revision, storage).await?;
-    let (files, next) = take(after(manifest.files, page.after.as_deref()), storage).await?;
-    let mut snapshot = Snapshot {
-        revision,
-        parent_revision: manifest.parent_revision,
-        files,
-    };
-    filter_snapshot(state, grant, &mut snapshot).await?;
+    let candidates = after(manifest.files, page.after.as_deref());
+    let (files, next) = take(state, grant, candidates, storage).await?;
+    let visible = readable_files(state, grant, files.iter().map(|file| file.0).collect()).await?;
     authorize(state, grant, "read").await?;
-    let files: Vec<Value> = snapshot
-        .files
+    if files.iter().any(|file| !visible.contains(&file.0)) {
+        return Err(crate::error::AppError::Forbidden);
+    }
+    let files: Vec<Value> = files
         .into_iter()
         .map(|(id, path, content, object)| {
             json!({"id":id,"path":path,"content":content,"object":object})
         })
         .collect();
     Ok(json!({
-        "revision": snapshot.revision,
-        "parentRevision": snapshot.parent_revision,
+        "revision": revision,
+        "parentRevision": manifest.parent_revision,
         "files": files,
         "next": next,
     }))
@@ -74,22 +70,35 @@ fn fits(taken: usize, used: usize, size: usize) -> bool {
 type Taken = Vec<(Uuid, String, String, super::storage::ObjectRef)>;
 
 /// Reads documents in order until the page is full. The cursor is the last path taken.
-async fn take(files: Vec<ManifestFile>, storage: &Storage) -> AppResult<(Taken, Option<String>)> {
-    let mut contents = futures::stream::iter(files)
-        .map(|file| async move {
-            let bytes = storage.read(&file.object).await?;
-            let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
-            Ok::<_, crate::error::AppError>((file, content))
-        })
-        .buffered(8);
-    let (mut taken, mut used): (Taken, usize) = (Vec::new(), 0);
-    while let Some((file, content)) = contents.try_next().await? {
-        if !fits(taken.len(), used, content.len()) {
-            let cursor = taken.last().map(|file| file.1.clone());
-            return Ok((taken, cursor));
+async fn take(
+    state: &AppState,
+    grant: &Authority<'_>,
+    files: Vec<ManifestFile>,
+    storage: &Storage,
+) -> AppResult<(Taken, Option<String>)> {
+    let mut taken: Taken = Vec::new();
+    let mut used = 0;
+    let mut remaining = files.into_iter();
+    while remaining.len() > 0 {
+        let mut batch: Vec<_> = remaining.by_ref().take(64).collect();
+        let visible =
+            readable_files(state, grant, batch.iter().map(|file| file.id).collect()).await?;
+        batch.retain(|file| visible.contains(&file.id));
+        let mut contents = futures::stream::iter(batch)
+            .map(|file| async move {
+                let bytes = storage.read(&file.object).await?;
+                let content = String::from_utf8(bytes).map_err(anyhow::Error::from)?;
+                Ok::<_, crate::error::AppError>((file, content))
+            })
+            .buffered(8);
+        while let Some((file, content)) = contents.try_next().await? {
+            if !fits(taken.len(), used, content.len()) {
+                let cursor = taken.last().map(|file| file.1.clone());
+                return Ok((taken, cursor));
+            }
+            used += content.len();
+            taken.push((file.id, file.path, content, file.object));
         }
-        used += content.len();
-        taken.push((file.id, file.path, content, file.object));
     }
     Ok((taken, None))
 }

@@ -17,7 +17,7 @@ const summary=index=>({id:`t${index}`,orgId:'org-1',projectId:'project-1',projec
 const detail=id=>{const {lastMessage:_,...fields}=summary(Number(id.slice(1)));return {...fields,messages:[{id:'m1',authorId:'owner',author:'Owner',text:`Detail of ${id}`,at:'2026-11-07T10:00:00Z'}],members:[{id:'owner',name:'Owner'}],permissions:{},records:{artifacts:[],prototypes:[],releases:[],approvals:[]},discussions:[],knowledgeProposals:[],acceptedKnowledge:[],conversationId:null};};
 const TOTAL=120, lists=[], details=[];
 // `failPages`: the status a page after the first answers with, or false.
-let listGate=null, failPages=false;
+let listGate=null, detailGate=null, failPages=false;
 await page.route('**/api/**',route=>reply(route,[]));
 await page.route('**/auth/session',route=>reply(route,{user:{id:'owner',name:'Owner'},csrfToken:'fixture',organizations:[{id:'org-1',name:'Fixture'}],projects:[{id:'project-1',orgId:'org-1',name:'Studio'}]}));
 await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
@@ -28,7 +28,12 @@ await page.route(url=>url.pathname==='/api/v1/threads',async route=>{
  const end=Math.min(start+limit,TOTAL);
  return reply(route,{threads:Array.from({length:end-start},(_,i)=>summary(start+i)),nextCursor:end<TOTAL?String(end):null});
 });
-await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),route=>{const id=new URL(route.request().url()).pathname.split('/').pop();details.push(id);return reply(route,detail(id));});
+await page.route(url=>url.pathname.startsWith('/api/v1/threads/'),async route=>{
+ const id=new URL(route.request().url()).pathname.split('/').pop();details.push(id);
+ if(detailGate)await detailGate;
+ if(id==='missing')return route.fulfill({status:404,contentType:'application/json',body:JSON.stringify({error:'Thread not found.'})}).catch(()=>{});
+ return reply(route,detail(id));
+});
 const row=index=>page.getByRole('button',{name:new RegExp(`^Thread ${index}\\b`)});
 try {
  const base=server.resolvedUrls.local[0];
@@ -83,16 +88,40 @@ try {
  await row(117).waitFor();
  await page.getByRole('textbox',{name:'Search threads'}).fill('');
 
- // A link to a thread on the third page loads pages until it appears.
+ // A deep link to a thread beyond the loaded pages goes straight to the thread loading view
+ // without flashing the thread list, and renders as soon as the thread detail answers.
+ let releaseList, releaseDetail;
+ listGate=new Promise(done=>{releaseList=done});
+ detailGate=new Promise(done=>{releaseDetail=done});
  await page.goto(`${base}tests/thread-list.html#thread=t115`);
+ await page.getByText('Loading thread…',{exact:true}).waitFor({state:'attached'});
+ assert.equal(await page.getByRole('textbox',{name:'Search threads'}).count(),0,'a thread deep-link never flashes the thread list');
+ releaseDetail();detailGate=null;
  await page.getByText('Detail of t115').first().waitFor();
- assert.ok(lists.some(search=>search.includes('cursor=100')),'a linked thread beyond the loaded pages loads them');
+ assert.equal(await page.getByRole('textbox',{name:'Search threads'}).count(),0,'thread detail renders without waiting for the list');
+ releaseList();listGate=null;
+
+ // A deep link carrying project query/hash params also opens directly without flashing the list.
+ listGate=new Promise(done=>{releaseList=done});
+ await page.goto(`${base}tests/thread-list.html?project=project-1#thread=t114&project=project-1`);
+ await page.getByText('Detail of t114').first().waitFor();
+ assert.equal(await page.getByRole('textbox',{name:'Search threads'}).count(),0,'a project-scoped thread deep-link never flashes the list');
+ releaseList();listGate=null;
+
+ // A deep link to a missing thread shows the error in place with Back to threads, never flashing the list.
+ listGate=new Promise(done=>{releaseList=done});
+ await page.goto(`${base}tests/thread-list.html#thread=missing`);
+ await page.getByRole('alert').filter({hasText:'Thread not found.'}).waitFor();
+ assert.equal(await page.getByRole('textbox',{name:'Search threads'}).count(),0,'a missing thread deep-link never flashes the list');
+ releaseList();listGate=null;
+ await page.getByRole('button',{name:'Back to threads'}).click();
+ await row(0).waitFor();
 
  // A reload shows the tab's last first page while the first poll is still pending.
  let release;listGate=new Promise(done=>{release=done});
  await page.goto(`${base}tests/thread-list.html`);
  await row(0).waitFor({timeout:2000});
  release();listGate=null;
- console.log('A linked thread on page 3 loaded; a reload showed the cached list before the poll answered.');
+ console.log('A linked thread on page 3 opened directly with no list flash; missing thread showed an error with Back to threads; reload showed the cached list before the poll answered.');
  assert.deepEqual(errors,[]);
 } catch (error) { console.error('PAGE ERRORS',errors); throw error; } finally {await browser.close();await server.close()}
