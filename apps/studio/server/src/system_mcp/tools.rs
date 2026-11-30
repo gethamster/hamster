@@ -2134,7 +2134,7 @@ fn untrusted(operation: &str) -> &'static [&'static str] {
         // Members' names and what their local sessions said they work on.
         "threads.join" => &["record", "involved", "overlap"],
         // Titles, notes and decisions other people wrote on the overlapping threads.
-        "threads.overlaps" => &["overlaps", "notice"],
+        "threads.overlaps" => &["overlaps", "related", "join", "notice", "relatedNotice"],
         // Telemetry carries what the project's own software and its users sent.
         o if o.starts_with("signals.") || o.starts_with("incidents.") => &[
             "items",

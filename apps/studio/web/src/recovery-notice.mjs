@@ -28,10 +28,12 @@ export function isRecoveryProgress(work) {
 export function recoveryNotice(recovery) {
   if (!recovery) return null;
   // A planned move to Docker is not a loss: a plain line, never a warning.
+  // It names the Docker command that asked for it, when the sandbox recorded one.
   if (recovery.moved && !recovery.filesLost) {
-    return { quiet: true, title: 'Moved to Docker', detail: recovery.reconciledAt
+    const because = recovery.trigger ? `Moved because the agent ran: ${recovery.trigger}. ` : '';
+    return { quiet: true, title: 'Moved to Docker', detail: because + (recovery.reconciledAt
       ? 'Validation was rerun in the delivery sandbox that can run Docker.'
-      : 'The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.' };
+      : 'The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.') };
   }
   if (recovery.reconciledAt) {
     return { quiet: true, title: 'Delivery sandbox recovered', detail: 'Validation was rerun in the recovered delivery sandbox.' };

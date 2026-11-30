@@ -288,6 +288,17 @@
           }
         },
         {
+          "id": "D98",
+          "label": "Follow-up work joins the finished thread, nobody is alerted",
+          "actor": "bot",
+          "built": true,
+          "proof": "local",
+          "link": {
+            "file": "19-local-dev.json",
+            "step": "follow-ups-join-the-finished-thread"
+          }
+        },
+        {
           "id": "D96",
           "label": "No code edits before a join",
           "actor": "bot",

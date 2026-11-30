@@ -36,7 +36,7 @@ try {
   // A move to Docker is said as a move, in a plain line; a real loss keeps its notice.
   for (const name of ['moved', 'lost']) await panel(name).getByRole('button', { name: 'Details', exact: true }).click();
   const moved = panel('moved').locator('.recovery-notice');
-  assert.equal(await moved.innerText(), 'Moved to Docker. The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.');
+  assert.equal(await moved.innerText(), 'Moved to Docker. Moved because the agent ran: docker compose up -d. The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.');
   assert.equal(await moved.evaluate(el => el.classList.contains('recovery-notice-quiet')), true, 'a move is not a warning');
   assert.match(await panel('lost').locator('.recovery-notice').innerText(), /^Delivery sandbox replaced\. Code was restored to a checkpoint from about 40 seconds before the loss/);
   const shots = process.env.MOVE_SHOTS;
