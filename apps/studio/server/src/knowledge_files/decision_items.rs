@@ -66,20 +66,46 @@ async fn read_authorized(state: &AppState, authority: Authority<'_>) -> AppResul
         grant: None,
         native: None,
     };
+    // Batch the latest direct receipt lookup and per-file resource governance check
+    // instead of running N sequential queries per selected document.
+    let mut latest_receipts =
+        acceptance::latest_direct_receipts(state, authority.project_id, &ids).await?;
+    let decidable: BTreeSet<Uuid> = if let Some(member) = &member {
+        let member_authority = &member_authority;
+        let governed: BTreeSet<Uuid> =
+            sqlx::query_scalar("SELECT id FROM resources WHERE id=ANY($1)")
+                .bind(&ids)
+                .fetch_all(&member.pool)
+                .await?
+                .into_iter()
+                .collect();
+        let checked: Vec<Option<Uuid>> =
+            futures::stream::iter(ids.iter().copied().filter(|id| governed.contains(id)))
+                .map(|id| async move {
+                    match authorize_file(member, &member_authority, id, "approve").await {
+                        Ok(()) => Ok(Some(id)),
+                        Err(AppError::Forbidden | AppError::NotFound) => Ok(None),
+                        Err(error) => Err(error),
+                    }
+                })
+                .buffered(16)
+                .try_collect()
+                .await?;
+        let mut allowed: BTreeSet<Uuid> = ids
+            .iter()
+            .copied()
+            .filter(|id| !governed.contains(id))
+            .collect();
+        allowed.extend(checked.into_iter().flatten());
+        allowed
+    } else {
+        BTreeSet::new()
+    };
     let mut items = Vec::new();
     for node in selected {
         let concept = node.concept.as_ref().expect("selected parsed concept");
         let mut item = graph.summary(node.id);
-        let can_decide = match &member {
-            Some(member) => {
-                match authorize_file(member, &member_authority, node.id, "approve").await {
-                    Ok(()) => true,
-                    Err(AppError::Forbidden | AppError::NotFound) => false,
-                    Err(error) => return Err(error),
-                }
-            }
-            None => false,
-        };
+        let can_decide = decidable.contains(&node.id);
         item["canDecide"] = json!(can_decide);
         item["kind"] = json!(if concept.status.is_none() {
             "recordedKnowledge"
@@ -104,20 +130,9 @@ async fn read_authorized(state: &AppState, authority: Authority<'_>) -> AppResul
                 && item["recordedBy"]["actorId"].as_str()
                     == Some(authority.actor_id.to_string().as_str())
         );
-        let receipts = acceptance::receipts(state, authority.project_id, node.id).await?;
         // Only receipts for this record, never receipts accepting another, possibly private,
         // record that superseded it.
-        item["latestDecision"] = receipts
-            .as_array()
-            .and_then(|rows| {
-                rows.iter().find(|receipt| {
-                    !receipt["superseded"]
-                        .as_array()
-                        .is_some_and(|ids| ids.iter().any(|id| id == &json!(node.id)))
-                })
-            })
-            .cloned()
-            .unwrap_or(Value::Null);
+        item["latestDecision"] = latest_receipts.remove(&node.id).unwrap_or(Value::Null);
         if let Some(receipt) = item["latestDecision"].as_object_mut() {
             receipt.remove("actorId");
         }

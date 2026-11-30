@@ -662,6 +662,14 @@ async fn native_operation_inner(
     } else {
         state
     };
+    let state = if matches!(
+        input.capability.as_str(),
+        "budget.policy" | "budget.reserve" | "budget.settle"
+    ) {
+        crate::model_access::admission_pool::state(&state)
+    } else {
+        state
+    };
     let runtime = minion.is_some()
         && system_identity::RUNTIME_CAPABILITIES.contains(&input.capability.as_str());
     let mut context = native_context(
@@ -720,7 +728,8 @@ async fn native_operation_inner(
         arguments["scope"]["sandboxBindingId"] = serde_json::json!(
             crate::team_work::minion::requested_binding(&headers)?.ok_or(AppError::Forbidden)?
         );
-        let result = budgets::execute(&state, &input.capability, arguments).await?;
+        let result =
+            budgets::execute_scoped(&state, &context, &input.capability, arguments).await?;
         if let Some(guard) = guard {
             guard.commit().await?;
         }
