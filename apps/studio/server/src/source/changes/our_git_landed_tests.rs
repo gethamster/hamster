@@ -121,7 +121,38 @@ async fn landed(pool: sqlx::PgPool) -> anyhow::Result<()> {
     git(&repo, &["checkout", "-q", "main"])?;
     let pending = Uuid::new_v4();
     sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state) VALUES($1,$2,$3,$4,$5,$6,$7,$8,'pending')")
-        .bind(pending).bind(project).bind(open_thread).bind(repository).bind(&base).bind(&head).bind(&tree).bind(actor).execute(&pool).await?;
+        .bind(pending).bind(project).bind(open_thread).bind(repository).bind(&base).bind(&heads[0].0).bind(&heads[0].1).bind(actor).execute(&pool).await?;
+    let mut revision = pool.begin().await?;
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *revision)
+        .await?;
+    sqlx::query("UPDATE source_submissions SET head_sha=$2,tree_sha=$3 WHERE id=$1")
+        .bind(pending)
+        .bind(&head)
+        .bind(&tree)
+        .execute(&mut *revision)
+        .await?;
+    let pass = super::landed::pass(&state);
+    let publish_revision = async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(holder)
+            .fetch_one(&pool)
+            .await?
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            revision.commit().await
+        })
+        .await??;
+        anyhow::Ok(())
+    };
+    let (settled, published) = tokio::join!(pass, publish_revision);
+    published?;
+    settled?;
+    assert_eq!(state_of(&pool, pending).await?, "pending");
     reconcile::pass(&state).await?;
     assert_eq!(state_of(&pool, pending).await?, "pending");
     server.abort();
