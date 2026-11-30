@@ -158,6 +158,8 @@ fn chief(layout: &Layout, secrets: &Secrets, artifacts: &Artifacts) -> Result<Co
         ("SYSTEM_AGENT_NATIVE_BUDGETS", "1".into()),
         ("SYSTEM_AGENT_MODEL_PROVIDER", "vertex".into()),
         ("SYSTEM_AGENT_MODEL_ID", MODEL.into()),
+        // The local profile names the Vertex endpoint at startup, so it needs the project.
+        ("GOOGLE_CLOUD_PROJECT", gateway::vertex_project()?),
         // The host bridge holds no model credential; Chief reasons in its workspace sandbox.
         (
             "SYSTEM_OBSERVATION_SPOOL",
