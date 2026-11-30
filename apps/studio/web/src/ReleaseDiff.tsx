@@ -10,7 +10,7 @@ function lineClass(line: string) {
   return undefined;
 }
 
-/** A change's files beside the selected file's diff; on a phone the file list sits above the diff. */
+/** A change's files beside the selected file's diff; in a narrow panel the file list sits above the diff. */
 export function ReleaseDiff({ change, file, onFile }: { change: Pick<ReleaseChange, 'files' | 'diff'>; file: string | null; onFile: (path: string) => void }) {
   const files = change.files ?? [];
   const selected = files.find(item => item.path === file) ?? files[0];
