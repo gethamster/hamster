@@ -525,3 +525,82 @@ async fn postgres_unreadable_backend_credentials_never_stop_sign_in() -> anyhow:
     })
     .await
 }
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_a_member_whose_telemetry_thread_predates_untyped_threads_adds_another_application()
+-> anyhow::Result<()> {
+    let url = std::env::var("TEST_DATABASE_URL")?;
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    let fixture = Fixture::default();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let origin = format!("http://{}", listener.local_addr()?);
+    let routes = Router::new().fallback(answer).with_state(fixture.clone());
+    tokio::spawn(axum::serve(listener, routes).into_future());
+    // SAFETY: database tests run one per process (scripts/database_tests.py).
+    unsafe {
+        std::env::set_var("STUDIO_SIGNALS_URL", &origin);
+        std::env::set_var("STUDIO_HARNESS_URL", &origin);
+        std::env::set_var(
+            "STUDIO_HARNESS_SERVICE_SECRET",
+            "instance-telemetry-secret-of-32-bytes",
+        );
+    }
+    studio_db::test_util::isolated(
+        "instance_telemetry_recorded_thread",
+        move |pool| async move {
+            let authz = crate::authz::Authorization::new(pool.clone()).await?;
+            let browser = Browser::sign_in(crate::router(state(pool.clone(), url, authz))).await?;
+            let (_, session) = browser.get("/auth/session").await?;
+            let org: Uuid = session["organizations"][0]["id"]
+                .as_str()
+                .expect("an organization")
+                .parse()?;
+            configure(Some(org), org);
+            let admin = format!("/api/v1/admin/organizations/{org}/projects");
+            let (_, project) = browser
+                .send("POST", &admin, Some(json!({"name":"First"})))
+                .await?;
+            let project: Uuid = project["id"].as_str().expect("a project").parse()?;
+            *fixture.projects.lock().unwrap() = vec![project.to_string()];
+            let telemetry = format!("/api/v1/organizations/{org}/projects/{project}/telemetry");
+            let add = || {
+                browser.send(
+                "POST",
+                &telemetry,
+                Some(json!({"operationId":Uuid::new_v4(),"environment":"production","name":"web"})),
+            )
+            };
+            let (status, created) = add().await?;
+            assert_eq!(status, StatusCode::OK, "{created}");
+
+            // The thread request as Studio recorded it while threads still had a kind and parents.
+            let recorded = json!({"orgId":org,"projectId":project,"idea":"Telemetry investigations",
+            "threadKind":"work","parentThreadIds":[]});
+            sqlx::query("UPDATE commands SET request=$2,payload_hash=$3 WHERE operation_id=$1")
+                .bind(format!("telemetry-diagnostics:{project}"))
+                .bind(&recorded)
+                .bind(crate::workspace::request_hash(&recorded)?)
+                .execute(&pool)
+                .await?;
+
+            let (status, added) = add().await?;
+            assert_eq!(status, StatusCode::OK, "{added}");
+            let threads: Vec<Value> = fixture
+                .seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|seen| seen.path == "/v1/telemetry/sources")
+                .map(|seen| seen.body["thread_id"].clone())
+                .collect();
+            assert_eq!(threads.len(), 2, "{threads:?}");
+            assert_eq!(
+                threads[0], threads[1],
+                "both applications report to one thread"
+            );
+            Ok(())
+        },
+    )
+    .await
+}

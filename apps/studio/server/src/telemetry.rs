@@ -212,21 +212,34 @@ async fn create(
     let (tenant, backend) = crate::integrations::telemetry_scope(&state.pool, org, project).await?;
     let client = Clients::configured(org)?.within_signals_project(project);
     require_local_producer(&client, &backend, &tenant)?;
-    let thread = crate::workspace::create_thread_as(
-        &state,
-        user.user_id,
-        crate::workspace::CreateThread {
-            org_id: org,
-            project_id: Some(project),
-            idea: "Telemetry investigations".into(),
-            operation_id: format!("telemetry-diagnostics:{project}"),
-            attachment_ids: vec![],
-        },
+    let operation_id = format!("telemetry-diagnostics:{project}");
+    let recorded: Option<String> = sqlx::query_scalar(
+        "SELECT result->>'id' FROM commands WHERE org_id=$1 AND actor_id=$2 AND operation_id=$3 AND kind='thread_create' AND state='complete'",
     )
-    .await?;
-    let thread_id = thread["id"]
-        .as_str()
-        .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?;
+    .bind(org)
+    .bind(user.user_id)
+    .bind(&operation_id)
+    .fetch_optional(&state.pool)
+    .await?
+    .flatten();
+    let thread_id = match recorded {
+        Some(id) => id,
+        None => crate::workspace::create_thread_as(
+            &state,
+            user.user_id,
+            crate::workspace::CreateThread {
+                org_id: org,
+                project_id: Some(project),
+                idea: "Telemetry investigations".into(),
+                operation_id,
+                attachment_ids: vec![],
+            },
+        )
+        .await?["id"]
+            .as_str()
+            .ok_or_else(|| AppError::Unavailable("Diagnostic thread was not created.".into()))?
+            .to_owned(),
+    };
     client.signals(&backend,&tenant,&["v1","telemetry","sources"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"thread_id":thread_id})).await?;
     let result=client.signals(&backend,&tenant,&["v1","telemetry","credentials"],&input.operation_id.to_string(),&json!({"project_id":backend,"scope":"product","environment":input.environment,"name":input.name})).await?;
     crate::integrations::keep_telemetry_scope(&state.pool, project, &tenant, &backend).await?;
