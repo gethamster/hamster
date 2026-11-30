@@ -293,7 +293,11 @@ pub(super) async fn submit_as(
     let files = file_stats.as_ref().and_then(|stats| {
         serde_json::from_value::<Vec<serde_json::Value>>(stats["files"].clone()).ok()
     });
-    let landed = (submitted == "pending").then(|| super::landing::Landing::Tree(tree.clone()));
+    let landed = match submitted {
+        "pending" => Some(super::landing::Landing::Tree(tree.clone())),
+        "held" => super::landing::landing(&checkout, &base, &head).await.ok(),
+        _ => None,
+    };
     super::changes::our_git::patch::keep_from(
         state,
         &checkout,
@@ -318,21 +322,86 @@ pub(super) async fn submit_as(
             crate::team_work::completion::delivered_description(&mut tx, input.thread_id).await?
         }
     };
-    let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
-        .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
-        .bind(base).bind(&head).bind(tree).bind(actor).bind(submitted).bind(file_stats).bind(description).execute(&mut *tx).await?;
-    if inserted.rows_affected() == 0 {
-        let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
-            .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
-            .bind(head).fetch_one(&mut *tx).await?;
-        if !matches {
-            return Err(AppError::Conflict("Submission identity was reused.".into()));
+    // Lock the thread's latest submission in this repository so a new head advances an
+    // existing held submission in place instead of orphaning it, and concurrent
+    // `our_git_reconcile` + `team.source.submit` cannot create duplicate active rows.
+    let latest: Option<(Uuid, String, String, bool)> = sqlx::query_as(
+        "SELECT id,state,head_sha,approved_by IS NOT NULL FROM source_submissions \
+         WHERE thread_id=$1 AND project_id=$2 AND repository_id=$3 AND source_branch IS NULL \
+         ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE",
+    )
+    .bind(input.thread_id)
+    .bind(project)
+    .bind(repository_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (submission_id, replaced_head) = match latest {
+        Some((existing_id, existing_state, existing_head, approved))
+            if existing_state == "held" =>
+        {
+            let keep_approval = approved && existing_head == head && submitted == "pending";
+            let next_state = if keep_approval { "approved" } else { submitted };
+            sqlx::query(
+                "UPDATE source_submissions \
+                 SET base_sha=$2,head_sha=$3,tree_sha=$4,state=$5,merge_sha=NULL,\
+                     approved_by=CASE WHEN $6 THEN approved_by END,\
+                     approved_at=CASE WHEN $6 THEN approved_at END,\
+                     file_stats=COALESCE($7,file_stats),\
+                     description=COALESCE($8,description),\
+                     updated_at=now() \
+                 WHERE id=$1 AND state='held'",
+            )
+            .bind(existing_id)
+            .bind(&base)
+            .bind(&head)
+            .bind(&tree)
+            .bind(next_state)
+            .bind(keep_approval)
+            .bind(&file_stats)
+            .bind(&description)
+            .execute(&mut *tx)
+            .await?;
+            let replaced = (existing_head != head).then_some(existing_head);
+            (existing_id, replaced)
         }
-    }
+        Some((existing_id, existing_state, existing_head, _))
+            if matches!(existing_state.as_str(), "pending" | "approved")
+                && existing_head == head =>
+        {
+            if description.is_some() {
+                sqlx::query(
+                    "UPDATE source_submissions SET description=COALESCE(description,$2),updated_at=now() \
+                     WHERE id=$1 AND description IS NULL",
+                )
+                .bind(existing_id)
+                .bind(&description)
+                .execute(&mut *tx)
+                .await?;
+            }
+            (existing_id, None)
+        }
+        _ => {
+            let inserted = sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,requested_by,state,file_stats,description) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING")
+                .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
+                .bind(&base).bind(&head).bind(&tree).bind(actor).bind(submitted).bind(&file_stats).bind(&description).execute(&mut *tx).await?;
+            if inserted.rows_affected() == 0 {
+                let matches: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM source_submissions WHERE id=$1 AND project_id=$2 AND thread_id=$3 AND repository_id=$4 AND head_sha=$5)")
+                    .bind(input.operation_id).bind(project).bind(input.thread_id).bind(repository_id)
+                    .bind(&head).fetch_one(&mut *tx).await?;
+                if !matches {
+                    return Err(AppError::Conflict("Submission identity was reused.".into()));
+                }
+            }
+            (input.operation_id, None)
+        }
+    };
     tx.commit().await?;
+    if let Some(old_head) = replaced_head {
+        super::changes::our_git::patch::replaced(state, repository_id, &old_head).await;
+    }
     // The thread's walkthrough is the change's evidence too.
-    crate::team_work::screenshot::to_submission(state, actor, input.operation_id).await;
-    Ok(json!({"id":input.operation_id}))
+    crate::team_work::screenshot::to_submission(state, actor, submission_id).await;
+    Ok(json!({"id":submission_id}))
 }
 
 /// The branch a submission was frozen from: the member's branch it was raised from, or

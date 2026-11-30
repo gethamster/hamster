@@ -3356,4 +3356,360 @@ async fn postgres_discovery_click_pending_dedup_waking_and_failure_restore() -> 
     .await
 }
 
+#[test]
+fn resolved_and_progress_cards_preserve_content_across_all_five_dm_kinds() {
+    use super::super::slack::{PromptProgress, outcome_blocks, progress_blocks};
+
+    // 1. Teammate message (single + burst): answered in Hamster and answered in Slack.
+    let single_msg = json!({
+        "messageId": "msg-1",
+        "from": {"name": "Max Tuzzolino"},
+        "body": "Can you check the rollout logs?\nAlso verify the Slack DM cards.",
+        "sentAt": "2026-11-30T07:52:00Z",
+        "thread": {"threadId": "t-1", "title": "Slack DM cards"},
+        "parent": {"yours": true, "body": "Pushing the fix now"},
+    });
+    let (card, link) = group_card(
+        &json!({"from": "Max Tuzzolino"}),
+        &[single_msg],
+        "https://s",
+    );
+    let mut msg_detail = json!({
+        "from": "Max Tuzzolino",
+        "link": link,
+        "card": card,
+        "outcome": {"elsewhere": true, "at": 1_795_653_908},
+    });
+    let (text, blocks) = outcome_blocks(&lead(&msg_detail), &msg_detail);
+    let all = texts(&blocks);
+    assert_eq!(
+        blocks[2]["text"]["text"],
+        ">Can you check the rollout logs?\n>Also verify the Slack DM cards."
+    );
+    assert!(
+        all.contains("Max Tuzzolino replied to your message")
+            && all.contains("on “Slack DM cards”")
+            && all.contains(
+                ":white_check_mark: Answered in <https://s/#thread=t-1&message=msg-1|Hamster>"
+            ),
+        "{all}"
+    );
+    assert!(
+        text.contains("Can you check the rollout logs?"),
+        "fallback text must keep message body: {text}"
+    );
+    assert!(!all.contains("\"actions\""), "{all}");
+    assert!(!all.contains("Reply to answer"), "{all}");
+
+    // Answered in Slack ("Seen") on a burst of 10 messages (+2 more source line).
+    let burst: Vec<Value> = (1..=10)
+        .map(|i| {
+            json!({
+                "messageId": format!("m-{i}"),
+                "from": {"name": "Max Tuzzolino"},
+                "body": format!("Follow-up line {i}"),
+                "sentAt": format!("2026-11-30T07:52:{i:02}Z"),
+            })
+        })
+        .collect();
+    let (burst_card, _) = group_card(&json!({"from": "Max Tuzzolino"}), &burst, "https://s");
+    msg_detail["card"] = burst_card;
+    msg_detail["outcome"] = json!({"answer": "Seen", "by": "UEDWIN", "at": 1_795_653_908});
+    let (_, burst_blocks) = outcome_blocks("Max Tuzzolino sent you 10 messages.", &msg_detail);
+    let burst_all = texts(&burst_blocks);
+    assert!(
+        burst_all.contains(">Follow-up line 3")
+            && burst_all.contains(">Follow-up line 10")
+            && burst_all.contains("+2 more")
+            && burst_all.contains("*Seen* — answered by <@UEDWIN>"),
+        "{burst_all}"
+    );
+
+    // 2. Proposal review request: keeps full >90-char title once, reviewer note, and context.
+    let long_review_title = "Preserve full proposal titles and reviewer notes on resolved Slack DM cards across both Slack and Hamster resolution paths";
+    let review_event = json!({
+        "name": "thread.activity",
+        "data": {
+            "change": "review_requested",
+            "summary": "Ana asked for your review.",
+            "studioUrl": "https://s/#doc=1",
+            "about": {"kind": "document", "id": Uuid::new_v4(), "title": long_review_title},
+            "by": {"name": "Ana"},
+            "body": "Please double-check the edge case on bursts > 8 messages.",
+            "reviewWith": {"tool": "create"},
+            "data": {"revision": "rev-1"},
+        }
+    });
+    let mut review_detail = items(&review_event)[0].detail.clone();
+    review_detail["outcome"] =
+        json!({"answer": "Looks good to me", "by": "UEDWIN", "at": 1_795_653_908});
+    let (rev_text, rev_blocks) = outcome_blocks(&lead(&review_detail), &review_detail);
+    let rev_all = texts(&rev_blocks);
+    assert!(
+        rev_all.contains("Review for you · asked by Ana")
+            && rev_all.contains(long_review_title)
+            && rev_all.contains(">Please double-check the edge case on bursts &gt; 8 messages.")
+            && rev_all.contains("*Looks good to me* — answered by <@UEDWIN>"),
+        "{rev_all}"
+    );
+    assert_eq!(
+        rev_all.matches("Preserve full proposal titles").count(),
+        1,
+        "long review title must appear once without truncation: {rev_all}"
+    );
+    assert!(rev_text.contains(long_review_title), "{rev_text}");
+
+    // 3. Thread question: keeps full >90-char question once and thread context.
+    let long_question = "Should we reuse the existing delivery sandbox when the branch is rebased onto main, or always start a clean sandbox for verification?";
+    let (thread, q_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut q_event = thread_question(thread, q_id, true);
+    q_event["data"]["title"] = json!("Sandbox reuse");
+    q_event["data"]["questions"] = json!([{"id": q_id, "question": long_question}]);
+    let mut q_detail = items(&q_event)[0].detail.clone();
+    q_detail["outcome"] =
+        elsewhere(&json!({"name": "thread.updated", "data": {"change": "answered"}}));
+    let (q_text, q_blocks) = outcome_blocks(&lead(&q_detail), &q_detail);
+    let q_all = texts(&q_blocks);
+    assert!(
+        q_all.contains("Question for you · on “Sandbox reuse”")
+            && q_all.contains(long_question)
+            && q_all.contains(":white_check_mark: Answered in"),
+        "{q_all}"
+    );
+    assert_eq!(
+        q_all
+            .matches("Should we reuse the existing delivery sandbox")
+            .count(),
+        1,
+        "long question must appear once without truncation: {q_all}"
+    );
+    assert!(q_text.contains(long_question), "{q_text}");
+
+    // 4. Chief discovery_input (normal + studio_started): keeps full >90-char prompt in BOTH
+    //    progress_blocks and outcome_blocks.
+    let long_prompt = "Which rollout order should Chief use for the five Slack DM card kinds now that decision cards already preserve their descriptions?";
+    let disc_event = json!({
+        "name": "discovery.updated",
+        "data": {
+            "change": "input_required",
+            "invocationId": Uuid::new_v4(),
+            "studioUrl": "https://s/#chief",
+            "answerWith": {"tool": "update"},
+            "inputRequests": {
+                "req-1": {
+                    "prompt": long_prompt,
+                    "options": [{"id": "all", "label": "All 5 at once"}],
+                    "allowFreeform": true,
+                }
+            }
+        }
+    });
+    let mut disc_detail = items(&disc_event)[0].detail.clone();
+    let (prog_text, prog_blocks) = progress_blocks(
+        &lead(&disc_detail),
+        &disc_detail,
+        PromptProgress::Recording {
+            choice: "All 5 at once",
+        },
+    );
+    let prog_all = texts(&prog_blocks);
+    assert!(
+        prog_all.contains("Chief needs your input")
+            && prog_all.contains(long_prompt)
+            && prog_all.contains("Recording *All 5 at once*…"),
+        "{prog_all}"
+    );
+    assert!(prog_text.contains(long_prompt), "{prog_text}");
+
+    // Resolved in Slack:
+    disc_detail["outcome"] =
+        json!({"answer": "All 5 at once", "by": "UEDWIN", "at": 1_795_653_908});
+    let (_, disc_out_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
+    let disc_out_all = texts(&disc_out_blocks);
+    assert!(
+        disc_out_all.contains("Chief needs your input")
+            && disc_out_all.contains(long_prompt)
+            && disc_out_all.contains("*All 5 at once* — answered by <@UEDWIN>"),
+        "{disc_out_all}"
+    );
+
+    // studio_started (`notify: true`) resolved in Hamster:
+    disc_detail["notify"] = json!(true);
+    disc_detail["outcome"] = json!({"elsewhere": true, "at": 1_795_653_908});
+    let (_, studio_blocks) = outcome_blocks(&lead(&disc_detail), &disc_detail);
+    let studio_all = texts(&studio_blocks);
+    assert!(
+        studio_all.contains("Chief needs your input")
+            && studio_all.contains(long_prompt)
+            && studio_all.contains(":white_check_mark: Answered in <https://s/#chief|Hamster>"),
+        "{studio_all}"
+    );
+
+    // 5. Approval card: keeps full >90-char change title, context, timestamp, and diff size.
+    let long_change_title = "Generalize shared Slack DM card top blocks so resolved message, review, question, input, and approval cards keep full content";
+    let mut sub_event = submitted();
+    sub_event["timestamp"] = json!("2026-11-30T07:52:00Z");
+    sub_event["data"]["sourceChange"]["title"] = json!(long_change_title);
+    let mut app_detail = items(&sub_event)[0].detail.clone();
+    app_detail["outcome"] =
+        elsewhere(&json!({"name": "thread.updated", "data": {"change": "merged"}}));
+    let (app_text, app_blocks) = outcome_blocks(&lead(&app_detail), &app_detail);
+    let app_all = texts(&app_blocks);
+    assert!(
+        app_all.contains("Change to approve · on “Slack DM cards”")
+            && app_all.contains("<!date^")
+            && app_all.contains(long_change_title)
+            && app_all.contains("2 files, +81 −3")
+            && app_all.contains(":white_check_mark: *Approved · merged*"),
+        "{app_all}"
+    );
+    assert!(app_text.contains(long_change_title), "{app_text}");
+
+    // 6. Overflow "Show them here" progress with empty question omits blank section block.
+    let empty_overflow = json!({"summary": true, "total": 2});
+    let (ov_text, ov_blocks) = progress_blocks(
+        &lead(&empty_overflow),
+        &empty_overflow,
+        PromptProgress::LoadingItems,
+    );
+    assert_eq!(ov_blocks.len(), 2, "no empty section block: {ov_blocks:?}");
+    assert_eq!(ov_blocks[0]["type"], "divider");
+    assert_eq!(ov_blocks[1]["type"], "context");
+    assert!(ov_text.contains("Loading waiting items…"), "{ov_text}");
+}
+
+#[tokio::test]
+#[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+async fn postgres_render_outcome_rebuilds_teammate_message_card_and_falls_back_when_unreadable()
+-> anyhow::Result<()> {
+    let (slack_url, calls, _server) = mock_slack_server().await;
+    // SAFETY: database smokes run one at a time.
+    unsafe {
+        std::env::set_var("STUDIO_SLACK_API_URL", &slack_url);
+        std::env::set_var("STUDIO_HARNESS_SERVICE_SECRET", "m".repeat(48));
+    }
+    studio_db::test_util::isolated("chat_prompt_msg_outcome", |pool| async move {
+        let state = events::state_for(pool.clone()).await?;
+        let ana = events::member(&state, "Ana").await?;
+        let bob = roleplay_eval::teammate(&state, &ana, "Bob").await?;
+        let install_id = app(&pool, &ana).await?;
+        link(&pool, install_id, "UBOB", &bob).await?;
+        let fake_install = Install {
+            id: install_id,
+            provider: super::super::Provider::Slack,
+            project_id: Some(bob.project_id),
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+
+        // 1. Single message answered in Hamster (`elsewhere: true`): body rebuilt via message_get,
+        //    never stored in chat_prompts.detail.
+        let m1 = worker::run(
+            &state,
+            &ana,
+            "messages.send",
+            json!({"operationId": "mo-1", "body": "Did the deploy finish?", "memberId": bob.actor_id}),
+        )
+        .await?;
+        let m1_id = Uuid::parse_str(m1["messageId"].as_str().unwrap())?;
+        let p1_id = Uuid::new_v4();
+        sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail,state,conversation_id,message_ts) VALUES($1,$2,'UBOB','message',$3,$4,'closed','D1','100.1')")
+            .bind(p1_id).bind(install_id).bind(m1_id)
+            .bind(json!({"from": "Ana", "outcome": {"elsewhere": true, "at": 1_795_653_908}}))
+            .execute(&pool).await?;
+        let p1 = prompt(
+            &sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1"))
+                .bind(p1_id)
+                .fetch_one(&pool)
+                .await?,
+        );
+        render_outcome(&state, &fake_install, &p1, "D1", "100.1").await?;
+
+        // Verify chat_prompts.detail in DB still does not persist the private message body.
+        let stored: Value = sqlx::query_scalar("SELECT detail FROM chat_prompts WHERE id=$1")
+            .bind(p1_id)
+            .fetch_one(&pool)
+            .await?;
+        assert!(
+            !stored.to_string().contains("Did the deploy finish?"),
+            "private message body must not be persisted in chat_prompts.detail: {stored}"
+        );
+
+        // 2. Burst of 2 messages answered in Slack ("Seen"): both bodies rebuilt in order.
+        let m2 = worker::run(
+            &state,
+            &ana,
+            "messages.send",
+            json!({"operationId": "mo-2", "body": "First burst line", "memberId": bob.actor_id}),
+        )
+        .await?;
+        let m3 = worker::run(
+            &state,
+            &ana,
+            "messages.send",
+            json!({"operationId": "mo-3", "body": "Second burst line", "memberId": bob.actor_id}),
+        )
+        .await?;
+        let m2_id = Uuid::parse_str(m2["messageId"].as_str().unwrap())?;
+        let m3_id = Uuid::parse_str(m3["messageId"].as_str().unwrap())?;
+        let p2_id = Uuid::new_v4();
+        let p3_id = Uuid::new_v4();
+        let seen_outcome = json!({"from": "Ana", "outcome": {"answer": "Seen", "by": "UBOB", "at": 1_795_653_908}});
+        for (pid, mid) in [(p2_id, m2_id), (p3_id, m3_id)] {
+            sqlx::query("INSERT INTO chat_prompts(id,install_id,external_user_id,kind,target_id,detail,state,conversation_id,message_ts) VALUES($1,$2,'UBOB','message',$3,$4,'answered','D1','100.2')")
+                .bind(pid).bind(install_id).bind(mid).bind(&seen_outcome)
+                .execute(&pool).await?;
+        }
+        let p3 = prompt(
+            &sqlx::query(&format!("SELECT {PROMPT} FROM chat_prompts WHERE id=$1"))
+                .bind(p3_id)
+                .fetch_one(&pool)
+                .await?,
+        );
+        render_outcome(&state, &fake_install, &p3, "D1", "100.2").await?;
+
+        // 3. Revoked link fallback: gracefully renders "Ana sent you a message." + outcome.
+        sqlx::query("UPDATE chat_links SET revoked_at=now() WHERE install_id=$1 AND external_user_id='UBOB'")
+            .bind(install_id)
+            .execute(&pool)
+            .await?;
+        render_outcome(&state, &fake_install, &p1, "D1", "100.1").await?;
+
+        let updates: Vec<String> = calls
+            .lock()
+            .await
+            .iter()
+            .filter(|(m, _)| m == "chat.update")
+            .map(|(_, b)| {
+                url::form_urlencoded::parse(b.as_bytes())
+                    .find(|(k, _)| k == "blocks")
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        assert_eq!(updates.len(), 3, "{updates:?}");
+        assert!(
+            updates[0].contains(">Did the deploy finish?")
+                && updates[0].contains("Answered in Hamster"),
+            "{}",
+            updates[0]
+        );
+        assert!(
+            updates[1].contains(">First burst line\\n>Second burst line")
+                && updates[1].contains("*Seen* — answered by <@UBOB>"),
+            "{}",
+            updates[1]
+        );
+        assert!(
+            updates[2].contains("Ana sent you a message.")
+                && !updates[2].contains("Did the deploy finish?"),
+            "{}",
+            updates[2]
+        );
+        Ok(())
+    })
+    .await
+}
+
 mod burst;

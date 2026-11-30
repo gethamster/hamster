@@ -151,3 +151,33 @@ pub(crate) fn title_renamed(previous_key: Option<&str>, title: &str) -> bool {
     };
     recorded_title(previous).as_deref().unwrap_or("") != title.trim()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_mirror_formats_completed_outcome_with_result_title() {
+        let mut data = json!({
+            "change": "outcome",
+            "by": null,
+            "data": {
+                "state": "completed",
+                "reason": "Fix duplicate Delivery finished notifications"
+            }
+        });
+        describe_mirror(THREAD_ACTIVITY, "outcome", &mut data);
+        assert_eq!(
+            data["line"],
+            "Delivery finished: Fix duplicate Delivery finished notifications"
+        );
+
+        let mut bare = json!({
+            "change": "outcome",
+            "by": null,
+            "data": { "state": "completed" }
+        });
+        describe_mirror(THREAD_ACTIVITY, "outcome", &mut bare);
+        assert_eq!(bare["line"], "Delivery finished");
+    }
+}
