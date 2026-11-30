@@ -809,6 +809,106 @@ pub(crate) fn transcript_line(data: &Value) -> Option<String> {
     }
 }
 
+/// Locates `title` inside curly (`“…”`) or straight (`"…"`) quotes in `line`, returning
+/// `(title_start, title_end)` byte offsets so the surrounding quotes stay outside `<url|label>`.
+fn find_quoted_title(line: &str, title: &str) -> Option<(usize, usize)> {
+    let trimmed = title.trim();
+    let candidates: &[&str] = if trimmed == title {
+        &[title]
+    } else {
+        &[title, trimmed]
+    };
+    for candidate in candidates {
+        for (open, close) in [("“", "”"), ("\"", "\"")] {
+            let needle = format!("{open}{candidate}{close}");
+            if let Some(pos) = line.find(&needle) {
+                let start = pos + open.len();
+                let end = start + candidate.len();
+                return Some((start, end));
+            }
+        }
+    }
+    None
+}
+
+/// Formats a `thread.activity` change event (`change == "change"`) as raw Slack mrkdwn with
+/// the quoted change title hyperlinked to its Hamster Releases URL (`<url|title>`).
+///
+/// Returns `None` when the event is not a linkable change activity (different activity kind,
+/// missing or invalid `public_origin`, missing `project_id`, missing `about.id` or title, or
+/// the line does not contain the quoted title), so callers fall back to plain unlinked text.
+pub(crate) fn change_activity_mrkdwn(
+    data: &Value,
+    public_origin: &str,
+    project_id: Option<Uuid>,
+) -> Option<String> {
+    let kind = data["change"].as_str().or_else(|| data["kind"].as_str());
+    if kind != Some("change") {
+        return None;
+    }
+    if let Some(about_kind) = data["about"]["kind"].as_str()
+        && about_kind != "change"
+    {
+        return None;
+    }
+    let change_id = data["about"]["id"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    let project_id = data["projectId"]
+        .as_str()
+        .or_else(|| data["project"].as_str())
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .or(project_id)?;
+    let origin = public_origin.trim().trim_end_matches('/');
+    if !is_valid_studio_url(origin) {
+        return None;
+    }
+    let url = crate::system_mcp::links::change(origin, project_id, change_id);
+    if !is_valid_studio_url(&url) {
+        return None;
+    }
+    let line = data["line"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())?;
+    let raw_title = data["about"]["title"]
+        .as_str()
+        .or_else(|| data["data"]["title"].as_str())
+        .filter(|t| !t.trim().is_empty())?;
+
+    let (title_start, title_end) = find_quoted_title(line, raw_title)?;
+    let before = mrkdwn_escape_text(&line[..title_start]);
+    let after = mrkdwn_escape_text(&line[title_end..]);
+    let body = data["body"]
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+
+    let overhead = before.chars().count()
+        + after.chars().count()
+        + url.chars().count()
+        + 3 // `<url|...>`
+        + if body.is_some() { 2 } else { 0 }; // `_..._`
+    let room = SLACK_FIT.saturating_sub(overhead).max(1);
+    let label = fit_slack(&mrkdwn_link_label(raw_title), room);
+    let linked = format!("{before}<{url}|{label}>{after}");
+
+    match body {
+        Some(body) => {
+            let quoted = blockquote_body(&mrkdwn_escape_text(body));
+            let header = format!("_{linked}_");
+            let remaining = SLACK_FIT.saturating_sub(header.chars().count() + 1);
+            if remaining == 0 {
+                Some(header)
+            } else {
+                Some(format!("{header}\n{}", fit_slack(&quoted, remaining)))
+            }
+        }
+        None => Some(linked),
+    }
+}
+
 /// Closed and released threads do not gain a parent until they are open again.
 pub(crate) fn opens_parent(phase: &str, exists: bool) -> bool {
     exists || !matches!(phase, "released" | "closed")
@@ -1099,7 +1199,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
         return Ok(());
     };
     let Some(record) = sqlx::query(
-        "SELECT t.title, t.phase, r.org_id, \
+        "SELECT t.title, t.phase, r.org_id, r.project_id, \
                 cu.name AS creator_name, \
                 w.state AS work_state, \
                 COALESCE(k.state = 'closed', false) AS is_closed \
@@ -1119,6 +1219,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
     let title: String = record.get("title");
     let phase: String = record.get("phase");
     let org: Uuid = record.get("org_id");
+    let project_id: Option<Uuid> = record.get("project_id");
     let creator_name: Option<String> = record.get("creator_name");
     let work_state: Option<String> = record.get("work_state");
     let is_closed: bool = record.get("is_closed");
@@ -1172,6 +1273,7 @@ pub(crate) async fn project(state: &AppState, body: &str) -> AppResult<()> {
             &install,
             &list_channel,
             thread_id,
+            project_id,
             &title,
             effective_phase,
             &self_url,
@@ -1292,6 +1394,7 @@ async fn show_in_list(
     install: &super::Install,
     list_channel: &str,
     thread_id: Uuid,
+    project_id: Option<Uuid>,
     title: &str,
     phase: &str,
     self_url: &str,
@@ -1350,10 +1453,6 @@ async fn show_in_list(
     }
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
-        let Some(line) = transcript_line(&event["data"]) else {
-            return Ok(());
-        };
-        let line = fit_slack(&slack_safe(&line), SLACK_FIT);
         let (mut images, other) = activity_images(state, install, &event["data"]).await;
         // Member links are minted on the instance origin. Slack fetches and shows the public host.
         let public = super::public_origin(state);
@@ -1361,17 +1460,34 @@ async fn show_in_list(
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        // Inline images render as Slack image blocks without a duplicate hyperlink in the text;
-        // `fallback_text` keeps permanent links if Slack refuses the blocks or text is too long.
-        let inline_text = reply_text(&line, &other);
-        let fallback_text = fallback_reply_text(&public, &line, &images, &other);
-        replies.push(Reply {
-            text: inline_text,
-            fallback_text,
-            images,
-            key: activity_key(event),
-            raw_mrkdwn: false,
-        });
+        if images.is_empty()
+            && other.is_empty()
+            && let Some(formatted) = change_activity_mrkdwn(&event["data"], &public, project_id)
+        {
+            replies.push(Reply {
+                fallback_text: formatted.clone(),
+                text: formatted,
+                images: Vec::new(),
+                key: activity_key(event),
+                raw_mrkdwn: true,
+            });
+        } else {
+            let Some(line) = transcript_line(&event["data"]) else {
+                return Ok(());
+            };
+            let line = fit_slack(&slack_safe(&line), SLACK_FIT);
+            // Inline images render as Slack image blocks without a duplicate hyperlink in the text;
+            // `fallback_text` keeps permanent links if Slack refuses the blocks or text is too long.
+            let inline_text = reply_text(&line, &other);
+            let fallback_text = fallback_reply_text(&public, &line, &images, &other);
+            replies.push(Reply {
+                text: inline_text,
+                fallback_text,
+                images,
+                key: activity_key(event),
+                raw_mrkdwn: false,
+            });
+        }
     } else if event["data"]["change"].as_str() == Some("question") {
         let Some(questions) = event["data"]["questions"].as_array() else {
             return Ok(());
@@ -2924,6 +3040,7 @@ pub(super) mod tests {
                 &install,
                 "CREAD",
                 readable,
+                None,
                 "Checkout",
                 "building",
                 thread_link,
@@ -2977,6 +3094,7 @@ pub(super) mod tests {
                 &install,
                 "CREAD",
                 readable,
+                None,
                 "Checkout",
                 "building",
                 thread_link,
@@ -3006,6 +3124,7 @@ pub(super) mod tests {
                 &install,
                 "CREAD",
                 readable,
+                None,
                 "Checkout",
                 "released",
                 thread_link,
@@ -3034,6 +3153,7 @@ pub(super) mod tests {
                 &install,
                 "CSPLIT",
                 split,
+                None,
                 "Checkout",
                 "building",
                 thread_link,
@@ -3058,6 +3178,7 @@ pub(super) mod tests {
                 &install,
                 "CNONE",
                 secret,
+                None,
                 "Quiet",
                 "building",
                 thread_link,
@@ -3091,6 +3212,7 @@ pub(super) mod tests {
                     &install,
                     "CNONE",
                     restored,
+                    None,
                     "Checkout",
                     "building",
                     thread_link,
@@ -3115,6 +3237,7 @@ pub(super) mod tests {
                 &install,
                 "CUNLINK",
                 unlinked,
+                None,
                 "Checkout",
                 "building",
                 thread_link,
@@ -3137,6 +3260,7 @@ pub(super) mod tests {
                 &install,
                 "CPUB",
                 public,
+                None,
                 "Checkout",
                 "building",
                 thread_link,
@@ -3569,5 +3693,232 @@ pub(super) mod tests {
             Ok(())
         })
         .await
+    }
+
+    #[test]
+    fn change_activity_mrkdwn_hyperlinks_all_change_states() {
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let origin = "https://foundry.tryhamster.dev/";
+        let change_id = "submission:61cd791f-8d0e-820d-b576-4fe4bae57f05";
+        let expected_url = "https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=submission%3A61cd791f-8d0e-820d-b576-4fe4bae57f05";
+        let title = "Remove duplicate caption text and hyperlink on Slack inline images";
+
+        let cases = [
+            (
+                "raised",
+                format!("Edwin Chow raised the change “{title}”"),
+                format!("Edwin Chow raised the change “<{expected_url}|{title}>”"),
+            ),
+            (
+                "raised_awaiting",
+                format!("Edwin Chow raised the change “{title}”: awaiting review"),
+                format!("Edwin Chow raised the change “<{expected_url}|{title}>”: awaiting review"),
+            ),
+            (
+                "merged",
+                format!("Edwin Chow merged the change “{title}”"),
+                format!("Edwin Chow merged the change “<{expected_url}|{title}>”"),
+            ),
+            (
+                "merged_live_in_production",
+                format!("Edwin Chow merged the change “{title}” · live in production"),
+                format!(
+                    "Edwin Chow merged the change “<{expected_url}|{title}>” · live in production"
+                ),
+            ),
+            (
+                "merged_published",
+                format!("Edwin Chow merged the change “{title}” · published"),
+                format!("Edwin Chow merged the change “<{expected_url}|{title}>” · published"),
+            ),
+            (
+                "dropped",
+                format!("Edwin Chow dropped the change “{title}”"),
+                format!("Edwin Chow dropped the change “<{expected_url}|{title}>”"),
+            ),
+            (
+                "rejected",
+                format!("Edwin Chow rejected the change “{title}”"),
+                format!("Edwin Chow rejected the change “<{expected_url}|{title}>”"),
+            ),
+            (
+                "published",
+                format!("The change “{title}” is published"),
+                format!("The change “<{expected_url}|{title}>” is published"),
+            ),
+            (
+                "deployed",
+                format!("The change “{title}” is live in production"),
+                format!("The change “<{expected_url}|{title}>” is live in production"),
+            ),
+            (
+                "straight_quotes",
+                format!("Edwin Chow merged the change \"{title}\""),
+                format!("Edwin Chow merged the change \"<{expected_url}|{title}>\""),
+            ),
+        ];
+
+        for (label, line, expected) in cases {
+            let data = json!({
+                "change": "change",
+                "line": line,
+                "about": {
+                    "kind": "change",
+                    "id": change_id,
+                    "title": title,
+                },
+                "data": {
+                    "state": label,
+                    "title": title,
+                }
+            });
+            assert_eq!(
+                change_activity_mrkdwn(&data, origin, Some(project)).as_deref(),
+                Some(expected.as_str()),
+                "case {label} should hyperlink the change title"
+            );
+        }
+
+        // Resolves projectId directly from event data when the caller has None, and falls back
+        // to data.title when about.title is omitted.
+        let thread_change_id =
+            "thread:34f92582-253a-4bb7-a2f0-236a3564451f:b7aee483-5fff-4c8d-a441-552a65b39a80";
+        let from_payload = json!({
+            "change": "change",
+            "projectId": project.to_string(),
+            "line": "Edwin Chow merged the change “Fix retries”",
+            "about": {
+                "kind": "change",
+                "id": thread_change_id,
+            },
+            "data": {
+                "state": "merged",
+                "title": "Fix retries",
+            }
+        });
+        assert_eq!(
+            change_activity_mrkdwn(&from_payload, "https://foundry.tryhamster.dev", None)
+                .as_deref(),
+            Some(
+                "Edwin Chow merged the change “<https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=thread%3A34f92582-253a-4bb7-a2f0-236a3564451f%3Ab7aee483-5fff-4c8d-a441-552a65b39a80|Fix retries>”"
+            )
+        );
+    }
+
+    #[test]
+    fn change_activity_mrkdwn_escapes_special_characters_and_fits_slack() {
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let origin = "https://foundry.tryhamster.dev";
+        let change_id = "submission:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let expected_url = "https://foundry.tryhamster.dev/#releases?project=6347876f-a50f-4660-8610-786d3694b582&change=submission%3Aaaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let tricky_title = "Fix <script> & \"quotes\" | pipe @channel";
+        let data = json!({
+            "change": "change",
+            "line": format!("A & B <dev> @here merged the change “{tricky_title}” · live in <prod>"),
+            "about": {
+                "kind": "change",
+                "id": change_id,
+                "title": tricky_title,
+            },
+            "data": { "state": "merged" }
+        });
+        let rendered = change_activity_mrkdwn(&data, origin, Some(project))
+            .expect("tricky title should still hyperlink safely");
+        assert_eq!(
+            rendered,
+            format!(
+                "A &amp; B &lt;\u{200b}dev&gt; @\u{200b}here merged the change “<{expected_url}|Fix &lt;\u{200b}script&gt; &amp; \"quotes\" ¦ pipe @\u{200b}channel>” · live in &lt;\u{200b}prod&gt;"
+            )
+        );
+
+        // Very long title truncates inside the label without breaking `<url|label>` or suffix.
+        let long_title = "x".repeat(SLACK_FIT + 500);
+        let long_data = json!({
+            "change": "change",
+            "line": format!("Edwin Chow merged the change “{long_title}” · live in production"),
+            "about": {
+                "kind": "change",
+                "id": change_id,
+                "title": long_title,
+            },
+            "data": { "state": "merged" }
+        });
+        let long_rendered = change_activity_mrkdwn(&long_data, origin, Some(project))
+            .expect("long title should fit");
+        assert!(long_rendered.chars().count() <= SLACK_FIT);
+        assert!(
+            long_rendered.starts_with(&format!("Edwin Chow merged the change “<{expected_url}|"))
+        );
+        assert!(long_rendered.ends_with("…>” · live in production"));
+    }
+
+    #[test]
+    fn change_activity_mrkdwn_falls_back_when_required_fields_missing() {
+        let project = Uuid::parse_str("6347876f-a50f-4660-8610-786d3694b582").unwrap();
+        let origin = "https://foundry.tryhamster.dev";
+        let base = json!({
+            "change": "change",
+            "line": "Edwin Chow merged the change “Fix retries”",
+            "about": {
+                "kind": "change",
+                "id": "submission:61cd791f-8d0e-820d-b576-4fe4bae57f05",
+                "title": "Fix retries",
+            },
+            "data": { "state": "merged", "title": "Fix retries" }
+        });
+
+        // Non-change activity kind.
+        let mut comment = base.clone();
+        comment["change"] = json!("comment");
+        assert_eq!(
+            change_activity_mrkdwn(&comment, origin, Some(project)),
+            None
+        );
+
+        // Wrong about.kind.
+        let mut proposal = base.clone();
+        proposal["about"]["kind"] = json!("document");
+        assert_eq!(
+            change_activity_mrkdwn(&proposal, origin, Some(project)),
+            None
+        );
+
+        // Missing about.id.
+        let mut no_id = base.clone();
+        no_id["about"]["id"] = json!("");
+        assert_eq!(change_activity_mrkdwn(&no_id, origin, Some(project)), None);
+
+        // Missing title in both about.title and data.title.
+        let mut no_title = base.clone();
+        no_title["about"]["title"] = json!(null);
+        no_title["data"]["title"] = json!(null);
+        assert_eq!(
+            change_activity_mrkdwn(&no_title, origin, Some(project)),
+            None
+        );
+
+        // Missing project_id (both arg and payload).
+        assert_eq!(change_activity_mrkdwn(&base, origin, None), None);
+
+        // Invalid public_origin.
+        assert_eq!(change_activity_mrkdwn(&base, "", Some(project)), None);
+        assert_eq!(
+            change_activity_mrkdwn(&base, "not-a-url", Some(project)),
+            None
+        );
+
+        // Line does not contain the quoted title.
+        let mut unquoted = base.clone();
+        unquoted["line"] = json!("Edwin Chow merged the change");
+        assert_eq!(
+            change_activity_mrkdwn(&unquoted, origin, Some(project)),
+            None
+        );
+
+        // Plain fallback still produces the expected unlinked text.
+        assert_eq!(
+            transcript_line(&no_id).as_deref(),
+            Some("Edwin Chow merged the change “Fix retries”")
+        );
     }
 }
