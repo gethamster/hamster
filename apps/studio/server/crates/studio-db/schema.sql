@@ -6951,6 +6951,12 @@ CREATE INDEX agent_connections_actor ON public.agent_connections USING btree (ac
 CREATE UNIQUE INDEX agent_conversations_thread ON public.agent_conversations USING btree (thread_id) WHERE ((thread_id IS NOT NULL) AND (NOT isolated));
 
 --
+-- Name: agent_conversations_title_backfill; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_conversations_title_backfill ON public.agent_conversations USING btree (created_at DESC) WHERE ((title IS NULL) OR ((title = 'Conversation with Chief'::text) AND (title_source = 'message'::text)));
+
+--
 -- Name: agent_oauth_registrations_expiry; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7015,6 +7021,12 @@ CREATE INDEX authz_lineage_issuer ON public.authz_grant_lineage USING btree (org
 --
 
 CREATE UNIQUE INDEX authz_roles_org_tier ON public.authz_roles USING btree (org_id, tier) WHERE (tier IS NOT NULL);
+
+--
+-- Name: backend_operations_browser_admission_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX backend_operations_browser_admission_pending ON public.backend_operations USING btree (updated_at, operation_id) WHERE ((action = 'agent_message'::text) AND ((request ->> 'browserAdmission'::text) = 'true'::text) AND (state = ANY (ARRAY['pending'::text, 'dispatching'::text, 'unknown'::text])));
 
 --
 -- Name: browser_logins_created; Type: INDEX; Schema: public; Owner: -
@@ -7261,6 +7273,12 @@ CREATE INDEX intelligence_outbound_owner ON public.intelligence_outbound_connect
 --
 
 CREATE UNIQUE INDEX intelligence_provider_message_dedup ON public.intelligence_events USING btree (org_id, producer, connection_id, provider_message_id) WHERE (provider_message_id IS NOT NULL);
+
+--
+-- Name: intelligence_records_supersedes_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX intelligence_records_supersedes_active ON public.intelligence_records USING btree (supersedes_id) WHERE ((supersedes_id IS NOT NULL) AND (tombstoned_at IS NULL));
 
 --
 -- Name: intelligence_search; Type: INDEX; Schema: public; Owner: -
@@ -7563,6 +7581,18 @@ CREATE INDEX team_coding_turns_started_at ON public.team_coding_turns USING btre
 CREATE INDEX team_coding_turns_thread_generation ON public.team_coding_turns USING btree (thread_id, generation);
 
 --
+-- Name: team_deliveries_queued_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_deliveries_queued_due ON public.team_deliveries USING btree (next_attempt_at, sequence) WHERE (state = 'queued'::text);
+
+--
+-- Name: team_delivery_environments_suspend_requested; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_delivery_environments_suspend_requested ON public.team_delivery_environments USING btree (updated_at) WHERE (phase = 'suspend_requested'::text);
+
+--
 -- Name: team_delivery_one_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -7609,6 +7639,24 @@ CREATE INDEX team_messages_sender_recent ON public.team_messages USING btree (pr
 --
 
 CREATE INDEX team_messages_thread ON public.team_messages USING btree (thread_id, created_at) WHERE (thread_id IS NOT NULL);
+
+--
+-- Name: team_questions_unanswered_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_questions_unanswered_thread ON public.team_questions USING btree (thread_id) WHERE (answer IS NULL);
+
+--
+-- Name: team_work_org_project_scope; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_work_org_project_scope ON public.team_work USING btree (org_id, project_id, (((scope_binding -> 'scope'::text) ->> 'id'::text))) WHERE (((scope_binding -> 'scope'::text) ->> 'id'::text) IS NOT NULL);
+
+--
+-- Name: team_work_running_updated; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX team_work_running_updated ON public.team_work USING btree (updated_at) WHERE (state = 'running'::text);
 
 --
 -- Name: team_workspace_one_active; Type: INDEX; Schema: public; Owner: -

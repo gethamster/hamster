@@ -99,10 +99,67 @@ pub async fn revalidate(state: &AppState, context: &ExecutionContext) -> AppResu
     .bind(context.organization_id)
     .fetch_all(&state.pool)
     .await?;
+    if ids.is_empty() {
+        let mut tx = state.pool.begin().await?;
+        super::research::revalidate(state, &mut tx, context, conversation).await?;
+        tx.commit().await?;
+        return Ok(());
+    }
     let ordinary = retained::ordinary(state, context).await?;
     let mut tx = state.pool.begin().await?;
     super::research::revalidate(state, &mut tx, context, conversation).await?;
+    // Batch the common case (non-derived resources with no provenance ancestry) into
+    // one metadata lookup + one set-based authorization check, and only walk ancestry
+    // individually for the few intelligence_records that have it.
+    let rows = sqlx::query(
+        "SELECT r.id,k.resource_id IS NOT NULL AS knowledge,(k.source_resource_id IS NOT NULL OR k.supersedes_id IS NOT NULL) AS has_ancestry,COALESCE(k.tombstoned_at IS NOT NULL,false) AS deleted,EXISTS(SELECT 1 FROM intelligence_records n WHERE n.supersedes_id=r.id AND n.tombstoned_at IS NULL) AS superseded FROM resources r LEFT JOIN intelligence_records k ON k.resource_id=r.id WHERE r.id=ANY($1) AND r.org_id=$2",
+    )
+    .bind(&ids)
+    .bind(context.organization_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let meta: std::collections::HashMap<Uuid, (bool, bool, bool, bool)> = rows
+        .into_iter()
+        .map(|row| {
+            (
+                row.get::<Uuid, _>("id"),
+                (
+                    row.get::<bool, _>("knowledge"),
+                    row.get::<bool, _>("has_ancestry"),
+                    row.get::<bool, _>("deleted"),
+                    row.get::<bool, _>("superseded"),
+                ),
+            )
+        })
+        .collect();
+    let mut plain = Vec::with_capacity(ids.len());
+    let mut derived = Vec::new();
     for resource in ids {
+        if ordinary {
+            let Some(&(_, has_ancestry, deleted, superseded)) = meta.get(&resource) else {
+                return Err(AppError::Forbidden);
+            };
+            if deleted || superseded {
+                return Err(AppError::Forbidden);
+            }
+            if has_ancestry {
+                derived.push(resource);
+            } else {
+                plain.push(resource);
+            }
+        } else if meta
+            .get(&resource)
+            .is_some_and(|&(knowledge, _, _, _)| knowledge)
+        {
+            derived.push(resource);
+        } else {
+            plain.push(resource);
+        }
+    }
+    if !knowledge::all_accessible(state, &mut tx, context, &plain).await? {
+        return Err(AppError::Forbidden);
+    }
+    for resource in derived {
         let visible = if ordinary {
             retained::readable(state, &mut tx, context, resource).await?
         } else {
