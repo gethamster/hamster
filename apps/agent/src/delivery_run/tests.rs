@@ -43,6 +43,10 @@ struct Fake {
     /// Reads of the subscriptions that find none (only the built-in session, when offered),
     /// before they reach the sandbox.
     unsettled: Mutex<u32>,
+    /// The thread's own coding agent (status `codingAgent`), and the member's preference
+    /// (status `preferredCodingAgent`). Both absent in an older Studio.
+    thread_agent: Option<&'static str>,
+    preferred_agent: Option<&'static str>,
     /// Studio answered the thread's question because a subscription connected.
     resumed_by_subscription: bool,
     /// Settings chose a Delivery model other than the hosted Vertex one.
@@ -168,15 +172,20 @@ impl Effects for Fake {
             || json!([]),
             |sequence| json!([{"sequence":sequence,"state":"delivered"}]),
         );
-        Ok(
-            json!({"threadId":"0c69d7a4","state":self.state.unwrap_or("running"),
+        let mut status = json!({"threadId":"0c69d7a4","state":self.state.unwrap_or("running"),
             "previewLink":self.preview_link,
             "questions":questions,"deliveries":deliveries,
             "scopeBinding":{"revision":"5b2de2a1",
                 "scope":{"title":"Fix the Release tabs","path":"scopes/fix-release-tabs.md"},
                 "decisions":[{"title":"Reuse routing","path":"decisions/reuse-routing.md"}],
-                "method":[]}}),
-        )
+                "method":[]}});
+        if let Some(agent) = self.thread_agent {
+            status["codingAgent"] = json!(agent);
+        }
+        if let Some(agent) = self.preferred_agent {
+            status["preferredCodingAgent"] = json!(agent);
+        }
+        Ok(status)
     }
 
     async fn repositories(&self) -> anyhow::Result<Vec<Repository>> {
@@ -3718,4 +3727,156 @@ async fn a_first_checkout_that_cannot_be_reached_is_a_question_not_a_failed_call
         .unwrap();
     assert_eq!(result["state"], "blocked", "{result}");
     assert_eq!(fake.count("start"), 0, "{:?}", fake.calls());
+}
+
+/// The thread's coding agent and the member's preference choose the harness.
+#[tokio::test(start_paused = true)]
+async fn the_thread_choice_and_the_members_preference_choose_the_harness() {
+    let thread = |subscriptions: Vec<Harness>, thread, preferred| Fake {
+        offered: one_repository(),
+        subscriptions: Some(subscriptions),
+        thread_agent: thread,
+        preferred_agent: preferred,
+        ..Fake::default()
+    };
+    let delivering = |fake: Fake| {
+        fake.with_sessions(&["idle"])
+            .with_reports(vec![delivered()])
+            .with_checks(&[true])
+    };
+    let all = || vec![Harness::Claude, Harness::Codex];
+    let plain = input("round-1", Some("Fix the tabs."));
+
+    // The thread's choice wins over the preference.
+    let fake = delivering(thread(all(), Some("codex"), Some("claude")));
+    run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(
+        fake.count("start:round-1:start:1:Codex:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+
+    // A named harness wins over the thread's choice.
+    let fake = delivering(thread(all(), Some("codex"), None));
+    let named = Input {
+        harness: Some(Harness::Claude),
+        ..plain.clone()
+    };
+    run(&fake, &named, LONG).await.unwrap();
+    assert_eq!(
+        fake.count("start:round-1:start:1:Claude:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+
+    // The preference goes first; the rest keep their order.
+    let fake = delivering(thread(all(), None, Some("codex")));
+    run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(
+        fake.count("start:round-1:start:1:Codex:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+
+    // A preference that is not connected changes nothing.
+    let fake = delivering(thread(vec![Harness::Claude], None, Some("codex")));
+    run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(
+        fake.count("start:round-1:start:1:Claude:"),
+        1,
+        "{:?}",
+        fake.calls()
+    );
+
+    // Absent fields, and values this release does not know, keep today's order.
+    for unknown in [None, Some("gemini"), Some("native")] {
+        let fake = delivering(thread(all(), unknown, unknown));
+        run(&fake, &plain, LONG).await.unwrap();
+        assert_eq!(
+            fake.count("start:round-1:start:1:Claude:"),
+            1,
+            "{:?}",
+            fake.calls()
+        );
+    }
+}
+
+/// An explicit thread choice is never swapped without asking the member.
+#[tokio::test(start_paused = true)]
+async fn an_unavailable_thread_choice_asks_the_member() {
+    let plain = input("round-1", Some("Fix the tabs."));
+
+    // Not connected: the call fails and nothing starts.
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Claude]),
+        thread_agent: Some("codex"),
+        ..Fake::default()
+    };
+    let result = run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("no Codex subscription"),
+        "{result}"
+    );
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+
+    // Cursor is off while CURSOR_ON is false: the call fails cleanly and starts nothing.
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Claude]),
+        thread_agent: Some("cursor"),
+        ..Fake::default()
+    };
+    let result = run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert!(
+        result["what"]
+            .as_str()
+            .unwrap()
+            .contains("Cursor coding sessions are turned off"),
+        "{result}"
+    );
+    assert_eq!(fake.count("start:"), 0, "{:?}", fake.calls());
+
+    // Stopped again: the call fails and does not start another harness.
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Codex, Harness::Claude]),
+        thread_agent: Some("codex"),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed"]);
+    let result = run(&fake, &plain, LONG).await.unwrap();
+    assert_eq!(result["state"], "failed", "{result}");
+    assert_eq!(fake.count("start:"), 1, "{:?}", fake.calls());
+    assert!(
+        result["what"].as_str().unwrap().contains("Claude"),
+        "{result}"
+    );
+
+    // A preference that stopped falls back and says so.
+    let fake = Fake {
+        offered: one_repository(),
+        subscriptions: Some(vec![Harness::Claude, Harness::Codex]),
+        preferred_agent: Some("codex"),
+        ..Fake::default()
+    }
+    .with_sessions(&["failed", "failed", "failed", "failed", "idle"])
+    .with_reports(vec![delivered()])
+    .with_checks(&[true]);
+    run(&fake, &plain, LONG).await.unwrap();
+    assert!(
+        fake.calls()
+            .iter()
+            .any(|call| call == "say:Codex could not run: exit 134. Starting Claude instead."),
+        "{:?}",
+        fake.calls()
+    );
 }

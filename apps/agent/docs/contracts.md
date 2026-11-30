@@ -38,6 +38,10 @@ an explicitly authorized project when that operation requires one.
 ## Native delivery entrypoints
 
 New work uses `create_thread` through Studio's `team.delegate` operation.
+`create_thread` takes an optional `codingAgent` (`claude`, `codex` or `cursor`) when the
+request names one; Studio echoes it in the receipt when it stored it. When the receipt
+lacks it, the agent returns `codingAgentNote` so Chief tells the member the thread uses
+their default.
 The former native Run start, inspect, and question-answer shims are absent from
 the catalog, and generic workspace actions do not expose Build. Studio rejects
 fresh legacy Build commands before reservation, including maintenance dispatch.

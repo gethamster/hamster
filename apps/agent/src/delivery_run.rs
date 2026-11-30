@@ -537,6 +537,23 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Val
     }
 }
 
+/// A coding agent a status field names. Only the three subscriptions can be chosen, and a
+/// value this release does not know is ignored.
+fn coding_agent(status: &Value, field: &str) -> Option<Harness> {
+    serde_json::from_value(status[field].clone())
+        .ok()
+        .filter(|harness| *harness != Harness::Native)
+}
+
+/// Puts the member's preferred coding agent first when it is connected. The others keep
+/// their order.
+fn prefer(connected: &mut Vec<Harness>, preferred: Option<Harness>) {
+    if let Some(preferred) = preferred.filter(|preferred| connected.contains(preferred)) {
+        connected.retain(|harness| *harness != preferred);
+        connected.insert(0, preferred);
+    }
+}
+
 /// `harness`, after the sandbox has had time to receive a subscription the member just
 /// connected. Staging, 16 November 2026: the member connected Claude, Studio resumed the
 /// thread, and the round read the sandbox's references before the refresh wrote them.
@@ -547,6 +564,7 @@ fn harness(connected: &[Harness], asked: Option<Harness>) -> Result<Harness, Val
 async fn settled<E: Effects>(
     effects: &E,
     asked: Option<Harness>,
+    preferred: Option<Harness>,
     expected: bool,
 ) -> Result<Harness, Value> {
     let deadline = tokio::time::Instant::now() + SUBSCRIPTION_SETTLE;
@@ -561,6 +579,7 @@ async fn settled<E: Effects>(
                 connected.retain(|harness| *harness != Harness::Native);
             }
         }
+        prefer(&mut connected, preferred);
         let subscribed = connected.iter().any(|harness| *harness != Harness::Native);
         let chosen = harness(&connected, asked);
         let waiting = chosen.is_err() || (expected && asked.is_none() && !subscribed);
@@ -2073,13 +2092,24 @@ pub(crate) async fn run<E: Effects>(
         && progress.attempt_id.is_some()
         && (matches!((input.harness, progress.harness), (Some(asked), Some(current)) if asked != current)
             || (!CURSOR_ON && progress.harness == Some(Harness::Cursor)));
+    // The thread's own choice (status `codingAgent`) is as explicit as a named harness:
+    // nothing replaces it without asking the member. Foundry, 23 November 2026: requests
+    // that named Cursor or Codex started on Claude because Chief could not name one.
+    let explicit = input
+        .harness
+        .or_else(|| coding_agent(&status, "codingAgent"));
+    let preferred = coding_agent(&status, "preferredCodingAgent");
+    let input = &Input {
+        harness: explicit,
+        ..input.clone()
+    };
     let mut harness = match progress
         .harness
         .filter(|_| progress.attempt_id.is_some() && !replaces)
     {
         // The thread's session keeps its harness.
         Some(current) => current,
-        None => match settled(effects, input.harness, subscription_expected(&status)).await {
+        None => match settled(effects, explicit, preferred, subscription_expected(&status)).await {
             Ok(harness) => harness,
             Err(unconnected) => return Ok(unconnected),
         },
