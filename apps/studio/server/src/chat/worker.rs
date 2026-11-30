@@ -270,6 +270,9 @@ async fn list_comment(
         )
         .await?;
     }
+    // A person replied in the Slack thread itself, so the next Hamster image upload starts a
+    // fresh reply below their message instead of editing an older grouped image post above it.
+    super::thread_list::clear_last_media_group(&state.pool, install.id, resource).await?;
     Ok(true)
 }
 
