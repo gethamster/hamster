@@ -2008,7 +2008,7 @@ pub(in crate::chat) mod tests {
     }
 
     /// A member with a chat link on `install`; returns (member, link).
-    async fn linked_member(
+    pub(in crate::chat) async fn linked_member(
         pool: &sqlx::PgPool,
         org: Uuid,
         install: Uuid,
