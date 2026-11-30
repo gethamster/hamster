@@ -3409,6 +3409,21 @@ CREATE TABLE public.slack_thread_list_rows (
 );
 
 --
+-- Name: slack_thread_list_stop_notices; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.slack_thread_list_stop_notices (
+    install_id uuid NOT NULL,
+    channel_id text NOT NULL,
+    reason text NOT NULL,
+    external_user_id text NOT NULL,
+    notified_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT slack_thread_list_stop_notices_channel_id_check CHECK (((char_length(channel_id) >= 1) AND (char_length(channel_id) <= 256))),
+    CONSTRAINT slack_thread_list_stop_notices_external_user_id_check CHECK (((char_length(external_user_id) >= 1) AND (char_length(external_user_id) <= 256))),
+    CONSTRAINT slack_thread_list_stop_notices_reason_check CHECK (((char_length(reason) >= 1) AND (char_length(reason) <= 64)))
+);
+
+--
 -- Name: source_change_landings; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6336,6 +6351,13 @@ ALTER TABLE ONLY public.slack_thread_list_events
 
 ALTER TABLE ONLY public.slack_thread_list_rows
     ADD CONSTRAINT slack_thread_list_rows_pkey PRIMARY KEY (install_id, resource_id);
+
+--
+-- Name: slack_thread_list_stop_notices slack_thread_list_stop_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_stop_notices
+    ADD CONSTRAINT slack_thread_list_stop_notices_pkey PRIMARY KEY (install_id, channel_id, reason, external_user_id);
 
 --
 -- Name: source_change_landings source_change_landings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
@@ -9988,6 +10010,13 @@ ALTER TABLE ONLY public.slack_thread_list_events
 
 ALTER TABLE ONLY public.slack_thread_list_rows
     ADD CONSTRAINT slack_thread_list_rows_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
+
+--
+-- Name: slack_thread_list_stop_notices slack_thread_list_stop_notices_install_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.slack_thread_list_stop_notices
+    ADD CONSTRAINT slack_thread_list_stop_notices_install_id_fkey FOREIGN KEY (install_id) REFERENCES public.chat_installs(id) ON DELETE CASCADE;
 
 --
 -- Name: source_change_landings source_change_landings_repository_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -

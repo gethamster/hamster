@@ -39,6 +39,7 @@ pub(crate) async fn set_channel(
     .bind(channel)
     .execute(pool)
     .await?;
+    clear_all_stop_notices(pool, install).await?;
     Ok(())
 }
 
@@ -246,6 +247,11 @@ pub(crate) fn parent_title(title: &str) -> &str {
 
 pub(crate) fn thread_url_for_origin(origin: &str, thread_id: Uuid) -> String {
     format!("{}/#thread={thread_id}", origin.trim_end_matches('/'))
+}
+
+pub(crate) fn agents_settings_url_for_origin(origin: &str) -> Option<String> {
+    let trimmed = origin.trim().trim_end_matches('/');
+    is_valid_studio_url(trimmed).then(|| format!("{trimmed}/#settings/organization-agents"))
 }
 
 /// Escapes text for Slack mrkdwn without breaking intentional `<url|label>` links added by callers.
@@ -1268,10 +1274,14 @@ const SAVE_OUTSIDE: &str = "Choose a channel in this workspace. Direct messages 
 /// Why posting to this channel should stop, from a Slack error. `None` for a limit or any
 /// other refusal, which is retried or reported, not treated as a dead channel.
 pub(crate) fn posting_problem(error: &str) -> Option<&'static str> {
+    posting_stop_reason(error).map(StopReason::settings_problem)
+}
+
+fn posting_stop_reason(error: &str) -> Option<StopReason> {
     if error.contains("not_in_channel") || error.contains("channel_not_found") {
-        Some(STOP_NOT_IN)
+        Some(StopReason::NotInChannel)
     } else if error.contains("is_archived") {
-        Some(STOP_ARCHIVED)
+        Some(StopReason::Archived)
     } else {
         None
     }
@@ -1726,10 +1736,16 @@ async fn show_in_list(
             return Ok(());
         }
     }
-    if let Some(problem) = channel_stopped(&install.token, list_channel).await? {
-        tracing::info!(problem, "thread list is not posting");
+    if let Some(stop) = channel_stopped(&install.token, list_channel).await? {
+        tracing::info!(
+            problem = stop.reason.settings_problem(),
+            reason = stop.reason.key(),
+            "thread list is not posting"
+        );
+        notify_admins_channel_stopped(state, install, list_channel, &stop).await;
         return Ok(());
     }
+    clear_stop_notices(&state.pool, install.id, list_channel).await?;
     // The private channel is the audience. Read access matters when someone replies,
     // not when this parent is posted. A public channel already stopped above.
     let existing = row(&state.pool, install.id, thread_id).await?;
@@ -2535,29 +2551,315 @@ async fn post_reply(
     Ok(())
 }
 
-/// The reason a channel can no longer receive list updates.
-async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<&'static str>> {
-    match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
-    {
-        Err(error) => match posting_problem(&error.to_string()) {
-            Some(problem) => Ok(Some(problem)),
-            None => Err(error),
-        },
-        Ok(info) => Ok(channel_stop(&info["channel"])),
+/// Structured reason a saved thread-list channel stopped accepting updates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    OutsideWorkspace,
+    Public,
+    Archived,
+    NotInChannel,
+}
+
+impl StopReason {
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            Self::OutsideWorkspace => "outside_workspace",
+            Self::Public => "public",
+            Self::Archived => "archived",
+            Self::NotInChannel => "not_in_channel",
+        }
+    }
+
+    pub(crate) fn settings_problem(self) -> &'static str {
+        match self {
+            Self::OutsideWorkspace => SAVE_OUTSIDE,
+            Self::Public => STOP_PUBLIC,
+            Self::Archived => STOP_ARCHIVED,
+            Self::NotInChannel => STOP_NOT_IN,
+        }
     }
 }
 
-fn channel_stop(channel: &Value) -> Option<&'static str> {
-    if channel["is_private"] != json!(true) && channel["is_mpim"] != json!(true) {
-        Some(STOP_PUBLIC)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ChannelStop {
+    pub reason: StopReason,
+    pub channel_name: Option<String>,
+}
+
+/// The reason a channel can no longer receive list updates, plus its name when Slack returned it.
+async fn channel_stopped(token: &str, channel: &str) -> AppResult<Option<ChannelStop>> {
+    match super::slack::api::call(token, "conversations.info", json!({ "channel": channel })).await
+    {
+        Err(error) => match posting_stop_reason(&error.to_string()) {
+            Some(reason) => Ok(Some(ChannelStop {
+                reason,
+                channel_name: None,
+            })),
+            None => Err(error),
+        },
+        Ok(info) => Ok(channel_stop_detail(&info["channel"])),
+    }
+}
+
+fn channel_stop_detail(channel: &Value) -> Option<ChannelStop> {
+    let reason = if channel["is_private"] != json!(true) && channel["is_mpim"] != json!(true) {
+        StopReason::Public
     } else if channel["is_archived"] == json!(true) {
-        Some(STOP_ARCHIVED)
+        StopReason::Archived
     } else if channel["is_member"] == json!(false) {
-        Some(STOP_NOT_IN)
+        StopReason::NotInChannel
     } else if !super::slack::in_this_workspace(channel) {
-        Some(SAVE_OUTSIDE)
+        StopReason::OutsideWorkspace
     } else {
-        None
+        return None;
+    };
+    let channel_name = channel["name"]
+        .as_str()
+        .map(|name| name.trim().trim_start_matches('#'))
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned);
+    Some(ChannelStop {
+        reason,
+        channel_name,
+    })
+}
+
+fn channel_stop(channel: &Value) -> Option<&'static str> {
+    channel_stop_detail(channel).map(|stop| stop.reason.settings_problem())
+}
+
+/// Formats the Slack mrkdwn DM sent once to each linked Hamster org admin when two-way sync
+/// pauses for the saved channel.
+pub(crate) fn stop_admin_dm_text(stop: &ChannelStop, public_origin: Option<&str>) -> String {
+    let channel_label = stop
+        .channel_name
+        .as_deref()
+        .map(|name| name.trim().trim_start_matches('#'))
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("#{}", mrkdwn_escape_text(name)));
+    let header = match &channel_label {
+        Some(label) => format!("*Two-way sync paused for {label}*"),
+        None => "*Two-way sync paused for your saved Slack channel*".to_owned(),
+    };
+    let subject = channel_label
+        .as_deref()
+        .unwrap_or("your saved Slack channel");
+    let (reason_sentence, resume_step) = match stop.reason {
+        StopReason::OutsideWorkspace => (
+            format!("Sync stopped because {subject} is shared outside this workspace."),
+            "Unshare it in Slack to resume sync automatically",
+        ),
+        StopReason::Public => (
+            format!("Sync stopped because {subject} is now a public channel."),
+            "Make it private again in Slack to resume sync automatically",
+        ),
+        StopReason::Archived => (
+            format!("Sync stopped because {subject} was archived."),
+            "Unarchive it in Slack to resume sync automatically",
+        ),
+        StopReason::NotInChannel => (
+            "Sync stopped because the app was removed from the channel.".to_owned(),
+            "Re-invite the app in Slack with `/invite` to resume sync automatically",
+        ),
+    };
+    let settings_ref = public_origin
+        .and_then(agents_settings_url_for_origin)
+        .map(|url| format!("<{url}|Settings → Organization → Agents>"))
+        .unwrap_or_else(|| "Settings → Organization → Agents".to_owned());
+    let product = super::surface::PRODUCT_NAME;
+    format!(
+        "{header}\n{reason_sentence} {resume_step}, or pick another private channel in {product} ({settings_ref})."
+    )
+}
+
+async fn claim_stop_notice(
+    pool: &PgPool,
+    install_id: Uuid,
+    channel_id: &str,
+    reason: StopReason,
+    external_user_id: &str,
+) -> AppResult<bool> {
+    let inserted: Option<i32> = sqlx::query_scalar(
+        "INSERT INTO slack_thread_list_stop_notices(install_id, channel_id, reason, external_user_id) \
+         VALUES($1, $2, $3, $4) \
+         ON CONFLICT DO NOTHING RETURNING 1",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(reason.key())
+    .bind(external_user_id)
+    .fetch_optional(pool)
+    .await?;
+    Ok(inserted.is_some())
+}
+
+async fn release_stop_notice(
+    pool: &PgPool,
+    install_id: Uuid,
+    channel_id: &str,
+    reason: StopReason,
+    external_user_id: &str,
+) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM slack_thread_list_stop_notices \
+         WHERE install_id=$1 AND channel_id=$2 AND reason=$3 AND external_user_id=$4",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .bind(reason.key())
+    .bind(external_user_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn clear_stop_notices(pool: &PgPool, install_id: Uuid, channel_id: &str) -> AppResult<()> {
+    sqlx::query(
+        "DELETE FROM slack_thread_list_stop_notices WHERE install_id=$1 AND channel_id=$2",
+    )
+    .bind(install_id)
+    .bind(channel_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+async fn clear_all_stop_notices(pool: &PgPool, install_id: Uuid) -> AppResult<()> {
+    sqlx::query("DELETE FROM slack_thread_list_stop_notices WHERE install_id=$1")
+        .bind(install_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+async fn linked_org_admin_slack_ids(
+    state: &AppState,
+    install_id: Uuid,
+) -> AppResult<Vec<String>> {
+    let rows = sqlx::query(
+        "SELECT i.org_id, l.actor_id, l.external_user_id \
+         FROM chat_installs i \
+         JOIN chat_links l ON l.install_id = i.id \
+         WHERE i.id=$1 AND i.revoked_at IS NULL AND l.revoked_at IS NULL \
+         ORDER BY l.created_at ASC, l.external_user_id ASC",
+    )
+    .bind(install_id)
+    .fetch_all(&state.pool)
+    .await?;
+    let mut seen = std::collections::HashSet::new();
+    let mut admins = Vec::new();
+    for row in rows {
+        let org_id: Uuid = row.get("org_id");
+        let actor_id: Uuid = row.get("actor_id");
+        let external_user_id: String = row.get("external_user_id");
+        if !seen.insert(external_user_id.clone()) {
+            continue;
+        }
+        match state
+            .authz
+            .permissions(actor_id, org_id, org_id, &["manage_org"])
+            .await
+        {
+            Ok(perms) if perms.allows("manage_org") => admins.push(external_user_id),
+            Ok(_) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    install = %install_id,
+                    actor = %actor_id,
+                    "could not check org admin permission for Slack stop notice"
+                );
+            }
+        }
+    }
+    Ok(admins)
+}
+
+/// DMs each linked Hamster org admin at most once for this `(install, channel, reason)` stop
+/// incident. Never posts into the stopped channel and never fails the caller if a DM fails.
+async fn notify_admins_channel_stopped(
+    state: &AppState,
+    install: &super::Install,
+    channel_id: &str,
+    stop: &ChannelStop,
+) {
+    if install.provider != super::Provider::Slack {
+        return;
+    }
+    let admins = match linked_org_admin_slack_ids(state, install.id).await {
+        Ok(admins) => admins,
+        Err(error) => {
+            tracing::warn!(
+                %error,
+                install = %install.id,
+                channel = channel_id,
+                reason = stop.reason.key(),
+                "could not load linked org admins for Slack stop notice"
+            );
+            return;
+        }
+    };
+    if admins.is_empty() {
+        return;
+    }
+    let public = super::public_origin(state);
+    let dm_text = stop_admin_dm_text(stop, Some(public.as_str()));
+    for external_user_id in admins {
+        let claimed = match claim_stop_notice(
+            &state.pool,
+            install.id,
+            channel_id,
+            stop.reason,
+            &external_user_id,
+        )
+        .await
+        {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    install = %install.id,
+                    channel = channel_id,
+                    reason = stop.reason.key(),
+                    user = %external_user_id,
+                    "could not record Slack stop notice claim"
+                );
+                continue;
+            }
+        };
+        if !claimed {
+            continue;
+        }
+        if let Err(error) =
+            super::slack::api::post_mrkdwn(&install.token, &external_user_id, None, &dm_text).await
+        {
+            tracing::warn!(
+                %error,
+                install = %install.id,
+                channel = channel_id,
+                reason = stop.reason.key(),
+                user = %external_user_id,
+                "failed to DM org admin about stopped thread-list channel"
+            );
+            if let Err(release_error) = release_stop_notice(
+                &state.pool,
+                install.id,
+                channel_id,
+                stop.reason,
+                &external_user_id,
+            )
+            .await
+            {
+                tracing::warn!(
+                    %release_error,
+                    install = %install.id,
+                    channel = channel_id,
+                    reason = stop.reason.key(),
+                    user = %external_user_id,
+                    "could not release failed Slack stop notice claim"
+                );
+            }
+        }
     }
 }
 
@@ -3064,8 +3366,8 @@ async fn channel_notice(
     let Some(channel_id) = channel_id else {
         return Ok((None, 0));
     };
-    if let Some(problem) = channel_stopped(&install.token, channel_id).await? {
-        return Ok((Some(problem.to_owned()), 0));
+    if let Some(stop) = channel_stopped(&install.token, channel_id).await? {
+        return Ok((Some(stop.reason.settings_problem().to_owned()), 0));
     }
     Ok((None, unlinked_humans(state, install, channel_id).await?))
 }
@@ -3125,9 +3427,11 @@ pub(crate) async fn reopen_parent(
     else {
         return Ok(None);
     };
-    if channel_stopped(&install.token, channel_id).await?.is_some() {
+    if let Some(stop) = channel_stopped(&install.token, channel_id).await? {
+        notify_admins_channel_stopped(state, install, channel_id, &stop).await;
         return Ok(None);
     }
+    clear_stop_notices(&state.pool, install.id, channel_id).await?;
     let Some(record) = sqlx::query(
         "SELECT t.title, t.phase, \
                 cu.name AS creator_name, \
@@ -6079,6 +6383,464 @@ pub(super) mod tests {
                 row(&pool, install_id, thread_id).await?.expect("row").last_media_group.is_none(),
                 "mixed comment must clear last_media_group"
             );
+
+            Ok(())
+        })
+        .await;
+
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("STUDIO_SLACK_API_URL", value),
+                None => std::env::remove_var("STUDIO_SLACK_API_URL"),
+            }
+        }
+        server.abort();
+        result
+    }
+
+    #[test]
+    fn stop_admin_dm_text_covers_all_reasons_and_fallbacks() {
+        let origin = Some("https://foundry.tryhamster.dev/");
+        let cases = [
+            (
+                StopReason::OutsideWorkspace,
+                Some("product-sync"),
+                "*Two-way sync paused for #product-sync*",
+                "shared outside this workspace",
+                "Unshare it in Slack",
+            ),
+            (
+                StopReason::Public,
+                Some("eng-threads"),
+                "*Two-way sync paused for #eng-threads*",
+                "now a public channel",
+                "Make it private again in Slack",
+            ),
+            (
+                StopReason::Archived,
+                Some("eng-threads"),
+                "*Two-way sync paused for #eng-threads*",
+                "was archived",
+                "Unarchive it in Slack",
+            ),
+            (
+                StopReason::NotInChannel,
+                None,
+                "*Two-way sync paused for your saved Slack channel*",
+                "app was removed from the channel",
+                "Re-invite the app in Slack with `/invite`",
+            ),
+        ];
+        for (reason, name, expected_header, expected_reason, expected_resume) in cases {
+            let stop = ChannelStop {
+                reason,
+                channel_name: name.map(str::to_owned),
+            };
+            let dm = stop_admin_dm_text(&stop, origin);
+            assert!(dm.contains(expected_header), "{reason:?}: {dm}");
+            assert!(dm.contains(expected_reason), "{reason:?}: {dm}");
+            assert!(dm.contains(expected_resume), "{reason:?}: {dm}");
+            assert!(
+                dm.contains("<https://foundry.tryhamster.dev/#settings/organization-agents|Settings → Organization → Agents>"),
+                "{reason:?}: {dm}"
+            );
+            assert!(dm.contains("Hamster"), "{reason:?}: {dm}");
+            assert!(!dm.contains("Studio"), "{reason:?}: {dm}");
+            assert!(!dm.contains("Supabuild"), "{reason:?}: {dm}");
+        }
+
+        // Plain-text fallback when public_origin is unavailable or invalid.
+        let stop = ChannelStop {
+            reason: StopReason::OutsideWorkspace,
+            channel_name: Some("ops&eng".to_owned()),
+        };
+        let dm_no_origin = stop_admin_dm_text(&stop, None);
+        assert!(dm_no_origin.contains("#ops&amp;eng"));
+        assert!(dm_no_origin.contains("(Settings → Organization → Agents)"));
+        assert!(!dm_no_origin.contains("<http"));
+        assert_eq!(agents_settings_url_for_origin(""), None);
+        assert_eq!(agents_settings_url_for_origin("not-a-url"), None);
+        assert_eq!(
+            agents_settings_url_for_origin("https://hamster.example/"),
+            Some("https://hamster.example/#settings/organization-agents".to_owned())
+        );
+
+        // channel_stop_detail extracts channel name and classifies all 4 external-share flags.
+        for flag in [
+            "is_shared",
+            "is_ext_shared",
+            "is_org_shared",
+            "is_pending_ext_shared",
+        ] {
+            let mut ch = json!({
+                "name": "product-sync",
+                "is_channel": true,
+                "is_private": true,
+                "is_member": true,
+                "is_archived": false
+            });
+            ch[flag] = json!(true);
+            assert_eq!(
+                channel_stop_detail(&ch),
+                Some(ChannelStop {
+                    reason: StopReason::OutsideWorkspace,
+                    channel_name: Some("product-sync".to_owned()),
+                })
+            );
+        }
+    }
+
+    /// Full stop -> 1 DM to each linked org admin (not non-admin, skipping unlinked admins)
+    /// -> retry after transient DM failure -> 0 duplicate DMs on repeat updates -> reset on
+    /// channel recovery -> DM again on new stop -> reset on channel change -> all 4 stop reasons.
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn slack_thread_list_postgres_stop_notifies_linked_org_admins_once() -> anyhow::Result<()>
+    {
+        use axum::{Router, extract::Path, routing::post};
+        use std::sync::{Arc, Mutex};
+
+        let channel_state: Arc<Mutex<Value>> = Arc::new(Mutex::new(json!({
+            "ok": true,
+            "channel": {
+                "id": "CSYNC",
+                "name": "product-sync",
+                "is_private": true,
+                "is_member": true,
+                "is_archived": false,
+                "is_ext_shared": true
+            }
+        })));
+        let fail_dm_for: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(Some("UADMIN2".into())));
+        let calls: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let state_ref = channel_state.clone();
+        let fail_ref = fail_dm_for.clone();
+        let calls_ref = calls.clone();
+
+        let app = Router::new().route(
+            "/{method}",
+            post(move |Path(method): Path<String>, body: String| {
+                let state_ref = state_ref.clone();
+                let fail_ref = fail_ref.clone();
+                let calls_ref = calls_ref.clone();
+                async move {
+                    let parsed: Value = serde_json::from_str(&body).unwrap_or_else(|_| {
+                        serde_json::to_value(
+                            url::form_urlencoded::parse(body.as_bytes())
+                                .into_owned()
+                                .collect::<std::collections::HashMap<String, String>>(),
+                        )
+                        .unwrap()
+                    });
+                    if method == "conversations.info" {
+                        return axum::Json(state_ref.lock().unwrap().clone());
+                    }
+                    calls_ref.lock().unwrap().push((method.clone(), parsed.clone()));
+                    if method == "chat.postMessage" {
+                        let target = parsed["channel"].as_str().unwrap_or("");
+                        if fail_ref.lock().unwrap().as_deref() == Some(target) {
+                            return axum::Json(json!({ "ok": false, "error": "ratelimited" }));
+                        }
+                        return axum::Json(json!({
+                            "ok": true,
+                            "channel": target,
+                            "ts": "1700000000.000100"
+                        }));
+                    }
+                    axum::Json(json!({ "ok": true, "ts": "1700000000.000100" }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let url = format!("http://{}", listener.local_addr()?);
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.ok();
+        });
+        let previous = std::env::var("STUDIO_SLACK_API_URL").ok();
+        // SAFETY: ignored test runs single-threaded against its own mock Slack server.
+        unsafe { std::env::set_var("STUDIO_SLACK_API_URL", &url) };
+
+        let result = studio_db::test_util::isolated("slack_thread_list_stop_dm", |pool| async move {
+            let (org, install_id) = super::super::worker::tests::install(&pool).await?;
+            let state = test_state(pool.clone()).await;
+            let install = Install {
+                id: install_id,
+                provider: Provider::Slack,
+                app_user_id: "UBOT".into(),
+                token: "xoxb-test".into(),
+                project_id: None,
+                app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+            };
+
+            // Create 2 linked org admins, 1 unlinked org admin, and 1 linked non-admin member.
+            let (admin1, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UADMIN1")
+                    .await?;
+            let (admin2, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UADMIN2")
+                    .await?;
+            let (member, _) =
+                super::super::worker::tests::linked_member(&pool, org, install_id, "UMEMBER")
+                    .await?;
+            let unlinked_admin = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name) VALUES($1,'Unlinked Admin')")
+                .bind(unlinked_admin)
+                .execute(&pool)
+                .await?;
+
+            for user in [admin1, admin2, member, unlinked_admin] {
+                sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2) ON CONFLICT DO NOTHING")
+                    .bind(org)
+                    .bind(user)
+                    .execute(&pool)
+                    .await?;
+            }
+            sqlx::query(
+                "INSERT INTO resources(id,org_id,kind,creator_id) VALUES($1,$1,'organization',$2) ON CONFLICT DO NOTHING",
+            )
+            .bind(org)
+            .bind(admin1)
+            .execute(&pool)
+            .await?;
+            for admin in [admin1, admin2, unlinked_admin] {
+                crate::media::tests::grant(&pool, org, org, admin, &["manage_org"]).await;
+            }
+            crate::media::tests::grant(&pool, org, org, member, &["read"]).await;
+
+            set_channel(&pool, install_id, Some("CSYNC")).await?;
+
+            let origin = "https://foundry.tryhamster.dev";
+            let thread_id = Uuid::new_v4();
+            let thread_link = thread_url_for_origin(origin, thread_id);
+            let card = channel_parent_card(
+                "Checkout",
+                "building",
+                &thread_link,
+                &ParentMeta::default(),
+                Some(origin),
+            );
+            let event = json!({
+                "eventId": "evt-stop-1",
+                "name": "thread.updated",
+                "data": { "change": "progress", "summary": "Working" }
+            });
+
+            // 1. Externally shared: UADMIN1 gets 1 DM; UADMIN2 fails transiently (claim released);
+            //    UMEMBER gets 0 DMs; nothing is posted to CSYNC.
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN1", "UADMIN2"]);
+                let dm_text = posted[0].1["text"].as_str().unwrap_or("");
+                assert!(dm_text.contains("#product-sync"), "dm: {dm_text}");
+                assert!(dm_text.contains("shared outside this workspace"), "dm: {dm_text}");
+                assert!(dm_text.contains("Settings → Organization → Agents"), "dm: {dm_text}");
+                assert!(dm_text.contains("Hamster"), "dm: {dm_text}");
+                assert!(!dm_text.contains("Studio"), "dm: {dm_text}");
+                assert!(!dm_text.contains("Supabuild"), "dm: {dm_text}");
+            }
+
+            // 2. Second update while still stopped (UADMIN2's DM now succeeds):
+            //    UADMIN1 is deduped (0 DMs); UADMIN2 is retried and gets 1 DM.
+            *fail_dm_for.lock().unwrap() = None;
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN2"]);
+            }
+
+            // 3. Third update while still stopped: 0 DMs to anyone.
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            assert!(calls.lock().unwrap().is_empty(), "must not spam DMs on repeat updates");
+
+            // 4. Channel unshared -> sync resumes and stop-notice state resets.
+            *channel_state.lock().unwrap() = json!({
+                "ok": true,
+                "channel": {
+                    "id": "CSYNC",
+                    "name": "product-sync",
+                    "is_private": true,
+                    "is_member": true,
+                    "is_archived": false,
+                    "is_ext_shared": false
+                }
+            });
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                assert!(
+                    posted.iter().any(|(m, b)| m == "chat.postMessage" && b["channel"] == "CSYNC"),
+                    "sync must resume posting to CSYNC: {posted:?}"
+                );
+            }
+
+            // 5. Channel stops again -> both linked admins receive 1 fresh DM each.
+            *channel_state.lock().unwrap() = json!({
+                "ok": true,
+                "channel": {
+                    "id": "CSYNC",
+                    "name": "product-sync",
+                    "is_private": true,
+                    "is_member": true,
+                    "is_archived": false,
+                    "is_ext_shared": true
+                }
+            });
+            calls.lock().unwrap().clear();
+            show_in_list(
+                &state,
+                &install,
+                "CSYNC",
+                thread_id,
+                None,
+                "Checkout",
+                "building",
+                &thread_link,
+                &card,
+                &event,
+            )
+            .await?;
+            {
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN1", "UADMIN2"]);
+            }
+
+            // 6. Changing saved channel in Settings resets stop-notice state.
+            set_channel(&pool, install_id, Some("COTHER")).await?;
+            let remaining: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM slack_thread_list_stop_notices WHERE install_id=$1",
+            )
+            .bind(install_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(remaining, 0, "changing channel must clear stop notices");
+
+            // 7. Verify remaining 3 stop reasons (public, archived, not_in_channel).
+            let other_reasons = [
+                (
+                    json!({
+                        "ok": true,
+                        "channel": {
+                            "id": "COTHER",
+                            "name": "eng-threads",
+                            "is_private": false,
+                            "is_member": true,
+                            "is_archived": false
+                        }
+                    }),
+                    "now a public channel",
+                ),
+                (
+                    json!({
+                        "ok": true,
+                        "channel": {
+                            "id": "COTHER",
+                            "name": "eng-threads",
+                            "is_private": true,
+                            "is_member": true,
+                            "is_archived": true
+                        }
+                    }),
+                    "was archived",
+                ),
+                (
+                    json!({ "ok": false, "error": "not_in_channel" }),
+                    "app was removed from the channel",
+                ),
+            ];
+            for (mock_info, expected_phrase) in other_reasons {
+                *channel_state.lock().unwrap() = mock_info;
+                calls.lock().unwrap().clear();
+                show_in_list(
+                    &state,
+                    &install,
+                    "COTHER",
+                    thread_id,
+                    None,
+                    "Checkout",
+                    "building",
+                    &thread_link,
+                    &card,
+                    &event,
+                )
+                .await?;
+                let posted = calls.lock().unwrap();
+                let targets: Vec<&str> = posted
+                    .iter()
+                    .filter(|(m, _)| m == "chat.postMessage")
+                    .filter_map(|(_, b)| b["channel"].as_str())
+                    .collect();
+                assert_eq!(targets, vec!["UADMIN1", "UADMIN2"]);
+                let dm_text = posted[0].1["text"].as_str().unwrap_or("");
+                assert!(dm_text.contains(expected_phrase), "dm: {dm_text}");
+            }
 
             Ok(())
         })
