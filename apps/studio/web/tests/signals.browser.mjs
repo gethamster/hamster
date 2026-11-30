@@ -474,6 +474,7 @@ try {
   await painted();
   assert.equal(await detailPanel.getByText("Closed", { exact: true }).count(), 1, "a close whose reload failed still shows the incident closed");
   assert.equal(await detailPanel.getByRole("button", { name: "Close incident", exact: true }).count(), 0, "a close whose reload failed does not offer Close incident again");
+  assert.equal(await detailPanel.getByText(/^Recovery is recorded after/).count(), 0, "a close whose reload failed drops the recovery line");
   assert.equal(await detailPanel.locator('[role="alert"]').count(), 0, "a reload after a close that fails with the incident on screen toasts instead of an inline alert");
   assert.equal(await page.getByText("Deployment verified", { exact: true }).count(), 1, "a failed reload after a close keeps the timeline");
   const failedPersonRetry = page.waitForResponse(response => response.url().endsWith(`${base}/incidents/incident-1/work`) && response.status() === 500);

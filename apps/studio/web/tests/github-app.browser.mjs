@@ -38,7 +38,7 @@ async function run(theme) {
   const repositorySelection = { installationId: 1, id: 101, fullName: 'acme/example', defaultBranch: 'main', projectId: 'project-1', baseBranch: 'main', binder: 'fixture-owner' };
   let projectRepositories = [{ ...repositorySelection }];
   let mixedInstallations = false;
-  let githubWaitingAuthorizations = [], linkToListRepositories = false;
+  let githubWaitingAuthorizations = [], linkToListRepositories = false, repositoriesUnavailable = false, newRepositoryUrl;
   let accountLoads = 0;
   const directory = screenshotRoot;
   const measurements = {};
@@ -100,7 +100,7 @@ async function run(theme) {
         failNextOrganizationLoad = false;
         return reply(route, { error: 'Could not refresh GitHub installations.' }, 400);
       }
-      return reply(route, { configured: true, appSlug: app.app?.slug ?? null, installUrl: app.app?.slug ? `${githubWeb}/apps/${app.app.slug}/installations/new` : null, installations: connected.installations ? [{ id: 1, account: 'acme', accountType: 'Organization' }, ...(mixedInstallations ? [{ id: 404, account: 'stale', accountType: 'Organization' }] : [])] : [], repositories: mixedInstallations ? [repositorySelection] : [], repositoriesUnavailable: false, linkToListRepositories, githubWaitingAuthorizations, projectRepositories, projects: [{ id: 'project-1', name: 'Example project' }] });
+      return reply(route, { configured: true, appSlug: app.app?.slug ?? null, installUrl: app.app?.slug ? `${githubWeb}/apps/${app.app.slug}/installations/new` : null, installations: connected.installations ? [{ id: 1, account: 'acme', accountType: 'Organization', newRepositoryUrl }, ...(mixedInstallations ? [{ id: 404, account: 'stale', accountType: 'Organization' }] : [])] : [], repositories: mixedInstallations ? [repositorySelection] : [], repositoriesUnavailable, linkToListRepositories, githubWaitingAuthorizations, projectRepositories, projects: [{ id: 'project-1', name: 'Example project' }] });
     }
     return reply(route, []);
   });
@@ -209,7 +209,7 @@ async function run(theme) {
       await assertApprovals(source);
       assert.equal(await source.getByRole('button', { name: 'Connect installations', exact: true }).count(), 0);
       assert.equal(await source.getByText('Connect your own GitHub account', { exact: false }).count(), mustLink ? 1 : 0);
-      assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), mustLink ? 0 : 1);
+      assert.equal(await source.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'The reconnect hint waits in the repository picker');
       assert.equal(await source.getByText('No member linked in Studio', { exact: false }).count(), 0);
       assert.equal(await source.getByText('must reconnect their GitHub account once', { exact: false }).count(), 0);
       await source.getByRole('alert').filter({ hasText: 'acme/foreign-binder' }).waitFor();
@@ -294,12 +294,7 @@ async function run(theme) {
       assert.equal(measure.contentChildren, 1, 'A title-only App row has no empty metadata or detail wrapper');
       if (width > 390) assert.ok(Math.abs(measure.titleCenter - measure.actionCenter) < 1, 'The title and Manage app action share a vertical center');
       const note = section.getByText('2 members and 1 installation are still connected.', { exact: true });
-      assert.equal(await note.count(), connections ? 1 : 0);
-      if (connections) {
-        const noteLeft = await note.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return range.getClientRects()[0].x; });
-        const labelLeft = await section.evaluate(element => element.closest('[data-slot="settings-section"]').querySelector('h3').getBoundingClientRect().x);
-        assert.ok(Math.abs(noteLeft - labelLeft) <= 1, 'The connected note shares the section label inset');
-      }
+      assert.equal(await note.count(), 0, 'Closed management shows no connection count');
       const shot = async state => {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'App layout fits the viewport');
         if (directory) await page.screenshot({ path: join(directory, `app-${connections ? 'connected' : 'empty'}-${state}-${width}-${theme}.png`), animations: 'disabled' });
@@ -369,11 +364,57 @@ async function run(theme) {
       await projectSource.getByRole('button', { name: 'Connect installations', exact: true }).waitFor();
       assert.equal(await projectSource.getByRole('link', { name: 'Install on GitHub', exact: true }).count(), 1);
     }
+    projectRepositories = [];
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    await page.reload();
+    await projectSource.getByText('No repositories available', { exact: true }).waitFor();
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'With nothing to choose, the reconnect action stays outside the picker');
+    repositoriesUnavailable = true;
+    for (const saved of [[], [{ ...repositorySelection }]]) {
+      projectRepositories = saved;
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    await page.reload();
+      await projectSource.getByText('couldn\'t be loaded from GitHub', { exact: false }).waitFor();
+      assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, saved.length ? 'A listing failure with a saved selection keeps one reconnect action' : 'A listing failure with nothing saved keeps one reconnect action');
+    }
+    repositoriesUnavailable = false;
+    newRepositoryUrl = 'https://github.com/new?owner=acme';
     mixedInstallations = true;
     projectRepositories = [];
     await page.goto(`${base}#settings/projects/project-1/source`);
     await page.reload();
+    await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).waitFor();
+    await projectSource.getByRole('link', { name: 'New repository on acme', exact: true }).waitFor();
+    assert.equal(await projectSource.getByText('Then reconnect GitHub', { exact: false }).count(), 0, 'Starting fresh offers the new repository without a reconnect step');
+    assert.equal(await projectSource.getByText('Don’t see a repository?', { exact: false }).count(), 0, 'The reconnect hint is not on the closed page');
     await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).click();
+    assert.equal(await projectSource.getByText('No repositories selected', { exact: true }).count(), 0, 'While choosing, the picker is the only selection state');
+    assert.equal(await projectSource.locator('form').getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'The reconnect hint sits in the repository picker');
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'Choosing shows exactly one reconnect action');
+    repositoriesUnavailable = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await projectSource.locator('form').waitFor({ state: 'detached' });
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'A refresh that removes the open picker keeps one reconnect action');
+    repositoriesUnavailable = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await projectSource.locator('form').waitFor();
+    const picker = projectSource.locator('form');
+    projectRepositories = [{ ...repositorySelection }];
+    repositoriesUnavailable = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await projectSource.getByText('couldn\'t be loaded from GitHub', { exact: false }).waitFor();
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'A listing failure under an open picker keeps one reconnect action');
+    assert.equal(await picker.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'A picker that can no longer open holds no reconnect action');
+    projectRepositories = [];
+    repositoriesUnavailable = false;
+    mixedInstallations = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await picker.getByRole('checkbox', { name: 'acme/example', exact: true }).waitFor({ state: 'detached' });
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'An open picker left with nothing to choose keeps one reconnect action');
+    assert.equal(await picker.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'An empty open picker holds no reconnect action');
+    mixedInstallations = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await picker.getByRole('checkbox', { name: 'acme/example', exact: true }).waitFor();
     await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).check();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });
@@ -383,7 +424,18 @@ async function run(theme) {
       path: '/api/v1/admin/organizations/org-1/projects/project-1/repositories', method: 'PUT',
       body: { repositories: [{ installationId: 1, repositoryId: 101, baseBranch: 'main' }] },
     });
+    newRepositoryUrl = undefined;
+    connected = { installations: 0, members: 1 };
     mixedInstallations = false;
+    projectRepositories = [{ ...repositorySelection }];
+    await page.goto(`${base}#settings/projects/project-1/source`);
+    await page.reload();
+    await projectSource.getByRole('button', { name: 'Select repositories', exact: true }).click();
+    await projectSource.locator('form').waitFor();
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 0, 'A picker with no installations offers no reconnect');
+    assert.equal(await projectSource.getByText('acme/example: main', { exact: true }).count(), 1, 'Saved repositories stay named while choosing');
+    await projectSource.getByRole('button', { name: 'Cancel', exact: true }).click();
+    connected = { installations: 1, members: 2 };
     projectRepositories = [{ ...repositorySelection }];
     await existingDeviceApprovalsReplaceReconnectGuidance();
     // A deleted binder is claimed by one save, without removing its selection or base branch.
@@ -557,9 +609,8 @@ async function run(theme) {
     connected = { installations: 1, members: 0 };
     projectRepositories = [{ ...repositorySelection }];
     await open(false);
-    await section.getByText('1 installation is still connected.', { exact: true }).waitFor();
-    assert.equal(await section.getByText(/App changes are unavailable/).count(), 0, 'Closed management shows only the plain count');
-    assert.equal(await section.getByText('1 installation is still connected.', { exact: true }).count(), 1);
+    await button('Manage app').waitFor();
+    assert.equal(await section.getByText(/still connected\./).count(), 0, 'Closed management shows no connection count until Manage app opens');
     await capture('11-manage-closed-connected');
     await open();
     await disconnectedFact('1 installation is still connected.');

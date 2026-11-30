@@ -8,6 +8,7 @@ mod oauth_claude;
 mod oauth_codex;
 mod oauth_cursor;
 mod oauth_native;
+mod provider_identities;
 mod recipes;
 mod repository;
 mod routes;

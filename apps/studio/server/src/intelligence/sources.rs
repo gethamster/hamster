@@ -59,16 +59,34 @@ pub async fn capture(
         )));
     }
     let mut tx = state.pool.begin().await?;
-    for resource in ids {
-        let row = sqlx::query("SELECT org_id,version FROM resources WHERE id=$1")
-            .bind(resource)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(row) = row else { continue };
-        if row.get::<Uuid, _>("org_id") != context.organization_id {
-            return Err(AppError::Forbidden);
-        }
-        if !knowledge::valid_source(state, &mut tx, context, resource).await? {
+    // One read of every cited record and one batched access check per person for the plain
+    // ones; only knowledge records walk their provenance one at a time. Checking each record
+    // alone re-proved a linked admin grant per record: seconds per call for a member whose
+    // role another admin granted (Foundry, 2026-11-30).
+    let ids: Vec<Uuid> = ids.into_iter().collect();
+    let rows = sqlx::query("SELECT r.id,r.org_id,r.version,EXISTS(SELECT 1 FROM intelligence_records k WHERE k.resource_id=r.id) AS derived FROM resources r WHERE r.id=ANY($1)")
+        .bind(&ids)
+        .fetch_all(&mut *tx)
+        .await?;
+    if rows
+        .iter()
+        .any(|row| row.get::<Uuid, _>("org_id") != context.organization_id)
+    {
+        return Err(AppError::Forbidden);
+    }
+    let plain: Vec<Uuid> = rows
+        .iter()
+        .filter(|row| !row.get::<bool, _>("derived"))
+        .map(|row| row.get("id"))
+        .collect();
+    if !knowledge::all_accessible(state, &mut tx, context, &plain).await? {
+        return Err(AppError::Forbidden);
+    }
+    for row in &rows {
+        let resource: Uuid = row.get("id");
+        if row.get::<bool, _>("derived")
+            && !knowledge::source_visible(state, &mut tx, context, resource).await?
+        {
             return Err(AppError::Forbidden);
         }
         sqlx::query("INSERT INTO intelligence_context_sources(org_id,conversation_id,source_id,source_version,actor_id,policy_revision) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(conversation_id,source_id) DO UPDATE SET source_version=excluded.source_version,actor_id=excluded.actor_id,policy_revision=excluded.policy_revision,observed_at=now()").bind(context.organization_id).bind(conversation).bind(resource).bind(row.get::<i64,_>("version")).bind(context.actor_id).bind(context.policy_revision).execute(&mut *tx).await?;

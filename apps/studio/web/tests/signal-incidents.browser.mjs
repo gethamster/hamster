@@ -29,7 +29,10 @@ const fleet = {
   evidence: { start: "2026-11-22T14:03:00Z", end: "2026-11-22T14:04:00Z", scope: "platform", environment: "production", rule_id: "platform-fleet-errors", name: "hamster.platform.operations", type: "sum", unit: "1", service: "tenant-manager", aggregation: "sum", operator: "gte", threshold: 3, value: 3,
     fleet: { operation: "http_request", error_code: "internal", track: "general", releases: ["v1.2.3"], affected_installations: 2, reporting_installations: 7 } },
 };
-const incidents = [route, logs, empty, metric, fleet];
+// Error logs whose record carries a route: recovery is still counted per exception type, not per route.
+const logsWithRoute = { ...logs, id: "product-logs-route", issue_id: "issue-product-logs-route", service: "queue",
+  evidence: { ...logs.evidence, service: "queue", product: { ...logs.evidence.product, route: "GET /jobs" } } };
+const incidents = [route, logs, empty, metric, fleet, logsWithRoute];
 
 await page.route("**/api/**", request => reply(request, []));
 await page.route("**/auth/session", request => reply(request, {
@@ -40,7 +43,7 @@ await page.route(url => url.pathname.startsWith(base), request => {
   const url = new URL(request.request().url());
   const path = url.pathname.slice(base.length);
   if (path === "" && url.searchParams.get("view") === "incidents") return reply(request, { items: incidents });
-  if (path.endsWith("/work")) return reply(request, { releases: [] });
+  if (path.endsWith("/work")) return reply(request, { thread_id: "thread-1", releases: [] });
   const incident = incidents.find(item => path === `/incidents/${item.id}`);
   if (incident) return reply(request, incident);
   if (path.startsWith("/issues/")) return reply(request, { issue: {}, finding: { id: "finding" }, occurrences: [], incidents: [], investigations: [], resolutions: [] });
@@ -59,6 +62,8 @@ try {
   assert.equal(await evidence.getByRole("button", { name: "View trace" }).count(), 1, "only the group with a trace offers one");
   assert.equal(await detailPanel.getByText("Metric evidence", { exact: true }).count(), 0, "a product incident has no metric card");
   assert.equal(await detailPanel.getByRole("link", { name: "View metric" }).count(), 0);
+  await detailPanel.getByText("No verified release recorded", { exact: true }).waitFor();
+  await detailPanel.getByText("Recovery is recorded after enough successful observations on this route.", { exact: true }).waitFor();
   await evidence.getByRole("button", { name: "View trace" }).click();
   await page.waitForURL(/view=traces/);
   assert.match(page.url(), /0af7651916cd43dd8448eb211c80319c/);
@@ -67,10 +72,15 @@ try {
   await page.getByRole("button", { name: "Open worker: TimeoutError" }).click();
   await detailPanel.getByText("3 error logs, at or above 1", { exact: true }).waitFor();
   await detailPanel.getByText("Signals kept only some of this minute’s error groups.", { exact: true }).waitFor();
+  await detailPanel.getByText("Recovery is recorded after enough successful observations in the affected scope.", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "Open mailer", exact: true }).click();
   await detailPanel.getByText("1 error log, at or above 1", { exact: true }).waitFor();
   assert.equal(await detailPanel.getByText("Error groups", { exact: true }).count(), 0, "no groups, no group list");
+
+  await page.getByRole("button", { name: "Open queue: GET /jobs", exact: true }).click();
+  await detailPanel.getByText("Recovery is recorded after enough successful observations in the affected scope.", { exact: true }).waitFor();
+  assert.equal(await detailPanel.getByText("Recovery is recorded after enough successful observations on this route.", { exact: true }).count(), 0, "only a route incident says on this route");
 
   await page.getByRole("button", { name: "Open latency.p95", exact: true }).click();
   await detailPanel.getByText("Metric evidence", { exact: true }).waitFor();

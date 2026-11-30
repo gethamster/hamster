@@ -2092,12 +2092,15 @@ async fn decisions(pool: PgPool) -> anyhow::Result<()> {
         .iter()
         .find(|s| s.id == subscribed["id"].as_str().unwrap())
         .expect("the decider's subscription");
-    let mut outgoing = Vec::new();
     let covered = agent_access::covering(&state.pool, decider.id).await?;
     let mut scopes = sweep::Scopes::new(&state, &decider, covered);
     scopes.fail_approval(decider.project_id).await?;
-    sweep::observe::<observe::DecisionKey>(&mut scopes, mine, now, &mut outgoing).await?;
-    assert!(outgoing.is_empty(), "fails closed");
+    let sub_sweep = sweep::observe::<observe::DecisionKey>(&mut scopes, mine, now).await?;
+    assert!(sub_sweep.deliveries.is_empty(), "fails closed");
+    assert!(
+        sub_sweep.observed_through.is_none(),
+        "cursor does not advance"
+    );
     assert!(
         store::previous(&state.pool, &mine.id, held)
             .await?
