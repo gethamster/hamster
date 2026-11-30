@@ -128,7 +128,16 @@ async fn settle(state: &AppState, open: &[Open]) -> AppResult<()> {
             continue;
         }
         let mut tx = state.pool.begin().await?;
-        record(&mut tx, id).await?;
+        let unchanged: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM source_submissions WHERE id=$1 AND head_sha=$2 FOR UPDATE",
+        )
+        .bind(id)
+        .bind(&branch.head)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if unchanged.is_some() {
+            record(&mut tx, id).await?;
+        }
         tx.commit().await?;
     }
     Ok(())
