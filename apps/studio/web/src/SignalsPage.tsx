@@ -20,8 +20,8 @@ import { SignalTraceDetail, SignalTraces } from "./SignalTraces";
 import { SignalSuggestions, signalMutation } from "./SignalSuggestions";
 import { SignalMore, SignalResults } from "./SignalResults";
 import { SignalActivity, useSignalPages, useSignalRead, useSignalSearch } from "./signals-requests";
-import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsHash, signalsRoute, signalWindow, traceSpanKey, traceWindow } from "./signals.mjs";
-import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSource, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
+import { metricKey, metricSelection, signalKey, signalLabel, signalQuery, isSignalsHash, signalsHash, signalsRoute, signalWindow, sourceChoices, traceSpanKey, traceWindow } from "./signals.mjs";
+import type { LegacySignalView, MetricDescriptor, SignalInvestigation, SignalIssue, SignalRecord, SignalSources, SignalSuggestion, SignalTab, SignalView, SignalWindow, TraceSummary } from "./signals-types";
 import "./signals.css";
 import "./uncertain-line.css";
 import { runAction } from "./run-action";
@@ -113,7 +113,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
   const focusSuggestions = useRef(false);
   const base = `/api/v1/organizations/${encodeURIComponent(orgId)}/projects/${encodeURIComponent(project)}/telemetry`;
   const canOpenSuggestions = configured || maintenance;
-  const sourceList = useSignalRead<{ items: SignalSource[] }>(configured ? `${base}/sources` : null);
+  const sourceList = useSignalRead<SignalSources>(configured ? `${base}/sources` : null);
   const rawQuery = view === "alerts" ? "" : queries[view];
   const query = useSignalSearch(rawQuery);
   const serviceQuery = useSignalSearch(service);
@@ -137,7 +137,7 @@ function ProjectSignals({ orgId, project, route, configured, maintenance, access
     && (!incidentSearch || [item.summary, item.kind, item.service, item.model, item.provider, item.environment, item.status]
       .filter(Boolean).join(" ").toLocaleLowerCase().includes(incidentSearch)));
   const traceItems = traces.items;
-  const sourceOptions = [...new Set(["system", "inference", "delivery", "product", ...(sourceList.data?.items ?? []).map(item => item.scope)])];
+  const sourceOptions = sourceChoices(sourceList.data);
   const environmentOptions = [...new Set([
     ...(sourceList.data?.items ?? []).filter(item => !scope || item.scope === scope).map(item => item.environment),
     ...incidentItems.map(item => item.environment ?? ""), ...traceItems.map(item => item.environment), ...errors.items.map(item => item.environment), environment,

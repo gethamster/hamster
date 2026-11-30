@@ -24,6 +24,7 @@ export type SignalIssue = {
 
 export type SignalWindow = { start: string; end: string; scope?: string; environment?: string };
 export type SignalSource = { scope: string; environment: string };
+export type SignalSources = { items: SignalSource[]; scopes?: string[] };
 export type TraceSummary = {
   trace_id: string;
   span_id: string;
