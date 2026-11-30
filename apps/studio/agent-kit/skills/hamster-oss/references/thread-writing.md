@@ -18,9 +18,8 @@ say it in chat:
   names. Those belong on the change and in the result.
 - No filler such as "still working" or "running the checks". The thread already shows
   that the work is running.
-- Keep working plans local or in a short progress comment — do not publish a separate
-  pre-code Plan note to Hamster when a Result note will follow, unless the plan
-  specifically needs async teammate review or a decision before coding.
+- Do not write or publish a plan: no Plan notes, no plan documents, and no planning
+  stage before coding. Start building and share progress in short comments as you go.
 - Screenshots carry the detail. With images, say in one sentence what to look at.
 
 Good: "Checkout now shows the order total under the cart, so people see what they will pay
