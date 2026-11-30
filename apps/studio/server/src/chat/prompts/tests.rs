@@ -2485,7 +2485,8 @@ async fn postgres_the_waiting_summary_counts_reviews() -> anyhow::Result<()> {
         let Waiting { text, total, .. } = waiting(&state, install, "UBOB", &bob).await?;
         assert_eq!(total, 1);
         assert!(text.contains("1 review"), "{text}");
-        assert!(text.contains("Review:"), "{text}");
+        // The item links to the review it waits on.
+        assert!(text.contains("• [Review](https://s/#doc):"), "{text}");
         Ok(())
     })
     .await
