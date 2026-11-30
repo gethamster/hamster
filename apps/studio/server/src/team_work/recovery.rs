@@ -87,6 +87,35 @@ pub(super) fn moves_to_docker(input: &Value) -> AppResult<bool> {
     }
 }
 
+/// Where a move's reason names the Docker command that asked for it (`with_trigger`).
+const TRIGGER: &str = " Triggered by: ";
+/// The longest trigger kept, in characters; the sandbox records at most 160.
+const TRIGGER_CHARS: usize = 160;
+
+/// A move's `reason` with the Docker command the owner reports as its `trigger`, as one
+/// bounded line. Without a usable trigger (an older owner or image) the reason is kept.
+pub(super) fn with_trigger(reason: &str, input: &Value) -> String {
+    let trigger = input["trigger"]
+        .as_str()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|t| !t.is_empty());
+    match trigger {
+        Some(trigger) => {
+            let trigger: String = trigger.chars().take(TRIGGER_CHARS).collect();
+            format!("{reason}{TRIGGER}{trigger}")
+        }
+        None => reason.to_owned(),
+    }
+}
+
+/// The Docker command a move's reason names (`with_trigger`), if any.
+pub(super) fn trigger(lost_reason: &str) -> Option<&str> {
+    lost_reason
+        .rsplit_once(TRIGGER)
+        .map(|(_, trigger)| trigger)
+        .filter(|t| !t.is_empty())
+}
+
 /// Whether recovery `r`'s lost generation ended in a move to Docker.
 const MOVED: &str = "EXISTS(SELECT 1 FROM team_delivery_bindings b WHERE b.thread_id=r.thread_id AND b.generation=r.lost_generation AND b.revoke_reason='moved_to_docker') AS moved";
 
@@ -446,6 +475,13 @@ pub(super) async fn latest(state: &AppState, thread: Uuid) -> AppResult<Value> {
         "sandboxId": r.get::<String, _>("sandbox_id"),
         "restarted": r.get::<bool, _>("restarted"),
         "moved": r.get::<bool, _>("moved"),
+        // What asked for the move, as the sandbox recorded it.
+        "trigger": r
+            .get::<bool, _>("moved")
+            .then(|| r.get::<Option<String>, _>("lost_reason"))
+            .flatten()
+            .as_deref()
+            .and_then(trigger),
         "lostReason": r.get::<Option<String>, _>("lost_reason"),
         "lostAt": r.get::<At, _>("lost_at"),
         "recoveredAt": r.get::<At, _>("recovered_at"),
@@ -723,6 +759,22 @@ mod tests {
             after_loss.progress(),
             "Delivery sandbox moved to Docker after generation 2, following the earlier loss of generation 1; a lost sandbox had no code checkpoint, so its files were not recovered; the code continues from the code checkpoint saved at 2026-12-01T19:29:10Z. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound."
         );
+    }
+
+    #[test]
+    fn a_move_keeps_its_trigger_in_one_bounded_line() {
+        let reason = "Docker capability requested";
+        let kept = with_trigger(reason, &json!({"trigger":"docker compose\nup  -d"}));
+        assert_eq!(
+            kept,
+            "Docker capability requested Triggered by: docker compose up -d"
+        );
+        assert_eq!(trigger(&kept), Some("docker compose up -d"));
+        assert_eq!(with_trigger(reason, &json!({})), reason);
+        assert_eq!(with_trigger(reason, &json!({"trigger":"  "})), reason);
+        assert_eq!(trigger(reason), None);
+        let long = with_trigger(reason, &json!({"trigger":"x".repeat(500)}));
+        assert_eq!(trigger(&long).unwrap().chars().count(), TRIGGER_CHARS);
     }
 
     #[test]

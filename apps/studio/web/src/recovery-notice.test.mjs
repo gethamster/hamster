@@ -189,3 +189,9 @@ test('a move that folds in an earlier loss is still recognised as the server lin
   assert.equal(workSummaryText({ ...movedWork, progress: 'Delivery sandbox moved to Docker but more' }).headline,
     'Execution in progress · Delivery sandbox moved to Docker but more');
 });
+
+test('a move names the docker command that asked for it, when one was recorded', () => {
+  const notice = recoveryNotice({ ...movedWork.recovery, trigger: 'docker compose up -d' });
+  assert.equal(notice.detail, 'Moved because the agent ran: docker compose up -d. The delivery sandbox moved to one that can run Docker. The agent continues there from its last saved code.');
+  assert.doesNotMatch(recoveryNotice({ ...movedWork.recovery, trigger: null }).detail, /agent ran/);
+});

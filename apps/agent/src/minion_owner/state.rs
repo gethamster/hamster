@@ -154,6 +154,10 @@ pub struct Promotion {
     /// `MOVE_COPY_FAILURES` the move stops copying (`Owner::move_exhausted`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_targets: Vec<String>,
+    /// The Docker command that asked for this move, as the sandbox recorded it
+    /// (`Placement::docker_trigger`). Studio shows it with the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
 }
 
 impl Promotion {
