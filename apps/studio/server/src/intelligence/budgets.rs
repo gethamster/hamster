@@ -89,34 +89,71 @@ pub(crate) async fn scoped(
 
 /// This entry point is only mounted on the authenticated native broker, never model tools.
 pub async fn execute(state: &AppState, capability: &str, args: Value) -> AppResult<Value> {
+    execute_inner(state, None, capability, args).await
+}
+
+/// Same as [`execute`], reusing the already-verified `(state, context)` from
+/// `native_operation_inner` so `native_context` and `sources::revalidate` run once per call.
+pub async fn execute_scoped(
+    state: &AppState,
+    context: &ExecutionContext,
+    capability: &str,
+    args: Value,
+) -> AppResult<Value> {
+    execute_inner(state, Some(context), capability, args).await
+}
+
+async fn execute_inner(
+    state: &AppState,
+    context: Option<&ExecutionContext>,
+    capability: &str,
+    args: Value,
+) -> AppResult<Value> {
     // The agent's budget callbacks are model admission: they run on its own connections.
     let state = &crate::model_access::admission_pool::state(state);
+    let pre_scoped = context.map(|ctx| (state, ctx));
     if let Some(result) =
-        crate::provider_models::budgets::try_execute(state, capability, &args).await?
+        crate::provider_models::budgets::try_execute_scoped(state, capability, &args, pre_scoped)
+            .await?
     {
         return Ok(result);
     }
     if let Some(config) = crate::model_access::vertex::from_env()? {
-        return crate::model_access::vertex::execute(state, &config, capability, &args).await;
+        return crate::model_access::vertex::execute_scoped(
+            state, &config, capability, &args, pre_scoped,
+        )
+        .await;
     }
     if capability == "budget.reserve" && crate::model_access::config::from_env()?.is_some() {
-        return crate::model_access::reserve(state, &args).await;
+        return crate::model_access::reserve_scoped(state, &args, pre_scoped).await;
     }
-    unmetered(state, capability, &args).await
+    unmetered_scoped(state, capability, &args, pre_scoped.is_some()).await
 }
 
 /// Without a configured model policy there is no budget to reserve against: the scope is
 /// still verified, `budget.policy` reports the unmetered development path, and every other
 /// budget operation is refused.
+#[cfg(test)]
 pub(crate) async fn unmetered(
     state: &AppState,
     capability: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    unmetered_scoped(state, capability, args, false).await
+}
+
+async fn unmetered_scoped(
+    state: &AppState,
+    capability: &str,
+    args: &Value,
+    already_scoped: bool,
+) -> AppResult<Value> {
     if capability != "budget.policy" {
         return Err(AppError::Forbidden);
     }
-    scoped(state, &args["scope"]).await?;
+    if !already_scoped {
+        scoped(state, &args["scope"]).await?;
+    }
     Ok(json!({"kind":"unmetered"}))
 }
 

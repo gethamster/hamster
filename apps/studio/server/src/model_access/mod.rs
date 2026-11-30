@@ -4,8 +4,10 @@ pub mod admission_pool;
 pub(crate) mod coding;
 mod connections;
 mod permits;
+#[cfg(test)]
+pub(crate) use permits::reserve_selected;
 pub(crate) use permits::{
-    aggregate, budget_usage, interactive_window, reserve_output, reserve_selected,
+    aggregate, budget_usage, interactive_window, reserve_output, reserve_selected_scoped,
 };
 pub(crate) mod router_providers;
 mod routes;
@@ -74,12 +76,19 @@ fn route(provider: &str) -> AppResult<()> {
     }
 }
 pub async fn reserve(state: &AppState, args: &Value) -> AppResult<Value> {
+    reserve_scoped(state, args, None).await
+}
+pub(crate) async fn reserve_scoped(
+    state: &AppState,
+    args: &Value,
+    pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
+) -> AppResult<Value> {
     let state = &admission_pool::state(state);
     if let Some(config) = vertex::from_env()?.filter(|config| config.brokered) {
-        return vertex::execute(state, &config, "budget.reserve", args).await;
+        return vertex::execute_scoped(state, &config, "budget.reserve", args, pre_scoped).await;
     }
     let config = config::from_env()?.ok_or(AppError::Forbidden)?;
-    permits::reserve(state, &config, args).await
+    permits::reserve_scoped(state, &config, args, pre_scoped).await
 }
 #[cfg(test)]
 #[path = "tests.rs"]
