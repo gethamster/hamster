@@ -17,6 +17,7 @@ pub(crate) mod attention;
 pub(crate) mod base_conflict;
 pub mod capacity;
 mod code_checkpoint;
+mod coding_turns;
 pub(crate) mod completion;
 pub(crate) mod delivery_archive;
 pub(crate) mod delivery_media;
@@ -1455,6 +1456,7 @@ async fn end_in_tx(
     .bind(thread)
     .execute(&mut **tx)
     .await?;
+    coding_turns::interrupt(&mut **tx, thread, coding_turns::Ended::All).await?;
     sqlx::query("UPDATE team_delivery_bindings SET state='revoked',revoked_at=now(),revoke_reason='stopped' WHERE thread_id=$1 AND state='active'")
         .bind(thread)
         .execute(&mut **tx)

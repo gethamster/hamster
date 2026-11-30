@@ -451,9 +451,21 @@ pub(crate) async fn record_coding(
     // `updated_at` moves with every report; `progressed_at` only when the turn, state,
     // generation or output size changed. A report without a size counts as progress;
     // today that is every Cursor report and any report from an older agent.
-    sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,output_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,output_bytes=excluded.output_bytes,updated_at=now(),progressed_at=CASE WHEN excluded.output_bytes IS NULL OR (excluded.turn,excluded.state,excluded.generation,excluded.output_bytes) IS DISTINCT FROM (team_coding_attempts.turn,team_coding_attempts.state,team_coding_attempts.generation,team_coding_attempts.output_bytes) THEN now() ELSE team_coding_attempts.progressed_at END WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
+    let applied = sqlx::query(&format!("INSERT INTO team_coding_attempts(thread_id,attempt_id,harness,native_session_id,turn,state,generation,exit_code,cancelled,member_id,output_bytes) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(thread_id,attempt_id) DO UPDATE SET native_session_id=COALESCE(team_coding_attempts.native_session_id,excluded.native_session_id),turn=excluded.turn,state=excluded.state,generation=excluded.generation,exit_code=excluded.exit_code,cancelled=excluded.cancelled,output_bytes=excluded.output_bytes,updated_at=now(),progressed_at=CASE WHEN excluded.output_bytes IS NULL OR (excluded.turn,excluded.state,excluded.generation,excluded.output_bytes) IS DISTINCT FROM (team_coding_attempts.turn,team_coding_attempts.state,team_coding_attempts.generation,team_coding_attempts.output_bytes) THEN now() ELSE team_coding_attempts.progressed_at END WHERE excluded.turn>=team_coding_attempts.turn AND NOT (excluded.turn=team_coding_attempts.turn AND team_coding_attempts.state IN ('idle','failed','cancelled','interrupted') AND excluded.state IN {})", super::recovery::WRITING))
         .bind(binding.thread).bind(attempt).bind(harness).bind(session).bind(turn).bind(state)
         .bind(binding.generation).bind(exit).bind(cancelled).bind(binding.actor).bind(output).execute(&mut **tx).await?;
+    // The turn record follows the attempt row: a report it ignored opens no turn.
+    if applied.rows_affected() == 1 {
+        let report = super::coding_turns::Report {
+            thread: binding.thread,
+            attempt,
+            turn,
+            generation: binding.generation,
+            harness,
+            state,
+        };
+        super::coding_turns::record(tx, &report).await?;
+    }
     if let Some(op) = args["operationId"].as_str() {
         crate::integrations::operations::validate_operation(op)?;
         let named: Option<String> = sqlx::query_scalar("INSERT INTO team_coding_operations(thread_id,operation_id,attempt_id) VALUES($1,$2,$3) ON CONFLICT(thread_id,operation_id) DO UPDATE SET operation_id=excluded.operation_id RETURNING attempt_id")
@@ -1203,6 +1215,12 @@ pub(crate) async fn lifecycle_action(state: &AppState, input: &Value) -> AppResu
             // expiration alone is permission to stop, not evidence that it stopped.
             sqlx::query(&format!("UPDATE team_coding_attempts SET state='interrupted',updated_at=now() WHERE thread_id=$1 AND generation=$2 AND state IN {}", super::recovery::WRITING))
                 .bind(thread).bind(generation).execute(&mut *tx).await?;
+            super::coding_turns::interrupt(
+                &mut *tx,
+                thread,
+                super::coding_turns::Ended::Generation(generation),
+            )
+            .await?;
             sqlx::query("UPDATE team_delivery_environments SET phase='suspended',updated_at=now() WHERE thread_id=$1")
                 .bind(thread).execute(&mut *tx).await?;
             // The owner, not the stopped workload, records the final provider phase.
@@ -1374,6 +1392,12 @@ async fn replacement_continuation(
     .bind(thread)
     .bind(generation)
     .execute(&mut **tx)
+    .await?;
+    super::coding_turns::interrupt(
+        &mut **tx,
+        thread,
+        super::coding_turns::Ended::Before(generation),
+    )
     .await?;
     // A locked dispatch, or one whose receipt is still uncertain, must settle
     // under its original identity before another continuation can be sent. Each

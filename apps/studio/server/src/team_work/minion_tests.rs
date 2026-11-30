@@ -8,6 +8,8 @@ use sqlx::PgPool;
 mod archived;
 #[path = "minion_tests/blocked_recovery.rs"]
 mod blocked_recovery;
+#[path = "minion_tests/coding_turns.rs"]
+mod coding_turns;
 #[path = "minion_tests/diagnostic.rs"]
 mod diagnostic;
 #[path = "minion_tests/failed_recovery.rs"]
@@ -2084,6 +2086,13 @@ async fn exercise(pool: &PgPool, url: String, runtime: &str) -> anyhow::Result<(
     tokio::spawn({
         let (state, pool) = (state.clone(), pool.clone());
         async move { coding_session(&state, &pool, org, project, actor, grant).await }
+    })
+    .await??;
+    tokio::spawn({
+        let (state, pool) = (state.clone(), pool.clone());
+        async move {
+            coding_turns::kept_per_generation(&state, &pool, (org, project, actor, grant)).await
+        }
     })
     .await??;
     tokio::spawn({
