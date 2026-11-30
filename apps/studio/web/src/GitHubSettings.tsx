@@ -285,7 +285,6 @@ function GitHubAppSection({ data, created, returnError, onSwitched }: { data: Gi
           onConfirm={() => void run(async () => switched(await returnToHamsterGitHubApp(), switchedNotice), 'github-app:return')} />}
         </div>} />
     </DividedList>
-    {data.available && !expanded && blocked && <SettingsNote>{stillConnected(data.connected)}</SettingsNote>}
     {data.available && expanded && blocked && <div className="grid gap-2">
       {mode === 'disconnect'
         ? <ConfirmInline label="Disconnect GitHub for everyone" message="This disconnects every installation and removes every project’s repository selections. Every member must connect GitHub again."

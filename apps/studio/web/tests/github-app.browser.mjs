@@ -294,12 +294,7 @@ async function run(theme) {
       assert.equal(measure.contentChildren, 1, 'A title-only App row has no empty metadata or detail wrapper');
       if (width > 390) assert.ok(Math.abs(measure.titleCenter - measure.actionCenter) < 1, 'The title and Manage app action share a vertical center');
       const note = section.getByText('2 members and 1 installation are still connected.', { exact: true });
-      assert.equal(await note.count(), connections ? 1 : 0);
-      if (connections) {
-        const noteLeft = await note.evaluate(element => { const range = document.createRange(); range.selectNodeContents(element); return range.getClientRects()[0].x; });
-        const labelLeft = await section.evaluate(element => element.closest('[data-slot="settings-section"]').querySelector('h3').getBoundingClientRect().x);
-        assert.ok(Math.abs(noteLeft - labelLeft) <= 1, 'The connected note shares the section label inset');
-      }
+      assert.equal(await note.count(), 0, 'Closed management shows no connection count');
       const shot = async state => {
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'App layout fits the viewport');
         if (directory) await page.screenshot({ path: join(directory, `app-${connections ? 'connected' : 'empty'}-${state}-${width}-${theme}.png`), animations: 'disabled' });
@@ -557,9 +552,8 @@ async function run(theme) {
     connected = { installations: 1, members: 0 };
     projectRepositories = [{ ...repositorySelection }];
     await open(false);
-    await section.getByText('1 installation is still connected.', { exact: true }).waitFor();
-    assert.equal(await section.getByText(/App changes are unavailable/).count(), 0, 'Closed management shows only the plain count');
-    assert.equal(await section.getByText('1 installation is still connected.', { exact: true }).count(), 1);
+    await button('Manage app').waitFor();
+    assert.equal(await section.getByText(/still connected\./).count(), 0, 'Closed management shows no connection count until Manage app opens');
     await capture('11-manage-closed-connected');
     await open();
     await disconnectedFact('1 installation is still connected.');
