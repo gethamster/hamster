@@ -159,6 +159,7 @@ export function SignalDetail({ item, view, base, project, initialDetail, onClose
 function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnType<typeof useSignalRead<IncidentWork>> }) {
   const { data, loading, error, refresh } = work;
   const releases = data?.releases ?? [];
+  const route = item.evidence && "product" in item.evidence && item.evidence.product.route;
   return <section aria-label="Incident activity">
     <h3>Activity</h3>
     <TimelineRun dates role="list" aria-label="Incident activity" className="px-2">
@@ -185,12 +186,13 @@ function IncidentMilestones({ item, work }: { item: SignalRecord; work: ReturnTy
           {receipt.artifacts.map(artifact => <p className="signal-evidence" key={artifact.name}>{artifact.name} <code>{artifact.sha256}</code></p>)}
         </details>
       </TimelineRow>)}
-      {data?.thread_id && !releases.length && data.status !== "unavailable" && !error && <TimelineRow role="listitem" icon={<History aria-hidden="true" />}><strong className="font-medium">Awaiting verified release</strong></TimelineRow>}
+      {data?.thread_id && !releases.length && data.status !== "unavailable" && !error && <TimelineRow role="listitem" icon={<History aria-hidden="true" />}><strong className="font-medium">No verified release recorded</strong></TimelineRow>}
       {item.recovered_at && <TimelineRow role="listitem" icon={<SearchCheck aria-hidden="true" />} date={<time dateTime={item.recovered_at}>{formatHistoryDate(item.recovered_at)}</time>}><strong className="font-medium">Recovery observed</strong></TimelineRow>}
       {item.closed_at && <TimelineRow role="listitem" icon={<History aria-hidden="true" />} date={<time dateTime={item.closed_at}>{formatHistoryDate(item.closed_at)}</time>}>
         <strong className="font-medium">Closed by operator</strong>{item.closure_reason && <p className="m-0">{item.closure_reason}</p>}
       </TimelineRow>}
     </TimelineRun>
+    {item.status === "open" && <p className="signal-evidence">Recovery is recorded after enough successful observations {route ? "on this route" : "in the affected scope"}.</p>}
     {loading && <p className="signal-evidence" role="status">Loading linked work…</p>}
     {(error || data?.status === "unavailable") && <div className="flex flex-wrap items-center gap-2">
       <p className="signal-evidence" role={error ? "alert" : "status"}>{error || "Release verification is temporarily unavailable."}</p>
