@@ -184,7 +184,12 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
         "{lines:?}"
     );
     // A join shows on the timeline at once, as its own line.
-    assert!(lines.iter().any(|l| *l == "Max Tuzzolino joined from a local session on oss-system maxtuzz/knowledge-doc-thread"), "{lines:?}");
+    assert!(
+        lines.contains(
+            &"Max Tuzzolino joined from a local session on oss-system maxtuzz/knowledge-doc-thread"
+        ),
+        "{lines:?}"
+    );
 
     // On demand, before any thread: the idea as the kit sends it (its title and what it
     // changes) finds Max's thread, even matched on words alone.

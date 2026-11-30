@@ -24,10 +24,6 @@ fn at(entry: &Value) -> Option<DateTime<Utc>> {
     entry["at"].as_str()?.parse().ok()
 }
 
-fn by(entry: &Value) -> Option<&str> {
-    entry["by"]["memberId"].as_str()
-}
-
 /// Each change once, where its latest entry was: "merged", "dropped" (rejected) or "awaiting
 /// review", with when it was first raised and the entries it stands for.
 fn one_per_change(entries: Vec<Value>, results: &HashMap<String, Vec<Value>>) -> Vec<Value> {
