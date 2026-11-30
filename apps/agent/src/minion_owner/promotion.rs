@@ -228,7 +228,7 @@ impl Owner {
                 .config
                 .placement_policy(authority.runtime, workspace)?
                 .encode_to_vec(),
-            providers: self.environment_providers(work, workspace, &authority.actor),
+            providers: self.environment_providers(work, workspace, &authority),
             command: command(target_name, &super::delivery::command(role))?,
             authority,
             access_origin: access_origin(&self.config.sandbox_access)?,
@@ -809,7 +809,7 @@ impl Owner {
                 .config
                 .placement_policy(create.authority.runtime, workspace)?
                 .encode_to_vec();
-            let providers = self.environment_providers(work, workspace, &create.authority.actor);
+            let providers = self.environment_providers(work, workspace, &create.authority);
             let same_providers = providers.len() == create.providers.len()
                 && providers
                     .iter()
