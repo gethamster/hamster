@@ -62,7 +62,7 @@ export function summaryOf(detail, listed) {
     phase: listed ? listed.phase : detail.phase,
     stage: listed ? listed.stage : detail.stage,
     state: listed ? listed.state : detail.state,
-    teamWork: listed ? listed.teamWork : { attention: detail.teamWork.attention, ...(detail.teamWork.activity === undefined ? {} : { activity: detail.teamWork.activity }) },
+    teamWork: listed ? listed.teamWork : detail.teamWork ? { attention: detail.teamWork.attention, ...(detail.teamWork.activity === undefined ? {} : { activity: detail.teamWork.activity }) } : { attention: { stage: detail.stage, state: detail.state, waitingFor: null } },
     creatorId: listed?.creatorId ?? null,
     creator: listed?.creator ?? detail.members.find(member => member.role === 'owner')?.name ?? null,
     ...(listed?.updatedAt === undefined ? {} : { updatedAt: listed.updatedAt }),
