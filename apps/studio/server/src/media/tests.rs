@@ -314,6 +314,10 @@ async fn postgres_media_lives_while_attached_and_is_served_to_target_readers() -
         assert_eq!(as_reader.get(&uri, None).await.0, StatusCode::NOT_FOUND);
         assert_eq!(as_owner.get(&uri, None).await.0, StatusCode::NOT_FOUND, "a deleted item is gone for its uploader too");
         assert!(matches!(attach(&state, owner, item.id, on(thread_id)).await, Err(AppError::NotFound)));
+        let mut tx = pool.begin().await?;
+        let stale_attach = access::attach_in_tx(&mut tx, &item, owner, &on(thread_id)).await;
+        assert!(matches!(stale_attach, Err(AppError::NotFound)), "the item was deleted after the attachment was prepared: {stale_attach:?}");
+        tx.rollback().await?;
 
         // The sweeper deletes the stored versions; the record stays as a tombstone.
         let objects = [item.object.clone().unwrap(), item.preview_object.clone().unwrap()];

@@ -303,9 +303,10 @@ pub(crate) async fn attach(
     let targets = with_change_thread(state, actor, &item, target).await?;
     let mut tx = state.pool.begin().await?;
     let mut made = Vec::with_capacity(targets.len());
-    for target in &targets {
+    for target in targets.iter().rev() {
         made.push(attach_in_tx(&mut tx, &item, actor, target).await?);
     }
+    made.reverse();
     tx.commit().await?;
     Ok(made)
 }
@@ -423,6 +424,17 @@ pub(super) async fn attach_in_tx(
             ));
         }
     }
+    let live = sqlx::query(
+        "UPDATE media SET expires_at=CASE WHEN state='ready' THEN NULL ELSE expires_at END
+         WHERE id=$1 AND state<>'deleted'",
+    )
+    .bind(item.id)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if live == 0 {
+        return Err(AppError::NotFound);
+    }
     let (generation, index) = target
         .walkthrough
         .map_or((None, None), |(generation, index)| {
@@ -455,12 +467,6 @@ pub(super) async fn attach_in_tx(
         .fetch_one(&mut *conn)
         .await?,
     };
-    // A finished item with an attachment no longer expires; an unfinished one keeps its
-    // upload deadline.
-    sqlx::query("UPDATE media SET expires_at=NULL WHERE id=$1 AND state='ready'")
-        .bind(item.id)
-        .execute(&mut *conn)
-        .await?;
     Ok(attachment(&row))
 }
 
