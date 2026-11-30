@@ -243,12 +243,19 @@ impl Layout {
         self.system.join(".env")
     }
 
-    /// Loads `.env` without overriding variables already set in the shell.
+    /// Loads `.env`, then the developer's settings outside every checkout
+    /// ([`developer_settings`]), without overriding variables already set in the shell.
     pub fn load_dotenv(&self) -> Result<()> {
-        match dotenvy::from_path(self.dotenv()) {
-            Err(dotenvy::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            other => other.with_context(|| format!("reading {}", self.dotenv().display())),
+        for path in [Some(self.dotenv()), developer_settings()]
+            .into_iter()
+            .flatten()
+        {
+            match dotenvy::from_path(&path) {
+                Err(dotenvy::Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+                other => other.with_context(|| format!("reading {}", path.display()))?,
+            }
         }
+        Ok(())
     }
 
     pub fn path(&self, relative: &str) -> PathBuf {
@@ -261,6 +268,33 @@ impl Layout {
             ("XDG_CONFIG_HOME", self.path("config")),
             ("XDG_STATE_HOME", self.path("state")),
         ]
+    }
+}
+
+/// The developer's own settings for every checkout: `SUPABUILD_DEV_ENV`, else
+/// `$XDG_CONFIG_HOME/supabuild/dev.env`, else `~/.config/supabuild/dev.env`. It holds the
+/// values of the cloud a developer works against (Vertex project, dev provisioner, image
+/// registry), so no checkout has to carry them.
+pub fn developer_settings() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("SUPABUILD_DEV_ENV") {
+        return Some(PathBuf::from(path));
+    }
+    let config = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| home().ok().map(|home| home.join(".config")))?;
+    Some(config.join("supabuild/dev.env"))
+}
+
+/// A setting the local stack needs, from the shell, `.env` or the developer's settings.
+pub fn required_setting(name: &str, what: &str) -> Result<String> {
+    match env::var(name) {
+        Ok(value) if !value.trim().is_empty() => Ok(value),
+        _ => {
+            let file = developer_settings()
+                .map(|path| path.display().to_string())
+                .unwrap_or_else(|| "~/.config/supabuild/dev.env".into());
+            bail!("{name} is not set: add {what} to .env or {file} (see .env.example)")
+        }
     }
 }
 

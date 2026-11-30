@@ -1339,7 +1339,7 @@ async fn a_failed_launch_wait_leaves_no_window_for_the_first_boot() {
     );
 }
 
-/// edwin-org-3, 2026-11-13: a new workspace waited 87 s for a node. When it was
+/// a hosted team, 2026-11-13: a new workspace waited 87 s for a node. When it was
 /// ready the owner stopped and started it, 83 s more, before its first boot.
 #[tokio::test]
 async fn a_workspace_that_waited_for_a_node_has_its_first_boot_without_a_reboot() {

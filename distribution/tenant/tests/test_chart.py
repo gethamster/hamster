@@ -11,9 +11,10 @@ CHART = Path(__file__).resolve().parents[1]
 def values():
     digest = 'a' * 64
     return {
-        'tenantId': '1h31c', 'publicOrigin': 'https://1h31c.tryhamster.dev',
+        'tenantId': 'tenant-a', 'publicOrigin': 'https://tenant-a.tryhamster.dev',
         'images': {key: f'registry.invalid/{key}@sha256:{digest}' for key in ('studio', 'agent', 'nginx')},
-        'native': {'applicationRevision': f'source:{digest}', 'deploymentId': f'build:{"b" * 32}',
+        'native': {'sandboxEndpoint': 'https://sandbox-access.internal.example.com',
+                   'applicationRevision': f'source:{digest}', 'deploymentId': f'build:{"b" * 32}',
                    'workloadTemplateVersion': '1', 'guestImage': f'registry.invalid/guest@sha256:{digest}'}
     }
 
@@ -22,7 +23,7 @@ def render(config):
     with tempfile.TemporaryDirectory() as temporary:
         source = Path(temporary) / 'values.json'
         source.write_text(json.dumps(config))
-        return subprocess.run(['helm', 'template', 'tenant', str(CHART), '--namespace', 'team-1h31c', '-f', str(source)],
+        return subprocess.run(['helm', 'template', 'tenant', str(CHART), '--namespace', 'team-tenant-a', '-f', str(source)],
                               text=True, capture_output=True)
 
 
@@ -40,6 +41,16 @@ class TenantChart(unittest.TestCase):
         self.assertIn('SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION', result.stdout)
         self.assertIn('location ^~ /internal', result.stdout)
         self.assertIn('ssl_protocols TLSv1.2 TLSv1.3', result.stdout)
+
+    def test_sandbox_endpoint_is_required_and_reaches_every_client(self):
+        config = values()
+        del config['native']['sandboxEndpoint']
+        result = render(config)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('native.sandboxEndpoint is required', result.stderr)
+        result = render(values())
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.count('https://sandbox-access.internal.example.com'), 3)
 
     def test_runtime_identity_is_private_and_cannot_read_studio_credentials(self):
         result = render(values())
@@ -59,7 +70,7 @@ class TenantChart(unittest.TestCase):
         owner = result.stdout.split('kind: StatefulSet\nmetadata:\n  name: minion-owner', 1)[1]
         for required in ('key: sandbox-owner.json', 'value: /run/system-identity/sandbox-owner.json',
                          '- --sandbox-access', '/etc/owner-policies/thread-minion.yaml', 'medium: Memory',
-                         'minion-owner.team-1h31c.svc.cluster.local:8082/',
+                         'minion-owner.team-tenant-a.svc.cluster.local:8082/',
                          # Longer than the 45 seconds the owner waits for hosted model calls on a stop.
                          'terminationGracePeriodSeconds: 60'):
             self.assertIn(required, owner)
@@ -107,7 +118,7 @@ class TenantChart(unittest.TestCase):
 
     def test_profile_cannot_enable_public_http(self):
         config = values()
-        config['publicOrigin'] = 'http://1h31c.tryhamster.dev'
+        config['publicOrigin'] = 'http://tenant-a.tryhamster.dev'
         self.assertNotEqual(render(config).returncode, 0)
 
 

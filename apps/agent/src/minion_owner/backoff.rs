@@ -148,7 +148,7 @@ pub(super) fn no_capacity(context: &str) -> anyhow::Error {
 
 /// How soon a sandbox that waits for a node is looked at again. The provider is
 /// adding a node, which takes about a minute, so the wait is steady, not doubled:
-/// a doubled wait slept through the node's arrival (edwin-org-3, 2026-11-13: ready
+/// a doubled wait slept through the node's arrival (a hosted team, 2026-11-13: ready
 /// 20 s into a 60 s wait). CAPACITY_WINDOW in `mod.rs` bounds a serving sandbox.
 /// ponytail: one lookup per waiting sandbox every 5 s; lengthen it if a cluster
 /// that stays full makes these lookups a load on Access.

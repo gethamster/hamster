@@ -333,7 +333,7 @@ fn a_private_git_dependency_can_come_from_the_projects_own_checkout() {
 
 #[test]
 fn an_unreachable_dependency_download_does_not_stop_the_work() {
-    // edwin-org, 17 November 2026: a GitHub dependency and an install script's GitHub
+    // A hosted team, 17 November 2026: a GitHub dependency and an install script's GitHub
     // Release download were unreachable; the session reported blocked and the thread
     // waited 20 minutes, though the installed dependencies built and checked the change.
     let guide = flat("delivery/session.md");

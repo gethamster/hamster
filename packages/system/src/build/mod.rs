@@ -66,5 +66,3 @@ fn read_json(path: &Path) -> Result<Value> {
 }
 #[cfg(test)]
 mod tests;
-
-pub mod cloud;

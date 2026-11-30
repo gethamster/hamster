@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "cluster": {
-    "gcp_project": "horde-fleet",
-    "name": "horde-workers",
+    "gcp_project": "example-project",
+    "name": "example-cluster",
     "zone": "us-central1-a",
-    "kube_context": "gke_horde-fleet_us-central1-a_horde-workers",
+    "kube_context": "gke_example-project_us-central1-a_example-cluster",
     "namespace": "hamster-system",
     "image_pull_secret": "",
     "system_node_pool": "system-workloads",

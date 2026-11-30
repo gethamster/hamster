@@ -26,11 +26,6 @@ RETIRED_RELEASE_REPOSITORY = "gethamster/system"
 APPROVED_RELEASE_REPOSITORIES = {RELEASE_ASSET_REPOSITORY, RETIRED_RELEASE_REPOSITORY}
 # Targets the portable Mac CLI installs from a signed update manifest.
 PORTABLE_TARGET = re.compile(r"(local|standalone)-darwin-arm64\Z")
-SECRET_PROJECT = "oss-foundry"
-SECRET_NAME = "oss-r2-dl-writer"
-R2_ACCOUNT_ID = "c4f45ee61843660e3099d69196a2c1c6"
-R2_BUCKET = "oss-downloads"
-R2_ENDPOINT = f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
 SHORT_CACHE = "public, max-age=60"
 INSTALL_CACHE = "public, max-age=300"
 SAFE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,255}\Z")
@@ -242,9 +237,12 @@ def verified_envelope(path, public_key):
 
 
 def credentials():
+    """Read the R2 writer named by operator settings; it must target the configured bucket."""
+    project, name = publication_config.r2_writer_secret()
+    destination = publication_config.r2_destination()
     raw = subprocess.check_output(
-        ["gcloud", "secrets", "versions", "access", "latest", "--secret", SECRET_NAME,
-         "--project", SECRET_PROJECT],
+        ["gcloud", "secrets", "versions", "access", "latest", "--secret", name,
+         "--project", project],
         text=True,
     )
     value = json.loads(raw)
@@ -252,8 +250,8 @@ def credentials():
     require(isinstance(value, dict) and set(value) == required
             and all(isinstance(value[name], str) and value[name] for name in required),
             "R2 writer secret has an invalid shape")
-    require(value["account_id"] == R2_ACCOUNT_ID and value["bucket"] == R2_BUCKET
-            and value["endpoint"] == R2_ENDPOINT, "R2 writer secret targets an unexpected account or bucket")
+    require(all(value[field] == expected for field, expected in destination.items()),
+            "R2 writer secret targets an unexpected account or bucket")
     return value
 
 

@@ -25,7 +25,7 @@
 //! Graders mix deterministic checks on each turn's tool calls with an LLM judge (the same
 //! model) on the agent's message. Run (spends model tokens; about 25-40 requests, at most 54:
 //! six turns of at most eight rounds, plus six judge calls; needs `openssl` on PATH):
-//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=oss-tenant-team-systems] \
+//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 GOOGLE_CLOUD_PROJECT=<your Vertex project> \
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=gemini-4-argon] \
 //!   cargo test -p studio --lib setup_eval -- --ignored --nocapture
 use super::*;

@@ -1,7 +1,7 @@
 //! The tenant's thread sandbox budget. Its sandbox namespace quota admits
 //! `thread_sandbox_concurrency` running and `thread_sandbox_limit` retained (running or
-//! stopped) thread sandboxes beside the team workspace; oss-sre `tenant-kubernetes`
-//! sets both and hands them to Studio. Studio admits thread environments to that
+//! stopped) thread sandboxes beside the team workspace; the hosting operator's tenant
+//! provisioning sets both and hands them to Studio. Studio admits thread environments to that
 //! budget, so the lifecycle owner is never asked to create or wake a sandbox the quota
 //! would refuse: an environment beyond it stays queued until a slot frees.
 //!

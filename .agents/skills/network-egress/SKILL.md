@@ -64,7 +64,7 @@ or record in the change why not:
 - Redirect targets of each of these.
 
 These hosts serve arbitrary content, not one ecosystem's packages, so admitting one
-is a security decision, not a registry entry. edwin-org, 17 November 2026: npm and
+is a security decision, not a registry entry. A hosted team, 17 November 2026: npm and
 bun were admitted by their registries only, and a repository with a `github:`
 dependency and a GitHub Release `postinstall` could not install in a thread.
 

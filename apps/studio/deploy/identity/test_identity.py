@@ -56,10 +56,16 @@ class IdentityInstaller(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             state=Path(temp)/"absent"
             args=["run.py","--state-dir",str(state),"--postgres-container","fixture-pg","--studio-origin","http://localhost:18880"]
-            with patch("sys.argv",args), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")), redirect_stdout(io.StringIO()) as output:
+            settings={"SYSTEM_DEV_ZITADEL_REPOSITORY":"registry.example/identity/zitadel"}
+            with patch("sys.argv",args), patch.dict(os.environ,settings), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")), redirect_stdout(io.StringIO()) as output:
                 boot.main()
-            self.assertEqual(json.loads(output.getvalue())["status"],"planned")
+            planned=json.loads(output.getvalue())
+            self.assertEqual(planned["status"],"planned")
+            self.assertEqual(planned["image"],"registry.example/identity/zitadel@"+boot.IMAGE_DIGEST)
             self.assertFalse(state.exists())
+            with patch("sys.argv",args), patch.dict(os.environ,{"SYSTEM_DEV_ZITADEL_REPOSITORY":""}), patch.object(boot,"run",side_effect=AssertionError("plan executed a command")):
+                with self.assertRaisesRegex(ValueError,"SYSTEM_DEV_ZITADEL_REPOSITORY"):
+                    boot.main()
 
     def test_canonical_origins(self):
         for origin in ("http://localhost:18881","https://identity.example","http://[::1]:18881"):

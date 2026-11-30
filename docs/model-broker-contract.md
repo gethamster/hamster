@@ -13,7 +13,7 @@ Configuration shape (identifiers are examples, not credentials):
 ```json
 {
   "google_subject": "103490330938874148670",
-  "google_email": "platform-models@oss-tenant-team-systems.iam.gserviceaccount.com",
+  "google_email": "platform-models@example-project.iam.gserviceaccount.com",
   "tenants": [{
     "tenant_id": "example-tenant",
     "ingress_token_sha256": "<sha256 of independent tenant model ingress credential>",
@@ -29,7 +29,7 @@ Configuration shape (identifiers are examples, not credentials):
         "tenant": "example-tenant",
         "owner": {"kind": "platform"},
         "google_subject": "103490330938874148670",
-        "google_email": "platform-models@oss-tenant-team-systems.iam.gserviceaccount.com",
+        "google_email": "platform-models@example-project.iam.gserviceaccount.com",
         "provider": {
           "kind": "openai",
           "identity_provider_id": "<provider ID>",

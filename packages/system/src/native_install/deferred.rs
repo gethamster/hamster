@@ -257,7 +257,7 @@ mod tests {
     fn input(state: &Path) -> Value {
         let key = state.join("fixture-identity-key.json");
         write_json(&key, &json!({"fixture":true})).unwrap();
-        json!({"host":{"enrollment":"deferred","installation_id":uuid::Uuid::new_v4().to_string(),"public_origin":"https://1h31c.tryhamster.dev"},"studio":{"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"https://1h31c.tryhamster.dev","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_ZITADEL_SERVICE_KEY_FILE":key,"STUDIO_IDENTITY_MODE":"hosted"}})
+        json!({"host":{"enrollment":"deferred","installation_id":uuid::Uuid::new_v4().to_string(),"public_origin":"https://tenant-a.tryhamster.dev"},"studio":{"STUDIO_ZITADEL_API_URL":"http://127.0.0.1:18883","STUDIO_OIDC_ISSUER":"https://tenant-a.tryhamster.dev","STUDIO_OIDC_CLIENT_ID":"fixture-client","STUDIO_ZITADEL_ORG_ID":"fixture-org","STUDIO_ZITADEL_SERVICE_KEY_FILE":key,"STUDIO_IDENTITY_MODE":"hosted"}})
     }
     #[test]
     fn deferred_trust_is_private_unique_idempotent_and_has_no_fake_users() -> Result<()> {
@@ -308,7 +308,7 @@ mod tests {
         let studio = &catalog.profile.services["studio"].environment;
         assert_eq!(
             studio["STUDIO_PUBLIC_ORIGIN"],
-            "https://1h31c.tryhamster.dev"
+            "https://tenant-a.tryhamster.dev"
         );
         assert!(
             !studio

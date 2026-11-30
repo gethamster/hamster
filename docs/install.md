@@ -15,7 +15,7 @@ catalog or initialize over existing data.
 
 ## Standalone first-owner setup
 
-The [Standalone operator guide](https://github.com/gethamster/oss-sre/tree/main/standalone)
+The Standalone operator's provisioning
 provisions a dedicated identity service in hosted mode. On a fresh installation
 with no configured bootstrap subject, its private setup capability creates the
 first human as an installation administrator with designated recovery sign-in.
