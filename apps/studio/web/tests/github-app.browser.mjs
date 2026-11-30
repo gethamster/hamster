@@ -391,6 +391,13 @@ async function run(theme) {
     assert.equal(await projectSource.getByText('No repositories selected', { exact: true }).count(), 0, 'While choosing, the picker is the only selection state');
     assert.equal(await projectSource.locator('form').getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'The reconnect hint sits in the repository picker');
     assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'Choosing shows exactly one reconnect action');
+    repositoriesUnavailable = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await projectSource.locator('form').waitFor({ state: 'detached' });
+    assert.equal(await projectSource.getByRole('button', { name: 'Reconnect GitHub', exact: true }).count(), 1, 'A refresh that removes the open picker keeps one reconnect action');
+    repositoriesUnavailable = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await projectSource.locator('form').waitFor();
     await projectSource.getByRole('checkbox', { name: 'acme/example', exact: true }).check();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).click();
     await projectSource.getByRole('button', { name: 'Save', exact: true }).waitFor({ state: 'detached' });
