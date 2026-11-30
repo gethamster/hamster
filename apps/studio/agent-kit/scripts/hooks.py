@@ -1212,7 +1212,7 @@ def marker_age_minutes(folder, now):
 
 def idle_due(cwd, now):
     """The quiet path's check, without git: is the checkout's idle marker due?"""
-    age = marker_age_minutes(Path(cwd) / WORK_DIR, now)
+    age = marker_age_minutes(work_dir(Path(cwd)), now)
     return age is not None and age >= idle_minutes()
 
 
