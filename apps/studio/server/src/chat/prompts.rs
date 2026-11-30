@@ -1282,6 +1282,64 @@ async fn show_prompt_outcome(state: &AppState, install: &Install, id: Uuid) -> A
     Ok(true)
 }
 
+/// Rebuilds a settled teammate message card in memory by re-reading every message on the card
+/// under the member's current grant (`message_get`), so private message bodies are never stored
+/// in `chat_prompts.detail`. Returns `None` when the link/grant is gone or no message is readable,
+/// so the caller falls back to `lead()`.
+async fn outcome_message_card(
+    state: &AppState,
+    install: &Install,
+    prompt: &Prompt,
+    conversation: &str,
+    ts: &str,
+) -> Option<(Value, String)> {
+    let (_, connection) = match live_link(&state.pool, install.id, &prompt.user).await {
+        Ok(Some(link)) => link,
+        Ok(None) => return None,
+        Err(error) => {
+            tracing::debug!(prompt = %prompt.id, %error, "live link lookup failed for message outcome");
+            return None;
+        }
+    };
+    let mut targets: Vec<Uuid> = match sqlx::query_scalar(
+        "SELECT target_id FROM chat_prompts \
+         WHERE install_id=$1 AND conversation_id=$2 AND message_ts=$3 AND kind='message' AND external_user_id=$4 \
+         ORDER BY created_at",
+    )
+    .bind(prompt.install)
+    .bind(conversation)
+    .bind(ts)
+    .bind(&prompt.user)
+    .fetch_all(&state.pool)
+    .await
+    {
+        Ok(rows) => rows,
+        Err(error) => {
+            tracing::debug!(prompt = %prompt.id, %error, "message card targets lookup failed");
+            return None;
+        }
+    };
+    if targets.is_empty() {
+        targets.push(prompt.target);
+    }
+    let mut messages = Vec::new();
+    for target in targets {
+        match message_get(state, connection, target).await {
+            Ok(Some(read)) => messages.push(read),
+            Ok(None) => {}
+            Err(error) => {
+                tracing::debug!(prompt = %prompt.id, message = %target, %error, "message unreadable for outcome card");
+            }
+        }
+    }
+    if messages.is_empty() {
+        return None;
+    }
+    messages.sort_by_key(|read| at(&read["sentAt"]));
+    let origin = state.config.origin().trim_end_matches('/');
+    Some(group_card(&prompt.detail, &messages, origin))
+}
+
 async fn render_outcome(
     state: &AppState,
     install: &Install,
@@ -1307,9 +1365,19 @@ async fn render_outcome(
         Some(from) if on_card > 1 => format!("{from} sent you {on_card} messages."),
         _ => lead(&prompt.detail),
     };
+    let mut detail = prompt.detail.clone();
+    if prompt.kind == "message"
+        && let Some((card, link)) =
+            outcome_message_card(state, install, prompt, conversation, ts).await
+    {
+        detail["card"] = card;
+        if detail["link"].as_str().unwrap_or_default().is_empty() && !link.is_empty() {
+            detail["link"] = json!(link);
+        }
+    }
     if let Err(error) = install
         .provider
-        .show_outcome(install, conversation, ts, &question, &prompt.detail)
+        .show_outcome(install, conversation, ts, &question, &detail)
         .await
     {
         tracing::warn!(prompt = %prompt.id, %error, "chat prompt outcome not shown");
