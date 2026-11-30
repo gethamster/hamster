@@ -1200,61 +1200,62 @@ pub(crate) fn slack_member_urls(public_origin: &str, text: &str) -> String {
     out
 }
 
-/// Neutralizes Slack mention, broadcast, and autolink tokens without HTML-entity-encoding
-/// `&`, `<`, or `>`. Used for Markdown link labels (`[label](url)`) that flow through
-/// `adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn()`, whose `format_slack_link()` already
-/// escapes `&`, `<`, and `>` once.
+fn is_broadcast_mention(rest: &str) -> bool {
+    const WORDS: [&str; 3] = ["channel", "here", "everyone"];
+    WORDS.iter().any(|word| {
+        rest.get(..word.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(word))
+            && rest[word.len()..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric())
+    })
+}
+
+/// Neutralizes Slack mention, broadcast, autolink, and inline formatting tokens without
+/// HTML-entity-encoding `&`, `<`, or `>`. Used for Markdown link labels (`[label](url)`) that
+/// flow through `adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn()`, whose `format_slack_link()`
+/// already escapes `&`, `<`, and `>` once.
 fn slack_safe_link_label(label: &str, fallback: &str) -> String {
-    let cleaned: String = label
-        .chars()
-        .filter(|c| !"[]()`".contains(*c))
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if cleaned.is_empty() {
-        return fallback.to_owned();
-    }
-    let chars: Vec<char> = cleaned.chars().collect();
-    let mut out = String::with_capacity(cleaned.len());
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '@' {
-            let rest: String = chars[i + 1..]
-                .iter()
-                .collect::<String>()
-                .to_ascii_lowercase();
-            let word = ["channel", "here", "everyone"]
-                .into_iter()
-                .find(|word| rest.starts_with(word));
-            if let Some(word) = word {
-                let after = chars.get(i + 1 + word.len()).copied();
-                if after.is_none_or(|ch| !ch.is_ascii_alphanumeric()) {
-                    out.push('@');
-                    out.push('\u{200b}');
-                    i += 1;
-                    continue;
-                }
-            }
-        }
-        if c == ':' && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/') {
-            out.push(':');
-            out.push('\u{200b}');
-            i += 1;
+    let mut out = String::with_capacity(label.len());
+    let mut pending_space = false;
+    for (idx, c) in label.char_indices() {
+        if matches!(c, '[' | ']' | '(' | ')' | '`') {
             continue;
         }
+        if c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        let rest = &label[idx + c.len_utf8()..];
         match c {
-            '<' => {
-                out.push('<');
+            '@' if is_broadcast_mention(rest) => {
+                out.push('@');
+                out.push('\u{200b}');
+            }
+            ':' if rest.starts_with("//") => {
+                out.push(':');
+                out.push('\u{200b}');
+            }
+            '<' | '\\' | '*' | '_' | '~' => {
+                out.push(c);
                 out.push('\u{200b}');
             }
             '|' => out.push('¦'),
             _ => out.push(c),
         }
-        i += 1;
     }
-    out
+    if out.is_empty() {
+        fallback.to_owned()
+    } else {
+        out
+    }
 }
 
 /// A Studio link that still opens after a member link expires.
@@ -6923,6 +6924,65 @@ pub(super) mod tests {
         assert!(!rendered.contains("&amp;lt;"));
         assert!(!rendered.contains("&amp;amp;"));
         assert!(!rendered.contains("&amp;gt;"));
+    }
+
+    #[test]
+    fn slack_safe_link_label_neutralizes_backslashes_formatting_and_mixed_case_mentions() {
+        let origin = "https://studio.example";
+        let id = "media-456";
+        let url = format!("{origin}/api/v1/media/{id}");
+
+        // Trailing and mid-string backslashes cannot escape `]` in `[label](url)`.
+        let trailing_bs = studio_media_line(origin, id, r"foo\");
+        assert_eq!(
+            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&trailing_bs),
+            format!("\n<{url}|foo\\\u{200b}>")
+        );
+        assert_eq!(
+            crate::chat::slack::api::plain(&trailing_bs),
+            "\nfoo\\\u{200b}"
+        );
+
+        let mid_bs = studio_media_line(origin, id, r"C:\Users\edwin");
+        assert_eq!(
+            adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mid_bs),
+            format!("\n<{url}|C:\\\u{200b}Users\\\u{200b}edwin>")
+        );
+        assert_eq!(
+            crate::chat::slack::api::plain(&mid_bs),
+            "\nC:\\\u{200b}Users\\\u{200b}edwin"
+        );
+
+        // Slack and GFM inline formatting delimiters are neutralized without altering text.
+        let fmt_line = studio_media_line(
+            origin,
+            id,
+            "*bold* **dbl** _italic_ studio_media_line ~strike~ ~~dbl~~",
+        );
+        let fmt_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&fmt_line);
+        assert_eq!(
+            fmt_mrkdwn,
+            format!(
+                "\n<{url}|*\u{200b}bold*\u{200b} *\u{200b}*\u{200b}dbl*\u{200b}*\u{200b} _\u{200b}italic_\u{200b} studio_\u{200b}media_\u{200b}line ~\u{200b}strike~\u{200b} ~\u{200b}~\u{200b}dbl~\u{200b}~\u{200b}>"
+            )
+        );
+        assert!(!fmt_mrkdwn.contains("**"));
+        assert!(!fmt_mrkdwn.contains("~~"));
+        assert!(!fmt_mrkdwn.contains("__"));
+
+        // Mixed-case broadcast mentions are neutralized; word-boundary non-mentions stay intact.
+        let mention_line =
+            studio_media_line(origin, id, "Alert @HeRe @CHANNEL @EveryOne! @hereford");
+        let mention_mrkdwn = adam_channel_slack::mrkdwn::gfm_to_slack_mrkdwn(&mention_line);
+        assert_eq!(
+            mention_mrkdwn,
+            format!("\n<{url}|Alert @\u{200b}HeRe @\u{200b}CHANNEL @\u{200b}EveryOne! @hereford>")
+        );
+        let mention_plain = crate::chat::slack::api::plain(&mention_line);
+        assert!(!mention_plain.contains("@HeRe"));
+        assert!(!mention_plain.contains("@CHANNEL"));
+        assert!(!mention_plain.contains("@EveryOne"));
+        assert!(mention_plain.contains("@hereford"));
     }
 
     #[test]
