@@ -393,23 +393,35 @@ async fn act(
     if let Some(click) = super::prompts::Click::of(envelope) {
         return super::prompts::click(state, &install, click, event_id).await;
     }
-    let Some((message, unsure)) = read_message(state, &install, envelope) else {
+    let Some(message) = read_message(&install, envelope) else {
         return Ok(false);
     };
-    route(state, &install, event_id, message, unsure).await
+    route(state, &install, event_id, message).await
 }
 
-/// The message an event carries. A message that calls the app by name is read as a mention
-/// ([`super::named`]); `true` with it when the name may be meant for the app.
-fn read_message(state: &AppState, install: &Install, envelope: &Value) -> Option<(Message, bool)> {
+/// The raw message an event carries. Only an explicit provider `@mention` sets `message.mention`;
+/// plain-word name matching (`apply_named`) runs only after thread-list parent routing so a reply
+/// like `"Hamster, ..."` under a thread-list parent stays a comment.
+fn read_message(install: &Install, envelope: &Value) -> Option<Message> {
     let provider = install.provider;
-    let mut message = provider
+    provider
         .message(envelope, &install.app_user_id)
         .or_else(|| {
             provider
                 .ambient_message(envelope, &install.app_user_id)
                 .map(|(message, _)| message)
-        })?;
+        })
+}
+
+/// Whether a raw message under a thread-list parent should be treated as a thread comment rather
+/// than an ask. Only an explicit provider `@mention` (or a DM) bypasses thread-list comments.
+fn is_thread_list_comment(message: &Message) -> bool {
+    message.in_thread && !message.mention && !message.direct
+}
+
+/// Applies plain-word name matching ([`super::named`]) to a message that was not routed as a
+/// thread-list comment. Returns `(message, unsure)`.
+fn apply_named(state: &AppState, mut message: Message) -> (Message, bool) {
     let mut unsure = false;
     if !message.direct && !message.mention {
         match super::named(&message.text, &super::app_label(state.config.origin())) {
@@ -421,19 +433,18 @@ fn read_message(state: &AppState, install: &Install, envelope: &Value) -> Option
             super::Named::No => {}
         }
     }
-    Some((message, unsure))
+    (message, unsure)
 }
 
-/// Acts on one message. `unsure`: it names the app but may not be meant for it.
+/// Acts on one message.
 async fn route(
     state: &AppState,
     install: &Install,
     event_id: &str,
     message: Message,
-    unsure: bool,
 ) -> AppResult<bool> {
-    // A reply under a thread-list parent is a comment, unless it mentions the app.
-    if message.in_thread && !message.mention && !message.direct {
+    // A reply under a thread-list parent is a comment, unless it explicitly @mentions the app.
+    if is_thread_list_comment(&message) {
         if let Some(place) = super::thread_list::resource_for_parent(
             &state.pool,
             install.id,
@@ -465,6 +476,7 @@ async fn route(
             return Ok(true);
         }
     }
+    let (message, unsure) = apply_named(state, message);
     // Tier 0, rule 0.2: in a muted channel or thread the app drops everything but a direct
     // message. A person who mentions it gets one private note on how to unmute.
     if !message.direct
@@ -1126,14 +1138,14 @@ async fn ask_click(state: &AppState, install: &Install, click: AskClick) -> AppR
             .bind(&click.event)
             .fetch_optional(&state.pool)
             .await?;
-    let Some((mut message, _)) = envelope.and_then(|e| read_message(state, install, &e)) else {
+    let Some(mut message) = envelope.and_then(|e| read_message(install, &e)) else {
         return Ok(false);
     };
     if message.user != click.user {
         return Ok(false);
     }
     message.mention = true;
-    route(state, install, &click.event, message, false).await
+    route(state, install, &click.event, message).await
 }
 
 /// How long starting an ask waits for Chief before it returns `working`; the answer is posted
@@ -2104,6 +2116,79 @@ pub(in crate::chat) mod tests {
         assert!(
             long.chars().count() <= adam_channel_slack::limits::SLACK_TYPING_STATUS_MAX_LENGTH,
             "{long}"
+        );
+    }
+
+    #[test]
+    fn plain_word_hamster_under_thread_list_parent_routes_to_comment_not_ask() {
+        let install = crate::chat::Install {
+            id: Uuid::new_v4(),
+            provider: crate::chat::Provider::Slack,
+            app_user_id: "UBOT".into(),
+            token: "xoxb-test".into(),
+            project_id: Some(Uuid::new_v4()),
+            app_version: super::super::slack::MANIFEST_VERSION_ACTIONS,
+        };
+        let plain_reply = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "message",
+                "channel": "C1",
+                "channel_type": "group",
+                "user": "U1",
+                "text": "Hamster, we should rename this button",
+                "ts": "1.2",
+                "thread_ts": "1.1"
+            }
+        });
+        let msg = super::read_message(&install, &plain_reply).expect("plain reply parsed");
+        assert!(msg.in_thread);
+        assert!(!msg.mention, "plain-word Hamster must not set mention before thread-list routing");
+        assert!(!msg.direct);
+        assert_eq!(msg.text, "Hamster, we should rename this button");
+        assert!(
+            super::is_thread_list_comment(&msg),
+            "plain-word Hamster reply under a thread-list parent must route to list_comment"
+        );
+
+        // In Slack, an explicit `<@UBOT>` mention in a thread arrives as both `message` (ignored
+        // to avoid double-handling) and `app_mention` (the one acted on as an ask).
+        let duplicate_message_copy = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "message",
+                "channel": "C1",
+                "channel_type": "group",
+                "user": "U1",
+                "text": "<@UBOT> summarize this thread",
+                "ts": "1.3",
+                "thread_ts": "1.1"
+            }
+        });
+        assert!(
+            super::read_message(&install, &duplicate_message_copy).is_none(),
+            "message copy of an explicit <@UBOT> mention is ignored in favor of app_mention"
+        );
+
+        let app_mention = json!({
+            "type": "event_callback",
+            "event": {
+                "type": "app_mention",
+                "channel": "C1",
+                "channel_type": "group",
+                "user": "U1",
+                "text": "<@UBOT> summarize this thread",
+                "ts": "1.3",
+                "thread_ts": "1.1"
+            }
+        });
+        let ask = super::read_message(&install, &app_mention).expect("app_mention parsed");
+        assert!(ask.in_thread);
+        assert!(ask.mention, "explicit <@BOT_ID> app_mention sets mention");
+        assert_eq!(ask.text, "summarize this thread");
+        assert!(
+            !super::is_thread_list_comment(&ask),
+            "explicit <@BOT_ID> mention under a thread-list parent must still route to an ask"
         );
     }
 }

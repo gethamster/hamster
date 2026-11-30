@@ -979,7 +979,7 @@ fn channel_stop(channel: &Value) -> Option<&'static str> {
     }
 }
 
-const LIST_FEED_CLIENT: &str = "slack-thread-list";
+pub(crate) const LIST_FEED_CLIENT: &str = "slack-thread-list";
 
 /// Extracts `<id>` from a member-scoped media URL (`/m/<id>/...`).
 fn media_id_from_member_url(url: &str) -> Option<&str> {
@@ -1254,7 +1254,7 @@ async fn list_connection(pool: &PgPool, install: Uuid) -> AppResult<Option<Uuid>
     Ok(stored.flatten())
 }
 
-async fn ensure_list_feed(
+pub(crate) async fn ensure_list_feed(
     state: &AppState,
     install_id: Uuid,
     actor: Uuid,
@@ -1264,11 +1264,11 @@ async fn ensure_list_feed(
         return Ok(());
     };
     if let Some(connection) = list_connection(&state.pool, install_id).await? {
-        if crate::agent_access::home_grant(state, connection)
-            .await
-            .is_ok()
-        {
-            return crate::system_mcp::events::thread_list_feed::ensure(state).await;
+        if let Ok(grant) = crate::agent_access::home_grant(state, connection).await {
+            if grant.project_id == project {
+                return crate::system_mcp::events::thread_list_feed::ensure(state).await;
+            }
+            drop_list_feed(state, install_id).await?;
         }
     }
     let grant = crate::agent_access::create_internal(
@@ -1513,7 +1513,7 @@ async fn set(
                 &install.token,
                 id,
                 None,
-                "This channel stays in sync both ways. Each thread everyone here can read gets a message. Reply under it to comment. Mention me to ask.",
+                "This channel stays in sync both ways. Each open thread gets a message. Reply under it to comment. Mention me to ask.",
             )
             .await;
         }
@@ -1560,7 +1560,7 @@ async fn active_install(pool: &PgPool, org: Uuid, provider: super::Provider) -> 
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::chat::{Install, Provider};
     use std::sync::Arc;
@@ -2144,7 +2144,7 @@ mod tests {
         (url, calls)
     }
 
-    async fn test_state(pool: sqlx::PgPool) -> AppState {
+    pub(crate) async fn test_state(pool: sqlx::PgPool) -> AppState {
         AppState {
             pool: pool.clone(),
             config: Arc::new(crate::config::Config {
@@ -2488,5 +2488,101 @@ mod tests {
             fallback_text,
             format!("Posted\n[Legacy shot]({})", fallback_img.url)
         );
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_aged_thread_list_connection_renews_and_stays_subscribed()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("slack_thread_list_renew", |pool| async move {
+            let state = test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let project = Uuid::new_v4();
+            sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'Sync',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(format!("sync-{project}"))
+                .execute(&pool)
+                .await?;
+            sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                .bind(project)
+                .bind(org)
+                .bind(owner)
+                .execute(&pool)
+                .await?;
+            let install_id = Uuid::new_v4();
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,$3,'C9')")
+                .bind(install_id)
+                .bind(org)
+                .bind(project)
+                .execute(&pool)
+                .await?;
+
+            ensure_list_feed(&state, install_id, owner, Some(project)).await?;
+            let connection = list_connection(&pool, install_id)
+                .await?
+                .expect("thread_list_connection created");
+            let subs = || async {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
+                )
+                .bind(connection)
+                .fetch_one(&pool)
+                .await
+            };
+            assert_eq!(subs().await?, 2);
+
+            // Simulate a connection approaching its 30-day TTL (5 days left).
+            sqlx::query("UPDATE agent_connections SET expires_at = now() + interval '5 days' WHERE id=$1")
+                .bind(connection)
+                .execute(&pool)
+                .await?;
+            crate::system_mcp::events::thread_list_feed::ensure(&state).await?;
+            let extended: bool = sqlx::query_scalar(
+                "SELECT expires_at > now() + interval '25 days' FROM agent_connections WHERE id=$1",
+            )
+            .bind(connection)
+            .fetch_one(&pool)
+            .await?;
+            assert!(extended, "expiring thread_list_connection should renew");
+            assert_eq!(subs().await?, 2);
+
+            // Simulate a connection that already passed 30 days without being revoked.
+            sqlx::query("UPDATE agent_connections SET expires_at = now() - interval '1 day' WHERE id=$1")
+                .bind(connection)
+                .execute(&pool)
+                .await?;
+            crate::system_mcp::events::thread_list_feed::ensure(&state).await?;
+            let revived: bool = sqlx::query_scalar(
+                "SELECT expires_at > now() + interval '25 days' FROM agent_connections WHERE id=$1",
+            )
+            .bind(connection)
+            .fetch_one(&pool)
+            .await?;
+            assert!(revived, "aged unrevoked thread_list_connection should renew");
+            assert!(crate::agent_access::home_grant(&state, connection).await.is_ok());
+            assert_eq!(subs().await?, 2);
+
+            // Turning off two-way sync revokes the connection and ensure() must not revive it.
+            drop_list_feed(&state, install_id).await?;
+            set_channel(&pool, install_id, None).await?;
+            crate::system_mcp::events::thread_list_feed::ensure(&state).await?;
+            let revoked: bool = sqlx::query_scalar(
+                "SELECT revoked_at IS NOT NULL FROM agent_connections WHERE id=$1",
+            )
+            .bind(connection)
+            .fetch_one(&pool)
+            .await?;
+            assert!(revoked);
+            assert_eq!(subs().await?, 0);
+            Ok(())
+        })
+        .await
     }
 }

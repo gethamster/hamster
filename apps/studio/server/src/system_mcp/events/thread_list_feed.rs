@@ -25,6 +25,19 @@ fn eligible() -> String {
 
 /// Makes thread-list subscriptions match installs that have a list channel and live connection.
 pub(crate) async fn ensure(state: &AppState) -> AppResult<()> {
+    let active_connections: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT i.thread_list_connection FROM chat_installs i \
+         WHERE i.revoked_at IS NULL AND i.thread_list_channel IS NOT NULL \
+           AND i.thread_list_connection IS NOT NULL",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    crate::agent_access::renew_internal(
+        &state.pool,
+        &active_connections,
+        crate::chat::thread_list::LIST_FEED_CLIENT,
+    )
+    .await?;
     let eligible = eligible();
     sqlx::query(&format!(
         "DELETE FROM mcp_event_subscriptions WHERE origin='{ORIGIN}' AND grant_id NOT IN ({eligible})"

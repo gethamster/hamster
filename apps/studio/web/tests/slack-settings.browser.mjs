@@ -229,11 +229,48 @@ async function run(theme) {
     await slack.getByText('Example project', { exact: true }).waitFor();
     await slack.getByText('Where Slack asks run.', { exact: true }).waitFor();
     const threadListControl = slack.getByRole('combobox', { name: 'Two-way sync', exact: true });
+    const threadListForm = slack.getByRole('form', { name: 'Two-way sync channel' });
+    const threadListSave = threadListForm.getByRole('button', { name: 'Save', exact: true });
     await threadListControl.waitFor();
     assert.deepEqual(await threadListControl.locator('option').allTextContents(), ['Off', 'private-list']);
+    assert.equal(await threadListSave.isDisabled(), true, 'Save is disabled when channel matches saved value');
     assert.equal(await slack.getByRole('spinbutton', { name: 'Minutes of quiet time', exact: true }).count(), 0);
     assert.equal(await slack.getByRole('switch', { name: 'Questions by direct message', exact: true }).count(), 0);
-    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), await slack.getByRole('form', { name: 'Two-way sync channel' }).getByRole('button', { name: 'Save', exact: true }).count(), 'only two-way sync has a Save button');
+    assert.equal(await slack.getByRole('button', { name: 'Save', exact: true }).count(), await threadListSave.count(), 'only two-way sync has a Save button');
+
+    // Saving a channel refreshes thread-list state (clearing stale problem and updating unlinked).
+    threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }], problem: 'Stale problem banner', unlinked: 0 };
+    await open();
+    await slack.getByText('Stale problem banner').waitFor();
+    assert.equal(await threadListSave.isDisabled(), true, 'Save stays disabled when saved channel is unchanged');
+    threadList = { channel: null, options: [{ id: 'C1', name: 'private-list' }], unlinked: 2 };
+    await threadListControl.selectOption('');
+    assert.equal(await threadListSave.isDisabled(), false, 'Save enables once channel changes');
+    const refreshedAfterOff = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
+    await threadListSave.click();
+    await refreshedAfterOff;
+    assert.equal(await slack.getByText('Stale problem banner').count(), 0, 'saving refreshes thread-list state and clears stale problem');
+    assert.equal(await threadListSave.isDisabled(), true, 'Save disables again after saving');
+    threadList = { channel: 'C1', options: [{ id: 'C1', name: 'private-list' }], unlinked: 1 };
+    await threadListControl.selectOption('C1');
+    const refreshedAfterOn = page.waitForResponse(response => new URL(response.url()).pathname === threadListPath && response.request().method() === 'GET');
+    await threadListSave.click();
+    await refreshedAfterOn;
+    await slack.getByText(/1 person in this channel is not linked/).waitFor();
+    assert.equal(await threadListSave.isDisabled(), true, 'Save disables after saving a channel');
+
+    // Without a project chosen, two-way sync shows a clear note and prevents saving.
+    install = { ...installed, projectId: null };
+    threadList = { channel: null, options: [{ id: 'C1', name: 'private-list' }], unlinked: 0 };
+    await open();
+    await slack.getByText('Choose a project above before turning on two-way sync.').waitFor();
+    assert.equal(await threadListControl.isDisabled(), true, 'channel picker is disabled until a project is chosen');
+    assert.equal(await threadListSave.isDisabled(), true, 'Save is disabled until a project is chosen');
+
+    // Restore installed state with project for remaining layout & project-picker assertions.
+    install = installed;
+    await open();
+    await threadListControl.waitFor();
     const manage = slack.getByRole('button', { name: 'Manage', exact: true });
     assert.equal(await manage.evaluate(button => getComputedStyle(button).backgroundColor === 'rgba(0, 0, 0, 0)'), false, 'Manage uses a visible standard button surface');
     for (const width of [1280, 390]) {
