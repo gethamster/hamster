@@ -512,10 +512,7 @@ async fn exercise(pool: PgPool, url: String) -> anyhow::Result<()> {
     // Chief's explicit coding agent is stored, echoed, replays on the same invocation and
     // beats the one its conversation carries from the ask.
     let second = invocation(&state, &approver, "second-invocation").await?;
-    let second_conversation = second
-        .context
-        .conversation_id
-        .expect("Chief conversation");
+    let second_conversation = second.context.conversation_id.expect("Chief conversation");
     sqlx::query("UPDATE agent_conversations SET coding_agent='cursor' WHERE id=$1")
         .bind(second_conversation)
         .execute(&pool)

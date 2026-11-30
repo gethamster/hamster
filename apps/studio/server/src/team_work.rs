@@ -2288,14 +2288,14 @@ pub(crate) async fn delegate(
             .flatten()
             .collect::<Vec<_>>()
             .join("\n");
-        let found = crate::workspace::overlap::check(
+        let found = Box::pin(crate::workspace::overlap::check(
             state,
             context.actor_id,
             context.organization_id,
             project,
             &idea,
             None,
-        )
+        ))
         .await;
         if let Some(paused) = crate::workspace::overlap::paused_receipt(&found) {
             return Ok(paused);
@@ -2337,12 +2337,12 @@ pub(crate) async fn delegate(
         .as_str()
         .and_then(|t| t.parse::<Uuid>().ok())
     {
-        receipt["overlap"] = crate::workspace::overlap::check_thread(
+        receipt["overlap"] = Box::pin(crate::workspace::overlap::check_thread(
             state,
             context.actor_id,
             context.organization_id,
             thread,
-        )
+        ))
         .await;
     }
     Ok(receipt)

@@ -309,8 +309,10 @@ pub(crate) async fn candidates(
     .fetch_all(pool)
     .await?;
     let ids: Vec<Uuid> = rows.iter().map(|r| r.get("id")).collect();
+    // Each member's newest join that said what it works on: joining again without a note keeps
+    // the note it gave before.
     let mut sessions: HashMap<Uuid, Vec<Session>> = HashMap::new();
-    for row in sqlx::query("SELECT DISTINCT ON (e.resource_id,e.actor_id) e.resource_id,e.actor_id,u.name,e.data FROM audit_events e JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.resource_id=ANY($2) AND e.action='local_session' AND e.created_at>now()-make_interval(days=>$3) ORDER BY e.resource_id,e.actor_id,e.id DESC")
+    for row in sqlx::query("SELECT DISTINCT ON (e.resource_id,e.actor_id) e.resource_id,e.actor_id,u.name,e.data FROM audit_events e JOIN users u ON u.id=e.actor_id WHERE e.org_id=$1 AND e.resource_id=ANY($2) AND e.action='local_session' AND e.created_at>now()-make_interval(days=>$3) ORDER BY e.resource_id,e.actor_id,(e.data->>'note' IS NULL),e.id DESC")
         .bind(org).bind(&ids).bind(ACTIVE_DAYS).fetch_all(pool).await?
     {
         let data: Value = row.get("data");

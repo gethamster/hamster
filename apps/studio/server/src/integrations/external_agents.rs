@@ -589,12 +589,12 @@ async fn execute_observed(
                 workspace::join::joined(state, grant.actor_id, grant.org_id, thread).await?;
             // The overlap check (decision 144ffc24) runs on every join, with what the session
             // said it works on, before any code.
-            joined["overlap"] = workspace::overlap::check_thread(
+            joined["overlap"] = Box::pin(workspace::overlap::check_thread(
                 state,
                 grant.actor_id,
                 grant.org_id,
                 thread,
-            )
+            ))
             .await;
             Ok(joined)
         }
@@ -606,14 +606,14 @@ async fn execute_observed(
                     "Describe the idea in body: its title and what it changes, up to 4000 characters.".into(),
                 ));
             }
-            Ok(workspace::overlap::check(
+            Ok(Box::pin(workspace::overlap::check(
                 state,
                 grant.actor_id,
                 grant.org_id,
                 grant.project_id,
                 idea,
                 None,
-            )
+            ))
             .await
             .json())
         }

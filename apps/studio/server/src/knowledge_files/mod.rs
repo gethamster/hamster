@@ -883,14 +883,14 @@ async fn execute_authorized(
             // The overlap check (decision 144ffc24): other threads on the same idea, judged by
             // meaning, which Chief names before it opens a thread.
             if let Some(request) = args["request"].as_str() {
-                package["overlap"] = crate::workspace::overlap::check(
+                package["overlap"] = Box::pin(crate::workspace::overlap::check(
                     state,
                     grant.actor_id,
                     grant.org_id,
                     grant.project_id,
                     request,
                     None,
-                )
+                ))
                 .await
                 .json();
             }
