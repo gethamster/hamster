@@ -435,6 +435,35 @@ pub async fn end_internal(
     Ok(())
 }
 
+/// Extends unrevoked internal connections `create_internal` made for `client_id` once they
+/// have fewer than 15 days left (or have already lapsed without being revoked), so long-lived
+/// Studio feeds stay alive while their backing install is active. Revoked connections and
+/// connections whose user or project is inactive are left alone.
+pub async fn renew_internal(
+    pool: &sqlx::PgPool,
+    ids: &[Uuid],
+    client_id: &str,
+) -> AppResult<u64> {
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    let renewed = sqlx::query(
+        "UPDATE agent_connections c SET expires_at = now() + interval '30 days' \
+         FROM users u, projects p \
+         WHERE c.id = ANY($1) AND c.client_id = $2 \
+           AND c.revoked_at IS NULL AND c.token_hash IS NOT NULL \
+           AND c.expires_at < now() + interval '15 days' \
+           AND u.id = c.actor_id AND u.active \
+           AND p.id = c.project_id AND p.archived_at IS NULL",
+    )
+    .bind(ids)
+    .bind(client_id)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(renewed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

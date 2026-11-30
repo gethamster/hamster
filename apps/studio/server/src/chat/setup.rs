@@ -368,20 +368,28 @@ async fn choose_project(
     Json(input): Json<ProjectChoice>,
 ) -> AppResult<Json<Value>> {
     let provider = admin(&state, &user, org, &provider).await?;
-    let changed = sqlx::query(
-        "UPDATE chat_installs i SET project_id=p.id, updated_at=now() FROM projects p WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL AND p.id=$3 AND p.org_id=$1 AND p.archived_at IS NULL",
+    let updated: Option<(Uuid, Option<String>)> = sqlx::query_as(
+        "UPDATE chat_installs i SET project_id=p.id, updated_at=now() FROM projects p WHERE i.org_id=$1 AND i.provider=$2 AND i.revoked_at IS NULL AND p.id=$3 AND p.org_id=$1 AND p.archived_at IS NULL RETURNING i.id, i.thread_list_channel",
     )
     .bind(org)
     .bind(provider.as_str())
     .bind(input.project_id)
-    .execute(&state.pool)
-    .await?
-    .rows_affected();
-    if changed == 0 {
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some((install_id, thread_list_channel)) = updated else {
         return Err(AppError::Invalid(format!(
             "Connect a {} app first, then choose an active project of this organization.",
             provider.label()
         )));
+    };
+    if thread_list_channel.is_some() {
+        super::thread_list::ensure_list_feed(
+            &state,
+            install_id,
+            user.user_id,
+            Some(input.project_id),
+        )
+        .await?;
     }
     view(&state, org, provider).await.map(Json)
 }
@@ -546,6 +554,115 @@ mod tests {
                 thread_list::resource_for_parent(&pool, other.install, "C9", "1.1").await?,
                 Some(ParentPlace::Current(other.resource))
             );
+            Ok(())
+        })
+        .await
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL; creates and drops an isolated schema"]
+    async fn postgres_choose_project_starts_thread_list_feed_when_channel_was_saved_first()
+    -> anyhow::Result<()> {
+        studio_db::test_util::isolated("chat_choose_project_feed", |pool| async move {
+            let state = crate::chat::thread_list::tests::test_state(pool.clone()).await;
+            let owner = Uuid::new_v4();
+            sqlx::query("INSERT INTO users(id,name,email) VALUES($1,'Owner',$2)")
+                .bind(owner)
+                .bind(format!("{owner}@example.test"))
+                .execute(&pool)
+                .await?;
+            let org = state.authz.bootstrap_org(owner).await?;
+            let mut projects = Vec::new();
+            for slug in ["p1", "p2"] {
+                let project = Uuid::new_v4();
+                sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,$3,$4)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(slug)
+                    .bind(format!("{slug}-{project}"))
+                    .execute(&pool)
+                    .await?;
+                sqlx::query("INSERT INTO resources(id,org_id,project_id,parent_id,kind,data,creator_id) VALUES($1,$2,$1,$2,'project','{}',$3)")
+                    .bind(project)
+                    .bind(org)
+                    .bind(owner)
+                    .execute(&pool)
+                    .await?;
+                projects.push(project);
+            }
+            let install_id = Uuid::new_v4();
+            // Channel saved while project_id is still NULL -> no thread_list_connection yet.
+            sqlx::query("INSERT INTO chat_installs(id,org_id,provider,workspace_id,app_user_id,token_reference,app_version,project_id,thread_list_channel) VALUES($1,$2,'slack','T1','UBOT','token-ref',8,NULL,'C9')")
+                .bind(install_id)
+                .bind(org)
+                .execute(&pool)
+                .await?;
+
+            let user = CurrentUser {
+                user_id: owner,
+                session_id: Uuid::new_v4(),
+            };
+            let _ = choose_project(
+                State(state.clone()),
+                user.clone(),
+                Path((org, "slack".into())),
+                Json(ProjectChoice {
+                    project_id: projects[0],
+                }),
+            )
+            .await?;
+
+            let conn1: Option<Uuid> = sqlx::query_scalar(
+                "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
+            )
+            .bind(install_id)
+            .fetch_one(&pool)
+            .await?;
+            let conn1 = conn1.expect("choose_project should create thread_list_connection");
+            let conn1_project: Uuid =
+                sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
+                    .bind(conn1)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(conn1_project, projects[0]);
+            let subs1: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
+            )
+            .bind(conn1)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(subs1, 2);
+
+            // Switching to a second project replaces the feed connection with one for project 2.
+            let _ = choose_project(
+                State(state.clone()),
+                user,
+                Path((org, "slack".into())),
+                Json(ProjectChoice {
+                    project_id: projects[1],
+                }),
+            )
+            .await?;
+            let conn2: Uuid = sqlx::query_scalar(
+                "SELECT thread_list_connection FROM chat_installs WHERE id=$1",
+            )
+            .bind(install_id)
+            .fetch_one(&pool)
+            .await?;
+            assert_ne!(conn2, conn1);
+            let conn2_project: Uuid =
+                sqlx::query_scalar("SELECT project_id FROM agent_connections WHERE id=$1")
+                    .bind(conn2)
+                    .fetch_one(&pool)
+                    .await?;
+            assert_eq!(conn2_project, projects[1]);
+            let subs2: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM mcp_event_subscriptions WHERE grant_id=$1 AND origin='chat-thread-list'",
+            )
+            .bind(conn2)
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(subs2, 2);
             Ok(())
         })
         .await

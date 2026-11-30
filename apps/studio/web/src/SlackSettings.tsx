@@ -41,9 +41,10 @@ const external = (href: string, label: string, variant: 'default' | 'outline' | 
  * Usual setup: paste one Slack configuration token, then allow the app in Slack; Studio makes the app.
  * By hand: create it from the manifest and paste its bot token and signing secret.
  */
-function ThreadListChannel({ orgId, appName, busy, act }: {
+function ThreadListChannel({ orgId, appName, hasProject, busy, act }: {
   orgId: string;
   appName: string;
+  hasProject: boolean;
   busy: boolean;
   act: (
     operation: () => Promise<void>,
@@ -112,6 +113,7 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
       setChannel(value);
       setSaved(value);
       said = value ? 'Two-way sync saved.' : 'Two-way sync turned off.';
+      await read(false);
     }, 'slack:thread-list', { id: 'slack:thread-list:saved', message: () => said || null });
   };
   const listed = options ?? [];
@@ -123,8 +125,11 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
   const invite = appName && appName !== 'the app'
     ? <code className="text-xs">/invite @{appName}</code>
     : '/invite';
+  const unchanged = channel === saved;
+  const needsProject = !hasProject && channel !== '';
   return <SettingsRow label="Two-way sync" htmlFor="slack-thread-list" description={<>
     Threads and this private channel stay in sync both ways. A reply under a message is a comment. Only private channels the app is already in are listed.
+    {!hasProject && <span className="mt-1 block">Choose a project above before turning on two-way sync.</span>}
     {optionsError && <span role="alert" className="mt-1 block text-destructive">{optionsError}</span>}
     {problem && <span role="alert" className="mt-1 block text-destructive">{problem}</span>}
     {!problem && unlinked > 0 && <span className="mt-1 block">
@@ -134,14 +139,14 @@ function ThreadListChannel({ orgId, appName, busy, act }: {
       Invite the app to a private channel with {invite}, then Refresh.
     </span>}
   </>} control={<form className="flex flex-wrap items-center gap-2" aria-label="Two-way sync channel" onSubmit={save}>
-    <select id="slack-thread-list" value={channel} disabled={busy} onChange={event => setChannel(event.target.value)}
+    <select id="slack-thread-list" value={channel} disabled={busy || (!hasProject && !saved)} onChange={event => setChannel(event.target.value)}
       className="h-9 max-w-64 rounded-lg border bg-surface-control px-2 text-sm">
       <option value="">Off</option>
       {extras.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
       {listed.map(option => <option key={option.id} value={option.id}>{option.name}</option>)}
     </select>
     <Button size="sm" type="button" variant="outline" disabled={busy || refreshing} aria-busy={refreshing} onClick={refresh}>Refresh</Button>
-    <Button size="sm" type="submit" variant="outline" disabled={busy}>Save</Button>
+    <Button size="sm" type="submit" variant="outline" disabled={busy || unchanged || needsProject}>Save</Button>
   </form>} />;
 }
 
@@ -210,7 +215,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
     event.preventDefault();
     const token = String(new FormData(event.currentTarget).get('configToken') ?? '').trim();
     const flow = authorizeInPopup(
-      startChatApp(orgId, 'slack', token, projectId || undefined).then(({ authorizeUrl }) => authorizeUrl),
+      startChatApp(orgId, 'slack', token, projectId || projects[0]?.id || undefined).then(({ authorizeUrl }) => authorizeUrl),
       () => { void load(); },
     );
     void act(async () => { await flow; });
@@ -400,7 +405,7 @@ export function SlackSettings({ orgId, projects }: { orgId: string; projects: { 
             const saved = await chooseChatProject<{ manifest: unknown }>(orgId, 'slack', id);
             if (mounted.current) setSettings(saved);
           }, 'slack:project')} /></fieldset>} />
-      <ThreadListChannel orgId={orgId} appName={appName} busy={busy} act={act} />
+      <ThreadListChannel orgId={orgId} appName={appName} hasProject={!!install.projectId} busy={busy} act={act} />
     </DividedList>
   </div>);
 }
