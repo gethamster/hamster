@@ -4,7 +4,7 @@
 
 > **Note (added after review):** §2.2 describes main's legacy Postgres memory. Private memory is being replaced on `maxtuzz/remember-forget-dreaming` (ADR 0011, `77e2b30e`); see [03-supabuild-today.md](../03-supabuild-today.md) §5. The `items`/`results` mismatch in knowledge recall is still present on that branch (`apps/agent/src/memory.rs:230`).
 
-Scope: a read-only map of how knowledge is stored, related, selected, accepted, learned from and put into prompts today. It is meant to tell an auto-ontology adoption plan exactly which modules would change. All paths are relative to the repo root `/Users/maxtuzz/orca/workspaces/oss-system/auto-ontology`. "S" is short for `apps/studio/server/src`, "A" for `apps/agent`.
+Scope: a read-only map of how knowledge is stored, related, selected, accepted, learned from and put into prompts today. It is meant to tell an auto-ontology adoption plan exactly which modules would change. All paths are relative to the repo root `<checkout>/auto-ontology`. "S" is short for `apps/studio/server/src`, "A" for `apps/agent`.
 
 ADRs 0006, 0007, 0008 and 0010 are cited throughout the code but are not in this repository. No `adr` directory or file exists, so the code comments and `apps/studio/docs/*.md` are the only written contract here.
 

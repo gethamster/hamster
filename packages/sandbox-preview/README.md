@@ -27,7 +27,7 @@ materializer rejects a Secret revision that differs from that reviewed digest.
 {
   "schema_version": 1,
   "domain": "tryhamster.dev",
-  "access_origin": "https://sandbox-access.internal.tryhamster.dev",
+  "access_origin": "https://sandbox-access.internal.<domain>",
   "access_ca_pem": "<public PEM bundle>",
   "tenants": [{
     "tenant_id": "example-tenant",
@@ -85,7 +85,7 @@ conversation or sandbox-UUID checks.
 
 `preview_host_prefix` defaults to `pv`. An isolated hosted release may set it to
 `pv-r<12 lowercase hex>` and must enroll the matching
-`https://sandbox-access-r<same 12 hex>.internal.tryhamster.dev` Access origin.
+`https://sandbox-access-r<same 12 hex>.internal.<domain>` Access origin.
 A single-tenant deployment uses `pv-<tenant id>` (an id of at most 27 bytes, so
 `pv-<id>-<32 hex>` fits one DNS label) and must enroll exactly that one tenant
 with the shared Access origin. Only the configured prefix is accepted by the
@@ -100,7 +100,7 @@ project's recorded snapshot `<prefix>/<tenant id>/<project UUID>@sha256:<64 hex>
 with `project_id` from the owner binding. The prefix is the optional top-level
 `snapshot_registry` (same rule as Access) or, by default, derived from each
 enrolled `thread-minion` image as Access derives it:
-`…/oss-foundry/dashboard/thread-minion` gives `…/oss-foundry/snapshots`.
+`registry.example/team/dashboard/thread-minion` gives `registry.example/team/snapshots`.
 
 ### Tenant namespace source
 
@@ -117,7 +117,7 @@ native agent uses, and the rest are literals in the pod spec:
 | Variable | Use |
 | --- | --- |
 | `SYSTEM_AGENT_OPENSHELL_WORKSPACE` | Tenant id and workspace; prefix becomes `pv-<id>`; an `r<12 hex>` id is rejected |
-| `SYSTEM_AGENT_OPENSHELL_ENDPOINT` | Access origin; must be `https://sandbox-access.internal.tryhamster.dev` |
+| `SYSTEM_AGENT_OPENSHELL_ENDPOINT` | Access origin; must be `https://sandbox-access.internal.<domain>` |
 | `SYSTEM_AGENT_OPENSHELL_CA_FILE` | Access CA PEM (a public ConfigMap file) |
 | `SYSTEM_AGENT_OPENSHELL_IMAGE`, `_WORKLOAD_TEMPLATE`, `_WORKLOAD_TEMPLATE_VERSION` | Native workload tuple |
 | `SYSTEM_AGENT_OPENSHELL_DOCKER_IMAGE`, `_DOCKER_WORKLOAD_TEMPLATE`, `_DOCKER_WORKLOAD_TEMPLATE_VERSION` | Optional Docker tuple, all or none |

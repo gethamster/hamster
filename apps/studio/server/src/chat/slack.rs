@@ -1467,7 +1467,7 @@ mod tests {
     #[test]
     fn an_apps_sent_using_footer_is_not_a_hand_off() {
         assert_eq!(
-            super::strip_footer("is it merged? *Sent using* <@U0A7S53TLJV>"),
+            super::strip_footer("is it merged? *Sent using* <@U000TEST>"),
             "is it merged?"
         );
         assert_eq!(
@@ -1696,7 +1696,7 @@ mod tests {
     #[test]
     fn manifest_points_slack_at_this_instance() {
         let address = |request: &str, redirect: &str| AppAddress {
-            name: super::super::app_name("https://edwin-org.tryhamster.dev"),
+            name: super::super::app_name("https://team-b.tryhamster.dev"),
             request_url: request.into(),
             command_url: request.replace("/events/", "/commands/"),
             actions_url: request.replace("/events/", "/actions/"),
@@ -1710,11 +1710,11 @@ mod tests {
         // Named after its instance, so several instances' apps in one workspace are told apart.
         assert_eq!(
             m["display_information"]["name"],
-            concat!(studio_core::product_name!(), " Edwin-org")
+            concat!(studio_core::product_name!(), " Team-b")
         );
         assert_eq!(
             m["features"]["bot_user"]["display_name"],
-            concat!(studio_core::product_name!(), " Edwin-org")
+            concat!(studio_core::product_name!(), " Team-b")
         );
         assert_eq!(
             m["settings"]["event_subscriptions"]["request_url"],

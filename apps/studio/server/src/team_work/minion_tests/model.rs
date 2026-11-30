@@ -17,8 +17,8 @@ pub(super) async fn exercise(
 ) -> anyhow::Result<()> {
     let authority = "isolated-model-broker-authority-not-production-0000000";
     let config = json!({"tenant_id":"minion-contract","binding":{
-        "project_id":"oss-foundry","location":"global","model_id":"gemini-4-argon",
-        "service_account":"foundry-vertex@oss-foundry.iam.gserviceaccount.com"}});
+        "project_id":"example-project","location":"global","model_id":"gemini-4-argon",
+        "service_account":"vertex@example-project.iam.gserviceaccount.com"}});
     let policy = json!({"max_calls":4,"max_input_bytes":8192,"max_output_bytes":8192,
         "max_output_tokens":512,"duration_seconds":3600,"aggregate":{
         "max_calls":8,"max_input_bytes":16384,"max_output_bytes":16384,"window_seconds":3600},

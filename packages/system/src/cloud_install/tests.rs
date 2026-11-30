@@ -49,7 +49,7 @@ fn cloud_stop_checks_all_owners_before_scaling_and_preserves_infrastructure() {
     crate::cluster::COMMAND_HOOK.with(|hook|*hook.borrow_mut()=Some(Box::new(move|program,args,_|{
         assert_eq!(program,"kubectl");
         assert_eq!(args[0],"--context");
-        assert_eq!(args[1],"gke_horde-fleet_us-central1-a_horde-workers");
+        assert_eq!(args[1],"gke_example-project_us-central1-a_example-cluster");
         recorded.borrow_mut().push(args.join(" "));
         if args.contains(&"scale") {return Ok(String::new());}
         let name=args[5].split('/').nth(1).unwrap();

@@ -30,5 +30,5 @@
   "repository": "https://github.com/gethamster/oss-signals",
   "revision": "cb5e9a27abcb2b7ce4bf4eb4c07e986788c9eaff",
   "version": "0.4.0",
-  "image_ref": "us-central1-docker.pkg.dev/oss-foundry/oss-releases/signals@sha256:299e997c5e50f62c0712fbb187eea74e963994c3f9fc93ca2bdf96759634e5a7"
+  "image_digest": "sha256:299e997c5e50f62c0712fbb187eea74e963994c3f9fc93ca2bdf96759634e5a7"
 }

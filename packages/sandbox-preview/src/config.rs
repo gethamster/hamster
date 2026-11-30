@@ -465,10 +465,12 @@ impl Config {
         );
         let access_origin = if standalone {
             "https://127.0.0.1:17321".to_owned()
-        } else if let Some(cohort) = crate::policy::cohort_suffix(&input.preview_host_prefix) {
-            format!("https://sandbox-access-r{cohort}.internal.tryhamster.dev")
         } else {
-            "https://sandbox-access.internal.tryhamster.dev".to_owned()
+            // Hosted access is the private host under the deployment's internal zone.
+            let cohort = crate::policy::cohort_suffix(&input.preview_host_prefix)
+                .map(|cohort| format!("-r{cohort}"))
+                .unwrap_or_default();
+            format!("https://sandbox-access{cohort}.internal.{}", input.domain)
         };
         ensure!(
             input.access_origin == access_origin,

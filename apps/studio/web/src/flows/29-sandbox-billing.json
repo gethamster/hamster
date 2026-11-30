@@ -86,7 +86,6 @@
           "wireframe": {
             "page": "Billing",
             "by": "Dashboard",
-            "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
             "title": "Balance unchanged",
             "elements": [
               "Available funds stay the same after a sandbox runs",
@@ -113,7 +112,6 @@
           "wireframe": {
             "page": "Billing",
             "by": "Dashboard",
-            "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
             "title": "Sandbox time charged",
             "elements": [
               "Usage: sandbox CPU with Docker and sandbox memory with Docker",
@@ -415,7 +413,6 @@
             "wireframe": {
               "page": "Billing",
               "by": "Dashboard",
-              "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
               "title": "Balance unchanged",
               "elements": [
                 "No sandbox line in usage",
@@ -447,7 +444,6 @@
             "wireframe": {
               "page": "Billing",
               "by": "Dashboard",
-              "source": "oss-dashboard/web/src/pages/TenantBilling.tsx",
               "title": "Sandbox time charged",
               "elements": [
                 "sandbox_docker_cpu 0.005096859",

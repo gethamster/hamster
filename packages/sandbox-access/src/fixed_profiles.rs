@@ -9,7 +9,8 @@
 //!
 //! This lowering is hand-ported from OpenShell's profile parser
 //! (`openshell-providers` `parse_profile_yaml`, which its CLI imports with) and
-//! must track it.
+//! must track it. OpenShell is Copyright NVIDIA CORPORATION & AFFILIATES, licensed
+//! under the Apache License, Version 2.0 (see `../proto/LICENSE`).
 use crate::{
     ApiError,
     proto::openshell::{

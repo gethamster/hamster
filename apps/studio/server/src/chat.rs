@@ -1004,12 +1004,12 @@ mod tests {
     #[test]
     fn the_app_name_capitalizes_the_instance_word_only_for_display() {
         assert_eq!(
-            app_name("https://staging.tryhamster.dev"),
+            app_name("https://staging.example.dev"),
             concat!(studio_core::product_name!(), " Staging")
         );
         assert_eq!(
-            app_name("https://Edwin-org.tryhamster.dev"),
-            concat!(studio_core::product_name!(), " Edwin-org")
+            app_name("https://Team-b.tryhamster.dev"),
+            concat!(studio_core::product_name!(), " Team-b")
         );
         assert_eq!(
             app_name("not a url"),
@@ -1023,7 +1023,7 @@ mod tests {
         );
         assert!(long.chars().count() <= 35);
         // The stored label, used to recognize mentions, stays as the host wrote it.
-        assert_eq!(app_label("https://staging.tryhamster.dev"), "staging");
+        assert_eq!(app_label("https://staging.example.dev"), "staging");
     }
 
     #[test]

@@ -173,15 +173,6 @@ fn run() -> Result<()> {
         return Ok(());
     }
     if args.first().map(String::as_str) == Some("build") {
-        if args.len() == 3 && args[1] == "cloud" {
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&system_setup::build::cloud::run(Path::new(
-                    &args[2]
-                ))?)?
-            );
-            return Ok(());
-        }
         if args.len() != 2 {
             bail!("build requires a request JSON path; use --help");
         }

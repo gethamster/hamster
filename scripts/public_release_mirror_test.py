@@ -20,6 +20,15 @@ spec = importlib.util.spec_from_file_location("public_mirror", ROOT / "scripts/m
 mirror = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mirror)
 
+# Example operator settings: the mirror reads its R2 destination and writer from these.
+R2_SETTINGS = {"SYSTEM_R2_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
+               "SYSTEM_R2_BUCKET": "example-downloads",
+               "SYSTEM_R2_SECRET_PROJECT": "example-project",
+               "SYSTEM_R2_SECRET_NAME": "example-r2-writer"}
+os.environ.update(R2_SETTINGS)
+R2 = {"account_id": R2_SETTINGS["SYSTEM_R2_ACCOUNT_ID"], "bucket": R2_SETTINGS["SYSTEM_R2_BUCKET"],
+      "endpoint": f"https://{R2_SETTINGS['SYSTEM_R2_ACCOUNT_ID']}.r2.cloudflarestorage.com"}
+
 
 def urllib_scheme(uri):
     return uri.split("://", 1)[0]
@@ -205,11 +214,11 @@ class MirrorPlanTests(unittest.TestCase):
 
     def test_writer_secret_is_bound_to_the_public_bucket(self):
         valid = {
-            "account_id": mirror.R2_ACCOUNT_ID,
+            "account_id": R2["account_id"],
             "access_key_id": "access",
             "secret_access_key": "secret",
-            "bucket": mirror.R2_BUCKET,
-            "endpoint": mirror.R2_ENDPOINT,
+            "bucket": R2["bucket"],
+            "endpoint": R2["endpoint"],
         }
         with mock.patch.object(mirror.subprocess, "check_output", return_value=json.dumps(valid)):
             self.assertEqual(mirror.credentials(), valid)
@@ -218,6 +227,12 @@ class MirrorPlanTests(unittest.TestCase):
                     mirror.subprocess, "check_output", return_value=json.dumps({**valid, name: value})):
                 with self.assertRaisesRegex(ValueError, "unexpected account or bucket"):
                     mirror.credentials()
+        for name in R2_SETTINGS:
+            with self.subTest(missing=name), mock.patch.dict(os.environ, {name: ""}), \
+                 mock.patch.object(mirror.subprocess, "check_output") as read:
+                with self.assertRaisesRegex(ValueError, name):
+                    mirror.credentials()
+                read.assert_not_called()
 
     def test_plan_preserves_names_and_keeps_release_objects_immutable(self):
         catalog = {"tracks": {
@@ -265,8 +280,8 @@ class MirrorPlanTests(unittest.TestCase):
 
     def test_real_catalog_shapes_plan_without_containers_or_collisions(self):
         import track_catalog
-        environment = {"SYSTEM_ARTIFACT_BUCKET": "oss-foundry-system-artifacts",
-                       "SYSTEM_PROJECT_ID": "oss-foundry", "SYSTEM_INSTANCE_ID": "hamster"}
+        environment = {"SYSTEM_ARTIFACT_BUCKET": "example-system-artifacts",
+                       "SYSTEM_PROJECT_ID": "example-project", "SYSTEM_INSTANCE_ID": "hamster"}
         with mock.patch.dict(os.environ, environment):
             catalog = track_catalog.load(ROOT / "distribution/tracks.json")
         schemes = {urllib_scheme(source["uri"]) for entry in catalog["tracks"].values()
@@ -354,9 +369,9 @@ class MirrorPlanTests(unittest.TestCase):
                     return envelope
                 if command[:3] == ["gcloud", "secrets", "versions"]:
                     return json.dumps({
-                        "account_id": mirror.R2_ACCOUNT_ID, "access_key_id": "access",
-                        "secret_access_key": "secret", "bucket": mirror.R2_BUCKET,
-                        "endpoint": mirror.R2_ENDPOINT,
+                        "account_id": R2["account_id"], "access_key_id": "access",
+                        "secret_access_key": "secret", "bucket": R2["bucket"],
+                        "endpoint": R2["endpoint"],
                     })
                 raise AssertionError(command)
 
@@ -498,9 +513,9 @@ class MirrorPlanTests(unittest.TestCase):
             return Response()
 
         with mock.patch.object(mirror.urllib.request, "urlopen", side_effect=urlopen):
-            mirror.s3_request({"account_id": mirror.R2_ACCOUNT_ID, "access_key_id": "access",
-                               "secret_access_key": "secret", "bucket": mirror.R2_BUCKET,
-                               "endpoint": mirror.R2_ENDPOINT}, "PUT", "install.sh", b"#!/bin/sh\n",
+            mirror.s3_request({"account_id": R2["account_id"], "access_key_id": "access",
+                               "secret_access_key": "secret", "bucket": R2["bucket"],
+                               "endpoint": R2["endpoint"]}, "PUT", "install.sh", b"#!/bin/sh\n",
                               content_type=plan["install.sh"]["content_type"])
         self.assertEqual(captured["content_type"], "text/x-shellscript")
 

@@ -8,7 +8,7 @@ fn published_entrypoint_validates_private_configuration_without_network_or_liste
         .expect("fixture certificate")
         .cert
         .pem();
-    let config = serde_json::json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":"https://sandbox-access.internal.tryhamster.dev","access_ca_pem":certificate,"tenants":[]});
+    let config = serde_json::json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":format!("https://sandbox-access.internal.{}", "tryhamster.dev"),"access_ca_pem":certificate,"tenants":[]});
     let write = |value: &serde_json::Value| {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
@@ -76,7 +76,7 @@ fn tenant_env_source_validates_the_namespace_runtime_env_without_a_config_file()
             .env("SYSTEM_AGENT_OPENSHELL_WORKSPACE", "tenant-a")
             .env(
                 "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
-                "https://sandbox-access.internal.tryhamster.dev",
+                format!("https://sandbox-access.internal.{}", "tryhamster.dev"),
             )
             .env("SYSTEM_AGENT_OPENSHELL_CA_FILE", &ca)
             .env("SANDBOX_PREVIEW_STUDIO_CA_FILE", &ca)

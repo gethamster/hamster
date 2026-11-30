@@ -15,6 +15,12 @@ fn write(path: &std::path::Path, bytes: &[u8]) {
         .expect("fixture file");
     file.write_all(bytes).expect("fixture write");
 }
+/// The private sandbox access origin a hosted preview must use: the access host
+/// under the hosted domain's internal zone, with the release cohort's suffix.
+fn access(cohort: &str) -> String {
+    let domain = "tryhamster.dev";
+    format!("https://sandbox-access{cohort}.internal.{domain}")
+}
 fn input(directory: &std::path::Path) -> Value {
     let certificate = rcgen::generate_simple_self_signed(vec!["fixture".into()])
         .expect("fixture certificate")
@@ -22,7 +28,7 @@ fn input(directory: &std::path::Path) -> Value {
         .pem();
     let token =
         system_identity::test_util::configuration(directory, "http://127.0.0.1:9", "tenant-a");
-    json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":"https://sandbox-access.internal.tryhamster.dev","access_ca_pem":certificate,
+    json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":access(""),"access_ca_pem":certificate,
         "tenants":[{"tenant_id":"tenant-a","origin":"https://tenant-a.tryhamster.dev","studio_origin":"https://studio-internal.team-tenant-a.svc.cluster.local",
             "studio_ca_pem":certificate,"service_identity_file":token,"workspace_id":"tenant-a","sandbox_image":format!("registry.test/guest@sha256:{}","a".repeat(64)),
             "workload_template":"system-agent","workload_template_version":"1"}]})
@@ -67,7 +73,7 @@ fn cohort_preview_hosts_require_the_matching_enrolled_access_origin() {
     let directory = tempfile::tempdir().expect("fixture directory");
     let mut value = input(directory.path());
     value["preview_host_prefix"] = json!("pv-r012345abcdef");
-    value["access_origin"] = json!("https://sandbox-access-r012345abcdef.internal.tryhamster.dev");
+    value["access_origin"] = json!(access("-r012345abcdef"));
     let config = load(directory.path(), &value).expect("cohort configuration");
     assert_eq!(config.preview_host_prefix, "pv-r012345abcdef");
     assert!(config.tenant("tenant-a.tryhamster.dev").is_some());
@@ -84,10 +90,10 @@ fn cohort_preview_hosts_require_the_matching_enrolled_access_origin() {
         assert!(load(directory.path(), &invalid).is_err(), "{prefix}");
     }
     for origin in [
-        "https://sandbox-access.internal.tryhamster.dev",
-        "https://sandbox-access-rfedcba654321.internal.tryhamster.dev",
-        "https://sandbox-access-r012345abcdef.internal.tryhamster.dev:8443",
-        "https://sandbox-access-r012345abcdef.internal.tryhamster.dev/other",
+        access(""),
+        access("-rfedcba654321"),
+        format!("{}:8443", access("-r012345abcdef")),
+        format!("{}/other", access("-r012345abcdef")),
     ] {
         let mut invalid = value.clone();
         invalid["access_origin"] = json!(origin);
@@ -781,10 +787,7 @@ impl TenantSource {
         let ca = ca.to_str().expect("path").to_owned();
         let env = std::collections::HashMap::from([
             ("SYSTEM_AGENT_OPENSHELL_WORKSPACE", "tenant-a".into()),
-            (
-                "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
-                "https://sandbox-access.internal.tryhamster.dev".into(),
-            ),
+            ("SYSTEM_AGENT_OPENSHELL_ENDPOINT", access("")),
             ("SYSTEM_AGENT_OPENSHELL_CA_FILE", ca.clone()),
             ("SANDBOX_PREVIEW_STUDIO_CA_FILE", ca),
             (
@@ -826,10 +829,7 @@ fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
     let source = TenantSource::new("https://tenant-a.tryhamster.dev");
     let config = source.load().expect("tenant source");
     assert_eq!(config.preview_host_prefix, "pv-tenant-a");
-    assert_eq!(
-        config.access_origin,
-        "https://sandbox-access.internal.tryhamster.dev"
-    );
+    assert_eq!(config.access_origin, access(""));
     let tenant = config
         .tenant("tenant-a.tryhamster.dev")
         .expect("issuer host");
@@ -859,35 +859,35 @@ fn the_tenant_env_source_builds_one_hosted_tenant_from_runtime_mounts() {
 }
 
 /// A dashboard-created team: a `p` + 18 hex resource id as tenant id, and the
-/// member-chosen slug as host label (the live `jeremiah` tenant's shape).
+/// member-chosen slug as host label (for example a team named `team-a`).
 #[test]
 fn the_tenant_env_source_takes_its_origin_from_the_host_label() {
-    let mut source = TenantSource::new("https://jeremiah.tryhamster.dev");
+    let mut source = TenantSource::new("https://team-a.tryhamster.dev");
     source.env.insert(
         "SYSTEM_AGENT_OPENSHELL_WORKSPACE",
-        "p52d401b86519366142".into(),
+        "p0123456789abcdef01".into(),
     );
     let config = source
         .load()
         .expect("a label that differs from the tenant id");
     assert!(
         config
-            .tenant("p52d401b86519366142.tryhamster.dev")
+            .tenant("p0123456789abcdef01.tryhamster.dev")
             .is_none()
     );
     let tenant = config
-        .tenant("jeremiah.tryhamster.dev")
+        .tenant("team-a.tryhamster.dev")
         .expect("label origin");
-    assert_eq!(tenant.origin, "https://jeremiah.tryhamster.dev");
-    assert_eq!(tenant.id, "p52d401b86519366142");
-    assert_eq!(tenant.workspace, "p52d401b86519366142");
+    assert_eq!(tenant.origin, "https://team-a.tryhamster.dev");
+    assert_eq!(tenant.id, "p0123456789abcdef01");
+    assert_eq!(tenant.workspace, "p0123456789abcdef01");
     assert_eq!(
         tenant.studio_origin,
-        "https://studio-internal.team-p52d401b86519366142.svc.cluster.local"
+        "https://studio-internal.team-p0123456789abcdef01.svc.cluster.local"
     );
-    assert_eq!(config.preview_host_prefix, "pv-p52d401b86519366142");
+    assert_eq!(config.preview_host_prefix, "pv-p0123456789abcdef01");
     assert_eq!(config.preview_domain, "tryhamster.io");
-    let host = format!("pv-p52d401b86519366142-{}.tryhamster.io", "0".repeat(32));
+    let host = format!("pv-p0123456789abcdef01-{}.tryhamster.io", "0".repeat(32));
     assert!(crate::policy::preview_host(
         &host,
         &config.preview_domain,
@@ -931,7 +931,7 @@ fn the_tenant_env_source_rejects_cohort_ids_the_preview_domain_and_foreign_origi
         ),
         (
             "SYSTEM_AGENT_OPENSHELL_ENDPOINT",
-            Some("https://sandbox-access-r012345abcdef.internal.tryhamster.dev"),
+            Some(access("-r012345abcdef").leak()),
         ),
         ("SYSTEM_AGENT_OPENSHELL_IMAGE", None),
         ("SYSTEM_AGENT_OPENSHELL_CA_FILE", Some("relative/ca.crt")),
@@ -976,7 +976,7 @@ fn a_file_config_previews_on_its_own_domain() {
     assert_eq!(config.preview_domain, "tryhamster.dev");
     let mut cohort = value.clone();
     cohort["preview_host_prefix"] = json!("pv-r012345abcdef");
-    cohort["access_origin"] = json!("https://sandbox-access-r012345abcdef.internal.tryhamster.dev");
+    cohort["access_origin"] = json!(access("-r012345abcdef"));
     assert_eq!(
         load(directory.path(), &cohort)
             .expect("cohort")
@@ -1011,28 +1011,28 @@ fn snapshot_prefixes_follow_access_derivation_or_its_override() {
     assert_eq!(
         prefixes(
             vec![thread_minion(
-                "us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion"
+                "registry.example/example-project/dashboard/thread-minion"
             )],
             None
         )
         .expect("derived"),
-        ["us-central1-docker.pkg.dev/oss-foundry/snapshots"]
+        ["registry.example/example-project/snapshots"]
     );
-    let mut docker = thread_minion("us-central1-docker.pkg.dev/oss-foundry/docker/thread-minion");
+    let mut docker = thread_minion("registry.example/example-project/docker/thread-minion");
     docker["sandbox_image"] = json!(format!(
-        "us-central1-docker.pkg.dev/oss-foundry/docker/thread-minion@sha256:{}",
+        "registry.example/example-project/docker/thread-minion@sha256:{}",
         "c".repeat(64)
     ));
     assert_eq!(
         prefixes(
             vec![
-                thread_minion("us-central1-docker.pkg.dev/oss-foundry/dashboard/thread-minion"),
+                thread_minion("registry.example/example-project/dashboard/thread-minion"),
                 docker
             ],
             None
         )
         .expect("two runtimes"),
-        ["us-central1-docker.pkg.dev/oss-foundry/snapshots"],
+        ["registry.example/example-project/snapshots"],
         "runtimes sharing a parent share one prefix"
     );
     for shallow in [

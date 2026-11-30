@@ -6,8 +6,8 @@
 //! authorize every operation. The `local` profile relaxes loopback transport only.
 //!
 //! Enrollment uses the platform's provisioner check unchanged: a Google
-//! service-account ID token. Developers impersonate a shared, role-less dev
-//! provisioner (`SUPABUILD_SANDBOX_PROVISIONER` overrides it) with gcloud.
+//! service-account ID token. Developers impersonate a role-less dev provisioner,
+//! named by `SUPABUILD_SANDBOX_PROVISIONER`, with gcloud.
 use super::{
     layout::{Layout, ports, slot},
     secrets::{private_dir, private_file},
@@ -16,16 +16,16 @@ use anyhow::{Context, Result, bail};
 use serde_json::json;
 use std::{env, path::Path, process::Command, time::Duration};
 
-/// Shared dev provisioner in the default dev project; it holds no roles.
-const PROVISIONER: &str =
-    "supabuild-dev-provisioner@oss-tenant-team-systems.iam.gserviceaccount.com";
-
 pub fn origin() -> String {
     format!("http://127.0.0.1:{}", ports().sandbox_access)
 }
 
-fn provisioner() -> String {
-    env::var("SUPABUILD_SANDBOX_PROVISIONER").unwrap_or_else(|_| PROVISIONER.into())
+/// The role-less service account whose ID token enrolls the local workspace.
+pub fn provisioner() -> Result<String> {
+    super::layout::required_setting(
+        "SUPABUILD_SANDBOX_PROVISIONER",
+        "the dev provisioner service account to impersonate",
+    )
 }
 
 fn identity(variable: &str) -> Result<system_identity::ServiceClient> {
@@ -65,7 +65,7 @@ pub fn write_config(layout: &Layout, minion_image: &str, workspace_image: &str) 
         "owner_installation_providers": ["vertex-local"],
         "studio_endpoint_template": format!("http://127.0.0.1:{}/internal/sandbox/authorize", ports().studio),
         "google_audience": origin(),
-        "provisioner_emails": [provisioner()],
+        "provisioner_emails": [provisioner()?],
         "state_dir": layout.path("access-state"),
         // Access's own service identity and its policy broker are the network-policy principal.
         "service_identity_file": file("SYSTEM_POLICY_IDENTITY_FILE")?,
@@ -107,17 +107,18 @@ pub fn github_access_mode() -> bool {
 
 /// A Google ID token for the dev provisioner, minted by the developer's gcloud sign-in.
 pub fn provisioner_token() -> Result<String> {
+    let provisioner = provisioner()?;
     let output = Command::new("gcloud")
         .args(["auth", "print-identity-token", "--include-email"])
-        .arg(format!("--impersonate-service-account={}", provisioner()))
+        .arg(format!("--impersonate-service-account={provisioner}"))
         .arg(format!("--audiences={}", origin()))
         .output()
         .context("gcloud is required to enroll the local workspace")?;
     if !output.status.success() {
         bail!(
             "could not act as the local sandbox provisioner {} ({}). Sign in with \
-             `gcloud auth login` using your tryhamster.com account; see apps/cli/README.md",
-            provisioner(),
+             `gcloud auth login` with an account that may impersonate it; see apps/cli/README.md",
+            provisioner,
             String::from_utf8_lossy(&output.stderr)
                 .lines()
                 .last()
