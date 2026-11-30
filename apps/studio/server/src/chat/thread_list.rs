@@ -1563,11 +1563,21 @@ enum ReplyKind {
     },
 }
 
+/// A thread video item that can be uploaded natively to Slack (`files:write`, manifest v9+).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VideoRef {
+    id: Uuid,
+    caption: String,
+}
+
 #[derive(Debug)]
 struct Reply {
     text: String,
     fallback_text: String,
     images: Vec<super::media::Image>,
+    videos: Vec<VideoRef>,
+    actor_name: String,
+    video_only: bool,
     key: String,
     kind: ReplyKind,
 }
@@ -1579,12 +1589,26 @@ fn build_activity_reply(
     images: Vec<super::media::Image>,
     other: &str,
 ) -> Option<Reply> {
-    if is_image_only_upload(&event["data"], &images, other) {
-        let (actor_key, actor_name) = activity_actor(&event["data"]);
+    build_activity_reply_with_videos(event, public, project_id, images, Vec::new(), other)
+}
+
+fn build_activity_reply_with_videos(
+    event: &Value,
+    public: &str,
+    project_id: Option<Uuid>,
+    images: Vec<super::media::Image>,
+    videos: Vec<VideoRef>,
+    other: &str,
+) -> Option<Reply> {
+    let (actor_key, actor_name) = activity_actor(&event["data"]);
+    if videos.is_empty() && is_image_only_upload(&event["data"], &images, other) {
         return Some(Reply {
             text: String::new(),
             fallback_text: String::new(),
             images,
+            videos: Vec::new(),
+            actor_name: actor_name.clone(),
+            video_only: false,
             key: activity_key(event),
             kind: ReplyKind::GroupedImages {
                 actor_key,
@@ -1593,6 +1617,7 @@ fn build_activity_reply(
         });
     }
     if images.is_empty()
+        && videos.is_empty()
         && other.is_empty()
         && let Some(formatted) = change_activity_mrkdwn(&event["data"], public, project_id)
             .or_else(|| proposal_decision_activity_mrkdwn(&event["data"], public, project_id))
@@ -1602,10 +1627,14 @@ fn build_activity_reply(
             fallback_text: formatted.clone(),
             text: formatted,
             images: Vec::new(),
+            videos: Vec::new(),
+            actor_name,
+            video_only: false,
             key: activity_key(event),
             kind: ReplyKind::RawMrkdwn,
         });
     }
+    let video_only = is_video_only_upload(&event["data"], &images, &videos, other);
     let raw_fallback_line = transcript_line(&event["data"])?;
     let raw_inline_line = inline_transcript_line(&event["data"], &images)
         .unwrap_or_else(|| raw_fallback_line.clone());
@@ -1620,6 +1649,9 @@ fn build_activity_reply(
         text: inline_text,
         fallback_text,
         images,
+        videos,
+        actor_name,
+        video_only,
         key: activity_key(event),
         kind: ReplyKind::Standard,
     })
@@ -1688,13 +1720,15 @@ async fn show_in_list(
     let public = super::public_origin(state);
     let mut replies: Vec<Reply> = Vec::new();
     if is_activity {
-        let (mut images, other) = activity_images(state, install, &event["data"]).await;
+        let (mut images, videos, other) = activity_images(state, install, &event["data"]).await;
         // Member links are minted on the instance origin. Slack fetches and shows the public host.
         for image in &mut images {
             image.url = for_slack(&public, &image.url);
         }
         let other = slack_member_urls(&public, &other);
-        let Some(reply) = build_activity_reply(event, &public, project_id, images, &other) else {
+        let Some(reply) =
+            build_activity_reply_with_videos(event, &public, project_id, images, videos, &other)
+        else {
             return Ok(());
         };
         replies.push(reply);
@@ -1744,6 +1778,9 @@ async fn show_in_list(
                 fallback_text: formatted.clone(),
                 text: formatted,
                 images: Vec::new(),
+                videos: Vec::new(),
+                actor_name: String::new(),
+                video_only: false,
                 key,
                 kind: ReplyKind::RawMrkdwn,
             });
@@ -1758,6 +1795,9 @@ async fn show_in_list(
             fallback_text: line.clone(),
             text: line,
             images: Vec::new(),
+            videos: Vec::new(),
+            actor_name: String::new(),
+            video_only: false,
             key,
             kind: ReplyKind::RawMrkdwn,
         });
@@ -1831,55 +1871,142 @@ async fn show_in_list(
             }
             ReplyKind::RawMrkdwn | ReplyKind::Standard => {
                 let raw_mrkdwn = matches!(reply.kind, ReplyKind::RawMrkdwn);
-                let send = if raw_mrkdwn {
-                    super::slack::api::post_in_thread_raw_mrkdwn(
-                        &install.token,
-                        list_channel,
-                        &parent_ts,
-                        &reply.text,
-                    )
-                    .await
-                } else {
-                    post_reply(
-                        install,
-                        list_channel,
-                        &parent_ts,
-                        &reply.text,
-                        &reply.fallback_text,
-                        &reply.images,
-                    )
-                    .await
-                };
-                if let Err(error) = send {
-                    if super::slack::api::lost_thread(&error) {
-                        // The parent is gone. One new parent, then the reply under it. Not again.
-                        parent_ts =
-                            fresh_parent(state, install, list_channel, thread_id, card, &hash)
-                                .await?;
-                        if raw_mrkdwn {
-                            super::slack::api::post_in_thread_raw_mrkdwn(
-                                &install.token,
-                                list_channel,
-                                &parent_ts,
-                                &reply.text,
-                            )
-                            .await?;
-                        } else {
-                            post_reply(
-                                install,
-                                list_channel,
-                                &parent_ts,
-                                &reply.text,
-                                &reply.fallback_text,
-                                &reply.images,
-                            )
-                            .await?;
-                        }
-                    } else if posting_problem(&error.to_string()).is_some() {
-                        tracing::warn!(%error, "thread list stopped posting");
-                        return Ok(());
+                if !(reply.video_only && !reply.videos.is_empty()) {
+                    let send = if raw_mrkdwn {
+                        super::slack::api::post_in_thread_raw_mrkdwn(
+                            &install.token,
+                            list_channel,
+                            &parent_ts,
+                            &reply.text,
+                        )
+                        .await
                     } else {
-                        return Err(error);
+                        post_reply(
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &reply.text,
+                            &reply.fallback_text,
+                            &reply.images,
+                        )
+                        .await
+                    };
+                    if let Err(error) = send {
+                        if super::slack::api::lost_thread(&error) {
+                            // The parent is gone. One new parent, then the reply under it. Not again.
+                            parent_ts =
+                                fresh_parent(state, install, list_channel, thread_id, card, &hash)
+                                    .await?;
+                            if raw_mrkdwn {
+                                super::slack::api::post_in_thread_raw_mrkdwn(
+                                    &install.token,
+                                    list_channel,
+                                    &parent_ts,
+                                    &reply.text,
+                                )
+                                .await?;
+                            } else {
+                                post_reply(
+                                    install,
+                                    list_channel,
+                                    &parent_ts,
+                                    &reply.text,
+                                    &reply.fallback_text,
+                                    &reply.images,
+                                )
+                                .await?;
+                            }
+                        } else if posting_problem(&error.to_string()).is_some() {
+                            tracing::warn!(%error, "thread list stopped posting");
+                            return Ok(());
+                        } else {
+                            return Err(error);
+                        }
+                    }
+                }
+                if !reply.videos.is_empty() {
+                    let mut failed_videos = Vec::new();
+                    for video in &reply.videos {
+                        match upload_video_to_thread(
+                            state,
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &public,
+                            &reply.actor_name,
+                            video,
+                        )
+                        .await
+                        {
+                            Ok(()) => {}
+                            Err(error) if posting_problem(&error.to_string()).is_some() => {
+                                tracing::warn!(%error, "thread list stopped posting");
+                                return Ok(());
+                            }
+                            Err(error) => {
+                                tracing::warn!(
+                                    %error,
+                                    media = %video.id,
+                                    "thread list video upload failed; falling back to link"
+                                );
+                                failed_videos.push(video.clone());
+                            }
+                        }
+                    }
+                    if !failed_videos.is_empty() {
+                        let links = video_fallback_links(&public, &failed_videos);
+                        let fallback = if reply.video_only {
+                            reply_text(&reply.fallback_text, &links)
+                        } else {
+                            let actor = fit_slack(&slack_safe(reply.actor_name.trim()), 120);
+                            let actor = if actor.is_empty() {
+                                "Someone"
+                            } else {
+                                actor.as_str()
+                            };
+                            let header = if failed_videos.len() == 1 {
+                                format!("{actor} shared a video")
+                            } else {
+                                format!("{actor} shared {} videos", failed_videos.len())
+                            };
+                            reply_text(&header, &links)
+                        };
+                        let send_fallback = post_reply(
+                            install,
+                            list_channel,
+                            &parent_ts,
+                            &fallback,
+                            &fallback,
+                            &[],
+                        )
+                        .await;
+                        if let Err(error) = send_fallback {
+                            if super::slack::api::lost_thread(&error) {
+                                parent_ts = fresh_parent(
+                                    state,
+                                    install,
+                                    list_channel,
+                                    thread_id,
+                                    card,
+                                    &hash,
+                                )
+                                .await?;
+                                post_reply(
+                                    install,
+                                    list_channel,
+                                    &parent_ts,
+                                    &fallback,
+                                    &fallback,
+                                    &[],
+                                )
+                                .await?;
+                            } else if posting_problem(&error.to_string()).is_some() {
+                                tracing::warn!(%error, "thread list stopped posting");
+                                return Ok(());
+                            } else {
+                                return Err(error);
+                            }
+                        }
                     }
                 }
                 clear_last_media_group(&state.pool, install.id, thread_id).await?;
@@ -1912,6 +2039,150 @@ pub(crate) fn is_image_only_upload(
         "comment" | "" => data["about"].is_null(),
         _ => false,
     }
+}
+
+/// Whether a `thread.activity` event is a video-only upload (no body text, no inline images,
+/// no other non-video links, and at least one video to upload natively).
+fn is_video_only_upload(
+    data: &Value,
+    images: &[super::media::Image],
+    videos: &[VideoRef],
+    other: &str,
+) -> bool {
+    if videos.is_empty() || !images.is_empty() || !other.is_empty() {
+        return false;
+    }
+    let has_body = data["body"]
+        .as_str()
+        .is_some_and(|body| !body.trim().is_empty());
+    if has_body {
+        return false;
+    }
+    match data["change"].as_str().unwrap_or("") {
+        "media" => true,
+        "comment" | "" => data["about"].is_null(),
+        _ => false,
+    }
+}
+
+/// Builds a Slack-safe filename with the video's extension (`.mp4` or `.webm`) so Slack enables
+/// its native inline video player.
+fn video_filename(caption: &str, id: Uuid, extension: &str) -> String {
+    let first_line = caption.lines().next().unwrap_or("").trim();
+    let stem = first_line
+        .strip_suffix(&format!(".{extension}"))
+        .or_else(|| first_line.strip_suffix(&format!(".{}", extension.to_ascii_uppercase())))
+        .unwrap_or(first_line);
+    let mut slug = String::with_capacity(48);
+    let mut last_dash = false;
+    for ch in stem.chars() {
+        if slug.len() >= 48 {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash && !slug.is_empty() {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        let short = &id.simple().to_string()[..8];
+        format!("video-{short}.{extension}")
+    } else {
+        format!("{slug}.{extension}")
+    }
+}
+
+/// Single-line title for Slack's `files.completeUploadExternal` payload.
+fn video_title(caption: &str) -> String {
+    let line: String = caption
+        .lines()
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    let line = line.trim();
+    if line.is_empty() {
+        "Video".to_owned()
+    } else {
+        line.to_owned()
+    }
+}
+
+/// Slack mrkdwn `initial_comment` for a natively uploaded thread video: attribution, caption,
+/// and permanent Hamster sign-in link fallback.
+fn video_initial_comment(origin: &str, actor_name: &str, id: Uuid, caption: &str) -> String {
+    let actor = fit_slack(&mrkdwn_escape_text(actor_name.trim()), 120);
+    let actor = if actor.is_empty() {
+        "Someone"
+    } else {
+        actor.as_str()
+    };
+    let caption_line = caption.lines().next().unwrap_or("").trim();
+    let header = if caption_line.is_empty() {
+        format!("{actor} shared a video")
+    } else {
+        let safe_caption = fit_slack(&mrkdwn_escape_text(caption_line), 200);
+        format!("{actor} shared a video: “{safe_caption}”")
+    };
+    let url = format!("{}/api/v1/media/{id}", origin.trim_end_matches('/'));
+    format!("{header}\n<{url}|Open in {}>", studio_core::PRODUCT_NAME)
+}
+
+/// Sign-in link lines for videos that could not be uploaded natively (identical to v8 fallback).
+fn video_fallback_links(origin: &str, videos: &[VideoRef]) -> String {
+    let mut out = String::new();
+    for video in videos {
+        let label = video.caption.trim();
+        let label = if label.is_empty() { "Video" } else { label };
+        out.push_str(&studio_media_line(origin, &video.id.to_string(), label));
+    }
+    out
+}
+
+/// Streams a ready thread video from object storage directly into the Slack thread via
+/// `files.getUploadURLExternal` + external upload POST + `files.completeUploadExternal`.
+async fn upload_video_to_thread(
+    state: &AppState,
+    install: &super::Install,
+    channel: &str,
+    parent_ts: &str,
+    public_origin: &str,
+    actor_name: &str,
+    video: &VideoRef,
+) -> AppResult<()> {
+    let item = crate::media::item(state, video.id).await?;
+    if item.state != crate::media::State::Ready || item.kind != crate::media::Kind::Video {
+        return Err(AppError::NotFound);
+    }
+    let streamed = crate::media::stream_original(&item).await?;
+    if streamed.size == 0 {
+        return Err(AppError::Unavailable("Video file is empty.".into()));
+    }
+    let caption = if video.caption.trim().is_empty() {
+        item.caption.as_str()
+    } else {
+        video.caption.as_str()
+    };
+    let filename = video_filename(caption, video.id, streamed.media_type.extension());
+    let title = video_title(caption);
+    let initial_comment = video_initial_comment(public_origin, actor_name, video.id, caption);
+    let upload = super::slack::api::ExternalUpload {
+        channel_id: channel,
+        thread_ts: parent_ts,
+        filename: &filename,
+        title: &title,
+        content_type: streamed.media_type.as_str(),
+        length: streamed.size,
+        initial_comment: &initial_comment,
+    };
+    super::slack::api::upload_external_file(&install.token, &upload, streamed.stream).await?;
+    Ok(())
 }
 
 /// Extracts `(actor_key, actor_display_name)` from a `thread.activity` payload for grouping
@@ -2399,19 +2670,24 @@ pub(crate) fn timeline_media(data: &Value) -> (Vec<super::media::Image>, String)
 /// Inline images and permanent Hamster links for non-inline media (videos/files) collected
 /// directly from an activity payload's `media` array (before DB expansion of
 /// `unexpanded_media_ids`).
+#[cfg_attr(not(test), allow(dead_code))]
 fn activity_media_from_payload(
     origin: &str,
     data: &Value,
 ) -> (Vec<super::media::Image>, String, Vec<String>) {
+    let (images, _videos, other, studio_ids) =
+        activity_media_from_payload_with_videos(origin, data, false);
+    (images, other, studio_ids)
+}
+
+fn activity_media_from_payload_with_videos(
+    origin: &str,
+    data: &Value,
+    upload_videos: bool,
+) -> (Vec<super::media::Image>, Vec<VideoRef>, String, Vec<String>) {
     let (images, mut other) = timeline_media(data);
+    let mut videos = Vec::new();
     let mut studio_ids = Vec::new();
-    let mut push_studio = |other: &mut String, id: &str, label: &str| {
-        if id.is_empty() || studio_ids.iter().any(|kept: &String| kept == id) {
-            return;
-        }
-        studio_ids.push(id.to_owned());
-        other.push_str(&studio_media_line(origin, id, label));
-    };
     if let Some(items) = data["media"].as_array() {
         for item in items {
             if item["access"] == json!(false) {
@@ -2435,47 +2711,61 @@ fn activity_media_from_payload(
                 .filter(|id| !id.is_empty())
             {
                 let caption = item["caption"].as_str().unwrap_or("").trim();
+                if studio_ids.iter().any(|kept: &String| kept == id) {
+                    continue;
+                }
+                if upload_videos && let Ok(uuid) = Uuid::parse_str(id) {
+                    studio_ids.push(id.to_owned());
+                    videos.push(VideoRef {
+                        id: uuid,
+                        caption: caption.to_owned(),
+                    });
+                    continue;
+                }
                 let label = if caption.is_empty() {
                     media_fallback_label(item["kind"].as_str().unwrap_or(""))
                 } else {
                     caption
                 };
-                push_studio(&mut other, id, label);
+                studio_ids.push(id.to_owned());
+                other.push_str(&studio_media_line(origin, id, label));
             }
         }
     }
-    drop(push_studio);
-    (images, other, studio_ids)
+    (images, videos, other, studio_ids)
 }
 
-/// Inline images and other-file links for one timeline entry.
+/// Inline images, native-uploadable videos (when `files:write` is available), and other-file
+/// links for one timeline entry.
 async fn activity_images(
     state: &AppState,
     install: &super::Install,
     data: &Value,
-) -> (Vec<super::media::Image>, String) {
+) -> (Vec<super::media::Image>, Vec<VideoRef>, String) {
     let origin = super::public_origin(state);
-    let (mut images, mut other, mut studio_ids) = activity_media_from_payload(&origin, data);
+    let upload_videos = super::slack::writes_files(install.app_version);
+    let (mut images, mut videos, mut other, mut studio_ids) =
+        activity_media_from_payload_with_videos(&origin, data, upload_videos);
     let ids: Vec<Uuid> = unexpanded_media_ids(data)
         .iter()
         .filter_map(|id| Uuid::parse_str(id).ok())
         .collect();
     if ids.is_empty() {
-        return (images, other);
+        return (images, videos, other);
     }
     let Some(connection) = list_connection(&state.pool, install.id)
         .await
         .ok()
         .flatten()
     else {
-        return (images, other);
+        return (images, videos, other);
     };
     let Ok(grant) = crate::agent_access::home_grant(state, connection).await else {
-        return (images, other);
+        return (images, videos, other);
     };
     let Ok(links) = crate::media::issue_member_links(state, grant.id, &ids).await else {
         tracing::warn!(install = %install.id, "thread-list media links not issued");
-        return (images, other);
+        return (images, videos, other);
     };
     let rows: Vec<(Uuid, String, String, String)> = match sqlx::query_as(
         "SELECT id, kind, media_type, caption FROM media WHERE id=ANY($1) AND state='ready'",
@@ -2487,7 +2777,7 @@ async fn activity_images(
         Ok(rows) => rows,
         Err(error) => {
             tracing::warn!(%error, install = %install.id, "thread-list media not read");
-            return (images, other);
+            return (images, videos, other);
         }
     };
     let inline_types = ["image/png", "image/jpeg", "image/gif"];
@@ -2512,6 +2802,15 @@ async fn activity_images(
                 url,
                 caption: caption.to_owned(),
             });
+        } else if kind == "video" && upload_videos {
+            let id_str = id.to_string();
+            if !studio_ids.iter().any(|kept| kept == &id_str) {
+                studio_ids.push(id_str);
+                videos.push(VideoRef {
+                    id,
+                    caption: caption.to_owned(),
+                });
+            }
         } else {
             let id_str = id.to_string();
             if !studio_ids.iter().any(|kept| kept == &id_str) {
@@ -2520,7 +2819,7 @@ async fn activity_images(
             }
         }
     }
-    (images, other)
+    (images, videos, other)
 }
 
 async fn list_connection(pool: &PgPool, install: Uuid) -> AppResult<Option<Uuid>> {
@@ -5739,5 +6038,133 @@ pub(super) mod tests {
         }
         server.abort();
         result
+    }
+
+    #[test]
+    fn video_filename_and_initial_comment_use_hamster_copy_and_safe_extension() {
+        let id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        assert_eq!(
+            video_filename("Demo recording", id, "mp4"),
+            "demo-recording.mp4"
+        );
+        assert_eq!(video_filename("clip.webm", id, "webm"), "clip.webm");
+        assert_eq!(video_filename("   ", id, "mp4"), "video-22222222.mp4");
+        assert_eq!(
+            video_title("  Saving settings  \nsecond line"),
+            "Saving settings"
+        );
+        assert_eq!(video_title(""), "Video");
+
+        let comment = video_initial_comment(
+            "https://foundry.tryhamster.dev/",
+            "Edwin Chow",
+            id,
+            "Demo <@channel>",
+        );
+        assert!(comment.contains("Edwin Chow shared a video:"));
+        assert!(comment.contains("Open in Hamster>"), "{comment}");
+        assert!(!comment.contains("Studio"), "{comment}");
+        assert!(!comment.contains("Supabuild"), "{comment}");
+        assert!(comment.contains("/api/v1/media/22222222-2222-2222-2222-222222222222"));
+        assert!(
+            comment.contains("&lt;"),
+            "must escape angle brackets: {comment}"
+        );
+    }
+
+    #[test]
+    fn video_mirroring_gates_on_manifest_v9_and_preserves_v8_link_fallback() {
+        let origin = "https://foundry.tryhamster.dev";
+        let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let event = json!({
+            "eventId": "evt-vid-1",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "v1",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "media",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow added a video to the thread: “Demo clip”",
+                "media": [{
+                    "id": video_id.to_string(),
+                    "kind": "video",
+                    "caption": "Demo clip",
+                    "access": true,
+                    "url": format!("http://localhost/m/{video_id}/original/999/sig"),
+                }]
+            }
+        });
+
+        // v8 install (`writes_files(8) == false`): video stays a sign-in link in `other`.
+        assert!(!super::super::slack::writes_files(8));
+        let (v8_images, v8_videos, v8_other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], false);
+        assert!(v8_images.is_empty());
+        assert!(v8_videos.is_empty());
+        assert!(
+            v8_other.contains(&format!("{origin}/api/v1/media/{video_id}")),
+            "v8 must keep sign-in link: {v8_other}"
+        );
+        let v8_reply =
+            build_activity_reply_with_videos(&event, origin, None, v8_images, v8_videos, &v8_other)
+                .expect("v8 reply");
+        assert!(!v8_reply.video_only);
+        assert!(v8_reply.videos.is_empty());
+
+        // v9 install (`writes_files(9) == true`): video is queued for native external upload.
+        assert!(super::super::slack::writes_files(9));
+        let (v9_images, v9_videos, v9_other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], true);
+        assert!(v9_images.is_empty());
+        assert!(v9_other.is_empty());
+        assert_eq!(
+            v9_videos,
+            vec![VideoRef {
+                id: video_id,
+                caption: "Demo clip".into(),
+            }]
+        );
+        let v9_reply =
+            build_activity_reply_with_videos(&event, origin, None, v9_images, v9_videos, &v9_other)
+                .expect("v9 reply");
+        assert!(v9_reply.video_only);
+        assert_eq!(v9_reply.videos.len(), 1);
+        assert_eq!(v9_reply.actor_name, "Edwin Chow");
+
+        // Fallback link formatting for failed v9 uploads matches v8 sign-in links.
+        let fallback_links = video_fallback_links(origin, &v9_reply.videos);
+        assert_eq!(fallback_links, v8_other);
+    }
+
+    #[test]
+    fn mixed_comment_with_body_and_video_is_not_video_only() {
+        let origin = "https://foundry.tryhamster.dev";
+        let video_id = Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap();
+        let event = json!({
+            "eventId": "evt-vid-2",
+            "name": "thread.activity",
+            "data": {
+                "entryId": "v2",
+                "threadId": "33333333-3333-3333-3333-333333333333",
+                "change": "comment",
+                "by": {"memberId": "u-edwin", "name": "Edwin Chow"},
+                "line": "Edwin Chow commented on the thread",
+                "body": "Here is the repro recording",
+                "media": [{
+                    "id": video_id.to_string(),
+                    "kind": "video",
+                    "caption": "Repro",
+                    "access": true,
+                    "url": format!("http://localhost/m/{video_id}/original/999/sig"),
+                }]
+            }
+        });
+        let (images, videos, other, _) =
+            activity_media_from_payload_with_videos(origin, &event["data"], true);
+        let reply = build_activity_reply_with_videos(&event, origin, None, images, videos, &other)
+            .expect("mixed reply");
+        assert!(!reply.video_only);
+        assert_eq!(reply.videos.len(), 1);
+        assert!(reply.text.contains("Here is the repro recording"));
     }
 }
