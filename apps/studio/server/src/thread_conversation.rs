@@ -864,10 +864,11 @@ pub const MIRROR_OUTCOME_STATES: [&str; 7] = [
 
 /// Visibility tier of a conversation entry across the web thread timeline and Slack two-way sync.
 ///
-/// - `Primary`: full timeline item on the web and mirrored to Slack two-way sync.
+/// - `Primary`: full timeline item on the web and mirrored to Slack two-way sync (`comment`,
+///   `media`, `change`, `proposal`, and `decision` keep their dedicated web rendering).
 /// - `Quiet`: foldable system line on the web; not mirrored to Slack two-way sync.
 /// - `Hidden`: not mirrored to Slack two-way sync and not shown as a generic timeline line on the
-///   web (`message`, `proposal`, and `decision` keep their dedicated web rendering).
+///   web (`message` keeps its dedicated web bubble rendering).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
     Primary,
@@ -967,6 +968,8 @@ impl ActivityKind {
             | Self::Revision
             | Self::ReviewRequested
             | Self::Shared
+            | Self::Proposal
+            | Self::Decision
             | Self::Overlap => Visibility::Primary,
             Self::Outcome => match data["state"].as_str() {
                 Some(state) if MIRROR_OUTCOME_STATES.contains(&state) => Visibility::Primary,
@@ -975,12 +978,9 @@ impl ActivityKind {
             Self::Joined | Self::ParticipantAdded | Self::ParticipantRemoved | Self::Nudge => {
                 Visibility::Quiet
             }
-            Self::Idle
-            | Self::ReviewWithdrawn
-            | Self::PickedUp
-            | Self::Message
-            | Self::Proposal
-            | Self::Decision => Visibility::Hidden,
+            Self::Idle | Self::ReviewWithdrawn | Self::PickedUp | Self::Message => {
+                Visibility::Hidden
+            }
         }
     }
 
@@ -993,6 +993,8 @@ impl ActivityKind {
             | Self::Revision
             | Self::ReviewRequested
             | Self::Shared
+            | Self::Proposal
+            | Self::Decision
             | Self::Overlap
             | Self::Outcome => true,
             Self::Joined
@@ -1002,9 +1004,7 @@ impl ActivityKind {
             | Self::Idle
             | Self::ReviewWithdrawn
             | Self::PickedUp
-            | Self::Message
-            | Self::Proposal
-            | Self::Decision => false,
+            | Self::Message => false,
         }
     }
 }
@@ -1692,6 +1692,8 @@ mod tests {
             "revision",
             "review_requested",
             "shared",
+            "proposal",
+            "decision",
             "overlap",
         ] {
             assert_eq!(
@@ -1739,14 +1741,7 @@ mod tests {
         }
 
         // Hidden kinds: never mirrored to Slack.
-        for kind in [
-            "idle",
-            "review_withdrawn",
-            "picked_up",
-            "message",
-            "proposal",
-            "decision",
-        ] {
+        for kind in ["idle", "review_withdrawn", "picked_up", "message"] {
             assert_eq!(
                 super::entry_visibility(kind, &json!({})),
                 Visibility::Hidden,
@@ -1764,7 +1759,7 @@ mod tests {
         assert!(!super::mirrors_kind("brand_new_internal_kind"));
         assert!(!super::mirrors_entry("brand_new_internal_kind", &json!({})));
 
-        // Allowlist contains only the 8 primary kinds.
+        // Allowlist contains only the 10 primary kinds.
         assert_eq!(
             super::mirror_kinds(),
             vec![
@@ -1772,6 +1767,8 @@ mod tests {
                 "revision",
                 "review_requested",
                 "shared",
+                "proposal",
+                "decision",
                 "change",
                 "outcome",
                 "media",

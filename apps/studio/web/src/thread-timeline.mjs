@@ -266,6 +266,8 @@ export function entryVisibility(entry) {
     case 'revision':
     case 'review_requested':
     case 'shared':
+    case 'proposal':
+    case 'decision':
     case 'overlap':
       return 'primary';
     case 'outcome':
@@ -290,8 +292,8 @@ function conversation(thread) {
     const base = { key: `entry:${entry.entryId}`, kind: 'conversation', at: entry.at, text: entry.summary, entry: entry.kind, quote: null, detail: null, actor: entry.by?.name ?? null };
     const visibility = entryVisibility(entry);
     if (visibility === 'hidden') {
-      // Rejected and retired proposals keep their dedicated web timeline line even though
-      // decisions are excluded from Slack two-way sync.
+      // Backwards-compatible fallback for older server payloads that still send hidden visibility
+      // on rejected/retired decisions.
       return entry.kind === 'decision' && ['reject', 'retire'].includes(entry.data?.action)
         ? [{ ...base, quote: entry.body ?? null }]
         : [];
@@ -304,11 +306,18 @@ function conversation(thread) {
       return [{ ...base, system: true }];
     }
     switch (entry.kind) {
-      // Comments are bubbles (`exchangeMessages`); media and changes have dedicated renderers.
+      // Comments are bubbles (`exchangeMessages`); media, changes, proposals, and accepted
+      // decisions have dedicated renderers.
       case 'comment':
       case 'media':
       case 'change':
+      case 'proposal':
         return [];
+      case 'decision':
+        // Accepted decisions are rendered by `knowledge`; rejected and retired proposals render here.
+        return ['reject', 'retire'].includes(entry.data?.action)
+          ? [{ ...base, quote: entry.body ?? null }]
+          : [];
       case 'revision': {
         const answered = entry.data?.respondsTo?.by ? `In answer to ${entry.data.respondsTo.by}` : null;
         // A line that carries its two versions opens on its changes in the side panel.
