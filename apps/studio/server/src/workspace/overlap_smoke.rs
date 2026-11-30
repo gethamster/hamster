@@ -223,3 +223,271 @@ async fn exercise(pool: sqlx::PgPool) -> anyhow::Result<()> {
     assert!(none["notice"].is_null());
     Ok(())
 }
+
+/// Decision 144ffc24 as revised on 1 Dec 2026, replaying the noise of 30 Nov: follow-up fixes
+/// to threads Max had finished (a change merged, or closed out Done) are related work, with no
+/// overlap entry and nobody alerted, and the answer names the finished thread to join. Joining it
+/// reopens it, so it is active work again. Two active threads on one idea still alert both owners.
+#[tokio::test]
+#[ignore = "isolated TEST_DATABASE_URL; real policy and projections"]
+async fn postgres_follow_ups_to_finished_threads_are_related_work_and_alert_nobody()
+-> anyhow::Result<()> {
+    let scratch = studio_db::test_util::TestSchema::create("thread_related", 8).await?;
+    let pool = scratch.pool();
+    let result =
+        tokio::time::timeout(std::time::Duration::from_secs(90), follow_ups(pool.clone())).await?;
+    scratch.drop().await?;
+    result
+}
+
+const GIT_ACCESS: &str =
+    "Our Git access: members push branches and raise changes with their own Git credential";
+const GIT_FOLLOW_UP: &str = "Fix Our Git access: a member's own Git credential is refused when they push branches and raise changes after it expires";
+const MEDIA: &str =
+    "Media on threads, changes and releases: images and short videos attach to threads";
+const MEDIA_FOLLOW_UP: &str =
+    "Media fix: images and short videos on threads, changes and releases keep their orientation";
+const DUPLICATE: &str = "Slack decision cards show the decision's thread title and link to the decision in thread context";
+
+async fn follow_ups(pool: sqlx::PgPool) -> anyhow::Result<()> {
+    let _identity = crate::identity_fixture::Fixture::start().await?;
+    studio_db::migrate(&pool).await?;
+    let state = super::join_smoke::state(pool.clone()).await?;
+    let (max, jeremiah, edwin, project, repository) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut tx = pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO users(id,name) VALUES($1,'Max Tuzzolino'),($2,'Jeremiah'),($3,'Edwin Chow')",
+    )
+    .bind(max)
+    .bind(jeremiah)
+    .bind(edwin)
+    .execute(&mut *tx)
+    .await?;
+    let org = state.authz.bootstrap_org_in_tx(&mut tx, max).await?;
+    for member in [jeremiah, edwin] {
+        sqlx::query("INSERT INTO memberships(org_id,user_id) VALUES($1,$2)")
+            .bind(org)
+            .bind(member)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("INSERT INTO authz_grants(id,org_id,resource_id,subject_type,subject_id,role_id,effect) SELECT $1,$2,$2,'user',$3,id,'allow' FROM authz_roles WHERE org_id=$2 AND name='Contributor'")
+            .bind(Uuid::new_v4()).bind(org).bind(member).execute(&mut *tx).await?;
+    }
+    sqlx::query("INSERT INTO projects(id,org_id,name,slug) VALUES($1,$2,'System','system')")
+        .bind(project)
+        .bind(org)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("INSERT INTO resources(id,org_id,parent_id,project_id,kind,creator_id) VALUES($1,$2,$2,$1,'project',$3)").bind(project).bind(org).bind(max).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO provider_connections(id,tenant_id,library_id,method,slot,scope,org_id,label,provider_name,profile_name,state) VALUES($1,'overlap','our-git','token','overlap','organization',$2,'overlap','overlap','overlap','active')")
+        .bind(repository).bind(org).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO our_git_repositories(id,project_id,full_name,base_branch,selected) VALUES($1,$2,'gethamster/oss-system','main',true)")
+        .bind(repository).bind(project).execute(&mut *tx).await?;
+    let git = thread(&state, &mut tx, (org, project, max), GIT_ACCESS, false).await?;
+    let media = thread(&state, &mut tx, (org, project, max), MEDIA, false).await?;
+    for title in OTHERS {
+        thread(&state, &mut tx, (org, project, max), title, false).await?;
+    }
+    let edwins = thread(&state, &mut tx, (org, project, edwin), DUPLICATE, false).await?;
+    let jeremiahs = thread(&state, &mut tx, (org, project, jeremiah), DUPLICATE, false).await?;
+    tx.commit().await?;
+    let grant = |actor: Uuid| Grant {
+        id: Uuid::new_v4(),
+        actor_id: actor,
+        org_id: org,
+        project_id: project,
+        client_id: "local-session".into(),
+    };
+    let join = |actor: Uuid, thread: Uuid, key: &str, branch: &str, note: &str| {
+        let args = json!({"threadId":thread,"operationId":key,"repository":"gethamster/oss-system","branch":branch,"note":note});
+        let grant = grant(actor);
+        let state = state.clone();
+        async move { external_agents::execute(&state, &grant, "threads.join", &args).await }
+    };
+
+    // Max built both threads in local sessions. The Git access change merged; the media thread
+    // was closed out Done.
+    join(max, git, "max-git", "maxtuzz/our-git-access", "Members push branches and raise changes on threads with their own Git credential, approved once in the browser.").await?;
+    join(
+        max,
+        media,
+        "max-media",
+        "maxtuzz/media",
+        "Images and short videos attach to threads, changes and releases.",
+    )
+    .await?;
+    sqlx::query("INSERT INTO source_submissions(id,project_id,thread_id,repository_id,base_sha,head_sha,tree_sha,state,requested_by,source_branch,created_at,updated_at) VALUES($1,$2,$3,$4,'a','b','c','merged',$5,'maxtuzz/our-git-access',clock_timestamp(),clock_timestamp())")
+        .bind(Uuid::new_v4()).bind(project).bind(git).bind(repository).bind(max).execute(&pool).await?;
+    sqlx::query(
+        "INSERT INTO thread_closeouts(thread_id,kind,set_at) VALUES($1,'done',clock_timestamp())",
+    )
+    .bind(media)
+    .execute(&pool)
+    .await?;
+
+    // The next day Jeremiah opens his follow-up fixes.
+    let mut tx = pool.begin().await?;
+    let git_follow_up = thread(
+        &state,
+        &mut tx,
+        (org, project, jeremiah),
+        GIT_FOLLOW_UP,
+        false,
+    )
+    .await?;
+    let media_follow_up = thread(
+        &state,
+        &mut tx,
+        (org, project, jeremiah),
+        MEDIA_FOLLOW_UP,
+        false,
+    )
+    .await?;
+    tx.commit().await?;
+
+    // Jeremiah's follow-up fixes: each names Max's thread as related work, to join, and alerts nobody.
+    for (follow_up, finished, branch, note) in [
+        (
+            git_follow_up,
+            git,
+            "jeremiah/git-credential-expiry",
+            "A member's own Git credential is refused after it expires; push branches and raise changes again.",
+        ),
+        (
+            media_follow_up,
+            media,
+            "jeremiah/media-orientation",
+            "Images and short videos keep their orientation on threads, changes and releases.",
+        ),
+    ] {
+        let joined = join(
+            jeremiah,
+            follow_up,
+            &format!("join-{follow_up}"),
+            branch,
+            note,
+        )
+        .await?;
+        let overlap = &joined["overlap"];
+        assert_eq!(overlap["overlaps"], json!([]), "{joined}");
+        assert!(overlap["notice"].is_null(), "{joined}");
+        let related: Vec<&Value> = overlap["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| &r["threadId"])
+            .collect();
+        assert!(related.contains(&&json!(finished)), "{joined}");
+        assert_eq!(overlap["join"]["threadId"], json!(finished), "{joined}");
+        assert_eq!(overlap["join"]["finished"], true);
+        assert!(
+            overlap["relatedNotice"]
+                .as_str()
+                .unwrap()
+                .contains("reopens it"),
+            "{joined}"
+        );
+        let on_follow_up = overlap_entries(&pool, follow_up).await?;
+        assert!(
+            on_follow_up.is_empty(),
+            "nothing on the follow-up: {on_follow_up:?} {joined}"
+        );
+        assert!(
+            overlap_entries(&pool, finished).await?.is_empty(),
+            "nothing on Max's thread"
+        );
+    }
+    // On demand, before any thread: the same follow-up reads as related work too.
+    let searched = external_agents::execute(
+        &state,
+        &grant(jeremiah),
+        "threads.overlaps",
+        &json!({"idea": GIT_FOLLOW_UP}),
+    )
+    .await?;
+    assert!(
+        searched["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|o| o["threadId"] != json!(git)),
+        "{searched}"
+    );
+    assert!(
+        searched["related"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["threadId"] == json!(git)),
+        "{searched}"
+    );
+
+    // Jeremiah follows the steer and joins Max's Git access thread: that reopens it, so it is
+    // active work again and the same idea now overlaps it.
+    join(
+        jeremiah,
+        git,
+        "jeremiah-joins-git",
+        "jeremiah/git-credential-expiry",
+        "Fixing the expired Git credential here, as a follow-up.",
+    )
+    .await?;
+    let again = external_agents::execute(
+        &state,
+        &grant(edwin),
+        "threads.overlaps",
+        &json!({"idea": GIT_FOLLOW_UP}),
+    )
+    .await?;
+    assert!(
+        again["overlaps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["threadId"] == json!(git)),
+        "{again}"
+    );
+
+    // Two active threads on one idea still alert both owners, once per pair.
+    join(
+        edwin,
+        edwins,
+        "edwin-dup",
+        "chowed/slack-decision-thread",
+        "Slack decision cards show the thread title and link to the decision in thread context.",
+    )
+    .await?;
+    let joined = join(
+        jeremiah,
+        jeremiahs,
+        "jeremiah-dup",
+        "jeremiah/slack-decision-thread",
+        "Slack decision cards link to the decision in its thread context, with the thread title.",
+    )
+    .await?;
+    let overlaps = joined["overlap"]["overlaps"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        overlaps.iter().any(|o| o["threadId"] == json!(edwins)),
+        "{joined}"
+    );
+    for (on, other) in [(jeremiahs, edwins), (edwins, jeremiahs)] {
+        let entries = overlap_entries(&pool, on).await?;
+        assert_eq!(entries.len(), 1, "{on}");
+        assert_eq!(entries[0].0["threadId"], json!(other));
+        let mut told = entries[0].1.clone();
+        told.sort();
+        let mut both = vec![edwin, jeremiah];
+        both.sort();
+        assert_eq!(told, both);
+    }
+    Ok(())
+}
