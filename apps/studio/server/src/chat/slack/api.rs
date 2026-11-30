@@ -352,19 +352,20 @@ pub(crate) async fn post_in_thread(
 }
 
 /// Like [`post_in_thread`], but `text` is Slack mrkdwn so `>` lines become block quotes.
+/// Returns the posted message's `ts` so callers can update it in place later.
 pub(crate) async fn post_in_thread_mrkdwn(
     token: &str,
     channel: &str,
     thread_ts: &str,
     text: &str,
     blocks: Vec<Value>,
-) -> AppResult<()> {
+) -> AppResult<String> {
     let sent = send_message(token, channel, Some(thread_ts), text, blocks, true).await?;
     if posted_in_thread(sent.thread_ts.as_deref(), Some(thread_ts)) {
-        return Ok(());
+        return Ok(sent.ts);
     }
     if sent.thread_ts.is_none() && !channel_root(token, &sent.channel, &sent.ts).await? {
-        return Ok(());
+        return Ok(sent.ts);
     }
     if let Err(error) = call(
         token,

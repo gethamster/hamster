@@ -469,6 +469,46 @@ pub(crate) fn transcript_image_blocks(
     Some(blocks)
 }
 
+/// Maximum `image` blocks in one grouped image-only Slack message (1 header section + 49 images
+/// fits within Slack's 50-block limit).
+pub(crate) const MAX_GROUPED_IMAGES: usize = 49;
+
+/// Builds Block Kit blocks for a grouped image-only thread reply: 1 `section` (`mrkdwn`) header
+/// block followed by up to [`MAX_GROUPED_IMAGES`] `image` blocks. Each `image` block puts its
+/// caption in `alt_text` (or `"Image"` when empty) and omits the optional `title` field so long
+/// captions do not clutter the Slack thread.
+pub(crate) fn grouped_image_blocks(
+    header: &str,
+    images: &[super::media::Image],
+) -> Option<Vec<Value>> {
+    if images.is_empty()
+        || images.len() > MAX_GROUPED_IMAGES
+        || adam_channel_slack::limits::js_length(header) > api::MARKDOWN_TEXT_MAX
+    {
+        return None;
+    }
+    let label = |text: &str| text.chars().take(2000).collect::<String>();
+    let body = api::bounded_section(header);
+    let mut blocks = vec![json!({
+        "type": "section",
+        "text": {"type": "mrkdwn", "text": body},
+    })];
+    blocks.extend(images.iter().map(|image| {
+        let caption = label(image.caption.trim());
+        let alt_text = if caption.is_empty() {
+            "Image".to_owned()
+        } else {
+            caption
+        };
+        json!({
+            "type": "image",
+            "image_url": image.url,
+            "alt_text": alt_text,
+        })
+    }));
+    Some(blocks)
+}
+
 /// Whether Slack refused a post for its blocks: an image it could not fetch or read
 /// (`invalid_blocks`, "downloading image failed") or blocks it does not take. Nothing was
 /// posted, so the same text can go without them.
@@ -846,10 +886,7 @@ fn card_context(card: &Value) -> Option<Value> {
         .filter(|t| !t.is_empty())
     {
         let short = cut(thread_title, 60);
-        let thread_part = match card["thread"]["url"]
-            .as_str()
-            .filter(|u| !u.is_empty())
-        {
+        let thread_part = match card["thread"]["url"].as_str().filter(|u| !u.is_empty()) {
             Some(url) => format!("on {}", slack_link(url, &short)),
             None => format!("on “{}”", escaped(&short)),
         };
@@ -1652,5 +1689,64 @@ mod tests {
             matches!(configuration_token("xoxe-1-abc"), Err(AppError::Invalid(m)) if m.contains("refresh"))
         );
         assert!(configuration_token("xoxb-1").is_err());
+    }
+
+    #[test]
+    fn grouped_image_blocks_use_alt_text_without_title_and_enforce_limit() {
+        let single = vec![super::super::media::Image {
+            url: "https://foundry.tryhamster.dev/m/11111111-1111-1111-1111-111111111111/preview/999/sig".into(),
+            caption: "Before: two separate Slack replies".into(),
+        }];
+        let blocks = grouped_image_blocks("Edwin Chow shared an image", &single).unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "section");
+        assert_eq!(blocks[0]["text"]["type"], "mrkdwn");
+        assert_eq!(blocks[0]["text"]["text"], "Edwin Chow shared an image");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["image_url"], single[0].url);
+        assert_eq!(blocks[1]["alt_text"], "Before: two separate Slack replies");
+        assert!(
+            blocks[1].get("title").is_none(),
+            "grouped image block must omit optional title"
+        );
+
+        let multi = vec![
+            single[0].clone(),
+            super::super::media::Image {
+                url: "https://foundry.tryhamster.dev/m/22222222-2222-2222-2222-222222222222/preview/999/sig".into(),
+                caption: "   ".into(),
+            },
+        ];
+        let multi_blocks = grouped_image_blocks("Edwin Chow shared 2 images", &multi).unwrap();
+        assert_eq!(multi_blocks.len(), 3);
+        assert_eq!(
+            multi_blocks[0]["text"]["text"],
+            "Edwin Chow shared 2 images"
+        );
+        assert_eq!(
+            multi_blocks[1]["alt_text"],
+            "Before: two separate Slack replies"
+        );
+        assert!(multi_blocks[1].get("title").is_none());
+        assert_eq!(multi_blocks[2]["alt_text"], "Image");
+        assert!(multi_blocks[2].get("title").is_none());
+
+        assert!(grouped_image_blocks("Edwin Chow shared an image", &[]).is_none());
+
+        let max_images: Vec<super::super::media::Image> = (0..MAX_GROUPED_IMAGES)
+            .map(|i| super::super::media::Image {
+                url: format!("https://foundry.tryhamster.dev/m/{i}/preview"),
+                caption: format!("Shot {i}"),
+            })
+            .collect();
+        let max_blocks = grouped_image_blocks("Edwin Chow shared 49 images", &max_images).unwrap();
+        assert_eq!(max_blocks.len(), 50);
+
+        let mut too_many = max_images;
+        too_many.push(super::super::media::Image {
+            url: "https://foundry.tryhamster.dev/m/50/preview".into(),
+            caption: "Shot 50".into(),
+        });
+        assert!(grouped_image_blocks("Edwin Chow shared 50 images", &too_many).is_none());
     }
 }

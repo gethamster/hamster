@@ -186,6 +186,28 @@ pub fn github_provider(name: &str) -> bool {
         || compact_named(name, system_github_authority::REPO_PROVIDER_PREFIX)
 }
 
+/// Why a Docker (Kata) sandbox may not take a project's installation token.
+pub const DOCKER_INSTALLATION_TOKEN_REFUSED: &str =
+    "a Docker sandbox reaches GitHub only with the member's own GitHub user token";
+
+/// A Docker (Kata) sandbox pushes and opens pull requests as the member: its host
+/// broker adds only the member's GitHub App user token (`github-user-…`), never a
+/// project's installation token (`github-repo-…`), so nothing it does on GitHub falls
+/// back to the installation's bot identity. The normal runtime takes both.
+pub fn docker_github_credentials(
+    runtime: crate::runtime::Runtime,
+    providers: &[String],
+) -> anyhow::Result<()> {
+    if runtime == crate::runtime::Runtime::Docker
+        && providers
+            .iter()
+            .any(|name| compact_named(name, system_github_authority::REPO_PROVIDER_PREFIX))
+    {
+        return Err(anyhow::Error::msg(DOCKER_INSTALLATION_TOKEN_REFUSED));
+    }
+    Ok(())
+}
+
 /// Connection-scoped providers use the full operation UUID, without hyphens.
 pub fn model_provider(name: &str) -> bool {
     ["openrouter-", "tuara-"].iter().any(|prefix| {
@@ -764,6 +786,25 @@ fn text(message: &DynamicMessage, name: &str) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Docker sandbox reaches GitHub only with the member's GitHub App user token:
+    /// a placement or attach naming a project's installation token is refused on the
+    /// Docker runtime, so a push never goes out under the installation's bot identity.
+    #[test]
+    fn docker_sandboxes_take_only_the_member_github_user_token() {
+        use crate::runtime::Runtime;
+        let user = "github-user-0123456789ab".to_owned();
+        let repo = "github-repo-0123456789ab".to_owned();
+        assert!(docker_github_credentials(Runtime::Docker, std::slice::from_ref(&user)).is_ok());
+        let refused = docker_github_credentials(Runtime::Docker, &[user.clone(), repo.clone()])
+            .expect_err("installation token on Docker");
+        assert_eq!(
+            refused.downcast_ref::<&'static str>(),
+            Some(&DOCKER_INSTALLATION_TOKEN_REFUSED)
+        );
+        assert!(docker_github_credentials(Runtime::Docker, std::slice::from_ref(&repo)).is_err());
+        assert!(docker_github_credentials(Runtime::Standard, &[user, repo]).is_ok());
+    }
     use crate::proto::openshell::{
         datamodel::v1::{WorkspaceSelector, workspace_selector},
         v1::*,

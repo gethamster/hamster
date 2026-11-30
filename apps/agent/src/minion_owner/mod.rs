@@ -37,9 +37,9 @@ mod step_timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
+mod wind_down;
 mod workspace_image;
 mod workspace_lifecycle;
-mod wind_down;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
@@ -481,6 +481,26 @@ fn thread_providers(
                 })
                 .map(str::to_owned),
         )
+        .collect()
+}
+
+/// On the Docker (Kata) runtime the host broker adds GitHub credentials outside the
+/// guest, and a Docker sandbox pushes and opens pull requests as the member: only
+/// the member's GitHub App user token (`github-user-…`) attaches, never the
+/// project's installation token (`github-repo-…`). Without a user token git's
+/// credential helper has no GitHub credential and stops, so nothing falls back to
+/// the installation's bot identity. Sandbox access refuses an installation token on
+/// a Docker sandbox too. The normal runtime keeps both.
+fn docker_github_providers(
+    runtime: crate::openshell::runtime::Runtime,
+    providers: Vec<String>,
+) -> Vec<String> {
+    if runtime != crate::openshell::runtime::Runtime::Docker {
+        return providers;
+    }
+    providers
+        .into_iter()
+        .filter(|name| !name.starts_with("github-repo-"))
         .collect()
 }
 
@@ -1720,19 +1740,29 @@ impl Owner {
     /// Every provider a thread or workspace environment keeps attached. Creation,
     /// promotion and a provider refresh use the same set, so a refresh never detaches
     /// the member's subscription or the thread's source (GitHub, Our Git) providers.
-    fn environment_providers(&self, work: &Value, workspace: bool, actor: &str) -> Vec<String> {
+    /// A Docker (Kata) environment reaches GitHub only with the member's own GitHub
+    /// App user token ([`docker_github_providers`]).
+    fn environment_providers(
+        &self,
+        work: &Value,
+        workspace: bool,
+        authority: &Authority,
+    ) -> Vec<String> {
         let installation = self.installation_model_provider(work);
         let selected = self.selected_model_providers(work);
         if workspace {
             return installation.into_iter().chain(selected).collect();
         }
-        let member = format!("claude-sub-{}", compact(actor));
+        let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        thread_providers(
-            installation,
-            selected,
-            subscribed.then_some(member.as_str()),
-            work,
+        docker_github_providers(
+            authority.runtime,
+            thread_providers(
+                installation,
+                selected,
+                subscribed.then_some(member.as_str()),
+                work,
+            ),
         )
     }
 
@@ -1778,7 +1808,7 @@ impl Owner {
         // Studio authorize attaching it to this actor's thread only.
         let member = format!("claude-sub-{}", compact(&authority.actor));
         let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        let providers = self.environment_providers(work, false, &authority.actor);
+        let providers = self.environment_providers(work, false, &authority);
         // A sandbox that stepped up keeps its size when it is placed again.
         let template = authority.size.template(placement::THREAD_TEMPLATE);
         let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
@@ -3505,6 +3535,40 @@ mod thread_provider_tests {
                 &json!({})
             ),
             ["vertex-local", "openrouter-0123456789ab"]
+        );
+    }
+
+    /// A Docker sandbox pushes and opens pull requests as the member: only the
+    /// member's GitHub App user token attaches there, never the project's installation
+    /// token, so git's credential helper finds no installation token to fall back to.
+    /// The normal runtime keeps both.
+    #[test]
+    fn docker_threads_attach_only_the_member_github_user_token() {
+        use crate::openshell::runtime::Runtime;
+        let work = json!({"githubProviders":["github-repo-0123456789ab","github-user-0123456789ab","system-provider-0123456789abcdef0123456789abcdef"]});
+        let providers =
+            || thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work);
+        assert_eq!(
+            docker_github_providers(Runtime::Docker, providers()),
+            [
+                "claude-sub-0123456789ab",
+                "github-user-0123456789ab",
+                "system-provider-0123456789abcdef0123456789abcdef"
+            ]
+        );
+        assert_eq!(
+            docker_github_providers(Runtime::Standard, providers()),
+            providers()
+        );
+        // A member who never linked GitHub: no GitHub credential at all on Docker.
+        let unlinked = json!({"githubProviders":["github-repo-0123456789ab"]});
+        assert!(
+            docker_github_providers(
+                Runtime::Docker,
+                thread_providers(None, Vec::new(), None, &unlinked)
+            )
+            .iter()
+            .all(|name| !name.starts_with("github-"))
         );
     }
 }

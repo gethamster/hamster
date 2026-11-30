@@ -51,7 +51,7 @@ pub(crate) struct Section {
 }
 
 /// One image to show inline: a member-scoped link, and its caption as alt text.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Image {
     pub(crate) url: String,
     pub(crate) caption: String,
