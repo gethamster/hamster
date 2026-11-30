@@ -2,6 +2,9 @@
 
 use serde_json::Value;
 
+/// User-facing product name for chat copy. Never say "Studio" or "Supabuild" in messages people read.
+pub(crate) const PRODUCT_NAME: &str = "Hamster";
+
 const RAW: &str = include_str!("../../../web/src/surface-words.json");
 
 fn parsed() -> &'static Value {

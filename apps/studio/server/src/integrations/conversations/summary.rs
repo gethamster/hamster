@@ -318,10 +318,11 @@ const UNTITLED: &str = "Conversation with Chief";
 /// Returns whether there was one.
 pub(crate) async fn backfill_one(pool: &PgPool) -> AppResult<bool> {
     let mut tx = pool.begin().await?;
-    let due: Option<Uuid> = sqlx::query_scalar("SELECT c.id FROM agent_conversations c WHERE (c.title IS NULL AND EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=c.id AND e.event->>'type' IN ('turn.completed','input.requested'))) OR (c.title=$1 AND c.title_source='message') ORDER BY c.created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED")
-        .bind(UNTITLED)
-        .fetch_optional(&mut *tx)
-        .await?;
+    let due: Option<Uuid> = sqlx::query_scalar(&format!(
+        "SELECT c.id FROM agent_conversations c WHERE (c.title IS NULL AND EXISTS(SELECT 1 FROM conversation_events e WHERE e.conversation_id=c.id AND e.event->>'type' IN ('turn.completed','input.requested'))) OR (c.title='{UNTITLED}' AND c.title_source='message') ORDER BY c.created_at DESC LIMIT 1 FOR UPDATE SKIP LOCKED"
+    ))
+    .fetch_optional(&mut *tx)
+    .await?;
     let Some(conversation) = due else {
         return Ok(false);
     };

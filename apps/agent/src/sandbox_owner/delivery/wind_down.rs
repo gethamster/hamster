@@ -6,7 +6,7 @@
 //! it ends a running coding session as a cancel does, so the turn that waits on it can save
 //! its code and finish. A sandbox that started before the command existed refuses it; the
 //! owner logs that and the grace period still bounds the stop.
-use super::Owner;
+use crate::sandbox_owner::Owner;
 use serde_json::Value;
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ exec "$agent" coding-wind-down "$1""#;
 
 impl Owner {
     /// Asks generation `env["generation"]` of thread `key` to wind down, once.
-    pub(super) async fn wind_down(&mut self, key: &str, env: &Value) {
+    pub(in crate::sandbox_owner) async fn wind_down(&mut self, key: &str, env: &Value) {
         let Some(generation) = env["generation"].as_i64() else {
             return;
         };

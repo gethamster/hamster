@@ -37,8 +37,8 @@ class CheckScopeTest(unittest.TestCase):
         self.assertEqual(selected, {'studio_runtime', 'system_runtime', 'native_macos'})
 
     def test_agent_change_is_agent_only(self):
-        selected, _ = jobs(['apps/agent/src/minion_owner/boot.rs', 'apps/agent/src/client.rs',
-                            'apps/agent/src/preview.rs', 'apps/agent/src/minion_owner/mod.rs',
+        selected, _ = jobs(['apps/agent/src/sandbox_owner/boot.rs', 'apps/agent/src/client.rs',
+                            'apps/agent/src/preview.rs', 'apps/agent/src/sandbox_owner/mod.rs',
                             'apps/agent/src/system_relay.rs', 'apps/agent/README.md'])
         self.assertEqual(selected, {'agent_runtime'})
 

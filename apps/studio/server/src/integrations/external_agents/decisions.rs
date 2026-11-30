@@ -96,12 +96,15 @@ pub(super) async fn overview(
         Viewer::Native(c) => crate::knowledge_files::decision_items::read_native(state, c).await?,
     };
     let revision = knowledge["revision"].clone();
-    for mut item in knowledge["items"]
+    let raw_items: Vec<Value> = knowledge["items"]
         .as_array_mut()
         .into_iter()
         .flatten()
         .map(Value::take)
-    {
+        .collect();
+    let mut delivery_cache =
+        LinkedDeliveriesCache::prefetch(state, org, project, &raw_items).await?;
+    for mut item in raw_items {
         let id = item["id"].as_str().unwrap_or_default().to_owned();
         let pending = item["standing"] == "proposed";
         let deciders = item["deciders"].as_array().cloned().unwrap_or_default();
@@ -117,7 +120,7 @@ pub(super) async fn overview(
             project,
             &id
         ));
-        item["deliveryContext"] = linked_deliveries(state, &viewer, &item).await?;
+        item["deliveryContext"] = delivery_cache.for_item(state, &viewer, &item).await?;
         let group = if !pending {
             "recent"
         } else if mine {
@@ -308,63 +311,125 @@ pub(super) async fn overview(
 
 /// Only explicit links to scopes/features establish this association. A shared
 /// keyword or a private routed question does not authorize a delivery summary.
-async fn linked_deliveries(
-    state: &AppState,
-    viewer: &Viewer<'_>,
-    item: &Value,
-) -> AppResult<Value> {
-    let (actor, org, project) = viewer.ids()?;
-    let scopes: Vec<String> = item["links"]["outgoing"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|link| {
-            matches!(link["document"]["type"].as_str(), Some(kind) if kind.eq_ignore_ascii_case("scope") || kind.eq_ignore_ascii_case("feature"))
+struct LinkedDeliveriesCache {
+    /// `(thread_id, scope_id)` ordered by `updated_at DESC, thread_id`.
+    candidates: Vec<(Uuid, String)>,
+    /// Cached authorized delivery summary per thread (`None` = forbidden/not found).
+    threads: std::collections::HashMap<Uuid, Option<Value>>,
+}
+
+impl LinkedDeliveriesCache {
+    fn item_scopes(item: &Value) -> Vec<String> {
+        item["links"]["outgoing"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|link| {
+                matches!(link["document"]["type"].as_str(), Some(kind) if kind.eq_ignore_ascii_case("scope") || kind.eq_ignore_ascii_case("feature"))
+            })
+            .filter_map(|link| link["document"]["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    async fn prefetch(
+        state: &AppState,
+        org: Uuid,
+        project: Uuid,
+        items: &[Value],
+    ) -> AppResult<Self> {
+        let all_scopes: Vec<String> = items
+            .iter()
+            .flat_map(Self::item_scopes)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        if all_scopes.is_empty() {
+            return Ok(Self {
+                candidates: Vec::new(),
+                threads: std::collections::HashMap::new(),
+            });
+        }
+        let candidates: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT thread_id,scope_binding->'scope'->>'id' FROM team_work WHERE org_id=$1 AND project_id=$2 AND scope_binding->'scope'->>'id'=ANY($3) ORDER BY updated_at DESC,thread_id",
+        )
+        .bind(org)
+        .bind(project)
+        .bind(&all_scopes)
+        .fetch_all(&state.pool)
+        .await?;
+        Ok(Self {
+            candidates,
+            threads: std::collections::HashMap::new(),
         })
-        .filter_map(|link| link["document"]["id"].as_str().map(str::to_owned))
-        .collect();
-    if scopes.is_empty() {
-        return Ok(json!({"items":[],"complete":true,"association":"explicitScopeReference"}));
     }
-    let candidates: Vec<Uuid> = sqlx::query_scalar("SELECT thread_id FROM team_work WHERE org_id=$1 AND project_id=$2 AND scope_binding->'scope'->>'id'=ANY($3) ORDER BY updated_at DESC,thread_id")
-        .bind(org).bind(project).bind(&scopes).fetch_all(&state.pool).await?;
-    let mut items = Vec::new();
-    let mut complete = true;
-    for thread in candidates {
-        let permitted = match viewer {
-            Viewer::External(grant) => {
-                crate::team_work::pending_questions(state, grant, thread).await
-            }
-            Viewer::Native(context) => {
-                crate::team_work::pending_questions_native(state, context, thread).await
-            }
-        };
-        match permitted {
-            Ok(_) => {}
-            Err(AppError::Forbidden | AppError::NotFound) => continue,
-            Err(error) => return Err(error),
+
+    async fn for_item(
+        &mut self,
+        state: &AppState,
+        viewer: &Viewer<'_>,
+        item: &Value,
+    ) -> AppResult<Value> {
+        let (actor, org, _) = viewer.ids()?;
+        let scopes = Self::item_scopes(item);
+        if scopes.is_empty() {
+            return Ok(json!({"items":[],"complete":true,"association":"explicitScopeReference"}));
         }
-        if items.len() == 20 {
-            complete = false;
-            break;
+        let matching: Vec<Uuid> = self
+            .candidates
+            .iter()
+            .filter(|(_, scope_id)| scopes.iter().any(|s| s == scope_id))
+            .map(|(thread_id, _)| *thread_id)
+            .collect();
+        let mut items = Vec::new();
+        let mut complete = true;
+        for thread in matching {
+            if !self.threads.contains_key(&thread) {
+                let permitted = match viewer {
+                    Viewer::External(grant) => {
+                        crate::team_work::pending_questions(state, grant, thread).await
+                    }
+                    Viewer::Native(context) => {
+                        crate::team_work::pending_questions_native(state, context, thread).await
+                    }
+                };
+                match permitted {
+                    Ok(_) => {
+                        let detail = crate::team_work::status(state, actor, org, thread).await?;
+                        let results: Vec<Value> = detail["results"].as_array().into_iter().flatten().map(|result| {
+                            json!({"id":result["fileId"],"revision":result["revision"],
+                                "readWith":call("read",format!("knowledge/{}",result["fileId"].as_str().unwrap_or_default()))})
+                        }).collect();
+                        let validation: Vec<Value> = detail["validationRuns"].as_array().into_iter().flatten().map(|run| {
+                            json!({"operationId":run["operationId"],"exitCode":run["exitCode"],"revisions":run["revisions"],"finishedAt":run["finishedAt"]})
+                        }).collect();
+                        self.threads.insert(
+                            thread,
+                            Some(json!({"threadId":thread,"state":detail["state"],
+                                "progress":detail["progress"],"scopeId":detail["scopeBinding"]["scope"]["id"],
+                                "results":results,"validationRuns":validation,
+                                "readWith":call("read",format!("threads/{thread}")),
+                                "mcpApp":{"tool":"show_thread","arguments":{"thread_id":thread}}})),
+                        );
+                    }
+                    Err(AppError::Forbidden | AppError::NotFound) => {
+                        self.threads.insert(thread, None);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let Some(summary) = self.threads.get(&thread).and_then(|v| v.as_ref()) else {
+                continue;
+            };
+            if items.len() == 20 {
+                complete = false;
+                break;
+            }
+            items.push(summary.clone());
         }
-        let detail = crate::team_work::status(state, actor, org, thread).await?;
-        let results: Vec<Value> = detail["results"].as_array().into_iter().flatten().map(|result| {
-            json!({"id":result["fileId"],"revision":result["revision"],
-                "readWith":call("read",format!("knowledge/{}",result["fileId"].as_str().unwrap_or_default()))})
-        }).collect();
-        let validation: Vec<Value> = detail["validationRuns"].as_array().into_iter().flatten().map(|run| {
-            json!({"operationId":run["operationId"],"exitCode":run["exitCode"],"revisions":run["revisions"],"finishedAt":run["finishedAt"]})
-        }).collect();
-        items.push(json!({"threadId":thread,"state":detail["state"],
-            "progress":detail["progress"],"scopeId":detail["scopeBinding"]["scope"]["id"],
-            "results":results,"validationRuns":validation,
-            "readWith":call("read",format!("threads/{thread}")),
-            "mcpApp":{"tool":"show_thread","arguments":{"thread_id":thread}}}));
+        Ok(json!({"items":items,"complete":complete,"limit":20,
+            "association":"explicitScopeReference",
+            "guidance":"Current recorded delivery state for explicitly linked scopes. Completion does not resolve this choice or accept its working assumption. Progress is reported by Delivery and may predate current state; inspect the result and validation references for evidence. No readable delivery evidence is not proof that no work exists."}))
     }
-    Ok(json!({"items":items,"complete":complete,"limit":20,
-        "association":"explicitScopeReference",
-        "guidance":"Current recorded delivery state for explicitly linked scopes. Completion does not resolve this choice or accept its working assumption. Progress is reported by Delivery and may predate current state; inspect the result and validation references for evidence. No readable delivery evidence is not proof that no work exists."}))
 }
 
 async fn external_requests(state: &AppState, grant: &Grant, id: Uuid) -> AppResult<Value> {

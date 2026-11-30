@@ -6,6 +6,7 @@ use super::okf::{self, Status};
 use super::*;
 use serde_yaml::Value as Yaml;
 use sqlx::{Postgres, Transaction};
+use std::collections::HashMap;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -867,6 +868,44 @@ pub(crate) async fn receipts(state: &AppState, project: Uuid, file: Uuid) -> App
     let rows = sqlx::query("SELECT a.id,a.action,a.revision,a.result_revision,a.rationale,a.superseded,a.accepted_at,a.actor_id,a.channel,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND (a.file_id=$2 OR a.superseded ? $2::text) ORDER BY a.accepted_at DESC LIMIT 50")
         .bind(project).bind(file).fetch_all(&state.pool).await?;
     Ok(json!(rows.iter().map(|r| json!({"id":r.get::<Uuid,_>("id"),"action":r.get::<String,_>("action"),"reviewedRevision":r.get::<Uuid,_>("revision"),"revision":r.get::<Option<Uuid>,_>("result_revision"),"rationale":r.get::<String,_>("rationale"),"superseded":r.get::<Value,_>("superseded"),"at":r.get::<chrono::DateTime<chrono::Utc>,_>("accepted_at"),"actorId":r.get::<Uuid,_>("actor_id"),"actor":r.get::<String,_>("name"),"channel":r.get::<Option<String>,_>("channel")})).collect::<Vec<_>>()))
+}
+
+/// Latest direct authority receipt for each file in `files` (excluding receipts that only
+/// mention a file as superseded). Uses `knowledge_file_acceptances_file` in one query.
+pub(crate) async fn latest_direct_receipts(
+    state: &AppState,
+    project: Uuid,
+    files: &[Uuid],
+) -> AppResult<HashMap<Uuid, Value>> {
+    if files.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let rows = sqlx::query(
+        "SELECT DISTINCT ON (a.file_id) a.file_id,a.id,a.action,a.revision,a.result_revision,a.rationale,a.superseded,a.accepted_at,a.actor_id,a.channel,u.name FROM knowledge_file_acceptances a JOIN users u ON u.id=a.actor_id WHERE a.project_id=$1 AND a.file_id=ANY($2) AND NOT (a.superseded ? a.file_id::text) ORDER BY a.file_id,a.accepted_at DESC",
+    )
+    .bind(project)
+    .bind(files)
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let file_id: Uuid = r.get("file_id");
+            let receipt = json!({
+                "id": r.get::<Uuid, _>("id"),
+                "action": r.get::<String, _>("action"),
+                "reviewedRevision": r.get::<Uuid, _>("revision"),
+                "revision": r.get::<Option<Uuid>, _>("result_revision"),
+                "rationale": r.get::<String, _>("rationale"),
+                "superseded": r.get::<Value, _>("superseded"),
+                "at": r.get::<chrono::DateTime<chrono::Utc>, _>("accepted_at"),
+                "actorId": r.get::<Uuid, _>("actor_id"),
+                "actor": r.get::<String, _>("name"),
+                "channel": r.get::<Option<String>, _>("channel"),
+            });
+            (file_id, receipt)
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]

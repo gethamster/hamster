@@ -159,18 +159,31 @@ pub(super) fn platform_provided(action: &str) -> AppError {
     ))
 }
 /// Existing signed native callback authentication precedes budget admission and accounting.
+#[cfg(test)]
 pub(crate) async fn execute(
     state: &AppState,
     cfg: &Config,
     capability: &str,
     args: &Value,
 ) -> AppResult<Value> {
+    execute_scoped(state, cfg, capability, args, None).await
+}
+
+pub(crate) async fn execute_scoped(
+    state: &AppState,
+    cfg: &Config,
+    capability: &str,
+    args: &Value,
+    pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
+) -> AppResult<Value> {
     match capability {
         "budget.policy" => {
-            super::admission_pool::when_unlocked(|| budgets::policy(state, cfg, &args["scope"]))
-                .await
+            super::admission_pool::when_unlocked(|| {
+                budgets::policy(state, cfg, &args["scope"], pre_scoped)
+            })
+            .await
         }
-        "budget.reserve" => budgets::reserve(state, cfg, args).await,
+        "budget.reserve" => budgets::reserve(state, cfg, args, pre_scoped).await,
         "budget.settle" => budgets::settle(state, cfg, args).await,
         _ => Err(AppError::Forbidden),
     }

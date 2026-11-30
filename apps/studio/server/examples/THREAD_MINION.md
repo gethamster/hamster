@@ -90,7 +90,7 @@ without Chief execution, though a new composer reply to blocked work can still
 require Chief routing.
 
 After each provider start the owner first delivers the installed release's agent
-(`apps/agent/src/minion_owner/delivery.rs`): images carry only the operating
+(`apps/agent/src/sandbox_owner/agent_bundle.rs`): images carry only the operating
 system, toolchains and dependency caches and declare an image contract in
 `/usr/local/share/system-sandbox/contract`. The sandbox command waits for the owner
 to place the agent bundle the release packaged beside the owner
@@ -137,7 +137,7 @@ grant changed".
 
 A new team-workspace image alone replaces no workspace: its digest changes on every
 build. A workspace is copied into a sandbox from the installed image only when the
-workspace image revision changes (`apps/agent/src/minion_owner/workspace_image.rs`): the
+workspace image revision changes (`apps/agent/src/sandbox_owner/workspace/image.rs`): the
 sandbox contract the installed agent needs, or the declared `WORKSPACE_IMAGE_REVISION`,
 which a change that running workspaces must receive raises. The owner then ends one
 workspace at a time, each once it has been quiet for five minutes, or after 24 hours if
@@ -171,7 +171,7 @@ system-agent minion-owner --runtime <private dir> \
 ```
 
 The owner is the only component that places sandboxes. Its placement trait
-(`minion_owner/placement.rs`) has one implementation, OpenShell through sandbox
+(`sandbox_owner/placement.rs`) has one implementation, OpenShell through sandbox
 access. Each call carries the owner's token and the Studio context of the thread
 (its conversation and starter) or team workspace (the project and System's placement
 actor); access admits only the operator-pinned image and policy pairs and asks

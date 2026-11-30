@@ -3,8 +3,19 @@ use super::super::permits;
 use super::*;
 use crate::intelligence::budgets as native;
 
-pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> AppResult<Value> {
-    let (scoped, context) = native::scoped(state, scope).await?;
+pub(super) async fn policy(
+    state: &AppState,
+    cfg: &Config,
+    scope: &Value,
+    pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
+) -> AppResult<Value> {
+    let owned_scope;
+    let (scoped, context) = if let Some((s, c)) = pre_scoped {
+        (s, c)
+    } else {
+        owned_scope = native::scoped(state, scope).await?;
+        (&owned_scope.0, &owned_scope.1)
+    };
     let conversation = context.conversation_id.ok_or(AppError::Forbidden)?;
     let mut tx = state.pool.begin().await?;
     super::super::admission_pool::bound_waits(&mut tx).await?;
@@ -50,7 +61,12 @@ pub(super) async fn policy(state: &AppState, cfg: &Config, scope: &Value) -> App
         "deadlineUnixMs":deadline.timestamp_millis()}))
 }
 
-pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> AppResult<Value> {
+pub(super) async fn reserve(
+    state: &AppState,
+    cfg: &Config,
+    args: &Value,
+    pre_scoped: Option<(&AppState, &crate::intelligence::ExecutionContext)>,
+) -> AppResult<Value> {
     if args["provider"] != PROVIDER
         || args["modelId"] != cfg.binding.model_id
         || if cfg.brokered {
@@ -61,16 +77,27 @@ pub(super) async fn reserve(state: &AppState, cfg: &Config, args: &Value) -> App
     {
         return Err(AppError::Forbidden);
     }
-    let policy =
-        super::super::admission_pool::when_unlocked(|| policy(state, cfg, &args["scope"])).await?;
+    let owned_scope;
+    let resolved = if let Some(pair) = pre_scoped {
+        pair
+    } else {
+        owned_scope = native::scoped(state, &args["scope"]).await?;
+        (&owned_scope.0, &owned_scope.1)
+    };
+    let policy = super::super::admission_pool::when_unlocked(|| {
+        policy(state, cfg, &args["scope"], Some(resolved))
+    })
+    .await?;
     let deadline = DateTime::from_timestamp_millis(number(&policy, "deadlineUnixMs")?)
         .ok_or(AppError::Forbidden)?;
     if cfg.brokered {
         // Preserve the selected native binding and finite policy, but let the
         // credential-owning broker claim and account for the actual wire request.
-        return permits::reserve_vertex(state, &cfg.admission, args).await;
+        return permits::reserve_vertex_scoped(state, &cfg.admission, args, Some(resolved)).await;
     }
-    let permit = permits::reserve_native(state, &cfg.admission, args, deadline).await?;
+    let permit =
+        permits::reserve_native_scoped(state, &cfg.admission, args, deadline, Some(resolved))
+            .await?;
     if permit["connectionId"] != policy["connectionId"]
         || permit["connectionRevision"] != policy["connectionRevision"]
     {

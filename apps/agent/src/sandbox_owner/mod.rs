@@ -1,11 +1,25 @@
-//! Host lifecycle owner for thread minions and team workspaces (ADR 0005/0006).
+//! Host lifecycle owner for every sandbox: delivery sandboxes and Chief's team workspaces
+//! (ADR 0005/0006).
 //!
 //! System records what each thread or project needs; this owner acts on it:
 //! it creates, wakes and stops the provider environment, uploads one
 //! generation's binding and derived key, and reports each transition back.
 //! It holds the lifecycle bearer and gateway configuration; neither enters a
 //! workload. System's generation checks refuse stale or concurrent owners.
+//!
+//! Layout (decision "The sandbox owner keeps shared lifecycle code at its root, delivery
+//! sandboxes in delivery and Chief's workspace in workspace"):
+//! - this root holds what both kinds share: the owner loop and its records, placement,
+//!   presence checks, readiness, backoff and gates, boot files, relays, tunnels, routes,
+//!   lifecycle reports to Studio and the durable transfer engine;
+//! - [`delivery`] holds what only a thread's delivery sandbox does: its creation, start,
+//!   stop and retirement, sizes and step-up, the Docker gate and moves to Docker, code
+//!   checkpoints, media, previews, preparation files and the wind-down before a stop;
+//! - [`workspace`] holds what only Chief's shared team workspace does: provisioning,
+//!   waking, stopping and replacing it, its start status, image revision and quiet-time
+//!   agent upgrades. It is persistent and never moves to Docker.
 mod agent_activity;
+mod agent_bundle;
 mod backoff;
 mod boot;
 mod cleanup;
@@ -20,7 +34,6 @@ mod identity_wait;
 mod ingress;
 mod model_relay;
 mod placement;
-mod preparation;
 mod presence;
 mod promotion;
 mod promotion_transfer;
@@ -31,18 +44,16 @@ mod recovery_tests;
 mod relay;
 mod route;
 mod sandbox_access;
-mod size;
 mod state;
 mod step_timing;
 #[cfg(test)]
 mod transfer_tests;
 mod tunnel;
-mod wind_down;
-mod workspace_image;
-mod workspace_lifecycle;
+mod workspace;
 
 use anyhow::{Context, Result, bail};
 use config::Config;
+use delivery::{docker_github_providers, thread_authority, thread_providers};
 use placement::{Authority, Create, Placement, SYSTEM_PLACEMENT_ACTOR};
 use presence::Presence;
 use serde_json::{Value, json};
@@ -53,6 +64,7 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::task::JoinHandle;
+use workspace::{WORKSPACE_PORT_OFFSET, workspace_authority};
 
 pub fn main(arguments: &[String]) -> i32 {
     log_warnings();
@@ -69,7 +81,7 @@ pub fn main(arguments: &[String]) -> i32 {
     match outcome {
         Ok(()) => 0,
         Err(error) => {
-            eprintln!("minion owner: {error:#}");
+            eprintln!("sandbox owner: {error:#}");
             1
         }
     }
@@ -113,7 +125,7 @@ struct Owner {
     /// a later run still attaches providers this pass only detached.
     released_stopped_providers: HashMap<String, (i64, i64, Vec<String>)>,
     /// Each thread's Settings > Delivery from Studio's latest desired state.
-    delivery: HashMap<String, size::Delivery>,
+    delivery: HashMap<String, delivery::size::Delivery>,
     /// When each serving environment is next checked against the provider.
     next_check: HashMap<String, Instant>,
     /// Checks in a row that found each environment's generation not serving; they
@@ -173,7 +185,7 @@ struct Owner {
     /// (`wind_down`), so it is asked once.
     wound_down: HashMap<String, i64>,
     /// One provider mutation at a time per workspace, independent of other workspaces.
-    workspace_steps: HashMap<String, workspace_lifecycle::Pending>,
+    workspace_steps: HashMap<String, workspace::lifecycle::Pending>,
     /// A transfer keeps its source authoritative while other environments converge.
     promotions: HashMap<String, promotion_transfer::Pending>,
     /// Targets a copy failed in, noted by the transfer tasks themselves.
@@ -182,7 +194,7 @@ struct Owner {
     retained_cleanup: Option<cleanup::RetainedStops>,
     retained_checks: HashMap<String, Instant>,
     /// The workspace the owner last ended for its image, and when
-    /// (`workspace_image.rs`).
+    /// (`workspace/image.rs`).
     image_replacement: Option<(String, Instant)>,
     next_retained_cleanup: Instant,
     /// Failed start publications reconcile on every desired-state poll, even when
@@ -373,37 +385,10 @@ const UNBOOTED: &str = "starting with no boot in progress";
 const BOOT: &str = "/sandbox/.system-minion/boot";
 /// The binding the entry consumed, which the answering agent serves.
 const SERVED_BINDING: &str = "/sandbox/.system-minion/current/binding.json";
-/// Workspace agent ports count up from this far above the first port.
-const WORKSPACE_PORT_OFFSET: u16 = 40;
 /// A serving environment is checked against the provider this often.
 // ponytail: one lookup and one probe per environment per check, sequential; the
 // owner's access limit (600/min per tenant) caps this near 150 environments.
 const CHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// How long a team workspace must be quiet, to Studio or in its own relayed calls,
-/// before the owner moves it to a newly installed agent (see
-/// `Owner::upgrade_quiet_workspace`). A Chief turn
-/// refreshes activity with each callback; this outlasts a long model step between them.
-const AGENT_UPGRADE_QUIET: Duration = Duration::from_secs(300);
-
-/// How long a team workspace has been quiet, for moving it to a newly installed agent
-/// or workspace image: the longer of Studio's quiet clock and the time since its agent
-/// last called through this owner. Studio's clock also counts people reading
-/// conversations in Studio, so a team that keeps Chief open never looks quiet to Studio
-/// alone; the agent's own calls show whether a Chief turn runs. None of either while a
-/// relayed call is in progress counts as busy for the agent's part.
-fn workspace_quiet(studio_quiet: Option<i64>, agent_quiet: Option<u64>) -> Option<i64> {
-    let agent_quiet = agent_quiet.map(|quiet| i64::try_from(quiet).unwrap_or(i64::MAX));
-    match (studio_quiet, agent_quiet) {
-        (Some(studio), Some(agent)) => Some(studio.max(agent)),
-        (studio, agent) => studio.or(agent),
-    }
-}
-
-/// The longest a serving team workspace stays on an agent that is no longer the
-/// installed one when it is never quiet: the limit a workspace behind the installed
-/// image has (`workspace_image.rs`), so one clock bounds how far a workspace in constant
-/// use lags a release. Ending it then interrupts the turn in progress.
-const AGENT_UPGRADE_LIMIT: Duration = Duration::from_secs(24 * 60 * 60);
 /// An environment that is not yet known to serve is checked this often.
 const RECHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -446,94 +431,8 @@ fn text<'a>(work: &'a Value, field: &str) -> Result<&'a str> {
         .with_context(|| format!("pending work omitted {field}"))
 }
 
-/// The providers a thread sandbox attaches: the installation model credential and
-/// the organization's selected model providers (neither when a model broker serves
-/// models), the member's coding subscription (ADR 0006: coding sessions bill the
-/// member who started the thread, whatever serves the thread's own model calls),
-/// and the source providers Studio authorizes for this thread.
-fn thread_providers(
-    installation: Option<String>,
-    selected: Vec<String>,
-    member: Option<&str>,
-    work: &Value,
-) -> Vec<String> {
-    installation
-        .into_iter()
-        .chain(member.map(str::to_owned))
-        .chain(selected)
-        // Studio and sandbox access bind these credentials to the thread's
-        // retained repository selection.
-        .chain(
-            work["githubProviders"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter(|name| {
-                    name.starts_with("github-user-")
-                        || name.starts_with("github-repo-")
-                        || name.strip_prefix("system-provider-").is_some_and(|id| {
-                            id.len() == 32
-                                && id.bytes().all(|byte| {
-                                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-                                })
-                        })
-                })
-                .map(str::to_owned),
-        )
-        .collect()
-}
-
-/// On the Docker (Kata) runtime the host broker adds GitHub credentials outside the
-/// guest, and a Docker sandbox pushes and opens pull requests as the member: only
-/// the member's GitHub App user token (`github-user-…`) attaches, never the
-/// project's installation token (`github-repo-…`). Without a user token git's
-/// credential helper has no GitHub credential and stops, so nothing falls back to
-/// the installation's bot identity. Sandbox access refuses an installation token on
-/// a Docker sandbox too. The normal runtime keeps both.
-fn docker_github_providers(
-    runtime: crate::openshell::runtime::Runtime,
-    providers: Vec<String>,
-) -> Vec<String> {
-    if runtime != crate::openshell::runtime::Runtime::Docker {
-        return providers;
-    }
-    providers
-        .into_iter()
-        .filter(|name| !name.starts_with("github-repo-"))
-        .collect()
-}
-
 fn compact(id: &str) -> String {
     id.chars().filter(|c| *c != '-').take(12).collect()
-}
-
-/// The Studio authorization context for a thread's environment.
-fn thread_authority(
-    work: &Value,
-    runtime: crate::openshell::runtime::Runtime,
-) -> Result<Authority> {
-    Ok(Authority {
-        runtime,
-        actor: text(work, "actorId")?.to_owned(),
-        organization: text(work, "organizationId")?.to_owned(),
-        conversation: text(work, "conversationId")?.to_owned(),
-        size: Default::default(),
-    })
-}
-
-/// A team workspace belongs to its project; System itself places it.
-fn workspace_authority(
-    work: &Value,
-    runtime: crate::openshell::runtime::Runtime,
-) -> Result<Authority> {
-    Ok(Authority {
-        runtime,
-        actor: SYSTEM_PLACEMENT_ACTOR.to_owned(),
-        organization: text(work, "organizationId")?.to_owned(),
-        conversation: text(work, "projectId")?.to_owned(),
-        size: Default::default(),
-    })
 }
 
 impl Owner {
@@ -552,7 +451,7 @@ impl Owner {
         let served = routes.clone();
         tokio::spawn(async move {
             if let Err(error) = route::serve(listen, served, audience).await {
-                eprintln!("minion owner: ingress stopped: {error:#}");
+                eprintln!("sandbox owner: ingress stopped: {error:#}");
                 std::process::exit(1);
             }
         });
@@ -914,77 +813,6 @@ impl Owner {
         Some((backoff::failure_class(&error), retry_at))
     }
 
-    fn workspace_start_fence(
-        &self,
-        project: &str,
-        phase: &Value,
-        generation: &Value,
-    ) -> (Value, Value) {
-        self.workspace_start_status
-            .get(project)
-            .filter(|pending| pending["generation"].as_i64() > generation.as_i64())
-            .map(|pending| (pending["phase"].clone(), pending["generation"].clone()))
-            .unwrap_or_else(|| (phase.clone(), generation.clone()))
-    }
-
-    fn queue_workspace_start_failure(
-        &mut self,
-        project: &str,
-        phase: &Value,
-        generation: &Value,
-        class: &str,
-        retry_at: Option<String>,
-    ) {
-        let (phase, generation) = self.workspace_start_fence(project, phase, generation);
-        self.workspace_start_status.insert(
-            project.to_owned(),
-            json!({
-                "action":"workspace_start_status", "projectId":project,
-                "generation":generation, "phase":phase, "status":"failed",
-                "failureClass":class, "nextAttemptAt":retry_at,
-            }),
-        );
-    }
-
-    async fn publish_workspace_start_status(&mut self, env: &Value) {
-        let Some(project) = env["projectId"].as_str() else {
-            return;
-        };
-        let Some(mut body) = self.workspace_start_status.get(project).cloned() else {
-            return;
-        };
-        // A readiness loss fences the boot before this poll observes it.
-        if body["phase"] == "starting"
-            && env["phase"] == "lost"
-            && body["generation"] == env["generation"]
-        {
-            body["phase"] = env["phase"].clone();
-            self.workspace_start_status
-                .insert(project.to_owned(), body.clone());
-        }
-        // Activation can advance the generation during the current convergence.
-        // Wait for the next desired-state observation before publishing its fence.
-        if body["generation"].as_i64() > env["generation"].as_i64() {
-            return;
-        }
-        if body["generation"] != env["generation"]
-            || body["phase"] != env["phase"]
-            || env["want"] != "run"
-        {
-            self.workspace_start_status.remove(project);
-            return;
-        }
-        match self.api(body).await {
-            Ok(_) => {
-                self.workspace_start_status.remove(project);
-            }
-            Err(error) => self
-                .store
-                .record(json!({"event":"workspace_start_status_pending",
-                "projectId":project, "error":format!("{error:#}")})),
-        }
-    }
-
     /// Whether the environment's booted generation is still waiting for its agent.
     /// A changed desired state ends the wait and is converged at once.
     fn awaiting_boot(&mut self, env: &Value, subject: &str) -> bool {
@@ -1320,7 +1148,8 @@ impl Owner {
         }
         self.adopt_environment_authority(env, &key)?;
         if env["kind"] == "thread" {
-            self.delivery.insert(key.clone(), size::Delivery::of(env));
+            self.delivery
+                .insert(key.clone(), delivery::size::Delivery::of(env));
         }
         if self.workspace_steps.contains_key(&key) {
             return self.advance_workspace_step(env).await;
@@ -1339,7 +1168,7 @@ impl Owner {
             return Ok(());
         }
         match (want, workspace, phase) {
-            (Want::Retire, false, _) => self.retire(env).await,
+            (Want::Retire, false, _) => self.retire_thread(env).await,
             (Want::Run, false, "requested" | "suspended" | "lost") => self.recover(env).await,
             (Want::Run, true, "requested" | "lost") => self.provision_workspace(env).await,
             (Want::Run, true, "suspended") => self.wake_workspace(env).await,
@@ -1397,7 +1226,7 @@ impl Owner {
                 }
                 Ok(())
             }
-            (Want::Stop, false, "quiesced" | "suspending") => self.stop(env).await,
+            (Want::Stop, false, "quiesced" | "suspending") => self.stop_thread(env).await,
             (Want::Stop, true, "idle" | "stopping") => self.stop_workspace(env).await,
             // Stopped as System wants. Still release credentials the thread no
             // longer wants; a retained sandbox otherwise blocks disconnect.
@@ -1673,47 +1502,6 @@ impl Owner {
         }
     }
 
-    /// ADR 0010: a launch that failed or went unanswered leaves its journaled name
-    /// without a sandbox ID, and the provider may still hold a sandbox under it
-    /// (for example one that failed readiness). Recording that sandbox lets
-    /// `recover` treat it like any recorded one: adopt it, restart it in place,
-    /// or replace it, instead of re-creating a name that already exists.
-    async fn reconcile_thread_launch(&mut self, thread: &str) -> Result<()> {
-        let Some(record) = self
-            .store
-            .records
-            .get(thread)
-            .filter(|record| record.sandbox_id.is_none())
-            .cloned()
-        else {
-            return Ok(());
-        };
-        let lookup = self
-            .placement
-            .sandbox(&self.authority(thread)?, &record.name)
-            .await
-            .map_err(|error| format!("{error:#}"));
-        let found = match presence::classify(None, lookup.clone()) {
-            Presence::Missing(_) => return Ok(()),
-            Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
-            _ => lookup
-                .map_err(anyhow::Error::msg)?
-                .context("reconciled sandbox vanished")?,
-        };
-        self.store.update(thread, |r| Record {
-            sandbox_id: Some(found.id.clone()),
-            ..r
-        })?;
-        // A new sandbox: no window of an earlier one bounds its wait.
-        self.close_windows(thread);
-        self.store.record(
-            json!({"event": "thread_launch_reconciled", "threadId": thread,
-            "sandboxName": record.name, "sandboxId": found.id,
-            "phase": format!("{:?}", found.phase)}),
-        );
-        Ok(())
-    }
-
     /// Resumes the wait for a sandbox this owner launched that has not served yet,
     /// keeping its name and disk: one that waits for a node is looked at again
     /// (`backoff::no_capacity`), one a node took is waited on until it is ready. A
@@ -1794,267 +1582,6 @@ impl Owner {
                 .record(json!({"event": "creation_request_renewed", "subject": key}));
         }
         Err(error)
-    }
-
-    async fn create_thread_sandbox(
-        &mut self,
-        thread: &str,
-        record: &Record,
-        work: &Value,
-    ) -> Result<String> {
-        let authority = record.authority.clone().context("thread authority")?;
-        // Coding sessions bill the member who started the thread (ADR 0006).
-        // Studio records whether the member saved a subscription; access and
-        // Studio authorize attaching it to this actor's thread only.
-        let member = format!("claude-sub-{}", compact(&authority.actor));
-        let subscribed = work["claudeSubscription"].as_bool() == Some(true);
-        let providers = self.environment_providers(work, false, &authority);
-        // A sandbox that stepped up keeps its size when it is placed again.
-        let template = authority.size.template(placement::THREAD_TEMPLATE);
-        let command = promotion::command(&record.name, &delivery::command(delivery::Role::Thread))?;
-        let command = command.iter().map(String::as_str).collect::<Vec<_>>();
-        let created = self
-            .placement
-            .create_with_start_image(
-                &authority,
-                &Create {
-                    request_id: Some(record.creation_request_id()?),
-                    name: &record.name,
-                    template: &template,
-                    policy: self.config.placement_policy(authority.runtime, false)?,
-                    providers: &providers,
-                    command: &command,
-                },
-            )
-            .await;
-        // The start image access reported, kept only for a created sandbox.
-        let (created, report) = match created {
-            Ok((sandbox, report)) => (Ok(sandbox), report),
-            Err(error) => (Err(error), None),
-        };
-        let sandbox = self.renew_refused_creation(thread, created)?;
-        self.store.update(thread, |r| Record {
-            sandbox_id: Some(sandbox.id.clone()),
-            claude_subscription: subscribed.then_some(member.clone()),
-            start_image: report.map(|report| state::StartImage {
-                sandbox_id: sandbox.id.clone(),
-                report,
-                promoted: false,
-            }),
-            ..r
-        })?;
-        self.store
-            .record(json!({"event": "created", "threadId": thread,
-            "sandboxName": record.name, "sandboxId": sandbox.id, "template": template,
-            "claudeSubscription": subscribed.then_some(member)}));
-        Ok(sandbox.id)
-    }
-
-    /// Where a thread's new sandbox goes (Settings > Delivery): on the Docker runtime from
-    /// the start when its project has Docker always on and this host has both runtimes,
-    /// and at the project's default size on a runtime whose sizes the operator declared.
-    pub(super) fn new_thread_authority(&self, env: &Value) -> Result<Authority> {
-        use crate::openshell::runtime::Runtime;
-        let delivery = size::Delivery::of(env);
-        let runtime = if delivery.docker == size::DockerMode::Always
-            && self.config.standard_policy.is_some()
-        {
-            Runtime::Docker
-        } else {
-            self.config.runtime()
-        };
-        let mut authority = thread_authority(env, runtime)?;
-        if self.config.step_up_runtimes.contains(&runtime)
-            && self.config.thread_sizes.contains(&delivery.size)
-        {
-            authority.size = delivery.size;
-        }
-        Ok(authority)
-    }
-
-    /// The placement for a thread's next sandbox. A replacement keeps the Docker runtime
-    /// and the size of the sandbox it replaces, or moves to Docker when that sandbox could
-    /// not copy itself there (`Record::docker_wanted`), while this host offers them and the
-    /// project has not turned Docker off. Otherwise work that needed Docker would start
-    /// Standard again and have to ask and move once more.
-    pub(super) fn replacement_authority(
-        &self,
-        env: &Value,
-        prior: Option<&Record>,
-    ) -> Result<Authority> {
-        use crate::openshell::runtime::Runtime;
-        let mut authority = self.new_thread_authority(env)?;
-        let Some((prior, before)) =
-            prior.and_then(|prior| prior.authority.as_ref().map(|before| (prior, before)))
-        else {
-            return Ok(authority);
-        };
-        let docker = size::Delivery::of(env).docker != size::DockerMode::Off
-            && self.config.standard_policy.is_some()
-            && (before.runtime == Runtime::Docker || prior.docker_wanted);
-        if docker {
-            authority.runtime = Runtime::Docker;
-        }
-        let size = if authority.runtime == before.runtime || docker {
-            before.size
-        } else {
-            authority.size
-        };
-        if size > authority.size
-            && self.config.step_up_runtimes.contains(&authority.runtime)
-            && self.config.thread_sizes.contains(&size)
-        {
-            authority.size = size;
-        }
-        Ok(authority)
-    }
-
-    /// A start of the thread's existing sandbox failed. While the provider refuses it for
-    /// less than the startup window, or fewer than three times, the error stands and the
-    /// start is retried. After that, a sandbox the provider still reports stopped or failed
-    /// never starts again (a Docker-capable sandbox past its 24-hour limit, Foundry,
-    /// 29 Nov 2026): it is deleted and replaced, as a sandbox stuck starting is.
-    async fn replace_unstartable(
-        &mut self,
-        thread: &str,
-        authority: &Authority,
-        prior: &Record,
-        error: anyhow::Error,
-    ) -> Result<()> {
-        if !self.start_keeps_failing(thread, Instant::now()) {
-            return Err(error);
-        }
-        let sandbox = prior.sandbox_id.as_deref().context("no recorded sandbox")?;
-        match self.presence(prior).await {
-            Presence::Stopped | Presence::Failed(_) => {}
-            Presence::Missing(_) => {
-                self.start_failing.remove(thread);
-                return Ok(());
-            }
-            _ => return Err(error),
-        }
-        self.store
-            .record(json!({"event": "replacing_unstartable", "threadId": thread,
-            "sandboxId": sandbox,
-            "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-        self.start_failing.remove(thread);
-        if let Err(error) = self.placement.delete(authority, &prior.name, sandbox).await {
-            // The replacement takes a new name; the leftover stays in `replaced`.
-            self.store
-                .record(json!({"event": "delete_blocked", "threadId": thread,
-                "sandboxId": sandbox,
-                "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-        }
-        Ok(())
-    }
-
-    /// Counts one more refused start of the thread's existing sandbox; true once the
-    /// refusals span the startup window and number at least three.
-    fn start_keeps_failing(&mut self, thread: &str, now: Instant) -> bool {
-        let (since, count) = self
-            .start_failing
-            .entry(thread.to_owned())
-            .or_insert((now, 0));
-        *count += 1;
-        *count >= 3 && now.duration_since(*since) >= STARTUP_WINDOW
-    }
-
-    /// The thread's Settings > Delivery, as Studio last handed it over. Chief's team
-    /// workspace is shared by every teammate and never runs Docker: Docker is off there,
-    /// so its docker command says so and the owner never moves it to Docker.
-    pub(super) fn delivery_for(&self, key: &str) -> size::Delivery {
-        if key.starts_with("workspace:") {
-            return size::Delivery {
-                docker: size::DockerMode::Off,
-                ..size::Delivery::default()
-            };
-        }
-        self.delivery.get(key).copied().unwrap_or_default()
-    }
-
-    /// Whether a sandbox at `authority` can run Docker, as the thread shows it. On a host
-    /// with both runtimes that is the Docker runtime; a host with only one lets the docker
-    /// command run unless the project turned Docker off.
-    fn with_docker(&self, key: &str, authority: &Authority) -> bool {
-        if self.config.standard_policy.is_some() {
-            authority.runtime == crate::openshell::runtime::Runtime::Docker
-        } else {
-            self.delivery_for(key).docker != size::DockerMode::Off
-        }
-    }
-
-    /// Tells the thread image's docker gate what `docker` does in this sandbox
-    /// (`size::docker_gate`). An image without the gate ignores the file.
-    async fn place_docker_gate(
-        &self,
-        key: &str,
-        authority: &Authority,
-        name: &str,
-        id: &str,
-    ) -> Result<()> {
-        let on_docker = authority.runtime == crate::openshell::runtime::Runtime::Docker;
-        let gate = size::docker_gate(self.delivery_for(key).docker, on_docker);
-        let script = r#"set -eu; umask 022; mkdir -p /sandbox/.system-minion; cat > /sandbox/.system-minion/docker.part; mv /sandbox/.system-minion/docker.part /sandbox/.system-minion/docker"#;
-        self.placement
-            .exec(
-                authority,
-                name,
-                id,
-                ["/bin/sh", "-c", script].map(str::to_owned).to_vec(),
-                gate.as_bytes().to_vec(),
-            )
-            .await
-    }
-
-    async fn start_thread(&mut self, thread: &str, sandbox: &str, generation: i64) -> Result<()> {
-        let hold = self.drain.hold_boot();
-        let started = std::time::Instant::now();
-        let record = self.store.get(thread)?.clone();
-        self.forward(thread).await?;
-        let mut activate = json!({"action": "activate", "threadId": thread, "generation": generation,
-            "sandboxId": sandbox, "sandboxName": record.name,
-            "routeUrl": route::url(&self.config.ingress_url, &record.name)});
-        // Studio records the image this sandbox started from with the activation
-        // that makes it the thread's sandbox; a later generation sends none.
-        let start_image = record
-            .start_image
-            .as_ref()
-            .filter(|start| start.sandbox_id == sandbox);
-        if let Some(start) = start_image {
-            activate["startImage"] = json!({"report": start.report, "promoted": start.promoted});
-        }
-        // Studio records the size and Docker state each sandbox allocation starts with.
-        if let Some(authority) = &record.authority {
-            activate["sandbox"] =
-                json!({"size": authority.size, "docker": self.with_docker(thread, authority)});
-        }
-        let activation = self.api(activate).await?;
-        if record.start_image.is_some() {
-            self.store.update(thread, |r| Record {
-                start_image: None,
-                ..r
-            })?;
-        }
-        let binding = boot::Binding::thread(&activation, sandbox, &record.name, generation)?;
-        let (verify_key, principal) = boot::verifier(&activation)?;
-        // Recorded before booting for the same reason as a workspace generation.
-        self.store.update(thread, |r| Record {
-            verify_key: Some(verify_key),
-            system_principal: Some(principal),
-            sandbox_id: Some(sandbox.to_owned()),
-            generation: Some(generation),
-            binding_id: Some(binding.binding_id.clone()),
-            ..r
-        })?;
-        let ready = Ready::Thread {
-            thread: thread.to_owned(),
-            sandbox: sandbox.to_owned(),
-            generation,
-            binding: binding.binding_id.clone(),
-            started,
-        };
-        self.boot_and_await(thread, binding, activation, ready, Instant::now(), hold)
-            .await
     }
 
     /// Places an activated generation's boot and waits for its agent off the loop,
@@ -2147,76 +1674,6 @@ impl Owner {
         )
     }
 
-    async fn stop(&mut self, work: &Value) -> Result<()> {
-        let thread = text(work, "threadId")?;
-        let generation = work["generation"].as_i64().context("generation")?;
-        let record = self.store.get(thread)?.clone();
-        let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
-        // An owner that stopped after acknowledging resumes at the stop.
-        if work["phase"] == "quiesced" {
-            self.api(
-                json!({"action": "acknowledge", "threadId": thread, "generation": generation}),
-            )
-            .await?;
-        }
-        let mut steps = step_timing::Steps::new("stop", thread);
-        self.discard_thread_promotion(thread, &record).await?;
-        self.unforward(thread).await;
-        steps.mark("discard_promotion_and_unforward");
-        let stopped = self
-            .placement
-            .stop(&self.authority(thread)?, &record.name, &sandbox)
-            .await?;
-        steps.mark("placement_stop");
-        anyhow::ensure!(
-            stopped.id == sandbox && stopped.phase == placement::Phase::Stopped,
-            "thread sandbox stop is not confirmed"
-        );
-        let receipt = self
-            .api(
-                json!({"action": "stopped", "threadId": thread, "generation": generation,
-                "sandboxId": sandbox}),
-            )
-            .await?;
-        steps.mark("api_stopped_with_draft_checkpoint");
-        self.store.record(
-            json!({"event": "stopped", "threadId": thread, "sandboxId": sandbox,
-            "generation": generation, "phase": format!("{:?}", stopped.phase),
-            "draftCheckpoint": receipt["draftCheckpoint"]}),
-        );
-        Ok(())
-    }
-
-    /// A finished thread's environment is deleted once System has its work.
-    async fn retire(&mut self, work: &Value) -> Result<()> {
-        let thread = text(work, "threadId")?;
-        if let Some(record) = self.store.records.get(thread).cloned() {
-            self.discard_thread_promotion(thread, &record).await?;
-            self.unforward(thread).await;
-            if let (Some(sandbox), Some(authority)) = (&record.sandbox_id, &record.authority) {
-                self.placement
-                    .delete(authority, &record.name, sandbox)
-                    .await?;
-            }
-            for retained in &record.replaced {
-                let Ok(previous) = serde_json::from_value::<Record>(retained.clone()) else {
-                    continue;
-                };
-                if let (Some(id), Some(authority)) = (&previous.sandbox_id, &previous.authority) {
-                    self.placement.delete(authority, &previous.name, id).await?;
-                }
-            }
-            self.store.remove(thread)?;
-            self.store
-                .record(json!({"event": "retired", "threadId": thread,
-                "sandboxName": record.name, "sandboxId": record.sandbox_id}));
-        }
-        self.api(json!({"action": "retired", "threadId": thread,
-            "sandboxId": work["sandboxId"]}))
-            .await
-            .map(|_| ())
-    }
-
     async fn boot(&mut self, key: &str, binding: &boot::Binding, activation: &Value) -> Result<()> {
         let record = self.store.get(key)?.clone();
         let authority = self.authority(key)?;
@@ -2241,7 +1698,7 @@ impl Owner {
         steps.mark("prepare_files");
         // Every start runs the installed release's agent: place it (or confirm the one
         // already there) before any boot file, so the delivered entry consumes this boot.
-        let delivered = delivery::deliver(
+        let delivered = agent_bundle::deliver(
             self.placement.as_ref(),
             self.config.sandbox_agent.as_ref(),
             &authority,
@@ -2294,7 +1751,7 @@ impl Owner {
                 .await?;
         }
         steps.mark("previews");
-        // A thread minion starts with its knowledge at its delegation's bound revision
+        // A delivery sandbox starts with its knowledge at its delegation's bound revision
         // (ADR 0008): the thread's guidance, an index of every other document and the
         // revision. It fetches the rest on demand; there is no whole-tree copy.
         if let Some(thread) = binding.thread_id() {
@@ -2343,370 +1800,6 @@ impl Owner {
         Ok(())
     }
 
-    /// Places the thread's media under the boot's `media/`, which the entry moves to
-    /// `/sandbox/media` read-only. Each item file is read from Studio in parts.
-    async fn place_media(
-        &self,
-        thread: &str,
-        authority: &Authority,
-        name: &str,
-        id: &str,
-        files: &boot::Files,
-    ) -> Result<()> {
-        let layout = self
-            .api(json!({"action": "thread_media", "threadId": thread}))
-            .await?;
-        let dir = files.path("media");
-        let written =
-            crate::sandbox_media::write(&dir, layout, None, |media, rendition, offset| {
-                self.api(json!({"action": "thread_media_part", "threadId": thread,
-                "mediaId": media, "rendition": rendition, "offset": offset}))
-            })
-            .await?;
-        self.placement
-            .upload_tree(authority, name, id, &dir, &format!("{BOOT}/media"))
-            .await?;
-        self.store
-            .record(json!({"event": "media_placed", "threadId": thread,
-            "items": written.items, "skipped": written.skipped}));
-        Ok(())
-    }
-
-    /// System names a checkpoint only when it came from another sandbox, so this
-    /// one is fresh. Parts are fetched and uploaded one by one, before `ready`.
-    async fn place_code_checkpoint(
-        &self,
-        thread: &str,
-        authority: &Authority,
-        name: &str,
-        id: &str,
-        files: &boot::Files,
-        activation: &Value,
-    ) -> Result<()> {
-        let Some(checkpoint) = activation.get("codeCheckpoint").filter(|c| c.is_object()) else {
-            return Ok(());
-        };
-        let checkpoint_id = text(checkpoint, "id")?;
-        let count = checkpoint["parts"]
-            .as_u64()
-            .context("checkpoint part count")?;
-        anyhow::ensure!(
-            (1..=crate::code_checkpoint::MAX_PARTS as u64).contains(&count),
-            "checkpoint part count out of range"
-        );
-        let mut parts = Vec::new();
-        for part in 0..count {
-            parts.push(
-                self.api(
-                    json!({"action": "thread_code_checkpoint", "threadId": thread,
-                    "checkpointId": checkpoint_id, "part": part}),
-                )
-                .await?,
-            );
-        }
-        let directories = activation["restoreRepositories"].as_array().map(|repos| {
-            repos
-                .iter()
-                .filter_map(|entry| entry["directory"].as_str())
-                .map(|name| format!("repos/{name}"))
-                .collect::<Vec<_>>()
-        });
-        boot::write_code_checkpoint(files, checkpoint, &parts, directories.as_deref())?;
-        self.placement
-            .upload_tree(
-                authority,
-                name,
-                id,
-                &files.path("code"),
-                &format!("{BOOT}/code"),
-            )
-            .await?;
-        self.store.record(
-            json!({"event": "code_checkpoint_placed", "threadId": thread,
-            "checkpointId": checkpoint_id, "bytes": checkpoint["size"], "parts": count}),
-        );
-        Ok(())
-    }
-
-    /// The previous generation's previews, each with its start command, so this boot's
-    /// runtime starts them again. Uploaded before `ready`; nothing when there are none.
-    async fn place_previews(
-        &self,
-        thread: &str,
-        authority: &Authority,
-        name: &str,
-        id: &str,
-        files: &boot::Files,
-        activation: &Value,
-    ) -> Result<()> {
-        let count = boot::write_previews(files, activation)?;
-        if count == 0 {
-            return Ok(());
-        }
-        let file = crate::preview_runtime::PREVIEWS;
-        self.placement
-            .upload(
-                authority,
-                name,
-                id,
-                &files.path(file),
-                &format!("{BOOT}/{file}"),
-            )
-            .await?;
-        self.store
-            .record(json!({"event": "previews_placed", "threadId": thread, "previews": count}));
-        Ok(())
-    }
-
-    /// One team knowledge workspace per project, serving Chief sessions (ADR 0006).
-    async fn provision_workspace(&mut self, work: &Value) -> Result<()> {
-        let project = text(work, "projectId")?;
-        let key = workspace_key(project);
-        if self
-            .store
-            .records
-            .get(&key)
-            .is_some_and(|record| record.promotion.is_some())
-        {
-            return self.promote(work).await;
-        }
-        let generation = work["generation"].as_i64().context("generation")? + 1;
-        // A workspace that starts a generation behind the installed image is replaced
-        // at this start (`workspace_image.rs`).
-        let behind = self.workspace_image_behind(&key);
-        let prior = self.store.records.get(&key).cloned();
-        let mut allow_wake = true;
-        let mut running = false;
-        if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_some()) {
-            let presence = if record.pending_deletion.is_some() {
-                Presence::Deleting
-            } else {
-                let lookup = self
-                    .placement
-                    .sandbox(&self.authority(&key)?, &record.name)
-                    .await?;
-                presence::classify(record.sandbox_id.as_deref(), Ok(lookup))
-            };
-            running = matches!(presence, Presence::Ready);
-            match presence {
-                Presence::Unschedulable => {
-                    return Err(backoff::no_capacity("OpenShell placement returned"));
-                }
-                Presence::Deleting => {
-                    let id = record
-                        .sandbox_id
-                        .as_deref()
-                        .context("deleting sandbox identity missing")?;
-                    self.delete_before_reallocation(&key, &self.authority(&key)?, &record.name, id)
-                        .await?;
-                    return self.create_workspace(work, prior, generation).await;
-                }
-                Presence::Unknown(error) => bail!("provider presence unknown: {error}"),
-                Presence::Missing(_) => allow_wake = false,
-                _ => {}
-            }
-        }
-        // A sandbox this owner created and never booted (its record has no
-        // generation) still waits for its first boot, for example after it waited
-        // for a node. Boot it as it is: a reboot would spend a stop and a start,
-        // more than a minute, on a sandbox that has run nothing.
-        if running
-            && !behind
-            && let Some(record) = prior.as_ref().filter(|r| r.generation.is_none())
-            && let Some(sandbox) = record.sandbox_id.clone()
-        {
-            let project = text(work, "projectId")?.to_owned();
-            return self.boot_workspace(&project, &sandbox, generation).await;
-        }
-        if allow_wake
-            && behind
-            && let Some(revision) = self.config.workspace_image_revision.clone()
-            && let Some(record) = prior.as_ref()
-        {
-            let target_name = cleanup::next_name(&record.name, generation)?;
-            let create = self.promotion_create(record, work, true, &target_name, true)?;
-            self.store.update(&key, |r| Record {
-                promotion: Some(state::Promotion {
-                    target_name,
-                    target_id: None,
-                    generation,
-                    requests: vec![],
-                    workspace_image_revision: Some(revision),
-                    create: Some(create),
-                    size: None,
-                    step_up: false,
-                    admission_started: None,
-                    refused_targets: Vec::new(),
-                    trigger: None,
-                }),
-                ..r
-            })?;
-            return self.promote(work).await;
-        }
-        if allow_wake && !behind && prior.as_ref().is_some_and(|p| p.sandbox_id.is_some()) {
-            // A lost agent in a surviving sandbox boots its next generation in
-            // place, keeping its identity and drafts: a stopped sandbox starts, a
-            // running one reboots so its entry consumes the next boot. Repeated
-            // losses replace it; drafts restore from checkpoints.
-            let mode = self.in_place(&key, running);
-            let action = match mode {
-                InPlace::Replace => None,
-                InPlace::Reboot => Some(workspace_lifecycle::Action::Reboot),
-                InPlace::Start => Some(workspace_lifecycle::Action::Start),
-            };
-            if let Some(action) = action {
-                return self.begin_workspace_step(work, action);
-            }
-        }
-        self.create_workspace(work, prior, generation).await
-    }
-
-    /// After an in-place start or reboot of a workspace failed: replace it only when
-    /// the provider confirms its sandbox is gone or failed. A still-starting sandbox
-    /// may have an admitted driver operation whose effects are not settled; retain
-    /// its runtime state and reconcile that operation instead of replacing it.
-    async fn replaceable(&mut self, key: &str, error: anyhow::Error) -> Result<()> {
-        if backoff::permanent(&error) || backoff::refused_by_caller(&error) {
-            return Err(error);
-        }
-        let record = self.store.get(key)?.clone();
-        let presence = self.presence(&record).await;
-        self.store.record(
-            json!({"event": "workspace_in_place_unavailable", "subject": key,
-            "presence": format!("{presence:?}"),
-            "error": format!("{error:#}").chars().take(200).collect::<String>()}),
-        );
-        match presence {
-            Presence::Missing(_) | Presence::Failed(_) | Presence::Unschedulable => Ok(()),
-            other => {
-                Err(error.context(format!("in-place recovery unsettled ({other:?}); retrying")))
-            }
-        }
-    }
-
-    /// Stop an idle workspace (ADR 0007). Each Chief conversation's draft tree is
-    /// already durable in System, so compute can stop without a sandbox handshake.
-    async fn stop_workspace(&mut self, work: &Value) -> Result<()> {
-        let project = text(work, "projectId")?;
-        let key = workspace_key(project);
-        let generation = work["generation"].as_i64().context("generation")?;
-        let record = self.store.get(&key)?.clone();
-        let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
-        if work["sandboxId"].as_str() != Some(sandbox.as_str()) {
-            bail!("System and owner workspace identities differ");
-        }
-        self.api(
-            json!({"action": "workspace_acknowledge", "projectId": project,
-            "generation": generation}),
-        )
-        .await?;
-        self.unforward(&key).await;
-        self.begin_workspace_step(work, workspace_lifecycle::Action::Stop)
-    }
-
-    /// Wake a stopped workspace in place on a recorded request: same sandbox and
-    /// files, next generation, fresh binding key.
-    async fn wake_workspace(&mut self, work: &Value) -> Result<()> {
-        let project = text(work, "projectId")?;
-        let key = workspace_key(project);
-        let record = self.store.get(&key)?.clone();
-        let sandbox = record.sandbox_id.clone().context("no recorded sandbox")?;
-        if work["sandboxId"].as_str() != Some(sandbox.as_str()) {
-            bail!("System and owner workspace identities differ");
-        }
-        self.begin_workspace_step(work, workspace_lifecycle::Action::Wake)
-    }
-
-    /// [`workspace_quiet`] for the workspace `key` that Studio describes in `env`.
-    fn quiet(&self, key: &str, env: &Value) -> Option<i64> {
-        workspace_quiet(
-            env["quietSeconds"].as_i64(),
-            self.activity
-                .get(key)
-                .and_then(|activity| activity.quiet_seconds()),
-        )
-    }
-
-    /// A running team workspace moves to a newly installed agent once Studio has seen
-    /// it quiet for [`AGENT_UPGRADE_QUIET`] (the signal idle stopping uses), or its agent
-    /// has made no call through this owner for as long (`workspace_quiet`), so the
-    /// upgrade interrupts no Chief turn, or after [`AGENT_UPGRADE_LIMIT`] behind when
-    /// it is never quiet. Its generation ends uncounted; the in-place reboot that
-    /// follows keeps its files, starts the installed agent and takes the current
-    /// execution grant. Threads keep their agent until their next start: they are
-    /// short and stop when settled. A generation with no recorded agent digest runs an
-    /// image that carries its own agent, which only a new image replaces.
-    /// True when the generation was ended.
-    async fn upgrade_quiet_workspace(&mut self, key: &str, env: &Value, generation: i64) -> bool {
-        // A workspace behind the installed image gets the installed agent with its
-        // replacement, which the owner starts for one workspace at a time.
-        if self.workspace_image_behind(key) {
-            return false;
-        }
-        let Some(record) = self.store.records.get(key).cloned() else {
-            return false;
-        };
-        let installed = self
-            .config
-            .sandbox_agent
-            .as_ref()
-            .map(|agent| &agent.digest);
-        if record.kind.as_deref() != Some("workspace")
-            || env["phase"] != "active"
-            || record.generation != Some(generation)
-        {
-            return false;
-        }
-        if record.agent_digest.is_none()
-            || installed.is_none()
-            || record.agent_digest.as_ref() == installed
-        {
-            // A generation on the installed agent starts no clock.
-            if record.agent_behind_since.is_some() {
-                let _ = self.store.update(key, |record| Record {
-                    agent_behind_since: None,
-                    ..record
-                });
-            }
-            return false;
-        }
-        let now = workspace_image::now();
-        let since = match record.agent_behind_since {
-            Some(since) => since,
-            None => {
-                let _ = self.store.update(key, |record| Record {
-                    agent_behind_since: Some(now),
-                    ..record
-                });
-                now
-            }
-        };
-        let behind = now.saturating_sub(since);
-        let agent_quiet = self
-            .activity
-            .get(key)
-            .and_then(|activity| activity.quiet_seconds());
-        let quiet = self
-            .quiet(key, env)
-            .is_some_and(|quiet| quiet >= AGENT_UPGRADE_QUIET.as_secs() as i64);
-        if !quiet && behind < AGENT_UPGRADE_LIMIT.as_secs() {
-            return false;
-        }
-        self.store
-            .record(json!({"event": "agent_upgrade", "subject": key,
-            "generation": generation, "from": record.agent_digest, "to": installed,
-            "quietSeconds": env["quietSeconds"], "agentQuietSeconds": agent_quiet,
-            "behindSeconds": behind}));
-        let reason = if quiet {
-            "installed agent changed while the workspace was quiet"
-        } else {
-            "installed agent changed and the workspace was not quiet for 24 hours"
-        };
-        self.lose(key, &record, generation, reason, Loss::Uncounted)
-            .await;
-        true
-    }
-
     /// True when a serving workspace's generation cannot work under the current
     /// execution grant. `signed` is the application revision System signs for this
     /// generation (`applicationRevision` in its desired state): while it is the one the
@@ -2752,251 +1845,6 @@ impl Owner {
             .get(key)
             .filter(|(counted, _)| Some(counted.as_str()) == sandbox)
             .map_or(0, |(_, losses)| *losses)
-    }
-
-    async fn create_workspace(
-        &mut self,
-        work: &Value,
-        prior: Option<Record>,
-        generation: i64,
-    ) -> Result<()> {
-        let project = text(work, "projectId")?;
-        let key = workspace_key(project);
-        let authority = workspace_authority(work, self.config.runtime())?;
-        let policy = self
-            .config
-            .placement_policy(authority.runtime, true)?
-            .clone();
-        // A failed or uncertain launch leaves the intended name and port in the
-        // journal. Retry that allocation, reconciling a sandbox the launch created.
-        let uncertain = prior
-            .as_ref()
-            .is_some_and(|record| record.sandbox_id.is_none());
-        let record =
-            if let Some(record) = prior.as_ref().filter(|record| record.sandbox_id.is_none()) {
-                record.clone()
-            } else {
-                let replaced = match &prior {
-                    Some(prior) => {
-                        self.unforward(&key).await;
-                        let retired = serde_json::to_value(Record {
-                            replaced: vec![],
-                            ..prior.clone()
-                        })?;
-                        prior.replaced.iter().cloned().chain([retired]).collect()
-                    }
-                    None => vec![],
-                };
-                let name = match &prior {
-                    Some(prior) => cleanup::next_name(&prior.name, generation)?,
-                    None => format!("tw-{}", compact(project)),
-                };
-                Record {
-                    name,
-                    creation_request_id: Some(uuid::Uuid::new_v4().to_string()),
-                    port: self.free_port(
-                        self.config
-                            .first_port
-                            .checked_add(WORKSPACE_PORT_OFFSET)
-                            .context("the first port leaves no room for workspace ports")?,
-                    )?,
-                    kind: Some("workspace".into()),
-                    workspace_image_revision: self.config.workspace_image_revision.clone(),
-                    replaced,
-                    model_provider: Some(self.model_provider().is_some()),
-                    ..Record::default()
-                }
-            };
-        let record = Record {
-            authority: Some(authority.clone()),
-            ..record
-        };
-        self.store.put(&key, record.clone())?;
-        // The predecessor is already revoked and journaled. Preserve its disk,
-        // but release its compute before asking the provider for another slot.
-        if !self.stop_replaced_workspace_compute(&key).await? {
-            return Ok(());
-        }
-        let providers: Vec<String> = self
-            .installation_model_provider(work)
-            .into_iter()
-            .chain(self.selected_model_providers(work))
-            .collect();
-        // ADR 0010: reconcile an uncertain launch before retrying. Only this owner's
-        // journaled, unrecorded allocation is reconciled; any other name collision
-        // still fails explicitly in `create`.
-        let launched = if uncertain {
-            let lookup = self.placement.sandbox(&authority, &record.name).await?;
-            match presence::classify(None, Ok(lookup.clone())) {
-                Presence::Missing(_) => None,
-                Presence::Unknown(error) => bail!("cannot reconcile the earlier launch: {error}"),
-                Presence::Deleting | Presence::Failed(_) => {
-                    let found = lookup.context("cleanup sandbox vanished")?;
-                    self.store.update(&key, |r| Record {
-                        sandbox_id: Some(found.id.clone()),
-                        ..r
-                    })?;
-                    self.delete_before_reallocation(&key, &authority, &record.name, &found.id)
-                        .await?;
-                    return Err(backoff::Waiting {
-                        delay: Duration::ZERO,
-                        state: "earlier allocation deleted; retrying a fresh physical name",
-                    }
-                    .into());
-                }
-                _ => {
-                    let found = lookup.context("reconciled sandbox vanished")?;
-                    self.resume_launch(
-                        &key,
-                        &authority,
-                        &record.name,
-                        &found.id,
-                        found.unschedulable,
-                    )
-                    .await?;
-                    self.store
-                        .record(json!({"event": "workspace_launch_reconciled",
-                        "projectId": project, "sandboxName": record.name, "sandboxId": found.id}));
-                    Some(found)
-                }
-            }
-        } else {
-            None
-        };
-        let sandbox = match launched {
-            Some(sandbox) => sandbox,
-            None => {
-                let command = promotion::command(
-                    &record.name,
-                    &delivery::command(delivery::Role::Workspace),
-                )?;
-                let command = command.iter().map(String::as_str).collect::<Vec<_>>();
-                let created = self
-                    .placement
-                    .create(
-                        &authority,
-                        &Create {
-                            request_id: Some(record.creation_request_id()?),
-                            name: &record.name,
-                            template: placement::WORKSPACE_TEMPLATE,
-                            policy: &policy,
-                            providers: &providers,
-                            command: &command,
-                        },
-                    )
-                    .await;
-                self.renew_refused_creation(&key, created)?
-            }
-        };
-        self.store.update(&key, |r| Record {
-            sandbox_id: Some(sandbox.id.clone()),
-            ..r
-        })?;
-        self.store
-            .record(json!({"event": "workspace_created", "projectId": project,
-            "sandboxName": record.name, "sandboxId": sandbox.id,
-            "template": placement::WORKSPACE_TEMPLATE}));
-        self.boot_workspace(project, &sandbox.id, generation).await
-    }
-
-    /// Replaced workspace environments are deleted once a successor serves.
-    async fn delete_replaced(&mut self, key: &str) {
-        if self.config.retain_replaced_workspaces {
-            // Retained disks are stopped through the paced background cleanup.
-            return;
-        }
-        let Ok(record) = self.store.get(key).cloned() else {
-            return;
-        };
-        let mut kept = Vec::new();
-        for value in record.replaced {
-            let Ok(old) = serde_json::from_value::<Record>(value.clone()) else {
-                kept.push(value);
-                continue;
-            };
-            let authority = old.authority.clone().or(record.authority.clone());
-            let deleted = match (&old.sandbox_id, authority) {
-                (Some(id), Some(authority)) => {
-                    self.placement.delete(&authority, &old.name, id).await
-                }
-                _ => Ok(()),
-            };
-            match deleted {
-                Ok(()) => self
-                    .store
-                    .record(json!({"event": "workspace_replaced_deleted",
-                    "sandboxName": old.name, "sandboxId": old.sandbox_id})),
-                Err(error) => {
-                    self.store
-                        .record(json!({"event": "workspace_replaced_delete_pending",
-                        "sandboxName": old.name,
-                        "error": format!("{error:#}").chars().take(200).collect::<String>()}));
-                    kept.push(value);
-                }
-            }
-        }
-        let _ = self.store.update(key, |r| Record {
-            replaced: kept,
-            ..r
-        });
-    }
-
-    async fn boot_workspace(
-        &mut self,
-        project: &str,
-        sandbox: &str,
-        generation: i64,
-    ) -> Result<()> {
-        let hold = self.drain.hold_boot();
-        let key = workspace_key(project);
-        let started = std::time::Instant::now();
-        let record = self.store.get(&key)?.clone();
-        self.forward(&key).await?;
-        let grant = boot::Grant::read(&self.config.root);
-        let revision = grant
-            .as_ref()
-            .ok()
-            .and_then(|grant| grant.revision.as_deref());
-        let activation = self
-            .api(json!({"action": "workspace_activate", "projectId": project,
-                "generation": generation, "sandboxId": sandbox, "sandboxName": record.name,
-                "routeUrl": route::url(&self.config.ingress_url, &record.name),
-                "applicationRevision": revision}))
-            .await?;
-        self.workspace_start_status.insert(
-            project.to_owned(),
-            json!({
-                "action":"workspace_start_status", "projectId":project,
-                "phase":"starting", "generation":generation, "status":"starting",
-            }),
-        );
-        let binding =
-            boot::Binding::workspace(&activation, project, sandbox, &record.name, generation)?;
-        let (verify_key, principal) = boot::verifier(&activation)?;
-        // System now holds this generation as starting. Record it before booting so a
-        // failed boot is reconciled, and reported lost, as this generation rather than
-        // the superseded one System would reject as stale.
-        let grant = grant?;
-        self.store.update(&key, |r| Record {
-            verify_key: Some(verify_key),
-            system_principal: Some(principal),
-            sandbox_id: Some(sandbox.to_owned()),
-            generation: Some(generation),
-            binding_id: Some(binding.binding_id.clone()),
-            execution_sha256: Some(grant.sha256.clone()),
-            execution_scope_sha256: Some(grant.scope_sha256),
-            execution_revision: grant.revision,
-            ..r
-        })?;
-        let ready = Ready::Workspace {
-            project: project.to_owned(),
-            sandbox: sandbox.to_owned(),
-            generation,
-            binding: binding.binding_id.clone(),
-            started,
-        };
-        self.boot_and_await(&key, binding, activation, ready, Instant::now(), hold)
-            .await
     }
 
     /// Checks one serving environment when it is due: every CHECK_INTERVAL while
@@ -3122,7 +1970,7 @@ impl Owner {
             }
             Presence::Ready => {
                 // A workspace behind the installed image keeps serving until it is
-                // quiet and no other is being replaced (`workspace_image.rs`).
+                // quiet and no other is being replaced (`workspace/image.rs`).
                 if self
                     .replace_workspace_image(key, generation, quiet_seconds)
                     .await
@@ -3477,23 +2325,6 @@ impl Owner {
 }
 
 #[cfg(test)]
-mod upgrade_quiet_tests {
-    use super::workspace_quiet;
-
-    /// On Foundry a team that kept Chief open in Studio held Studio's quiet clock under
-    /// a minute for 18 hours while its agent sat idle for hours at a time.
-    #[test]
-    fn an_idle_agent_is_quiet_even_while_people_read_its_conversations() {
-        assert_eq!(workspace_quiet(Some(5), Some(400)), Some(400));
-        assert_eq!(workspace_quiet(Some(400), Some(5)), Some(400));
-        // A relayed call in progress leaves Studio's clock to decide, as before.
-        assert_eq!(workspace_quiet(Some(5), None), Some(5));
-        assert_eq!(workspace_quiet(None, Some(30)), Some(30));
-        assert_eq!(workspace_quiet(None, None), None);
-    }
-}
-
-#[cfg(test)]
 mod recheck_tests {
     use super::{CHECK_INTERVAL, RECHECK_INTERVAL, recheck_pause};
 
@@ -3514,70 +2345,6 @@ mod recheck_tests {
             elapsed += recheck_pause(checks);
         }
         assert_eq!(checks, 9);
-    }
-}
-
-#[cfg(test)]
-mod thread_provider_tests {
-    use super::*;
-
-    #[test]
-    fn brokered_threads_keep_the_member_subscription() {
-        let work = json!({"githubProviders":["github-repo-0123456789ab","vertex","github-user-0123456789ab","system-provider-0123456789abcdef0123456789abcdef","system-provider-invalid"]});
-        // A model broker serves the thread's own calls: no model credentials, but the
-        // member's coding subscription and GitHub providers still attach.
-        assert_eq!(
-            thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work),
-            [
-                "claude-sub-0123456789ab",
-                "github-repo-0123456789ab",
-                "github-user-0123456789ab",
-                "system-provider-0123456789abcdef0123456789abcdef"
-            ]
-        );
-        assert_eq!(
-            thread_providers(
-                Some("vertex-local".into()),
-                vec!["openrouter-0123456789ab".into()],
-                None,
-                &json!({})
-            ),
-            ["vertex-local", "openrouter-0123456789ab"]
-        );
-    }
-
-    /// A Docker sandbox pushes and opens pull requests as the member: only the
-    /// member's GitHub App user token attaches there, never the project's installation
-    /// token, so git's credential helper finds no installation token to fall back to.
-    /// The normal runtime keeps both.
-    #[test]
-    fn docker_threads_attach_only_the_member_github_user_token() {
-        use crate::openshell::runtime::Runtime;
-        let work = json!({"githubProviders":["github-repo-0123456789ab","github-user-0123456789ab","system-provider-0123456789abcdef0123456789abcdef"]});
-        let providers =
-            || thread_providers(None, Vec::new(), Some("claude-sub-0123456789ab"), &work);
-        assert_eq!(
-            docker_github_providers(Runtime::Docker, providers()),
-            [
-                "claude-sub-0123456789ab",
-                "github-user-0123456789ab",
-                "system-provider-0123456789abcdef0123456789abcdef"
-            ]
-        );
-        assert_eq!(
-            docker_github_providers(Runtime::Standard, providers()),
-            providers()
-        );
-        // A member who never linked GitHub: no GitHub credential at all on Docker.
-        let unlinked = json!({"githubProviders":["github-repo-0123456789ab"]});
-        assert!(
-            docker_github_providers(
-                Runtime::Docker,
-                thread_providers(None, Vec::new(), None, &unlinked)
-            )
-            .iter()
-            .all(|name| !name.starts_with("github-"))
-        );
     }
 }
 
