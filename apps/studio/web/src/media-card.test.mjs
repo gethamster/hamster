@@ -41,6 +41,17 @@ test('a pair key puts Before and After side by side whatever their order', () =>
   assert.deepEqual(names(placed), [['Before · Shot z', 'After · Shot x'], ['Shot y']]);
 });
 
+test('a repeated pair key keeps each comparison and each unmatched item', () => {
+  const shot = (id, side, pair = 'evidence') => item(id, 1, { side, pair });
+  const [placed] = mediaCards([], [
+    shot('a1', 'after'), shot('a2', 'after'), shot('note'), shot('b1', 'before'),
+    shot('b2', 'before'), shot('b3', 'before'), shot('a3', 'after', 'other'),
+  ]);
+  assert.deepEqual(placed.card.rows.map(row => row.map(tile => tile.key)), [
+    ['b1', 'a1'], ['b2', 'a2'], ['note'], ['b3'], ['a3'],
+  ]);
+});
+
 test('a caption that already says its side is not prefixed with it again', () => {
   const [placed] = mediaCards([], [item('b', 1, { side: 'before', caption: 'Before: the list' }), item('a', 1, { side: 'after', caption: 'the list, folded' })]);
   assert.deepEqual(names(placed), [['Before: the list', 'After · the list, folded']]);
