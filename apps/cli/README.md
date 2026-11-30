@@ -4,24 +4,29 @@
 
 ## Local development
 
-Before the first run, make sure your Google account is a member of the
-`developers@tryhamster.com` group. The group grants the development access
-`cargo dev` needs: pulling the pinned Zitadel image from the `oss-foundry`
-`dashboard` repository, and Vertex AI in `oss-tenant-team-systems` for Chief and
-delivery sandboxes. Then sign in as that account:
+`cargo dev` needs three settings for the cloud you develop against: the Vertex AI
+project for Chief and delivery sandboxes (`GOOGLE_CLOUD_PROJECT`), a role-less
+service account that enrolls the local workspace (`SUPABUILD_SANDBOX_PROVISIONER`),
+and the registry repository that serves the pinned Zitadel image
+(`SYSTEM_DEV_ZITADEL_REPOSITORY`). Put them in `~/.config/supabuild/dev.env`, which
+every checkout reads, or in a checkout's `.env`; `.env.example` lists them. A
+missing setting stops `cargo dev` before it builds anything and names the setting.
+Hamster team members copy the team's ready file from the private operations
+repository (`dev/dev.env`) and join the developer group it names.
+
+Your account needs Vertex AI access in that project, permission to impersonate the
+provisioner, and read access to the registry. Then sign in:
 
 ```sh
 gcloud auth login
-gcloud auth configure-docker us-central1-docker.pkg.dev
+gcloud auth configure-docker <registry host>
 gcloud auth application-default login
 ```
 
 The first two commands let Docker pull the Zitadel image. The third writes the
-Application Default Credentials that the model gateway uses. Without group
-membership, `cargo dev` stops with `the identity service did not start: docker
-run failed (exit 125)`. A new membership can take a few minutes to apply. If you
-set `GOOGLE_CLOUD_PROJECT` to another project, your account also needs Vertex AI
-access there.
+Application Default Credentials that the model gateway uses. Without registry
+access, `cargo dev` stops with `the identity service did not start: docker
+run failed (exit 125)`.
 
 To push, point `origin` at Foundry and sign Git in with your own Git credential:
 
@@ -113,23 +118,22 @@ the checkout, packages them with the release bundle format, and supplies the
 bundle to the lifecycle owner. Unchanged bundles are verified and reused.
 
 Settings come from a gitignored `.env` in the System checkout, the usual
-Rust convention (read with `dotenvy`); copy `.env.example` to start. Variables
-already set in your shell take precedence; sandboxes only ever see placeholders.
+Rust convention (read with `dotenvy`), then from `~/.config/supabuild/dev.env`;
+copy `.env.example` to start. Variables already set in your shell take precedence,
+then `.env`; sandboxes only ever see placeholders.
 
 The first start enrolls the local tenant (`local-team`) with sandbox access using
 the platform's own provisioner check: a Google service-account ID token. `cargo dev`
 mints it with `gcloud auth print-identity-token --impersonate-service-account`
-for the shared, role-less dev provisioner
-`supabuild-dev-provisioner@oss-tenant-team-systems.iam.gserviceaccount.com`, which
-any `tryhamster.com` account signed in with `gcloud auth login` may impersonate
-(override with `SUPABUILD_SANDBOX_PROVISIONER`). The token never leaves the machine;
+for the role-less provisioner that `SUPABUILD_SANDBOX_PROVISIONER` names, as the
+account signed in with `gcloud auth login`. The token never leaves the machine;
 it only proves the enrollment caller to local sandbox access.
 
 A stack created before sandbox access placed its sandboxes in the old
 `supabuild-dev` workspace without placement authority; run `cargo dev reset` once.
 
 - `GOOGLE_CLOUD_PROJECT`: Google Agent Platform project for Chief and delivery sandboxes
-  (default `oss-tenant-team-systems`, global location, `gemini-4-hydrogen`). It uses
+  (required; global location, `gemini-4-hydrogen`). It uses
   the Application Default Credentials from the setup above. OpenShell's `google-vertex-ai`
   provider stores the ADC refresh grant in the local gateway and refreshes
   short-lived tokens automatically. Sandboxes receive only token placeholders.

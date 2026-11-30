@@ -26,7 +26,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-IMAGE = "us-central1-docker.pkg.dev/oss-foundry/dashboard/zitadel@sha256:7e966fa4352d0de52d4e0e2d8c6850a2000626c3b700487c4e14b921e0553a22"
+# The Docker runtime pins this exact build; the registry that serves it is the operator's.
+IMAGE_DIGEST = "sha256:7e966fa4352d0de52d4e0e2d8c6850a2000626c3b700487c4e14b921e0553a22"
+IMAGE_REPOSITORY = re.compile(r"^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$")
 VERSION = "4.20.0-system.2"
 REVISION = "f8e3005f65c55763697e6c7138773ca324a135c7"
 IDENTIFIER = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
@@ -39,6 +41,15 @@ def reconcile_password_policy(issuer: str, token: str) -> None:
     current = json_request(issuer, "/admin/v1/policies/password/complexity", token)["policy"]
     if str(current.get("minLength")) != PASSWORD_POLICY["minLength"] or any(current.get(field, False) is not value for field, value in PASSWORD_POLICY.items() if field != "minLength"):
         json_request(issuer, "/admin/v1/policies/password/complexity", token, PASSWORD_POLICY, "PUT")
+
+
+def image() -> str:
+    """The pinned Zitadel image in the repository SYSTEM_DEV_ZITADEL_REPOSITORY names."""
+    repository = os.environ.get("SYSTEM_DEV_ZITADEL_REPOSITORY", "")
+    if not IMAGE_REPOSITORY.match(repository):
+        raise ValueError("SYSTEM_DEV_ZITADEL_REPOSITORY must name the registry repository that "
+                         "serves the pinned Zitadel image (see .env.example)")
+    return f"{repository}@{IMAGE_DIGEST}"
 
 
 def run(*args: str, input: bytes | None = None, check: bool = True) -> str:
@@ -91,7 +102,7 @@ def service_transport_origin(native: bool, issuer: urllib.parse.ParseResult, por
 def action_manifest(args) -> dict:
     return {"status": "planned", "runtime": "native" if args.native_binary else "docker",
         "state_dir": str(args.state_dir.expanduser().absolute()), "issuer": args.issuer or f"http://localhost:{args.port}",
-        "database": args.database, "role": args.role, "image": IMAGE if not args.native_binary else None,
+        "database": args.database, "role": args.role, "image": image() if not args.native_binary else None,
         "approval_required": ["create and retain identity database login credential, master key and service signing key",
             "create dedicated identity database and role only when absent; refuse foreign ownership",
             "initialize Zitadel identity schemas and instance", "grant the Studio service account IAM_OWNER, IAM_LOGIN_CLIENT and IAM_ADMIN_IMPERSONATOR",
@@ -328,7 +339,7 @@ def main() -> None:
             inspect = json.loads(run("docker", "inspect", args.name))[0]
             if inspect["Config"].get("Labels", {}).get("studio.identity.state") != str(state):
                 raise RuntimeError("container name is already owned by another installation")
-            if inspect["Config"]["Image"] != IMAGE:
+            if inspect["Config"]["Image"] != image():
                 raise ValueError("identity image changed; back up the dedicated database and use the release upgrade workflow")
             run("docker", "start", args.name)
         else:
@@ -336,7 +347,7 @@ def main() -> None:
             run("docker", "run", "-d", "--name", args.name, "--label", "studio.identity.state=" + str(state),
                 "--network", network, "--user", f"{os.getuid()}:{os.getgid()}", "--env-file", str(env_file),
                 "--mount", f"type=bind,src={state},dst=/bootstrap", "-p", f"127.0.0.1:{args.port}:8080",
-                IMAGE, "start-from-init", "--masterkeyFromEnv", "--tlsMode", "external" if environment["ZITADEL_EXTERNALSECURE"] == "true" else "disabled")
+                image(), "start-from-init", "--masterkeyFromEnv", "--tlsMode", "external" if environment["ZITADEL_EXTERNALSECURE"] == "true" else "disabled")
     deadline = time.monotonic() + 90
     while True:
         try:
@@ -420,7 +431,7 @@ def main() -> None:
     backend.update(service_authorization)
     private_write(state / "backend.env", "".join(f"{key}={shlex.quote(value)}\n" for key, value in backend.items()))
     private_write(state / "backend.json", json.dumps(backend, indent=2))
-    proof = {"issuer": issuer, "image": IMAGE if not args.native_binary else None, "org_id": org, "project_id": project_id, "client_id": client_id, "node_runtime": False}
+    proof = {"issuer": issuer, "image": image() if not args.native_binary else None, "org_id": org, "project_id": project_id, "client_id": client_id, "node_runtime": False}
     private_write(state / "installation.json", json.dumps(proof, indent=2))
     print(json.dumps({"status": "ready", "issuer": issuer, "backend_env": str(state / "backend.env"), "setup_token_file": str(setup_file), "node_runtime": False}))
     if args.foreground:

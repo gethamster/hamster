@@ -21,7 +21,7 @@
 //!   system_mcp::events::roleplay_eval::setup_eval::edges::message_delivery_repair_eval
 //!
 //! Run alone (the GitHub App is configured once per process):
-//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=…] \
+//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 GOOGLE_CLOUD_PROJECT=… \
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=…] \
 //!   cargo test -p studio --lib setup_edges_eval -- --ignored --nocapture
 use super::*;

@@ -343,6 +343,26 @@ fn component_pin_preserves_dependency_and_survives_reopen() {
     );
 }
 #[test]
+fn candidate_channel_without_a_track_is_refused_for_every_tenant() {
+    for tenant in ["tenant", "tenant-a"] {
+        let mut fixture = Fixture::new();
+        fixture.config.tenant_id = tenant.into();
+        fixture.config.status_prefix = format!("runtime-status/{tenant}/");
+        let engine = fixture.engine();
+        let desired = json!({"schema_version":1,"generation":3,"channel":"candidate","paused":true,"pins":{}});
+        fixture.source.objects.borrow_mut().insert(
+            format!("control/runtime/{tenant}/desired.json"),
+            serde_json::to_vec(&desired).expect("json"),
+        );
+        let refused = engine.poll().expect_err("candidate without a track");
+        assert!(
+            refused.to_string().contains("requires a release track"),
+            "{refused}"
+        );
+        assert!(fixture.host.calls.borrow().is_empty());
+    }
+}
+#[test]
 fn paused_poll_acknowledges_without_update_and_quiesce_persists() {
     let fixture = Fixture::new();
     let engine = fixture.engine();

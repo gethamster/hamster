@@ -325,8 +325,15 @@ pub(crate) fn gateway_model(model_id: &str) -> ModelResult<SharedModel> {
     reason = "Preserve Adam model errors at the adapter boundary."
 )]
 fn endpoint() -> ModelResult<String> {
-    let project =
-        std::env::var("GOOGLE_CLOUD_PROJECT").unwrap_or_else(|_| "oss-tenant-team-systems".into());
+    // OpenShell's Vertex provider names the project as VERTEX_AI_PROJECT_ID.
+    let project = ["GOOGLE_CLOUD_PROJECT", "VERTEX_AI_PROJECT_ID"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .ok_or_else(|| {
+            ModelError::config(
+                "No Google Cloud project for Vertex: set GOOGLE_CLOUD_PROJECT or VERTEX_AI_PROJECT_ID.",
+            )
+        })?;
     let location = std::env::var("VERTEX_AI_REGION").unwrap_or_else(|_| "global".into());
     if project.len() < 6
         || project.len() > 30

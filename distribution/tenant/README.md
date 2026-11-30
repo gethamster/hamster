@@ -124,8 +124,8 @@ broad namespace or cross-cluster ingress to the direct application port.
 Adam's `SandboxBackend`. It calls the qualified System OpenShell 0.1.6-system.1 gRPC API through the private
 access proxy. Required configuration is:
 
-- `SYSTEM_AGENT_OPENSHELL_ENDPOINT`: TLS origin, normally
-  `https://sandbox-access.internal.tryhamster.dev`.
+- `SYSTEM_AGENT_OPENSHELL_ENDPOINT`: TLS origin of the private access proxy
+  (the chart's required `native.sandboxEndpoint`).
 - `SYSTEM_AGENT_OPENSHELL_WORKSPACE`: this tenant's pre-provisioned workspace.
 - `SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE` and
   `SYSTEM_AGENT_OPENSHELL_WORKLOAD_TEMPLATE_VERSION`: approved template identity.

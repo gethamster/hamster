@@ -437,7 +437,7 @@ async fn receive(
     result
 }
 
-// Same rule as `validate_id` in oss-dashboard `cmd/tenant-manager/src/infra/catalog.rs`.
+// Same rule as the hosted tenant manager's installation ids.
 fn valid_installation(id: &str) -> bool {
     id.len() <= 63
         && !id.starts_with('-')
@@ -488,7 +488,7 @@ fn sender_of(body: &Delivery) -> Result<Sender, Refusal> {
     }
 }
 
-// Same rule as `user_id_ok` in oss-dashboard `crates/tenant-tool-feedback/src/lib.rs`.
+// Same rule as the hosted account service's user ids.
 fn valid_user(id: &str) -> bool {
     (1..=64).contains(&id.len())
         && id

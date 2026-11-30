@@ -9,7 +9,7 @@
 //! so the start fails and the fact must stay for the next try.
 //!
 //! Run alone (the GitHub App is configured once per process):
-//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 [GOOGLE_CLOUD_PROJECT=…] \
+//!   TEST_DATABASE_URL=… TEST_SCHEMA_TIMEOUT_SECS=1500 GOOGLE_CLOUD_PROJECT=… \
 //!   [VERTEX_AI_REGION=global] [EVAL_MODEL=…] \
 //!   cargo test -p studio --lib setup_resume_eval -- --ignored --nocapture
 use super::*;

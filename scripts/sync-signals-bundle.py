@@ -33,7 +33,8 @@ if args.image:
     finally:
         subprocess.run(['docker','rm',container],check=True,stdout=subprocess.DEVNULL)
     args.source=Path(temporary.name)
-    metadata={'image_ref':args.image,'revision':revision,'version':json.loads((args.source/'release.json').read_text())['version']}
+    # Record the image by digest only; its registry is the publisher's.
+    metadata={'image_digest':'sha256:'+args.image.rsplit('sha256:',1)[1],'revision':revision,'version':json.loads((args.source/'release.json').read_text())['version']}
 if args.source:
     source = args.source.resolve()
     if not args.image:

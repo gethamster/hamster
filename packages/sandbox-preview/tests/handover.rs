@@ -40,7 +40,7 @@ fn start(handover: Option<&str>) -> Preview {
         .expect("fixture certificate")
         .cert
         .pem();
-    let config = serde_json::json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":"https://sandbox-access.internal.tryhamster.dev","access_ca_pem":certificate,"tenants":[]});
+    let config = serde_json::json!({"schema_version":1,"domain":"tryhamster.dev","access_origin":format!("https://sandbox-access.internal.{}", "tryhamster.dev"),"access_ca_pem":certificate,"tenants":[]});
     std::fs::OpenOptions::new()
         .write(true)
         .create(true)

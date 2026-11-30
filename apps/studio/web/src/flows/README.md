@@ -178,7 +178,7 @@ A step is `{ id, title, who, cast?, screens, given, when, then, falsifier, frict
 - `screens` holds what the step must show, from the code, in order, as one or two frames. A screen is one of:
   - `{ "card": "surface/state", "data": { "dotted.path": value } }`, a real MCP card from `SURFACES` in `../mcp-apps-index.mjs`, with `data` put over its fixture;
   - `{ "web": "key", "data": {...} }`, a real Studio component from `WEB_SCREENS` in `../McpAppsIndexWeb.tsx`;
-  - `{ "wireframe": { "page", "by", "source"?, "title", "pill"?, "elements": [], "actions": [] } }`, a page drawn from our own code, `by` "Dashboard" or "Website" with `source` the `oss-dashboard/` or `oss-website/` file; a Studio page is a `web` screen;
+  - `{ "wireframe": { "page", "by", "title", "pill"?, "elements": [], "actions": [] } }`, a page drawn from our own code, `by` "Dashboard" or "Website"; a Studio page is a `web` screen;
   - `{ "missing": "The one sentence that must be true." }`.
 
   Our journey never shows a conversation or another vendor's page: those are only ever recordings. It shows a real screen only where the code has one; elsewhere a `missing` sentence says what must be true. So the experience itself is in the recordings: read a platform's ground truth to see it.

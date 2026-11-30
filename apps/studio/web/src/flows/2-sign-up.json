@@ -19,7 +19,6 @@
           "wireframe": {
             "page": "tryhamster.dev",
             "by": "Website",
-            "source": "oss-website/templates/index.html",
             "title": "Hamster OSS",
             "elements": [
               "Onboard your agent \u00b7 Prompt copied",
@@ -63,7 +62,6 @@
           "wireframe": {
             "page": "tryhamster.dev",
             "by": "Dashboard",
-            "source": "oss-dashboard/web/src/auth.tsx",
             "title": "Create your account",
             "elements": [
               "Name",
@@ -91,7 +89,6 @@
           "wireframe": {
             "page": "tryhamster.dev",
             "by": "Dashboard",
-            "source": "oss-dashboard/web/src/auth.tsx",
             "title": "Verify your email",
             "elements": [
               "Enter the verification code from your email.",
@@ -122,7 +119,6 @@
           "wireframe": {
             "page": "tryhamster.dev/connect-agent",
             "by": "Dashboard",
-            "source": "oss-dashboard/web/src/pages/AgentConsent.tsx",
             "title": "Connect {bot} to Hamster",
             "elements": [
               "{bot} wants to use your Hamster account.",
@@ -1104,7 +1100,6 @@
             "wireframe": {
               "page": "tryhamster.dev",
               "by": "Dashboard",
-              "source": "oss-dashboard/web/src/auth.tsx",
               "title": "Create your account",
               "elements": [
                 "Name",
@@ -1137,7 +1132,6 @@
             "wireframe": {
               "page": "tryhamster.dev/connect-agent",
               "by": "Dashboard",
-              "source": "oss-dashboard/web/src/pages/AgentConsent.tsx",
               "title": "Connect Cursor to Hamster",
               "pill": "Unverified app",
               "elements": [
@@ -2094,7 +2088,6 @@
             "wireframe": {
               "page": "tryhamster.dev",
               "by": "Website",
-              "source": "oss-website/templates/index.html",
               "title": "Hamster OSS",
               "elements": [
                 "Claude, ChatGPT and Cursor marks \u00b7 Prompt copied \u2713",
@@ -2125,7 +2118,6 @@
             "wireframe": {
               "page": "tryhamster.dev",
               "by": "Dashboard",
-              "source": "oss-dashboard/web/src/auth.tsx",
               "title": "Verify your email",
               "elements": [
                 "Enter the verification code from your email.",

@@ -1,0 +1,16 @@
+This repository includes third-party material under its own licence. Each
+item keeps its upstream notice next to it.
+
+- NVIDIA OpenShell protocol definitions and a hand-ported profile parser
+  (packages/sandbox-access/proto, packages/sandbox-credential-relay/proto,
+  packages/sandbox-access/src/fixed_profiles.rs).
+  Copyright NVIDIA CORPORATION & AFFILIATES. Apache License, Version 2.0.
+- Apache Arrow object_store (apps/agent/vendor/object_store).
+  Copyright The Apache Software Foundation. Apache License, Version 2.0;
+  see its LICENSE.txt and NOTICE.txt.
+- Google Agent Platform wire types (apps/agent/src/ax/wire.rs).
+  Copyright Google LLC. Apache License, Version 2.0.
+- shadcn/ui styles (apps/studio/web/src/styles/shadcn-tailwind.css).
+  MIT License; see shadcn-LICENSE.md beside it.
+- Rust guidance skills under .agents/skills (rust-port, rust-best-practices,
+  rust-review). MIT License; see each skill's LICENSE.

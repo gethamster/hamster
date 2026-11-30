@@ -251,7 +251,7 @@ The default platform remains `darwin-arm64`. For a complete Linux AMD64 catalog,
 pass `--platform linux-x86_64` on both unsigned and signed invocations, together
 with `--native-baseline /private/signed-native-baseline.json`,
 `--public-key /private/system-release-public-key.pem`, and
-`--native-tools-dir /clean/oss-sre/scripts`. The existing SRE native validator
+`--native-tools-dir /clean/release-tools/scripts`. The operator's native validator
 authenticates the baseline and generated payload. Linux metadata retains the
 baseline's qualified VM image and uses only the existing private GCS release
 namespace, which the managed VM can read without GitHub credentials. Exact
@@ -323,7 +323,7 @@ for `sign`.
   "release_tag": "v0.1.44-example.1",
   "system_version": "0.1.13",
   "payloads": "/private/release/payloads",
-  "tools_dir": "/clean/oss-sre/scripts",
+  "tools_dir": "/clean/release-tools/scripts",
   "components": {
     "system-helper": {"version": "0.1.13"},
     "local-sandbox-access": {"kind": "application"},

@@ -196,9 +196,9 @@ async fn behind_studios_own_proxy_each_client_has_its_own_request_budget() -> an
     assert_eq!(status(&app, limited).await?, StatusCode::TOO_MANY_REQUESTS);
 
     // With no trusted hop, the nginx names the hop that connected to it for everyone.
-    let hop = (0..3000).map(|n| through_own_proxy(Method::GET, path, "10.160.3.41", port(n)));
+    let hop = (0..3000).map(|n| through_own_proxy(Method::GET, path, "10.64.3.41", port(n)));
     assert_eq!(admitted(&app, hop).await?, 3000);
-    let shared = through_own_proxy(Method::GET, path, "10.160.3.41", 60001);
+    let shared = through_own_proxy(Method::GET, path, "10.64.3.41", 60001);
     assert_eq!(status(&app, shared).await?, StatusCode::TOO_MANY_REQUESTS);
     Ok(())
 }

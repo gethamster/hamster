@@ -44,10 +44,8 @@ impl Engine<'_> {
             );
         }
         ensure!(
-            desired.channel != "candidate"
-                || desired.track.is_some()
-                || self.config.tenant_id == "1h31c",
-            "candidate channel is restricted to the canary tenant"
+            desired.channel != "candidate" || desired.track.is_some(),
+            "the candidate channel requires a release track"
         );
         let acknowledged = self
             .state
