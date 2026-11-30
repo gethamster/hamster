@@ -16,6 +16,7 @@ mod git;
 mod imports;
 mod landing;
 mod merge;
+mod patch_budget;
 pub use merge::run;
 pub(crate) mod change_title;
 pub(crate) mod changes;

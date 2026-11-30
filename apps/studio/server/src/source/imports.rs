@@ -142,7 +142,7 @@ pub(super) async fn review(
     let binding = selected(&state, user, org, project, query.repository_id).await?;
     let (checkout, head, commit, tree) = inspect(&binding, &commit).await?;
     let diff = checkout
-        .run(
+        .patch(
             &[
                 "show",
                 "--format=fuller",
@@ -153,8 +153,7 @@ pub(super) async fn review(
                 &commit,
                 "--",
             ],
-            None,
-            None,
+            &[],
         )
         .await?;
     super::require_repository_access(&state, user.user_id, org, project, &binding, "git_read")
