@@ -150,6 +150,10 @@ pub struct Promotion {
     /// dropped when its thread ends. Older intents have none and keep their journal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission_started: Option<bool>,
+    /// Targets a copy into failed, by identity (`Owner::forbid_target_reuse`). At
+    /// `MOVE_COPY_FAILURES` the move stops copying (`Owner::move_exhausted`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refused_targets: Vec<String>,
 }
 
 impl Promotion {

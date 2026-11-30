@@ -115,10 +115,16 @@ pub(super) async fn authorized(
         .get::<Option<Uuid>, _>("authorized_by")
         .ok_or_else(|| super::denied("connection has no authorizer"))?;
     let org = row.get::<Uuid, _>("org_id");
-    crate::authz::Authorization::new(state.pool.clone())
-        .await?
-        .check_in_tx(conn, actor, org, org, "manage_org")
-        .await
+    // Lock the organization row as the caller did. Admission shares it: a second, exclusive
+    // lock in the same transaction made two concurrent claims each wait for the other's
+    // share, and Postgres ended one as a deadlock (a 500 instead of the claim).
+    let authz = crate::authz::Authorization::new(state.pool.clone()).await?;
+    let authz = if state.authz.callback_reads() {
+        authz.for_callback_reads()
+    } else {
+        authz
+    };
+    authz.check_in_tx(conn, actor, org, org, "manage_org").await
 }
 
 pub(super) fn validate_enrollment(value: &Value, tenant: &str) -> AppResult<()> {
