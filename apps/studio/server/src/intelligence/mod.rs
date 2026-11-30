@@ -17,6 +17,8 @@ pub mod research;
 pub(crate) mod runtime_affinity;
 mod slow_call;
 pub(crate) mod sources;
+#[cfg(test)]
+mod telemetry_scope_smoke;
 pub(crate) mod workspace;
 
 use crate::{
