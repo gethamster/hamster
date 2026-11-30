@@ -822,7 +822,15 @@ async fn native_operation_inner(
     slow.prepared();
     let mut attempt = 1;
     let result = loop {
-        match execute(&state, &context, &input.capability, arguments.clone()).await {
+        // Boxed: a retry keeps this handler's own future the size it was before retries.
+        match Box::pin(execute(
+            &state,
+            &context,
+            &input.capability,
+            arguments.clone(),
+        ))
+        .await
+        {
             // A read that met an access-rule change runs again under the current rules, so
             // the agent does not spend a model round on it (decision 5915c1e7).
             Err(error)
@@ -837,7 +845,7 @@ async fn native_operation_inner(
                     attempt,
                     "access rules changed during a read; reading again under the current rules"
                 );
-                context = native_context(&state, &claims, runtime, binding).await?;
+                context = Box::pin(native_context(&state, &claims, runtime, binding)).await?;
                 crate::signal_discovery::confine(&state, &mut context, &input.capability).await?;
                 if !context.capabilities.contains(&input.capability) {
                     return Err(AppError::Forbidden);
