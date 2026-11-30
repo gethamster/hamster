@@ -245,6 +245,7 @@ try {
  await page.getByRole('button',{name:/Bring release review/}).click();
  await page.getByRole('button',{name:'Diff',exact:true}).click();
  await page.getByRole('region',{name:'Changed files',exact:true}).waitFor();
+ assert.deepEqual(await page.getByRole('region',{name:'Changed files',exact:true}).evaluate(section=>{const nav=section.querySelector('nav'),diff=section.querySelector('pre');return {stacked:nav.getBoundingClientRect().bottom<=diff.getBoundingClientRect().top,cut:[...nav.querySelectorAll('button > span:first-child')].filter(label=>label.scrollWidth>label.clientWidth).map(label=>label.title)};}),{stacked:true,cut:[]},'the review panel at its default width lists changed files above the diff with each path whole');
  await page.getByRole('button',{name:/src\/release-state.ts/}).click();
  assert.match(page.url(),/file=src%2Frelease-state.ts/);
  await page.getByLabel('Diff for src/release-state.ts',{exact:true}).waitFor();
