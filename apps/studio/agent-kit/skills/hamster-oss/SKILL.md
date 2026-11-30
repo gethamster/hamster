@@ -401,16 +401,17 @@ lists documents in `published`, put each on the thread with
    on the thread already shows what came of the work. Publish it with the thread.
 7. With a claim instead of a thread, release or refresh it
    ([claims](references/claims.md#release)).
-8. **Close the thread out** as [thread writing](references/thread-writing.md#close-out)
+8. **Close the thread out when needed** as [thread writing](references/thread-writing.md#close-out)
    says, when this session's work on it ends:
-   - **Done**: `update threads/<threadId>/completion?key=<key>`, no body. The thread then
-     reads Done once none of its changes is still open (pending, held or approved) and no
-     question waits; until then it reads as waiting on that.
-   - **More coming, because X**: the same path with X as the body. Close out again with
-     no body when the rest is done.
-
-   With no close-out, the thread reads Idle after 24 quiet hours, and stays Idle until
-   someone closes it out or sets its status by hand; its creator is told once when it goes
-   idle. When the instance refuses the path (an older instance), skip this step. Joining
-   the thread again reopens it.
+   - A record thread with at least one raised change automatically reads **Done** once all
+     of its changes are merged or rejected, no proposal or question is open, and no newer
+     local session joined.
+   - **More coming, because X**: `update threads/<threadId>/completion?key=<key>` with X as
+     the body to explicitly hold the thread in **In progress** (showing X in Detail) after
+     a merge until cleared. Close out again with no body when the rest is done.
+   - **Zero-change record threads** (e.g. research or decision-only threads): call
+     `update threads/<threadId>/completion?key=<key>` with no body to mark the thread Done;
+     otherwise it stays In progress and reads Idle after 24 quiet hours (its creator is told
+     once when it goes idle). When the instance refuses the path (an older instance), skip
+     this step. Joining the thread again reopens it.
 9. Tick the close-out items. Give the developer the links.
