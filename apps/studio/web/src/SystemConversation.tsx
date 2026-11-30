@@ -116,7 +116,8 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
   }
   /** The window-focus and online recovery of the open conversation; the stalled line's control runs it too. */
   const resumeReads=useRef(()=>{});
-  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now());
+  const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
+  const ownStatus=chiefResponsePresentation(ownResponse.current,ownContact.current,Date.now(),{awaitingDelivery:waitingForDelivery});
   function ownResponseWaiting():boolean {
     const waitingForDelivery=!!awaitingDelivery.current&&!receivedPendingMessage(events.current,awaitingDelivery.current);
     if(waitingForDelivery)return true;
@@ -444,7 +445,7 @@ export function SystemConversation({active,orgId,projectId,threads,getThreadActi
           <FailedTurn message={turnError||deliveryError}/>
           {accessError&&<p role="alert">{accessError}</p>}
           {stalled&&<div className="flex flex-wrap items-center gap-3 [&_p]:m-0"><p role="alert">Studio stopped checking for Chief’s reply. {stalled}</p><Button type="button" variant="secondary" size="sm" onClick={()=>{document.getElementById("system-message")?.focus();resumeReads.current();}}>Check again</Button></div>}
-          {ownStatus.working&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label} labelVisibility={ownStatus.label===AGENT_WORKING_LABEL?"sr-only":"visible"}/>}
+          {ownStatus.working&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate label={ownStatus.label}/>}
           {ownStatus.reconnecting&&!stalled&&<ThreadActivityIndicator surface="chief-response" animate={false} label="Reconnecting to Studio…"/>}
           <IntelligenceInbox conversationId={conversationId||undefined} inputs={intelligence.inputs} onReplied={intelligence.refresh}/>
           {endedQuestions.map(question=><div key={question.requestId} role="status" className="flex flex-col gap-2 rounded-lg border border-border p-3 text-sm">
