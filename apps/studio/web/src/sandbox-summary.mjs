@@ -53,14 +53,17 @@ export function sandboxStatus(work) {
  * in paragraphs, or null when the summary already says all of it.
  */
 export function sandboxSummary(work) {
-  const progress = isRecoveryProgress(work) ? '' : String(work?.progress ?? '').trim();
+  // The server's recovery line goes, as the notice says it, unless it folds in earlier losses: then it
+  // holds outcomes the notice's one sentence cannot, so it stays as the report, without a summary.
+  const recovery = isRecoveryProgress(work);
+  const progress = recovery && !work.recovery.replaces?.length ? '' : String(work?.progress ?? '').trim();
   // Failed work's own message already holds its last progress and how to retry (`workSummaryText`).
   const waiting = work?.attention?.waitingFor;
   if (work?.state === 'failed' && waiting?.kind === 'failed' && waiting.message) {
     return { summary: shortenIds(waiting.message), report: progress && progress !== waiting.message ? paragraphs(progress) : null };
   }
   const delivered = work?.state === 'completed' ? [...(work?.results ?? [])].reverse().find(result => result?.delivered?.title)?.delivered : null;
-  const summary = delivered?.title ?? (progress ? shortenIds(firstSentence(progress)) : null);
+  const summary = delivered?.title ?? (progress && !recovery ? shortenIds(firstSentence(progress)) : null);
   const full = delivered?.details?.trim() || progress;
   const report = full && full !== summary ? paragraphs(full) : null;
   return { summary, report };

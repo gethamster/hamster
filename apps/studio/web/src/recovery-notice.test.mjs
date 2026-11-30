@@ -85,7 +85,7 @@ test('after a recovery, only work the server continued is told it continues', ()
 
 // Foundry, 30 November 2026: generation 1 was lost and its replacement moved to Docker. The
 // server's progress line names generations, a timestamp and the capture window; the notice
-// already says what happened in plain words, so the page says it there and nowhere else.
+// already says what happened in plain words, so Details, the status and the timeline do not repeat it.
 test('a replaced sandbox is told once: a timeline line that says replaced, the notice, and a short status', () => {
   const raw = 'Delivery sandbox replaced after provider-confirmed loss of generation 1; repositories were restored from the code checkpoint saved at 2026-11-30T17:36:29.357960Z, and work after it was not recovered. Capture window: 0s of work could have been lost, within the agreed 120s bound.';
   const recovery = { ...base, generation: 2, lostGeneration: 1, sandboxId: 'sb-2', replaces: [], filesLost: false, captureWindowSeconds: 0,
@@ -109,4 +109,24 @@ test('a replaced sandbox is told once: a timeline line that says replaced, the n
   const moved = { ...work, progress: 'Rerunning the tests.' };
   assert.equal(workSummaryText(moved).headline, 'Execution in progress · Rerunning the tests.');
   assert.equal(sandboxSummary(moved).summary, 'Rerunning the tests.');
+  // Agent words that only open like the server's line are the agent's, shown as written.
+  const agent = { ...work, progress: 'Delivery sandbox replaced after the outage; the smoke tests now pass.' };
+  assert.equal(workSummaryText(agent).headline, 'Execution in progress · Delivery sandbox replaced after the outage; the smoke tests now pass.');
+  assert.equal(sandboxSummary(agent).summary, 'Delivery sandbox replaced after the outage; the smoke tests now pass.');
+});
+
+// The server's own mixed fold (`a_fold_covers_every_earlier_recovery_in_notice_and_progress` in
+// `team_work/recovery.rs`): files lost, a separate restore, a restart that kept its files and an
+// unknown window. The notice says one of them, so Details keeps the server's account once, under it.
+test('a recovery that folds in earlier losses keeps its full account once in Details, with a short status', () => {
+  const raw = "Delivery sandbox restarted in place after generation 3 stopped serving, following the earlier losses of generations 1, 2; a lost sandbox had no code checkpoint, so its files were not recovered; repositories were restored from the code checkpoint saved at 2026-11-07T15:03:04.805757Z, and work after it was not recovered; the restarted sandbox's files were kept. Capture window: unknown, because coding ran in the lost sandbox and no code checkpoint was saved from it; that does not meet the agreed 120s bound.";
+  const recovery = { ...base, generation: 4, lostGeneration: 3, sandboxId: 'sb-3', restarted: true, replaces: [1, 2], filesLost: true,
+    captureWindowSeconds: null, withinBound: false, checkpointSavedAt: '2026-11-07T15:03:04.805757Z', restoreLostAt: '2026-11-07T15:05:00Z', lostAt: '2026-11-07T15:05:00Z' };
+  const work = { state: 'running', progress: raw, recovery, attention: { stage: 'Execution in progress', state: 'Working', waitingFor: null } };
+  const { summary, report } = sandboxSummary(work);
+  assert.equal(summary, null);
+  assert.equal(report.replace(/\s+/g, ' '), raw);
+  const label = workSummaryText(work).headline;
+  assert.equal(label, 'Execution in progress · Delivery sandbox restarted');
+  assert.equal(statusCard(label, work).title, 'Delivery sandbox restarted');
 });

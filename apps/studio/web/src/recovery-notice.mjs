@@ -6,8 +6,11 @@ const seconds = n => `${n} ${n === 1 ? 'second' : 'seconds'}`;
 /** What happened to the sandbox, in a few words: the notice's title and the timeline's line for the new sandbox. */
 export const recoveryTitle = recovery => recovery.restarted ? 'Delivery sandbox restarted' : 'Delivery sandbox replaced';
 
-/** The progress line the server writes while a recovery's continuation waits (`Fold::progress` in `team_work/recovery.rs`). */
-const RECOVERY_PROGRESS = /^Delivery sandbox (replaced|restarted in place) after /;
+/**
+ * The whole progress line the server writes while a recovery's continuation waits (`Fold::progress` in
+ * `team_work/recovery.rs`): its opening, the earlier losses it folds in, its outcomes and the capture window.
+ */
+const RECOVERY_PROGRESS = /^Delivery sandbox (?:replaced after provider-confirmed loss of generation \d+|restarted in place after generation \d+ stopped serving)(?:, following the earlier (?:loss of generation \d+|losses of generations \d+(?:, \d+)+))?; .*\. Capture window: .* bound\.$/;
 
 /** Whether `work.progress` is still that line: the notice already says it in plain words. */
 export function isRecoveryProgress(work) {
