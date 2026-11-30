@@ -252,6 +252,11 @@ pub(crate) async fn finish(
         None => None,
     };
     let mut tx = state.pool.begin().await?;
+    // Lock separately so the next statement sees attachments committed while this one waits.
+    sqlx::query("SELECT id FROM media WHERE id=$1 FOR UPDATE")
+        .bind(media)
+        .execute(&mut *tx)
+        .await?;
     let finished = sqlx::query("UPDATE media SET state='ready',object=$2,preview_object=$3,width=$4,height=$5,ready_at=now(),expires_at=CASE WHEN EXISTS(SELECT 1 FROM media_attachments WHERE media_id=$1 AND removed_at IS NULL) THEN NULL ELSE now()+interval '24 hours' END WHERE id=$1 AND state='uploading' AND expires_at>now()")
         .bind(media)
         .bind(serde_json::to_value(&object).map_err(anyhow::Error::from)?)
