@@ -13138,6 +13138,26 @@
         "findings": [],
         "otherPaths": []
       },
+      "E50": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "system",
+            "surface": "bot",
+            "text": "While Chief catches Lena up, each of its calls back to Studio checks the records her conversation cited in one batch, so it answers in under a second however her admin role was granted; a read that meets an access-rule change reads again under the new rules before Chief sees it.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "25-chief.json",
+                "step": "a-catch-up-stays-fast-for-a-busy-admin"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
       "E42": {
         "moves": [
           {
