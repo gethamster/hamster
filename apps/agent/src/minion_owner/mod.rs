@@ -1415,13 +1415,20 @@ impl Owner {
     /// generation, so a stale or concurrent owner cannot activate.
     async fn recover(&mut self, env: &Value) -> Result<()> {
         let thread = text(env, "threadId")?;
-        if self
+        if let Some(record) = self
             .store
             .records
             .get(thread)
-            .is_some_and(|record| record.promotion.is_some())
+            .filter(|record| record.promotion.is_some())
+            .cloned()
         {
-            return self.promote(env).await;
+            // A move to Docker that keeps failing is made by a replacement instead.
+            match self.move_exhausted(thread, &record) {
+                Some(cause) if !self.promotions.contains_key(thread) => {
+                    self.give_up_move(thread, &record, &cause).await?;
+                }
+                _ => return self.promote(env).await,
+            }
         }
         let generation = env["generation"].as_i64().context("generation")? + 1;
         self.reconcile_thread_launch(thread).await?;
@@ -2492,6 +2499,7 @@ impl Owner {
                     size: None,
                     step_up: false,
                     admission_started: None,
+                    refused_targets: Vec::new(),
                 }),
                 ..r
             })?;

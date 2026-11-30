@@ -78,6 +78,11 @@ DOCKER_CLI = '/usr/libexec/openshell/docker'
 COMPOSE_CLI = '/usr/libexec/openshell/docker-compose'
 COMPOSE_PLUGIN = '/usr/libexec/docker/cli-plugins/docker-compose'
 CLI_SOURCE = 'thread-minion'
+# The Kata driver starts a guest from its image with no hosts file of its own, and a
+# Docker build leaves the image's /etc/hosts empty, so `localhost` did not resolve in a
+# Docker-capable delivery sandbox (Foundry, 30 Nov 2026: Studio's webhook and export
+# tests failed there). Docker, Podman and Kubernetes mount their own over this one.
+GUEST_HOSTS = '127.0.0.1\tlocalhost\n::1\tlocalhost ip6-localhost ip6-loopback\n'
 MUSL_ARCHES = {'linux/amd64': 'x86_64', 'linux/arm64': 'aarch64'}
 
 
@@ -149,7 +154,8 @@ def variants(name, base, system, commit, plan, files, docker_cli):
     helper = layer_file(plan, WORKSPACE_HELPER)
     image = base.with_file(WORKSPACE_HELPER, files[helper], permissions=int(plan['modes'][helper], 8))
     image = request_docker(image, docker_cli, plan, files)
-    return {name: finish(image, system, commit), name + KATA_SUFFIX: finish(apply_layer(base, plan, files), system, commit)}
+    guest = apply_layer(base, plan, files).with_new_file('/etc/hosts', GUEST_HOSTS, permissions=0o644)
+    return {name: finish(image, system, commit), name + KATA_SUFFIX: finish(guest, system, commit)}
 
 
 def instructions(text):
@@ -323,6 +329,8 @@ async def check(name, image, guest, commit, plan, declared):
         if await guest.file(path).size() <= 0:
             raise ValueError(name + ' Kata guest lacks ' + path)
     require((await guest.file(CONTRACT).contents()) == declared, name + ' Kata guest must declare its sandbox contract')
+    # Read the file itself: a build step sees the engine's own hosts file mounted over it.
+    require(await guest.file('/etc/hosts').contents() == GUEST_HOSTS, name + ' Kata guest must resolve localhost')
     require(await guest.label(REVISION_LABEL) == commit and await guest.label(KATA_LABEL) == plan['source_commit'],
             name + ' Kata guest must carry its System and Kata layer revisions')
 

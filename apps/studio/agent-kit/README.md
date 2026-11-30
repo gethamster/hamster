@@ -106,7 +106,7 @@ proposal the session publishes (`create knowledge/decisions/…` or a document o
 is recorded as `proposed: <time>` in the work file and settles
 both, including signals that land after it (propose first, then build). `decision: none` in
 the work file settles it when the choice is already made. Session start says to propose first
-when the planned work is itself a design choice. A branch with no signals gets nothing.
+when the work itself is a design choice. A branch with no signals gets nothing.
 
 `progress: no` in the work file silences the comment nudges and the stop gate (the developer
 asked not to post). Inside delivery sandboxes all of this stays off, as every hook does.

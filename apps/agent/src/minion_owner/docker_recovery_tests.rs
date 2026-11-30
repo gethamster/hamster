@@ -218,3 +218,116 @@ fn a_replacement_reason_always_fits_studios_bound() {
     let reason = promotion::replacement_reason(&long);
     assert!(reason.len() <= 200 && reason.starts_with("Docker requested"));
 }
+
+/// A Docker move whose copy fails into a standard sandbox's targets every time, as an
+/// archive over the copy tool's limit does (hosted thread 9a777758, 877 failures).
+fn plan_docker_move(h: &mut Harness, target_name: &str) {
+    let mut source = h.owner.store.get(THREAD).unwrap().clone();
+    source.authority.as_mut().unwrap().runtime = Runtime::Standard;
+    let create = h
+        .owner
+        .promotion_create(&source, &desired("run", "lost"), false, target_name, false)
+        .unwrap();
+    let name = target_name.to_owned();
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.authority.as_mut().unwrap().runtime = Runtime::Standard;
+            record.promotion = Some(state::Promotion {
+                target_name: name,
+                target_id: None,
+                generation: 4,
+                requests: vec![uuid::Uuid::new_v4().to_string()],
+                workspace_image_revision: None,
+                create: Some(create),
+                size: None,
+                step_up: false,
+                admission_started: None,
+                refused_targets: Vec::new(),
+            });
+            record
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_move_whose_copy_keeps_failing_is_made_by_a_replacement_on_docker() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+    both_runtimes(&mut h);
+    plan_docker_move(&mut h, "tm-thread1-4");
+    *h.placement.transfer_fails.lock().unwrap() = true;
+    let lost = desired("run", "lost");
+    let mut passes = 0;
+    while h.owner.store.records[THREAD].promotion.is_some() {
+        passes += 1;
+        assert!(passes <= 12, "the move never gave up");
+        let _ = converge_complete(&mut h, &lost).await;
+    }
+    let creates = h
+        .placement
+        .calls()
+        .iter()
+        .filter(|call| call.starts_with("create tm-thread1-"))
+        .count();
+    assert_eq!(
+        creates,
+        promotion::MOVE_COPY_FAILURES + 1,
+        "one create per failed copy, then the replacement's"
+    );
+    let record = &h.owner.store.records[THREAD];
+    assert!(record.docker_wanted || authority(&h).runtime == Runtime::Docker);
+    assert!(
+        journal(&h)
+            .iter()
+            .any(|event| event["event"] == "docker_move_given_up")
+    );
+    // No target of the move is left behind; the replacement may reuse the first name.
+    for name in ["tm-thread1-5", "tm-thread1-6"] {
+        assert!(
+            !h.placement.sandboxes.lock().unwrap().contains_key(name),
+            "{name}"
+        );
+    }
+    // The next pass, or this one, replaces the source on Docker.
+    if authority(&h).runtime != Runtime::Docker {
+        let _ = converge_complete(&mut h, &lost).await;
+    }
+    assert_eq!(authority(&h).runtime, Runtime::Docker);
+    assert!(h.placement.calls().contains(&format!("delete {NAME}")));
+}
+
+#[tokio::test]
+async fn a_move_out_of_names_is_made_by_a_replacement_on_docker() {
+    let mut h = Harness::thread(Some(Phase::Ready), vec![lifecycle("activate", 409)]).await;
+    both_runtimes(&mut h);
+    let last = "tm-thread1-99999999";
+    plan_docker_move(&mut h, last);
+    h.placement
+        .sandboxes
+        .lock()
+        .unwrap()
+        .insert(last.into(), (format!("{last}-id"), Phase::Ready));
+    h.owner
+        .store
+        .update(THREAD, |mut record| {
+            record.promotion.as_mut().unwrap().target_id = Some(format!("{last}-id"));
+            record
+        })
+        .unwrap();
+    let _ = converge_complete(&mut h, &desired("run", "lost")).await;
+    let record = &h.owner.store.records[THREAD];
+    assert!(record.promotion.is_none(), "the move gave up");
+    assert!(!h.placement.sandboxes.lock().unwrap().contains_key(last));
+    assert!(record.docker_wanted || authority(&h).runtime == Runtime::Docker);
+}
+
+#[test]
+fn a_name_past_the_provider_bound_parks_instead_of_looping() {
+    let error = cleanup::next_name("tm-75660cb6abdd-999", 4).unwrap_err();
+    assert!(backoff::permanent(&error), "{error:#}");
+    assert!(format!("{error:#}").contains("allocation name exceeds provider bounds"));
+    assert_eq!(
+        cleanup::next_name("tm-75660cb6abdd-99", 4).unwrap(),
+        "tm-75660cb6abdd-100"
+    );
+}

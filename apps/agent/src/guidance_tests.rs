@@ -409,3 +409,47 @@ fn chief_lists_knowledge_alone_before_reading_it_from_bash() {
         assert!(text.contains("~/knowledge"), "{text}");
     }
 }
+
+#[test]
+fn no_runtime_agent_is_told_to_plan_before_delivery() {
+    // Max, 30 November 2026: no process enforces a plan or writes one by default. Chief's
+    // instructions said "resolve technical decisions and plan", and threads gained
+    // pre-code "Plan" notes. Standing instructions name no planning stage; skills that
+    // split work say no plan is written.
+    let plans = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|word| ["plan", "plans", "planning"].contains(&word.to_ascii_lowercase().as_str()))
+    };
+    for path in [
+        "agent/instructions.md",
+        "agent/operating-principles.md",
+        "delivery/instructions.md",
+        "delivery/session.md",
+    ] {
+        assert!(!plans(&source(path)), "{path} asks for a plan");
+    }
+    for (runtime, manifest) in runtime_manifests() {
+        for node in manifest.nodes {
+            let agent = format!("{runtime} agent {:?}", node.logical_path);
+            for definition in instruction_modules(node) {
+                assert!(
+                    !plans(&definition.content),
+                    "{agent} instructions ask for a plan"
+                );
+            }
+            for content in markdown_instructions(node) {
+                assert!(
+                    !plans(content),
+                    "{agent} markdown instructions ask for a plan"
+                );
+            }
+        }
+    }
+    assert!(
+        !std::path::Path::new(&format!(
+            "{}/agent/skills/dependency-planning",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .exists()
+    );
+}

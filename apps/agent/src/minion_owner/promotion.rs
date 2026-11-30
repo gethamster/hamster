@@ -16,6 +16,10 @@ pub(super) const HELPER: &str = "/usr/local/bin/kata-workspace";
 /// through a replacement instead of a copy (`Owner::move_by_replacement`).
 pub(super) const MOVE_REFUSALS: u32 = 3;
 
+/// Targets a thread's move to Docker may fail to copy into before it goes through a
+/// replacement instead (`Owner::move_exhausted`); other moves park.
+pub(super) const MOVE_COPY_FAILURES: usize = 3;
+
 /// Keep the original typed cause while putting its details before recovery context.
 pub(super) fn transfer_recovery_error(
     error: anyhow::Error,
@@ -362,6 +366,7 @@ impl Owner {
                 size: Some(size),
                 step_up,
                 admission_started: Some(false),
+                refused_targets: Vec::new(),
             };
             let create = self.promotion_create_for(
                 &record,
@@ -388,6 +393,12 @@ impl Owner {
                 self.store
                     .record(json!({"event":"workspace_transfer_preflight_failed",
                     "subject":key,"error":format!("{error:#}")}));
+                let saved = self.store.get(key)?.clone();
+                if self.move_by_replacement_allowed(key, &saved) && self.move_refused(key, &error) {
+                    self.give_up_move(key, &saved, &format!("{error:#}"))
+                        .await?;
+                    return self.move_by_replacement(key, work, &error).await;
+                }
                 return Ok(false);
             }
         }
@@ -471,6 +482,91 @@ impl Owner {
             .record(json!({"event":"docker_move_by_replacement","subject":key,
             "runtime":"docker","error":cause}));
         Ok(true)
+    }
+
+    /// Whether a stuck move of this environment can go through a replacement on Docker:
+    /// only a thread's move to Docker. A team workspace has no code checkpoint, and a
+    /// step-up or an image refresh is not a move to Docker.
+    pub(super) fn move_by_replacement_allowed(&self, key: &str, record: &Record) -> bool {
+        !key.starts_with("workspace:")
+            && record
+                .promotion
+                .as_ref()
+                .is_some_and(|intent| intent.workspace_image_revision.is_none() && !intent.step_up)
+    }
+
+    /// Why a thread's planned move to Docker must stop copying, if it must: copies into
+    /// `MOVE_COPY_FAILURES` targets failed (an archive over the copy tool's limit fails
+    /// every time), or the next target would have no valid name.
+    pub(super) fn move_exhausted(&self, key: &str, record: &Record) -> Option<String> {
+        if !self.move_by_replacement_allowed(key, record) {
+            return None;
+        }
+        let intent = record.promotion.as_ref()?;
+        if intent.refused_targets.len() >= MOVE_COPY_FAILURES {
+            return Some(format!(
+                "the workspace copy failed into {} Docker-capable sandboxes",
+                intent.refused_targets.len()
+            ));
+        }
+        if intent.target_id.is_some()
+            && super::cleanup::next_name(&intent.target_name, intent.generation).is_err()
+        {
+            return Some("the move ran out of sandbox names".into());
+        }
+        None
+    }
+
+    /// Ends a thread's move to Docker without its copy: deletes the planned target, if
+    /// one was placed, and marks the thread so its replacement starts on Docker from the
+    /// last code checkpoint (`Record::docker_wanted`).
+    pub(super) async fn give_up_move(
+        &mut self,
+        key: &str,
+        record: &Record,
+        cause: &str,
+    ) -> Result<()> {
+        if let Some(intent) = &record.promotion {
+            if intent.target_id.is_some() {
+                self.discard_thread_promotion(key, record).await?;
+            } else {
+                // A target planned after a failed copy may have been placed without its
+                // identity being saved: delete what the provider holds under its name.
+                let authority = intent.target(
+                    record
+                        .authority
+                        .as_ref()
+                        .context("source authority missing")?,
+                );
+                if let Some(found) = self
+                    .placement
+                    .sandbox(&authority, &intent.target_name)
+                    .await?
+                {
+                    ensure!(
+                        record.sandbox_id.as_deref() != Some(found.id.as_str()),
+                        "promotion destination aliases its authoritative source"
+                    );
+                    self.delete_before_reallocation(
+                        key,
+                        &authority,
+                        &intent.target_name,
+                        &found.id,
+                    )
+                    .await?;
+                }
+            }
+        }
+        self.move_refusals.remove(key);
+        self.store.update(key, |record| Record {
+            promotion: None,
+            docker_wanted: true,
+            ..record
+        })?;
+        self.store
+            .record(json!({"event":"docker_move_given_up","subject":key,
+            "cause":cause.chars().take(200).collect::<String>()}));
+        Ok(())
     }
 
     /// The gateway refused the move's create (`FailedPrecondition`) and placed nothing
@@ -576,6 +672,13 @@ impl Owner {
             .promotion
             .clone()
             .context("promotion intent missing")?;
+        if intent.refused_targets.len() >= MOVE_COPY_FAILURES {
+            return Err(super::backoff::Exhausted(format!(
+                "the workspace copy failed into {} sandboxes in a row; the move stopped",
+                intent.refused_targets.len()
+            ))
+            .into());
+        }
         let source_authority = source
             .authority
             .clone()
@@ -952,12 +1055,17 @@ impl Owner {
         });
         if planned {
             self.store.update(key, |record| Record {
-                promotion: record.promotion.map(|intent| Promotion {
-                    create: intent.create.map(|create| PromotionCreate {
-                        reusable: false,
-                        ..create
-                    }),
-                    ..intent
+                promotion: record.promotion.map(|mut intent| {
+                    if !intent.refused_targets.iter().any(|id| id == target_id) {
+                        intent.refused_targets.push(target_id.to_owned());
+                    }
+                    Promotion {
+                        create: intent.create.map(|create| PromotionCreate {
+                            reusable: false,
+                            ..create
+                        }),
+                        ..intent
+                    }
                 }),
                 ..record
             })?;

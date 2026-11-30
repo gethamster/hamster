@@ -869,7 +869,7 @@ Use the common reads above directly. Read the relevant section below when its de
 | Set up local coding agents | `agent-kit` | `read agent-kit` with the client: `claude-code` or `codex`; Grok Bot desktop reads it with `grok-bot`. |
 
 Connect code when the work needs it so Hamster can inspect and change the actual project.
-Keep knowledge and planning moving while a required connection waits. Account signup and
+Keep knowledge and decisions moving while a required connection waits. Account signup and
 provisioning belong to the account MCP. This instance guide remains available throughout
 ongoing work.
 

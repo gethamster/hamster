@@ -54,6 +54,7 @@ async fn pending(workspace: bool) -> (Harness, String, Value) {
                 size: None,
                 step_up: false,
                 admission_started: None,
+                refused_targets: Vec::new(),
             });
             record
         })
