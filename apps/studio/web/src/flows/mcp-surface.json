@@ -3888,7 +3888,7 @@
             "kind": "system",
             "actor": "system",
             "surface": "bot",
-            "text": "Chief's thread open finds the idea on an open thread, opens nothing and names that thread to join; a new thread opens only when the person says the work is separate.",
+            "text": "Chief's thread open finds the idea on an open or a finished thread, opens nothing and names that thread to join (a finished one reopens); a new thread opens only when the person says the work is separate.",
             "id": "move-1",
             "references": [
               {
@@ -3915,6 +3915,26 @@
                 "kind": "journey",
                 "file": "19-local-dev.json",
                 "step": "both-owners-hear-of-an-overlap"
+              }
+            ]
+          }
+        ],
+        "findings": [],
+        "otherPaths": []
+      },
+      "D98": {
+        "moves": [
+          {
+            "kind": "system",
+            "actor": "bot",
+            "surface": "bot",
+            "text": "The overlap check lists a finished thread as related work, alerts nobody and names it to join; the coding agent offers to join it, which reopens it, instead of opening a new thread.",
+            "id": "move-1",
+            "references": [
+              {
+                "kind": "journey",
+                "file": "19-local-dev.json",
+                "step": "follow-ups-join-the-finished-thread"
               }
             ]
           }
